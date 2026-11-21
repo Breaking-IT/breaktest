@@ -22,9 +22,16 @@ impl Compiler<'_> {
     /// inline code (or file) starts with `"use flow"`: what a TypeScript flow becomes. The
     /// plan model's native steps are not run.
     pub(super) fn flow(&mut self, id: &str, flow: &m::Flow) -> Option<[JsFlow; 3]> {
-        let not_a_flow = |what: String| format!("flow `{id}`: {what}; only TypeScript flows run (a flow is one `script` step starting with `\"use flow\"`)");
+        let not_a_flow = |what: String| {
+            format!(
+                "flow `{id}`: {what}; only TypeScript flows run (a flow is one `script` step starting with `\"use flow\"`)"
+            )
+        };
         if let Some(step) = flow.setup.first().or(flow.teardown.first()) {
-            self.errors.push(not_a_flow(format!("has a `{}` step in setup or teardown", step.kind())));
+            self.errors.push(not_a_flow(format!(
+                "has a `{}` step in setup or teardown",
+                step.kind()
+            )));
             return None;
         }
         let script = match flow.steps.as_slice() {
@@ -34,24 +41,49 @@ impl Compiler<'_> {
                 return None;
             }
             [m::Step::Script(_), more, ..] => {
-                self.errors.push(not_a_flow(format!("has a `{}` step after its script", more.kind())));
+                self.errors.push(not_a_flow(format!(
+                    "has a `{}` step after its script",
+                    more.kind()
+                )));
                 return None;
             }
             [other, ..] => {
-                self.errors.push(not_a_flow(format!("has a `{}` step", other.kind())));
+                self.errors
+                    .push(not_a_flow(format!("has a `{}` step", other.kind())));
                 return None;
             }
         };
         let id_script = self.script(0, script)?;
-        if !self.scripts[id_script].code.trim_start().starts_with(bt_plan::json::FLOW_MARKER) {
-            self.errors.push(not_a_flow("its script does not start with `\"use flow\"`".into()));
+        if !self.scripts[id_script]
+            .code
+            .trim_start()
+            .starts_with(bt_plan::json::FLOW_MARKER)
+        {
+            self.errors.push(not_a_flow(
+                "its script does not start with `\"use flow\"`".into(),
+            ));
             return None;
         }
         // Requests start from a request compiled with the flow's settings and headers.
-        let base = self.contexts[self.context].settings.http.base_url.clone().unwrap_or_default().trim_end_matches('/').to_owned();
+        let base = self.contexts[self.context]
+            .settings
+            .http
+            .base_url
+            .clone()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_owned();
         let template = self.template()?;
         let name: std::sync::Arc<str> = flow.name.as_deref().unwrap_or(id).into();
-        let phase = |phase: &'static str| JsFlow { id: NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), name: name.clone(), script: id_script, phase, template: template.clone(), base: base.clone(), slots: Default::default() };
+        let phase = |phase: &'static str| JsFlow {
+            id: NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            name: name.clone(),
+            script: id_script,
+            phase,
+            template: template.clone(),
+            base: base.clone(),
+            slots: Default::default(),
+        };
         Some([phase("setup"), phase("iteration"), phase("teardown")])
     }
 }

@@ -17,7 +17,9 @@ fn server() -> String {
     std::thread::spawn(move || {
         for mut socket in listener.incoming().flatten() {
             std::thread::spawn(move || {
-                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
                 let mut bytes = Vec::new();
                 let mut byte = [0];
                 while socket.read(&mut byte).unwrap_or(0) > 0 {
@@ -28,10 +30,20 @@ fn server() -> String {
                 }
                 // The request's body is read, so closing does not reset the connection.
                 let request = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-                let length = request.lines().find_map(|l| l.strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok())).unwrap_or(0);
+                let length = request
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")
+                            .and_then(|n| n.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
                 let _ = socket.read_exact(&mut vec![0; length]);
                 let body = r#"{"id":"42"}"#;
-                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
             });
         }
     });
@@ -41,7 +53,11 @@ fn server() -> String {
 #[test]
 fn a_project_with_requests_written_in_parallel_arrays_checks_and_validates() {
     let base = server();
-    let dir = std::env::temp_dir().join(format!("bt-cli-ts-parallel-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-cli-ts-parallel-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(dir.join("flows")).unwrap();
     std::fs::write(
         dir.join("breaktest.config.ts"),
@@ -71,19 +87,61 @@ export const shop = flow({ name: "shop" }, async (vu) => {
 "#,
     )
     .unwrap();
-    let bt = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_bt")).args(args).current_dir(&dir).output().unwrap();
+    let bt = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
     let checked = bt(&["check", "."]);
-    assert!(checked.status.success(), "{}{}", String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+    assert!(
+        checked.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
     let output = bt(&["validate", ".", "--events"]);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
-    let samples: Vec<serde_json::Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &serde_json::Value| e["type"] == "sample").collect();
-    let requests: Vec<&str> = samples.iter().filter(|e| e["kind"] == "request").filter_map(|e| e["rec"].as_str()).collect();
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let samples: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|e: &serde_json::Value| e["type"] == "sample")
+        .collect();
+    let requests: Vec<&str> = samples
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .filter_map(|e| e["rec"].as_str())
+        .collect();
     let mut sorted = requests.clone();
     sorted.sort();
-    assert_eq!(sorted, ["api-config", "api-home", "api-home-config", "api-navigation", "api-session"], "{stdout}");
-    assert!(samples.iter().filter(|e| e["kind"] == "request").all(|e| e["ok"] == true), "{stdout}");
-    let transaction = samples.iter().find(|e| e["kind"] == "transaction").unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(
+        sorted,
+        [
+            "api-config",
+            "api-home",
+            "api-home-config",
+            "api-navigation",
+            "api-session"
+        ],
+        "{stdout}"
+    );
+    assert!(
+        samples
+            .iter()
+            .filter(|e| e["kind"] == "request")
+            .all(|e| e["ok"] == true),
+        "{stdout}"
+    );
+    let transaction = samples
+        .iter()
+        .find(|e| e["kind"] == "transaction")
+        .unwrap_or_else(|| panic!("{stdout}"));
     assert_eq!(transaction["ok"], true, "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }

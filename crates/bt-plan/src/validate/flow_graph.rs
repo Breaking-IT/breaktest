@@ -54,12 +54,7 @@ impl Checker<'_> {
         stack: &mut Vec<String>,
     ) {
         if stack.len() > 64 {
-            self.error(
-                file,
-                path,
-                "call-depth",
-                "call nesting exceeds 64 levels",
-            );
+            self.error(file, path, "call-depth", "call nesting exceeds 64 levels");
             return;
         }
         for (i, step) in steps.iter().enumerate() {
@@ -77,12 +72,7 @@ impl Checker<'_> {
             };
             if let Some((key, index, nested, base)) = target {
                 if stack.contains(&key) {
-                    self.error(
-                        file,
-                        &here,
-                        "call-cycle",
-                        format!("recursive call: {key}"),
-                    );
+                    self.error(file, &here, "call-cycle", format!("recursive call: {key}"));
                     continue;
                 }
                 stack.push(key);

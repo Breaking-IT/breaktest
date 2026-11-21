@@ -32,7 +32,15 @@ impl fmt::Display for Diagnostic {
             Severity::Warning => "warning",
             Severity::Info => "info",
         };
-        write!(f, "{}:{}:{}: {severity}: {} [{}]", self.file.display(), self.line, self.column, self.message, self.code)?;
+        write!(
+            f,
+            "{}:{}:{}: {severity}: {} [{}]",
+            self.file.display(),
+            self.line,
+            self.column,
+            self.message,
+            self.code
+        )?;
         if !self.path.is_empty() {
             write!(f, "\n    at {}", self.path)?;
         }

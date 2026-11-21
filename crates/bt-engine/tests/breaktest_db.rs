@@ -5,9 +5,9 @@
 //! already running; the test then creates its own uniquely named run in it. Without either the
 //! test passes without doing anything, and says so.
 
+mod common;
 #[path = "../examples/shop_server.rs"]
 mod shop_server;
-mod common;
 
 use bt_engine::Options;
 use std::process::{Child, Command, Stdio};
@@ -28,12 +28,25 @@ impl Drop for Store {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn post(url: &str, admin: &str, body: &str) -> serde_json::Value {
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().http_status_as_error(false).build());
-    let response = agent.post(url).header("Authorization", format!("Bearer {admin}")).header("Content-Type", "application/json").send(body).unwrap();
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build(),
+    );
+    let response = agent
+        .post(url)
+        .header("Authorization", format!("Bearer {admin}"))
+        .header("Content-Type", "application/json")
+        .send(body)
+        .unwrap();
     serde_json::from_str(&response.into_body().read_to_string().unwrap()).unwrap()
 }
 
@@ -44,7 +57,15 @@ fn a_run_arrives_complete_in_breaktest_db() {
     std::fs::create_dir_all(&dir).unwrap();
     let (store, url, admin) = if let Ok(binary) = std::env::var("BREAKTEST_DB_BIN") {
         let port = free_port();
-        let store = Store(Some(Command::new(binary).args(["serve", dir.to_str().unwrap(), &format!("127.0.0.1:{port}")]).env("BREAKTEST_DB_ADMIN_TOKEN", ADMIN).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()));
+        let store = Store(Some(
+            Command::new(binary)
+                .args(["serve", dir.to_str().unwrap(), &format!("127.0.0.1:{port}")])
+                .env("BREAKTEST_DB_ADMIN_TOKEN", ADMIN)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
         for _ in 0..50 {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 break;
@@ -52,16 +73,24 @@ fn a_run_arrives_complete_in_breaktest_db() {
             std::thread::sleep(Duration::from_millis(100));
         }
         (store, format!("http://127.0.0.1:{port}"), ADMIN.to_owned())
-    } else if let (Ok(url), Ok(admin)) = (std::env::var("BREAKTEST_DB_URL"), std::env::var("BREAKTEST_DB_ADMIN_TOKEN")) {
+    } else if let (Ok(url), Ok(admin)) = (
+        std::env::var("BREAKTEST_DB_URL"),
+        std::env::var("BREAKTEST_DB_ADMIN_TOKEN"),
+    ) {
         (Store(None), url.trim_end_matches('/').to_owned(), admin)
     } else {
-        eprintln!("skipped: set BREAKTEST_DB_BIN to the breaktest-db executable, or BREAKTEST_DB_URL and BREAKTEST_DB_ADMIN_TOKEN for a running store, to run this test");
+        eprintln!(
+            "skipped: set BREAKTEST_DB_BIN to the breaktest-db executable, or BREAKTEST_DB_URL and BREAKTEST_DB_ADMIN_TOKEN for a running store, to run this test"
+        );
         return;
     };
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send(listener.local_addr().unwrap()).unwrap();
@@ -95,79 +124,239 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
 
     // Unique per execution, so a shared store never sees a clash; two lanes, two sources.
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let run_id = format!("bt-it-{nanos:x}-{}", std::process::id());
     let run_id = run_id.as_str();
-    let token = format!("source-one-{nanos:032x}{:08x},source-two-{nanos:032x}{:08x}", std::process::id(), std::process::id());
+    let token = format!(
+        "source-one-{nanos:032x}{:08x},source-two-{nanos:032x}{:08x}",
+        std::process::id(),
+        std::process::id()
+    );
     let token = token.as_str();
     bt_writer_db::create_run(&url, &admin, run_id, token).unwrap();
-    let writer = bt_writer_db::Config { local: None, url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), error_details: true, response_bodies: true, queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES };
-    let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
+    let writer = bt_writer_db::Config {
+        local: None,
+        url: url.clone(),
+        run_id: run_id.into(),
+        token: token.into(),
+        location: "Test".into(),
+        node_name: "node-1".into(),
+        error_details: true,
+        response_bodies: true,
+        queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+    };
+    let summary = bt_engine::run(
+        program,
+        &Options {
+            test: Some("test".into()),
+            workers: Some(3),
+            insecure: false,
+            validate: false,
+            quiet: true,
+            writer: Some(writer),
+            events: false,
+            csv: None,
+            stop: None,
+        },
+    )
+    .unwrap();
 
-    let totals = summary.written.clone().expect("writer was on").expect("everything was written");
-    assert!(summary.entries.is_empty(), "database-only runs leave per-series summaries to the store");
+    let totals = summary
+        .written
+        .clone()
+        .expect("writer was on")
+        .expect("everything was written");
+    assert!(
+        summary.entries.is_empty(),
+        "database-only runs leave per-series summaries to the store"
+    );
     assert!(summary.requests() > 1000, "{summary}");
     // Read it back: every second complete, the source finished, the same counts.
     let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), &admin, "{}");
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     assert!(sources.iter().all(|s| s["finished"] == true), "{sources:?}");
-    assert!(snapshot["gaps"].as_array().is_none_or(|g| g.is_empty()), "{}", snapshot["gaps"]);
-    assert!(snapshot["buckets"].as_array().unwrap().iter().all(|b| b["complete"] == true));
+    assert!(
+        snapshot["gaps"].as_array().is_none_or(|g| g.is_empty()),
+        "{}",
+        snapshot["gaps"]
+    );
+    assert!(
+        snapshot["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["complete"] == true)
+    );
     let rows = snapshot["rows"].as_array().unwrap();
-    let sum = |kind: u64, field: &str| rows.iter().filter(|r| r["kind"] == kind).map(|r| r[field].as_u64().unwrap_or(0)).sum::<u64>();
+    let sum = |kind: u64, field: &str| {
+        rows.iter()
+            .filter(|r| r["kind"] == kind)
+            .map(|r| r[field].as_u64().unwrap_or(0))
+            .sum::<u64>()
+    };
     assert_eq!(sum(0, "count"), totals.request_rows, "samples in the store");
-    assert_eq!(sum(0, "errors"), summary.errors(), "failed requests in the store");
+    assert_eq!(
+        sum(0, "errors"),
+        summary.errors(),
+        "failed requests in the store"
+    );
     // Two of the five pages always fail. The deadline can interrupt a VU partway through its
     // iteration, so the exact counts come from the store's rows rather than a fixed ratio.
-    assert!(summary.errors() > 0 && summary.errors() < summary.requests(), "{summary}");
+    assert!(
+        summary.errors() > 0 && summary.errors() < summary.requests(),
+        "{summary}"
+    );
     let window = format!(r#""start_us":0,"end_us":{},"limit":100000"#, i64::MAX / 2);
-    let transactions = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"transactions",{window}}}"#));
+    let transactions = post(
+        &format!("{url}/runs/{run_id}/query"),
+        &admin,
+        &format!(r#"{{"table":"transactions",{window}}}"#),
+    );
     // One Visit per five-request iteration. The deadline can cut each of the 20 users off in one,
     // with or without its Visit recorded, so allow 20 either way.
     let visits = transactions["rows"].as_array().map_or(0, Vec::len) as u64;
-    assert!(visits.abs_diff(summary.requests() / 5) <= 20, "{visits} visits in the store for {} requests: {}", summary.requests(), transactions.to_string().chars().take(400).collect::<String>());
+    assert!(
+        visits.abs_diff(summary.requests() / 5) <= 20,
+        "{visits} visits in the store for {} requests: {}",
+        summary.requests(),
+        transactions
+            .to_string()
+            .chars()
+            .take(400)
+            .collect::<String>()
+    );
 
-    let requests = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_raw",{window}}}"#));
-    let rejected_row = requests["rows"].as_array().unwrap().iter().find(|r| r[4] == "Rejected item").unwrap();
+    let requests = post(
+        &format!("{url}/runs/{run_id}/query"),
+        &admin,
+        &format!(r#"{{"table":"requests_raw",{window}}}"#),
+    );
+    let rejected_row = requests["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r[4] == "Rejected item")
+        .unwrap();
     assert_eq!(rejected_row[3], "Visit");
-    assert_eq!(&rejected_row.as_array().unwrap()[5..12], serde_json::json!([false,4,7,"422",2,8,21]).as_array().unwrap());
-    let custom_rows: Vec<_> = requests["rows"].as_array().unwrap().iter().filter(|r| r[4] == "Script timing").collect();
-    assert!(custom_rows.len() > 20, "each VU reports its original timestamp over multiple iterations");
-    let rejected = requests["rows"].as_array().unwrap().iter().filter(|r| r[4] == "Rejected item").count() as u64;
+    assert_eq!(
+        &rejected_row.as_array().unwrap()[5..12],
+        serde_json::json!([false, 4, 7, "422", 2, 8, 21])
+            .as_array()
+            .unwrap()
+    );
+    let custom_rows: Vec<_> = requests["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r[4] == "Script timing")
+        .collect();
+    assert!(
+        custom_rows.len() > 20,
+        "each VU reports its original timestamp over multiple iterations"
+    );
+    let rejected = requests["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r[4] == "Rejected item")
+        .count() as u64;
     assert_eq!(rejected, 20);
-    let failed_visits = transactions["rows"].as_array().unwrap().iter()
-        .filter(|row| row.as_array().unwrap().contains(&serde_json::Value::Bool(false))).count() as u64;
+    let failed_visits = transactions["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row.as_array()
+                .unwrap()
+                .contains(&serde_json::Value::Bool(false))
+        })
+        .count() as u64;
     assert_eq!(failed_visits, rejected);
-    assert_eq!(totals.request_rows, summary.requests() + custom_rows.len() as u64 + rejected);
-    let timestamps: std::collections::HashSet<_> = custom_rows.iter().map(|row| row[0].to_string()).collect();
-    assert!(timestamps.len() <= 20, "stored completion times must match each VU's first observation");
-    assert!(custom_rows.iter().all(|row| row[3] == "Visit" && row[8] == "CUSTOM" && row[11] == 12));
+    assert_eq!(
+        totals.request_rows,
+        summary.requests() + custom_rows.len() as u64 + rejected
+    );
+    let timestamps: std::collections::HashSet<_> =
+        custom_rows.iter().map(|row| row[0].to_string()).collect();
+    assert!(
+        timestamps.len() <= 20,
+        "stored completion times must match each VU's first observation"
+    );
+    assert!(
+        custom_rows
+            .iter()
+            .all(|row| row[3] == "Visit" && row[8] == "CUSTOM" && row[11] == 12)
+    );
     // A failed request is stored with what was sent and received.
-    let errors = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_error",{window}}}"#));
+    let errors = post(
+        &format!("{url}/runs/{run_id}/query"),
+        &admin,
+        &format!(r#"{{"table":"requests_error",{window}}}"#),
+    );
     let rows = errors["rows"].as_array().unwrap();
     assert_eq!(rows.len() as u64, summary.errors());
-    assert!(rows.iter().all(|r| r[5] == "Missing" || r[5] == "Wrong" || r[5] == "Rejected item"), "only the broken pages fail");
+    assert!(
+        rows.iter()
+            .all(|r| r[5] == "Missing" || r[5] == "Wrong" || r[5] == "Rejected item"),
+        "only the broken pages fail"
+    );
     let rejected_detail = rows.iter().find(|r| r[5] == "Rejected item").unwrap();
     assert_eq!(rejected_detail[11], "Missing ID");
     let missing = rows.iter().find(|r| r[5] == "Missing").unwrap();
-    assert!(missing[12].as_str().unwrap().to_ascii_lowercase().contains("host:"));
-    assert!(missing[14].as_str().unwrap().contains("not found"), "status-only failure captures its body");
+    assert!(
+        missing[12]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("host:")
+    );
+    assert!(
+        missing[14].as_str().unwrap().contains("not found"),
+        "status-only failure captures its body"
+    );
     let wrong = rows.iter().find(|r| r[5] == "Wrong").unwrap();
     assert_eq!(wrong[6], "200");
     assert_eq!(wrong[10], "the body does not contain `Bank`");
     assert!(wrong[9].as_str().unwrap().ends_with("/api/home"));
-    assert!(wrong[14].as_str().unwrap().contains("Shop"), "the response body is stored: {}", wrong[14]);
-    let users = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"virtual_users",{window}}}"#));
+    assert!(
+        wrong[14].as_str().unwrap().contains("Shop"),
+        "the response body is stored: {}",
+        wrong[14]
+    );
+    let users = post(
+        &format!("{url}/runs/{run_id}/query"),
+        &admin,
+        &format!(r#"{{"table":"virtual_users",{window}}}"#),
+    );
     let user_rows = users["rows"].as_array().unwrap();
-    assert!(user_rows.iter().any(|r| r[2] == "Test" && r[3] == "node-1" && r[4].as_i64().unwrap() > 0));
-    assert!(user_rows.iter().any(|r| r[4] == 0 && r[5] == 20 && r[6] == 20));
+    assert!(
+        user_rows
+            .iter()
+            .any(|r| r[2] == "Test" && r[3] == "node-1" && r[4].as_i64().unwrap() > 0)
+    );
+    assert!(
+        user_rows
+            .iter()
+            .any(|r| r[4] == 0 && r[5] == 20 && r[6] == 20)
+    );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let metrics = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"runtime_metrics",{window}}}"#));
+        let metrics = post(
+            &format!("{url}/runs/{run_id}/query"),
+            &admin,
+            &format!(r#"{{"table":"runtime_metrics",{window}}}"#),
+        );
         let rows = metrics["rows"].as_array().unwrap();
         for metric in ["process_cpu_seconds", "process_peak_rss_bytes"] {
-            assert!(rows.iter().any(|r| r[4] == "breaktest-rs" && r[5] == metric && r[6].as_f64().unwrap() > 0.0));
+            assert!(
+                rows.iter().any(|r| r[4] == "breaktest-rs"
+                    && r[5] == metric
+                    && r[6].as_f64().unwrap() > 0.0)
+            );
         }
     }
     drop(store);

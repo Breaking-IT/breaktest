@@ -18,19 +18,67 @@ const INDEX_LIMIT: usize = 1024;
 
 /// RFC 7541 Appendix A.
 const STATIC: [(&str, &str); 61] = [
-    (":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"),
-    (":scheme", "http"), (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"),
-    (":status", "304"), (":status", "400"), (":status", "404"), (":status", "500"), ("accept-charset", ""),
-    ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""), ("accept", ""),
-    ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""),
-    ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""),
-    ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""),
-    ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""), ("host", ""), ("if-match", ""),
-    ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""),
-    ("last-modified", ""), ("link", ""), ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""),
-    ("proxy-authorization", ""), ("range", ""), ("referer", ""), ("refresh", ""), ("retry-after", ""),
-    ("server", ""), ("set-cookie", ""), ("strict-transport-security", ""), ("transfer-encoding", ""),
-    ("user-agent", ""), ("vary", ""), ("via", ""), ("www-authenticate", ""),
+    (":authority", ""),
+    (":method", "GET"),
+    (":method", "POST"),
+    (":path", "/"),
+    (":path", "/index.html"),
+    (":scheme", "http"),
+    (":scheme", "https"),
+    (":status", "200"),
+    (":status", "204"),
+    (":status", "206"),
+    (":status", "304"),
+    (":status", "400"),
+    (":status", "404"),
+    (":status", "500"),
+    ("accept-charset", ""),
+    ("accept-encoding", "gzip, deflate"),
+    ("accept-language", ""),
+    ("accept-ranges", ""),
+    ("accept", ""),
+    ("access-control-allow-origin", ""),
+    ("age", ""),
+    ("allow", ""),
+    ("authorization", ""),
+    ("cache-control", ""),
+    ("content-disposition", ""),
+    ("content-encoding", ""),
+    ("content-language", ""),
+    ("content-length", ""),
+    ("content-location", ""),
+    ("content-range", ""),
+    ("content-type", ""),
+    ("cookie", ""),
+    ("date", ""),
+    ("etag", ""),
+    ("expect", ""),
+    ("expires", ""),
+    ("from", ""),
+    ("host", ""),
+    ("if-match", ""),
+    ("if-modified-since", ""),
+    ("if-none-match", ""),
+    ("if-range", ""),
+    ("if-unmodified-since", ""),
+    ("last-modified", ""),
+    ("link", ""),
+    ("location", ""),
+    ("max-forwards", ""),
+    ("proxy-authenticate", ""),
+    ("proxy-authorization", ""),
+    ("range", ""),
+    ("referer", ""),
+    ("refresh", ""),
+    ("retry-after", ""),
+    ("server", ""),
+    ("set-cookie", ""),
+    ("strict-transport-security", ""),
+    ("transfer-encoding", ""),
+    ("user-agent", ""),
+    ("vary", ""),
+    ("via", ""),
+    ("www-authenticate", ""),
 ];
 
 fn entry_size(name: &[u8], value: &[u8]) -> usize {
@@ -88,7 +136,12 @@ pub struct Encoder {
 
 impl Default for Encoder {
     fn default() -> Self {
-        Encoder { entries: VecDeque::new(), size: 0, max: TABLE_SIZE, announce: None }
+        Encoder {
+            entries: VecDeque::new(),
+            size: 0,
+            max: TABLE_SIZE,
+            announce: None,
+        }
     }
 }
 
@@ -105,7 +158,9 @@ impl Encoder {
 
     fn evict(&mut self, room: usize) {
         while self.size + room > self.max {
-            let Some((n, v)) = self.entries.pop_back() else { break };
+            let Some((n, v)) = self.entries.pop_back() else {
+                break;
+            };
             self.size -= entry_size(&n, &v);
         }
     }
@@ -183,8 +238,10 @@ fn parse(name: &[u8], value: &[u8]) -> Result<Option<(HeaderName, HeaderValue)>,
     if name.first() == Some(&b':') {
         return Ok(None);
     }
-    let name = HeaderName::from_bytes(name).map_err(|_| "the server sent an invalid header name")?;
-    let value = HeaderValue::from_bytes(value).map_err(|_| "the server sent an invalid header value")?;
+    let name =
+        HeaderName::from_bytes(name).map_err(|_| "the server sent an invalid header name")?;
+    let value =
+        HeaderValue::from_bytes(value).map_err(|_| "the server sent an invalid header value")?;
     Ok(Some((name, value)))
 }
 
@@ -195,16 +252,27 @@ impl Decoder {
 
     fn evict(&mut self, room: usize) {
         while self.size + room > self.max() {
-            let Some(e) = self.entries.pop_back() else { break };
+            let Some(e) = self.entries.pop_back() else {
+                break;
+            };
             self.size -= entry_size(&e.name, &e.value);
         }
     }
 
-    fn insert(&mut self, name: Box<[u8]>, value: Box<[u8]>, header: Option<(HeaderName, HeaderValue)>) {
+    fn insert(
+        &mut self,
+        name: Box<[u8]>,
+        value: Box<[u8]>,
+        header: Option<(HeaderName, HeaderValue)>,
+    ) {
         let size = entry_size(&name, &value);
         self.evict(size);
         if size <= self.max() {
-            self.entries.push_front(Entry { name, value, header });
+            self.entries.push_front(Entry {
+                name,
+                value,
+                header,
+            });
             self.size += size;
         } else {
             // RFC 7541 4.4: an entry larger than the table empties it.
@@ -228,12 +296,18 @@ impl Decoder {
                         listed += n.len() + v.len() + 32;
                         match parse(n.as_bytes(), v.as_bytes())? {
                             Some((n, v)) => block.headers.append(n, v),
-                            None if n == ":status" => { block.status = Some(status(v.as_bytes())?); false }
+                            None if n == ":status" => {
+                                block.status = Some(status(v.as_bytes())?);
+                                false
+                            }
                             None => false,
                         };
                     }
                     _ => {
-                        let e = self.entries.get(index - 62).ok_or("HPACK index out of range")?;
+                        let e = self
+                            .entries
+                            .get(index - 62)
+                            .ok_or("HPACK index out of range")?;
                         listed += e.name.len() + e.value.len() + 32;
                         if let Some((name, value)) = &e.header {
                             block.headers.append(name.clone(), value.clone());
@@ -253,13 +327,22 @@ impl Decoder {
                 self.max = Some(size);
                 self.evict(0);
             } else {
-                let (prefix, index) = if first & 0x40 != 0 { (6, true) } else { (4, false) };
+                let (prefix, index) = if first & 0x40 != 0 {
+                    (6, true)
+                } else {
+                    (4, false)
+                };
                 let name_index = decode_int(&mut data, prefix)?;
                 fields_seen = true;
                 let name: Box<[u8]> = match name_index {
                     0 => decode_str(&mut data)?.into(),
                     1..=61 => STATIC[name_index - 1].0.as_bytes().into(),
-                    _ => self.entries.get(name_index - 62).ok_or("HPACK index out of range")?.name.clone(),
+                    _ => self
+                        .entries
+                        .get(name_index - 62)
+                        .ok_or("HPACK index out of range")?
+                        .name
+                        .clone(),
                 };
                 let value: Box<[u8]> = decode_str(&mut data)?.into();
                 listed += name.len() + value.len() + 32;
@@ -282,7 +365,11 @@ impl Decoder {
 }
 
 fn status(value: &[u8]) -> Result<u16, String> {
-    std::str::from_utf8(value).ok().and_then(|s| s.parse().ok()).filter(|s| (100..1000).contains(s)).ok_or_else(|| "the server sent an invalid :status".into())
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|s| (100..1000).contains(s))
+        .ok_or_else(|| "the server sent an invalid :status".into())
 }
 
 fn decode_int(data: &mut &[u8], prefix: u8) -> Result<usize, String> {
@@ -316,7 +403,11 @@ fn decode_str(data: &mut &[u8]) -> Result<Vec<u8>, String> {
     }
     let (raw, rest) = data.split_at(length);
     *data = rest;
-    if huffman { huffman_decode(raw) } else { Ok(raw.to_vec()) }
+    if huffman {
+        huffman_decode(raw)
+    } else {
+        Ok(raw.to_vec())
+    }
 }
 
 include!("hpack_huffman.rs");
@@ -382,24 +473,33 @@ mod tests {
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn rfc7541_c4_requests_with_huffman() {
         let mut d = Decoder::default();
-        d.decode(&hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")).unwrap();
+        d.decode(&hex("828684418cf1e3c2e5f23a6ba0ab90f4ff"))
+            .unwrap();
         assert_eq!(&*d.entries[0].value, b"www.example.com");
         let b = d.decode(&hex("828684be5886a8eb10649cbf")).unwrap();
         assert_eq!(b.headers["cache-control"], "no-cache");
-        let b = d.decode(&hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")).unwrap();
+        let b = d
+            .decode(&hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"))
+            .unwrap();
         assert_eq!(b.headers["custom-key"], "custom-value");
         assert_eq!(d.size, 164);
     }
 
     #[test]
     fn rfc7541_c6_responses_with_eviction() {
-        let mut d = Decoder { max: Some(256), ..Default::default() };
+        let mut d = Decoder {
+            max: Some(256),
+            ..Default::default()
+        };
         let b = d.decode(&hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3")).unwrap();
         assert_eq!(b.status, Some(302));
         assert_eq!(b.headers["date"], "Mon, 21 Oct 2013 20:13:21 GMT");
@@ -413,7 +513,13 @@ mod tests {
     #[test]
     fn encoder_output_round_trips_and_indexes_repeats() {
         let (mut e, mut d) = (Encoder::default(), Decoder::default());
-        let fields: [(&[u8], &[u8]); 5] = [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/a?b=1"), (b"accept-encoding", b"gzip"), (b"x-long", &[b'v'; 2000])];
+        let fields: [(&[u8], &[u8]); 5] = [
+            (b":method", b"GET"),
+            (b":scheme", b"https"),
+            (b":path", b"/a?b=1"),
+            (b"accept-encoding", b"gzip"),
+            (b"x-long", &[b'v'; 2000]),
+        ];
         let mut first = Vec::new();
         for round in 0..3 {
             let mut out = Vec::new();
@@ -425,7 +531,15 @@ mod tests {
             assert_eq!(b.headers["accept-encoding"], "gzip");
             assert_eq!(b.headers["x-long"].len(), 2000);
             // After the first round: four one-byte indexes plus the unindexed literal (11 + 2000 bytes).
-            if round == 0 { first = out; } else { assert!(out.len() <= 2000 + 11 + 4 && out.len() < first.len(), "repeat is {} bytes", out.len()); }
+            if round == 0 {
+                first = out;
+            } else {
+                assert!(
+                    out.len() <= 2000 + 11 + 4 && out.len() < first.len(),
+                    "repeat is {} bytes",
+                    out.len()
+                );
+            }
         }
         // A smaller limit from the server is announced and respected.
         e.set_limit(0);
@@ -445,10 +559,15 @@ mod tests {
         for &b in &input {
             acc = (acc << LENGTHS[b as usize]) | CODES[b as usize] as u64;
             bits += LENGTHS[b as usize] as u32;
-            while bits >= 8 { bits -= 8; out.push((acc >> bits) as u8); }
+            while bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
             acc &= (1u64 << bits) - 1;
         }
-        if bits > 0 { out.push(((acc << (8 - bits)) | ((1 << (8 - bits)) - 1)) as u8); }
+        if bits > 0 {
+            out.push(((acc << (8 - bits)) | ((1 << (8 - bits)) - 1)) as u8);
+        }
         assert_eq!(huffman_decode(&out).unwrap(), input);
         assert!(huffman_decode(&[0x00]).is_err()); // padding of zeros
         assert!(huffman_decode(&[0xff, 0xff]).is_err()); // more than 7 bits of padding

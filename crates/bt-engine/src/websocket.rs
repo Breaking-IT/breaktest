@@ -487,7 +487,10 @@ impl Sessions {
                         && !socket.tx.is_closed()
                     {
                         // No handshake: 200 rather than the 101 of a new connection.
-                        return Ok(Some(Datagram { size: 0, body: None }));
+                        return Ok(Some(Datagram {
+                            size: 0,
+                            body: None,
+                        }));
                     }
                     // End outstanding operations on this generation even when they hold a slot reference.
                     socket.task.abort();
@@ -502,7 +505,8 @@ impl Sessions {
                 slot: slot.clone(),
                 armed: true,
             };
-            let mut url = url::Url::parse(op.url.as_deref().unwrap_or("")).map_err(io::Error::other)?;
+            let mut url =
+                url::Url::parse(op.url.as_deref().unwrap_or("")).map_err(io::Error::other)?;
             if !matches!(url.scheme(), "ws" | "wss") {
                 return Err(io::Error::other("expected ws:// or wss:// URL"));
             }
@@ -681,7 +685,14 @@ mod tests {
         assert!(inbox.frames.is_empty() && inbox.bytes == 0);
         let pending = || {
             let (reply, rx) = oneshot::channel();
-            (Pending { matcher: Matcher::Data, reply, deadline: None }, rx)
+            (
+                Pending {
+                    matcher: Matcher::Data,
+                    reply,
+                    deadline: None,
+                },
+                rx,
+            )
         };
         let (first, mut lost) = pending();
         inbox.receive(first, false);

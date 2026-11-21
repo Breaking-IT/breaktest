@@ -52,35 +52,63 @@ pub struct Threshold {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ThresholdScope { Request, Transaction }
+pub enum ThresholdScope {
+    Request,
+    Transaction,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ThresholdAggregation { Combined, Individual }
+pub enum ThresholdAggregation {
+    Combined,
+    Individual,
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ThresholdMetric {
-    MinMs, AvgMs, P50Ms, P75Ms, P90Ms, P95Ms, P99Ms, MaxMs, FailedCount, ErrorPct, PeakRpm,
+    MinMs,
+    AvgMs,
+    P50Ms,
+    P75Ms,
+    P90Ms,
+    P95Ms,
+    P99Ms,
+    MaxMs,
+    FailedCount,
+    ErrorPct,
+    PeakRpm,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 pub enum ThresholdCondition {
     #[default]
-    #[serde(rename = "<=")] AtMost,
-    #[serde(rename = "<")] Less,
-    #[serde(rename = ">=")] AtLeast,
-    #[serde(rename = ">")] Greater,
-    #[serde(rename = "==")] Equal,
-    #[serde(rename = "!=")] Unequal,
+    #[serde(rename = "<=")]
+    AtMost,
+    #[serde(rename = "<")]
+    Less,
+    #[serde(rename = ">=")]
+    AtLeast,
+    #[serde(rename = ">")]
+    Greater,
+    #[serde(rename = "==")]
+    Equal,
+    #[serde(rename = "!=")]
+    Unequal,
 }
 
 impl std::fmt::Display for ThresholdCondition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use ThresholdCondition::*;
         f.write_str(match self {
-            AtMost => "<=", Less => "<", AtLeast => ">=", Greater => ">",
-            Equal => "==", Unequal => "!=",
+            AtMost => "<=",
+            Less => "<",
+            AtLeast => ">=",
+            Greater => ">",
+            Equal => "==",
+            Unequal => "!=",
         })
     }
 }
@@ -210,14 +238,25 @@ impl Rate {
     pub fn per_second(&self) -> Result<f64, String> {
         match self {
             Rate::PerSecond(n) if *n >= 0.0 && n.is_finite() => Ok(*n),
-            Rate::PerSecond(n) => Err(format!("`{n}` is not a rate; write a number of users per second that is not negative")),
+            Rate::PerSecond(n) => Err(format!(
+                "`{n}` is not a rate; write a number of users per second that is not negative"
+            )),
             Rate::Text(text) => {
-                let count = text.split_once('/').map_or(text.as_str(), |(count, _)| count).trim();
+                let count = text
+                    .split_once('/')
+                    .map_or(text.as_str(), |(count, _)| count)
+                    .trim();
                 if count.parse::<f64>().is_ok_and(|n| n == 0.0) {
                     return Ok(0.0);
                 }
                 if let Ok(n) = text.trim().parse::<f64>() {
-                    return if n >= 0.0 && n.is_finite() { Ok(n) } else { Err(format!("`{text}` is not a rate; write a number of users per second that is not negative, or for example 6/min")) };
+                    return if n >= 0.0 && n.is_finite() {
+                        Ok(n)
+                    } else {
+                        Err(format!(
+                            "`{text}` is not a rate; write a number of users per second that is not negative, or for example 6/min"
+                        ))
+                    };
                 }
                 crate::duration::parse_rate(text)
             }
@@ -263,7 +302,11 @@ impl Pacing {
             Pacing::Fixed(d) => ShapedDelay::Fixed(*d),
             Pacing::Spec(spec) => {
                 let max = spec.max.unwrap_or(spec.min);
-                match spec.distribution.unwrap_or(if spec.max.is_some() { Distribution::Random } else { Distribution::Fixed }) {
+                match spec.distribution.unwrap_or(if spec.max.is_some() {
+                    Distribution::Random
+                } else {
+                    Distribution::Fixed
+                }) {
                     Distribution::Fixed => ShapedDelay::Fixed(spec.min),
                     Distribution::Random => ShapedDelay::Random(Range { min: spec.min, max }),
                     Distribution::Gaussian => ShapedDelay::Gaussian(Range { min: spec.min, max }),
@@ -310,7 +353,13 @@ impl Throttle {
         }
     }
     pub fn per_user(&self) -> bool {
-        matches!(self, Throttle::Full(ThrottleSpec { scope: Some(RateScope::User), .. }))
+        matches!(
+            self,
+            Throttle::Full(ThrottleSpec {
+                scope: Some(RateScope::User),
+                ..
+            })
+        )
     }
 }
 

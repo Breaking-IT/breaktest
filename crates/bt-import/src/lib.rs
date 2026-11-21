@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 /// A new folder beside `source` for its converted plan: `<name>-plan`, or `<name>-plan-2`, …
 /// when that exists. The JMX itself is never written.
 pub fn folder_beside(source: &Path) -> PathBuf {
-    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "imported".into());
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "imported".into());
     let dir = source.parent().unwrap_or(Path::new("."));
     std::iter::once(format!("{stem}-plan"))
         .chain((2..).map(|n| format!("{stem}-plan-{n}")))
@@ -42,7 +45,9 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), St
 /// or `REVIEW(bt import)` comment at its place and an entry in the report's `manual`; the import
 /// fails only for a JMX it cannot read.
 pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> {
-    if out.exists() { return Err(format!("{} exists; give a new folder", out.display())); }
+    if out.exists() {
+        return Err(format!("{} exists; give a new folder", out.display()));
+    }
     let mut imported = read_jmx(source)?;
     let hints = hints(&imported);
     let emitted = bt_recorder::typescript::emit_project(&imported.plan, &hints)?;
@@ -55,20 +60,32 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
             continue;
         }
         let path = out.join(relative);
-        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
     }
     bt_plan::editor_support::enable(out)?;
-    std::fs::write(out.join("import-report.json"), serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::write(
+        out.join("import-report.json"),
+        serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(imported)
 }
 
 fn read_jmx(source: &Path) -> Result<Imported, String> {
     let read = jmx::read(source)?;
-    let name = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+    let name = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Imported".into());
     let imported = convert(&read, source.parent(), &name);
     if imported.report.flows == 0 {
-        return Err(format!("{} has no enabled thread group: there is no flow to convert", source.display()));
+        return Err(format!(
+            "{} has no enabled thread group: there is no flow to convert",
+            source.display()
+        ));
     }
     Ok(imported)
 }
@@ -81,10 +98,23 @@ pub fn hints(imported: &Imported) -> bt_recorder::typescript::Hints {
         .scripts
         .iter()
         .map(|script| {
-            let stem = script.file.rsplit_once('.').map(|(stem, _)| stem.trim_end_matches(".jmeter")).unwrap_or(&script.file);
-            let hint = bt_recorder::typescript::ScriptHint { original: script.file.clone(), language: script.language.clone(), lines: script.lines, element: script.element.clone(), name: script.name.clone() };
+            let stem = script
+                .file
+                .rsplit_once('.')
+                .map(|(stem, _)| stem.trim_end_matches(".jmeter"))
+                .unwrap_or(&script.file);
+            let hint = bt_recorder::typescript::ScriptHint {
+                original: script.file.clone(),
+                language: script.language.clone(),
+                lines: script.lines,
+                element: script.element.clone(),
+                name: script.name.clone(),
+            };
             (format!("{stem}.js"), hint)
         })
         .collect();
-    bt_recorder::typescript::Hints { scripts, comments: imported.comments.clone() }
+    bt_recorder::typescript::Hints {
+        scripts,
+        comments: imported.comments.clone(),
+    }
 }

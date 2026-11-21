@@ -22,7 +22,8 @@ pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String,
 fn parse(text: &str) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("parameters are not valid JSON: {e}"))?;
+        let value: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| format!("parameters are not valid JSON: {e}"))?;
         let values = value
             .as_object()
             .ok_or("parameters file must be a JSON name/value mapping")?;
@@ -81,7 +82,11 @@ pub fn used(loaded: &bt_plan::load::Loaded) -> Vec<String> {
         }
     }
     let mut out = BTreeSet::new();
-    if let Some(plan) = loaded.plan.as_ref().and_then(|plan| serde_json::to_value(plan).ok()) {
+    if let Some(plan) = loaded
+        .plan
+        .as_ref()
+        .and_then(|plan| serde_json::to_value(plan).ok())
+    {
         walk(&plan, &mut out);
     }
     out.into_iter().collect()

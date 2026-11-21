@@ -11,21 +11,146 @@ use std::path::{Path, PathBuf};
 /// Options that take a value. Everything else that starts with `-` is a switch.
 const SHORT_WITH_VALUE: &str = "HXdFubAexowTmErKyYzCcDQtUP";
 const LONG_WITH_VALUE: &[&str] = &[
-    "header", "request", "data", "data-raw", "data-binary", "data-ascii", "data-urlencode", "json", "form", "form-string", "user", "cookie", "user-agent", "referer",
-    "proxy", "proxy-user", "noproxy", "resolve", "connect-to", "connect-timeout", "max-time", "cert", "key", "cert-type", "key-type", "cacert", "capath", "pass", "url",
-    "output", "write-out", "cookie-jar", "dump-header", "retry", "retry-delay", "retry-max-time", "limit-rate", "max-redirs", "interface", "local-port", "upload-file",
-    "range", "oauth2-bearer", "aws-sigv4", "max-filesize", "keepalive-time", "proto", "proto-redir", "trace", "trace-ascii", "stderr", "config", "ciphers", "tls-max",
-    "expect100-timeout", "happy-eyeballs-timeout-ms", "dns-servers", "socks5", "socks5-hostname", "preproxy", "request-target", "unix-socket", "abstract-unix-socket",
-    "variable", "url-query", "etag-save", "etag-compare", "time-cond", "continue-at", "proxy-cacert", "proxy-cert", "proxy-key", "output-dir", "create-file-mode",
-    "speed-limit", "speed-time", "parallel-max", "login-options", "sasl-authzid", "service-name", "proxy-header", "hostpubmd5", "pubkey", "krb", "mail-from", "mail-rcpt",
-    "quote", "ftp-port", "telnet-option", "netrc-file", "ech", "ipfs-gateway",
+    "header",
+    "request",
+    "data",
+    "data-raw",
+    "data-binary",
+    "data-ascii",
+    "data-urlencode",
+    "json",
+    "form",
+    "form-string",
+    "user",
+    "cookie",
+    "user-agent",
+    "referer",
+    "proxy",
+    "proxy-user",
+    "noproxy",
+    "resolve",
+    "connect-to",
+    "connect-timeout",
+    "max-time",
+    "cert",
+    "key",
+    "cert-type",
+    "key-type",
+    "cacert",
+    "capath",
+    "pass",
+    "url",
+    "output",
+    "write-out",
+    "cookie-jar",
+    "dump-header",
+    "retry",
+    "retry-delay",
+    "retry-max-time",
+    "limit-rate",
+    "max-redirs",
+    "interface",
+    "local-port",
+    "upload-file",
+    "range",
+    "oauth2-bearer",
+    "aws-sigv4",
+    "max-filesize",
+    "keepalive-time",
+    "proto",
+    "proto-redir",
+    "trace",
+    "trace-ascii",
+    "stderr",
+    "config",
+    "ciphers",
+    "tls-max",
+    "expect100-timeout",
+    "happy-eyeballs-timeout-ms",
+    "dns-servers",
+    "socks5",
+    "socks5-hostname",
+    "preproxy",
+    "request-target",
+    "unix-socket",
+    "abstract-unix-socket",
+    "variable",
+    "url-query",
+    "etag-save",
+    "etag-compare",
+    "time-cond",
+    "continue-at",
+    "proxy-cacert",
+    "proxy-cert",
+    "proxy-key",
+    "output-dir",
+    "create-file-mode",
+    "speed-limit",
+    "speed-time",
+    "parallel-max",
+    "login-options",
+    "sasl-authzid",
+    "service-name",
+    "proxy-header",
+    "hostpubmd5",
+    "pubkey",
+    "krb",
+    "mail-from",
+    "mail-rcpt",
+    "quote",
+    "ftp-port",
+    "telnet-option",
+    "netrc-file",
+    "ech",
+    "ipfs-gateway",
 ];
 /// Switches with no effect on what is sent, or with one the plan already has.
 const QUIET_SWITCHES: &[&str] = &[
-    "silent", "show-error", "verbose", "include", "fail", "fail-with-body", "globoff", "no-buffer", "progress-bar", "no-progress-meter", "remote-name", "remote-name-all",
-    "remote-header-name", "create-dirs", "raw", "tcp-nodelay", "tcp-fastopen", "path-as-is", "styled-output", "no-styled-output", "ipv4", "ipv6", "fail-early",
-    "location-trusted", "basic", "no-keepalive", "no-sessionid", "no-alpn", "no-npn", "disable", "show-headers", "retry-all-errors", "retry-connrefused",
-    "suppress-connect-headers", "ssl", "ssl-reqd", "tlsv1", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tlsv1.3", "sslv2", "sslv3", "xattr", "junk-session-cookies",
+    "silent",
+    "show-error",
+    "verbose",
+    "include",
+    "fail",
+    "fail-with-body",
+    "globoff",
+    "no-buffer",
+    "progress-bar",
+    "no-progress-meter",
+    "remote-name",
+    "remote-name-all",
+    "remote-header-name",
+    "create-dirs",
+    "raw",
+    "tcp-nodelay",
+    "tcp-fastopen",
+    "path-as-is",
+    "styled-output",
+    "no-styled-output",
+    "ipv4",
+    "ipv6",
+    "fail-early",
+    "location-trusted",
+    "basic",
+    "no-keepalive",
+    "no-sessionid",
+    "no-alpn",
+    "no-npn",
+    "disable",
+    "show-headers",
+    "retry-all-errors",
+    "retry-connrefused",
+    "suppress-connect-headers",
+    "ssl",
+    "ssl-reqd",
+    "tlsv1",
+    "tlsv1.0",
+    "tlsv1.1",
+    "tlsv1.2",
+    "tlsv1.3",
+    "sslv2",
+    "sslv3",
+    "xattr",
+    "junk-session-cookies",
 ];
 
 /// The words of each command in `text`.
@@ -53,7 +178,11 @@ pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
             '\\' if chars.get(i + 1) == Some(&'\n') => i += 2,
             '\\' if chars.get(i + 1) == Some(&'\r') && chars.get(i + 2) == Some(&'\n') => i += 3,
             // cmd.exe continuation, as Windows browsers copy it.
-            '^' if chars.get(i + 1) == Some(&'\n') || (chars.get(i + 1) == Some(&'\r') && chars.get(i + 2) == Some(&'\n')) => i += if chars[i + 1] == '\r' { 3 } else { 2 },
+            '^' if chars.get(i + 1) == Some(&'\n')
+                || (chars.get(i + 1) == Some(&'\r') && chars.get(i + 2) == Some(&'\n')) =>
+            {
+                i += if chars[i + 1] == '\r' { 3 } else { 2 }
+            }
             '\\' => {
                 if let Some(&next) = chars.get(i + 1) {
                     word.push(next);
@@ -62,7 +191,10 @@ pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
                 i += 2;
             }
             '\'' => {
-                let close = chars[i + 1..].iter().position(|&x| x == '\'').ok_or("a single quote is not closed")?;
+                let close = chars[i + 1..]
+                    .iter()
+                    .position(|&x| x == '\'')
+                    .ok_or("a single quote is not closed")?;
                 word.extend(&chars[i + 1..i + 1 + close]);
                 in_word = true;
                 i += close + 2;
@@ -70,12 +202,16 @@ pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
             '$' if chars.get(i + 1) == Some(&'\'') => {
                 i += 2;
                 loop {
-                    let Some(&x) = chars.get(i) else { return Err("a $'…' quote is not closed".into()) };
+                    let Some(&x) = chars.get(i) else {
+                        return Err("a $'…' quote is not closed".into());
+                    };
                     i += 1;
                     match x {
                         '\'' => break,
                         '\\' => {
-                            let Some(&e) = chars.get(i) else { return Err("a $'…' quote is not closed".into()) };
+                            let Some(&e) = chars.get(i) else {
+                                return Err("a $'…' quote is not closed".into());
+                            };
                             i += 1;
                             match e {
                                 'n' => word.push('\n'),
@@ -84,10 +220,21 @@ pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
                                 'e' | 'E' => word.push('\u{1b}'),
                                 '0' => word.push('\0'),
                                 'x' | 'u' | 'U' => {
-                                    let max = match e { 'x' => 2, 'u' => 4, _ => 8 };
-                                    let digits: String = chars[i..].iter().take(max).take_while(|d| d.is_ascii_hexdigit()).collect();
+                                    let max = match e {
+                                        'x' => 2,
+                                        'u' => 4,
+                                        _ => 8,
+                                    };
+                                    let digits: String = chars[i..]
+                                        .iter()
+                                        .take(max)
+                                        .take_while(|d| d.is_ascii_hexdigit())
+                                        .collect();
                                     i += digits.len();
-                                    match u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32) {
+                                    match u32::from_str_radix(&digits, 16)
+                                        .ok()
+                                        .and_then(char::from_u32)
+                                    {
                                         Some(decoded) => word.push(decoded),
                                         None => {
                                             word.push('\\');
@@ -110,7 +257,9 @@ pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
             '"' => {
                 i += 1;
                 loop {
-                    let Some(&x) = chars.get(i) else { return Err("a double quote is not closed".into()) };
+                    let Some(&x) = chars.get(i) else {
+                        return Err("a double quote is not closed".into());
+                    };
                     i += 1;
                     match x {
                         '"' => break,
@@ -214,15 +363,23 @@ pub fn parse(text: &str, dir: &Path) -> Result<Parsed, String> {
 /// not read (reported instead), for callers that must not touch the file system.
 pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Parsed, String> {
     let mut notes: Vec<String> = Vec::new();
-    let mut connection = Connection { keep_cookie_headers: true, ..Default::default() };
+    let mut connection = Connection {
+        keep_cookie_headers: true,
+        ..Default::default()
+    };
     let mut entries = Vec::new();
     let mut found = 0;
     let mut unresolved_origins = Vec::new();
     for words in commands {
-        let Some(program) = words.first() else { continue };
+        let Some(program) = words.first() else {
+            continue;
+        };
         let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
         if !matches!(program, "curl" | "curl.exe") {
-            notes.push(format!("`{}` is not a curl command and is left out", words.join(" ")));
+            notes.push(format!(
+                "`{}` is not a curl command and is left out",
+                words.join(" ")
+            ));
             continue;
         }
         found += 1;
@@ -230,9 +387,13 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
         if let Some(method) = &command.unsupported_auth {
             notes.push(format!("curl command {found}: review authentication before replay; `--{method}` is unsupported and its credentials were omitted"));
             for raw in &command.urls {
-                let url = url::Url::parse(&with_scheme(raw)).map_err(|_| format!("curl command {found}: invalid URL for unresolved authentication"))?;
+                let url = url::Url::parse(&with_scheme(raw)).map_err(|_| {
+                    format!("curl command {found}: invalid URL for unresolved authentication")
+                })?;
                 if !url.username().is_empty() || url.password().is_some() {
-                    return Err(format!("curl command {found}: remove credentials embedded in the URL before importing unsupported authentication"));
+                    return Err(format!(
+                        "curl command {found}: remove credentials embedded in the URL before importing unsupported authentication"
+                    ));
                 }
                 unresolved_origins.push(format!("{}/", url.origin().ascii_serialization()));
             }
@@ -241,7 +402,11 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
             entries.push(entry(&command, url, entries.len(), &connection, &mut notes));
         }
     }
-    if connection.auth.iter().any(|auth| unresolved_origins.contains(&auth.url)) {
+    if connection
+        .auth
+        .iter()
+        .any(|auth| unresolved_origins.contains(&auth.url))
+    {
         return Err("cannot combine unresolved and configured authentication for the same origin in a shared profile; import the commands separately".into());
     }
     if found == 0 {
@@ -252,16 +417,27 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
     }
     notes.sort();
     notes.dedup();
-    Ok(Parsed { har: Har { entries, connection }, notes })
+    Ok(Parsed {
+        har: Har {
+            entries,
+            connection,
+        },
+        notes,
+    })
 }
 
 fn read_file(dir: Option<&Path>, name: &str, notes: &mut Vec<String>) -> Option<String> {
     let Some(dir) = dir else {
-        notes.push(format!("`@{name}` is not read here; add the file's content to the request"));
+        notes.push(format!(
+            "`@{name}` is not read here; add the file's content to the request"
+        ));
         return None;
     };
     if name == "-" {
-        notes.push("data read from standard input (`@-`) is not in the command; the body is left empty".into());
+        notes.push(
+            "data read from standard input (`@-`) is not in the command; the body is left empty"
+                .into(),
+        );
         return None;
     }
     let path: PathBuf = dir.join(name);
@@ -269,12 +445,16 @@ fn read_file(dir: Option<&Path>, name: &str, notes: &mut Vec<String>) -> Option<
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => Some(text),
             Err(_) => {
-                notes.push(format!("`{name}` is not text; send it with `body: {{file: {name}}}` instead"));
+                notes.push(format!(
+                    "`{name}` is not text; send it with `body: {{file: {name}}}` instead"
+                ));
                 None
             }
         },
         Err(_) => {
-            notes.push(format!("cannot read `{name}`; the body that refers to it is left empty"));
+            notes.push(format!(
+                "cannot read `{name}`; the body that refers to it is left empty"
+            ));
             None
         }
     }
@@ -284,13 +464,20 @@ fn seconds_to_ms(value: &str, option: &str, notes: &mut Vec<String>) -> Option<u
     match value.trim().parse::<f64>() {
         Ok(seconds) if seconds >= 0.0 => Some((seconds * 1000.0).round() as u64),
         _ => {
-            notes.push(format!("`--{option} {value}` is not a number of seconds and is left out"));
+            notes.push(format!(
+                "`--{option} {value}` is not a number of seconds and is left out"
+            ));
             None
         }
     }
 }
 
-fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connection, notes: &mut Vec<String>) -> Result<Command, String> {
+fn read_command(
+    words: &[String],
+    dir: Option<&Path>,
+    connection: &mut Connection,
+    notes: &mut Vec<String>,
+) -> Result<Command, String> {
     let mut command = Command::default();
     let mut user: Option<String> = None;
     let mut digest = false;
@@ -300,7 +487,10 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
         let word = &words[i];
         i += 1;
         // Normalise every option to (long name, value).
-        let (name, inline): (String, Option<String>) = if options_done || !word.starts_with('-') || word == "-" {
+        let (name, inline): (String, Option<String>) = if options_done
+            || !word.starts_with('-')
+            || word == "-"
+        {
             command.urls.push(word.clone());
             continue;
         } else if word == "--" {
@@ -333,7 +523,10 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
                     match attached {
                         Some(v) => Some(v),
                         None => {
-                            let v = words.get(i).cloned().ok_or(format!("-{flag} needs a value"))?;
+                            let v = words
+                                .get(i)
+                                .cloned()
+                                .ok_or(format!("-{flag} needs a value"))?;
                             i += 1;
                             Some(v)
                         }
@@ -341,7 +534,16 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
                 } else {
                     None
                 };
-                apply(&mut command, connection, &mut user, &mut digest, &long, value.as_deref(), dir, notes);
+                apply(
+                    &mut command,
+                    connection,
+                    &mut user,
+                    &mut digest,
+                    &long,
+                    value.as_deref(),
+                    dir,
+                    notes,
+                );
             }
             continue;
         };
@@ -349,7 +551,10 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
             match inline {
                 Some(v) => Some(v),
                 None => {
-                    let v = words.get(i).cloned().ok_or(format!("--{name} needs a value"))?;
+                    let v = words
+                        .get(i)
+                        .cloned()
+                        .ok_or(format!("--{name} needs a value"))?;
                     i += 1;
                     Some(v)
                 }
@@ -357,7 +562,16 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
         } else {
             None
         };
-        apply(&mut command, connection, &mut user, &mut digest, &name, value.as_deref(), dir, notes);
+        apply(
+            &mut command,
+            connection,
+            &mut user,
+            &mut digest,
+            &name,
+            value.as_deref(),
+            dir,
+            notes,
+        );
     }
     if let Some(user) = user.filter(|_| command.unsupported_auth.is_none()) {
         let (username, password) = user.split_once(':').map(|(u, p)| (u.to_owned(), p.to_owned())).unwrap_or_else(|| {
@@ -365,12 +579,22 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
             (user.clone(), String::new())
         });
         for url in &command.urls {
-            let url = url::Url::parse(&with_scheme(url)).map_err(|_| "invalid URL for curl authentication")?;
+            let url = url::Url::parse(&with_scheme(url))
+                .map_err(|_| "invalid URL for curl authentication")?;
             // The engine matches URL prefixes. End the authority at a slash so another host
             // whose name starts the same way cannot inherit this credential.
             let origin = format!("{}/", url.origin().ascii_serialization());
-            if !connection.auth.iter().any(|a| a.url == origin && a.username == username) {
-                connection.auth.push(AuthSetting { url: origin, username: username.clone(), password: password.clone(), digest });
+            if !connection
+                .auth
+                .iter()
+                .any(|a| a.url == origin && a.username == username)
+            {
+                connection.auth.push(AuthSetting {
+                    url: origin,
+                    username: username.clone(),
+                    password: password.clone(),
+                    digest,
+                });
             }
         }
     }
@@ -379,19 +603,66 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
 
 fn short_name(flag: char) -> String {
     match flag {
-        'H' => "header", 'X' => "request", 'd' => "data", 'F' => "form", 'u' => "user", 'b' => "cookie", 'A' => "user-agent", 'e' => "referer", 'x' => "proxy",
-        'o' => "output", 'w' => "write-out", 'T' => "upload-file", 'm' => "max-time", 'E' => "cert", 'r' => "range", 'K' => "config", 'U' => "proxy-user",
-        'c' => "cookie-jar", 'D' => "dump-header", 'C' => "continue-at", 'L' => "location", 'k' => "insecure", 'G' => "get", 'I' => "head", 's' => "silent",
-        'S' => "show-error", 'v' => "verbose", 'i' => "include", 'f' => "fail", 'g' => "globoff", 'O' => "remote-name", 'N' => "no-buffer", 'J' => "remote-header-name",
-        '0' => "http1.0", '4' => "ipv4", '6' => "ipv6", '#' => "progress-bar", 'y' => "speed-time", 'Y' => "speed-limit", 'z' => "time-cond", 'Q' => "quote",
-        't' => "telnet-option", 'P' => "ftp-port", 'j' => "junk-session-cookies",
+        'H' => "header",
+        'X' => "request",
+        'd' => "data",
+        'F' => "form",
+        'u' => "user",
+        'b' => "cookie",
+        'A' => "user-agent",
+        'e' => "referer",
+        'x' => "proxy",
+        'o' => "output",
+        'w' => "write-out",
+        'T' => "upload-file",
+        'm' => "max-time",
+        'E' => "cert",
+        'r' => "range",
+        'K' => "config",
+        'U' => "proxy-user",
+        'c' => "cookie-jar",
+        'D' => "dump-header",
+        'C' => "continue-at",
+        'L' => "location",
+        'k' => "insecure",
+        'G' => "get",
+        'I' => "head",
+        's' => "silent",
+        'S' => "show-error",
+        'v' => "verbose",
+        'i' => "include",
+        'f' => "fail",
+        'g' => "globoff",
+        'O' => "remote-name",
+        'N' => "no-buffer",
+        'J' => "remote-header-name",
+        '0' => "http1.0",
+        '4' => "ipv4",
+        '6' => "ipv6",
+        '#' => "progress-bar",
+        'y' => "speed-time",
+        'Y' => "speed-limit",
+        'z' => "time-cond",
+        'Q' => "quote",
+        't' => "telnet-option",
+        'P' => "ftp-port",
+        'j' => "junk-session-cookies",
         other => return format!("-{other}"),
     }
     .to_owned()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply(command: &mut Command, connection: &mut Connection, user: &mut Option<String>, digest: &mut bool, name: &str, value: Option<&str>, dir: Option<&Path>, notes: &mut Vec<String>) {
+fn apply(
+    command: &mut Command,
+    connection: &mut Connection,
+    user: &mut Option<String>,
+    digest: &mut bool,
+    name: &str,
+    value: Option<&str>,
+    dir: Option<&Path>,
+    notes: &mut Vec<String>,
+) {
     let value = value.unwrap_or("");
     match name {
         "url" => command.urls.push(value.to_owned()),
@@ -599,7 +870,10 @@ fn percent_decode(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"), 16) {
+            if let Ok(byte) = u8::from_str_radix(
+                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"),
+                16,
+            ) {
                 out.push(byte);
                 i += 3;
                 continue;
@@ -612,10 +886,20 @@ fn percent_decode(text: &str) -> String {
 }
 
 fn with_scheme(url: &str) -> String {
-    if url.contains("://") { url.to_owned() } else { format!("http://{url}") }
+    if url.contains("://") {
+        url.to_owned()
+    } else {
+        format!("http://{url}")
+    }
 }
 
-fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, notes: &mut Vec<String>) -> Entry {
+fn entry(
+    command: &Command,
+    url: &str,
+    index: usize,
+    _connection: &Connection,
+    notes: &mut Vec<String>,
+) -> Entry {
     let mut url = with_scheme(url);
     let mut headers = command.headers.clone();
     let body = command.data.join("&");
@@ -628,9 +912,16 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
     } else if !command.form.is_empty() {
         method = "POST".into();
         if has_data {
-            notes.push("`-d` and `-F` together: curl refuses this; the `-d` data is left out".into());
+            notes.push(
+                "`-d` and `-F` together: curl refuses this; the `-d` data is left out".into(),
+            );
         }
-        post = Some(Post { base64_encoded: false, mime: "multipart/form-data".into(), text: None, params: command.form.clone() });
+        post = Some(Post {
+            base64_encoded: false,
+            mime: "multipart/form-data".into(),
+            text: None,
+            params: command.form.clone(),
+        });
     } else if has_data {
         method = "POST".into();
         if command.json {
@@ -641,14 +932,31 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
                 headers.push(("Accept".into(), "application/json".into()));
             }
         } else if !has_header(&headers, "content-type") {
-            headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
+            headers.push((
+                "Content-Type".into(),
+                "application/x-www-form-urlencoded".into(),
+            ));
         }
-        let mime = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
-        post = Some(Post { base64_encoded: false, mime, text: Some(body), params: Vec::new() });
+        let mime = headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        post = Some(Post {
+            base64_encoded: false,
+            mime,
+            text: Some(body),
+            params: Vec::new(),
+        });
     } else if let Some(file) = &command.upload {
         method = "PUT".into();
         notes.push(format!("`-T {file}`: the file is sent as the body; it is referred to as `body: {{file: {file}}}` only after you change the request"));
-        post = Some(Post { base64_encoded: false, mime: String::new(), text: None, params: Vec::new() });
+        post = Some(Post {
+            base64_encoded: false,
+            mime: String::new(),
+            text: None,
+            params: Vec::new(),
+        });
     }
     if let Some(explicit) = &command.method {
         method = explicit.clone();
@@ -659,7 +967,9 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
         }
     }
     if url.contains(['{', '[']) && !url.contains("${") {
-        notes.push(format!("`{url}` uses curl's URL globbing (`{{…}}` or `[…]`), which is sent as written"));
+        notes.push(format!(
+            "`{url}` uses curl's URL globbing (`{{…}}` or `[…]`), which is sent as written"
+        ));
     }
     let host = crate::har::host_of(&url);
     let start = index as f64 * 1000.0;
@@ -679,7 +989,11 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
         has_timing: true,
         transaction_id: "curl".into(),
         transaction_name: String::new(),
-        streaming: false, websocket:None, websocket_truncated:false, sse:None,sse_truncated:false,
+        streaming: false,
+        websocket: None,
+        websocket_truncated: false,
+        sse: None,
+        sse_truncated: false,
         response_headers: Vec::new(),
         response_body: None,
         response_mime: String::new(),
@@ -690,7 +1004,10 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
 /// Converts curl commands to a plan: the plan as data, files to write beside it, and notes.
 /// [`convert`] without reading any file the command names.
 pub fn convert_without_files(text: &str, name: &str) -> Result<crate::har::Converted, String> {
-    Ok(convert_parsed(parse_words(split_commands(text)?, None)?, name))
+    Ok(convert_parsed(
+        parse_words(split_commands(text)?, None)?,
+        name,
+    ))
 }
 
 pub fn convert(text: &str, dir: &Path, name: &str) -> Result<crate::har::Converted, String> {
@@ -702,7 +1019,13 @@ pub fn convert_parsed(mut parsed: Parsed, name: &str) -> crate::har::Converted {
     for entry in &mut parsed.har.entries {
         entry.transaction_name = name.to_owned();
     }
-    let options = Options { name: name.to_owned(), delay: crate::har::Delay::None, ignore_errors: false, record_ids: false, ..Default::default() };
+    let options = Options {
+        name: name.to_owned(),
+        delay: crate::har::Delay::None,
+        ignore_errors: false,
+        record_ids: false,
+        ..Default::default()
+    };
     let mut converted = crate::har::convert(&parsed.har, &options);
     let mut notes = parsed.notes;
     notes.append(&mut converted.notes);

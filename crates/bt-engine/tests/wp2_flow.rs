@@ -18,25 +18,35 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let log = log.clone();
-                tokio::spawn(async move {
-                    let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let _ = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(move |r: hyper::Request<hyper::body::Incoming>| {
                                 log.lock().unwrap().push(r.uri().to_string());
-                                async { Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from_static(b"ok")))) }
+                                async {
+                                    Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                        Bytes::from_static(b"ok"),
+                                    )))
+                                }
                             }),
                         )
                         .await;
-                });
-            }
-        })
+                    });
+                }
+            })
     });
     (format!("http://{}", rx.recv().unwrap()), seen)
 }
@@ -47,7 +57,10 @@ fn plan_data(flows: &[(&str, Value)], test: Value) -> (Value, Arc<Mutex<Vec<Stri
     (common::plan(&base, flows, test), seen)
 }
 
-fn fixture(flows: &[(&str, Value)], test: Value) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
+fn fixture(
+    flows: &[(&str, Value)],
+    test: Value,
+) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
     let (plan, seen) = plan_data(flows, test);
     let dir = common::temp_dir("wp2");
     let loaded = common::load(&dir, &plan);
@@ -73,11 +86,24 @@ main.__options = {
 };"#,
     );
     let (dir, p, seen) = fixture(
-        &[("before", common::flow("await vu.get('/test-setup');")), ("after", common::flow("await vu.get('/test-teardown');")), ("main", main)],
+        &[
+            ("before", common::flow("await vu.get('/test-setup');")),
+            ("after", common::flow("await vu.get('/test-teardown');")),
+            ("main", main),
+        ],
         json!({"setup": ["before"], "teardown": ["after"], "duration": "30s", "flows": [{"flow": "main", "loops": 4}]}),
     );
     assert_eq!(run(&p).errors(), 0);
-    assert_eq!(*seen.lock().unwrap(), vec!["/test-setup", "/user-setup", "/body", "/user-teardown-yes", "/test-teardown"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            "/test-setup",
+            "/user-setup",
+            "/body",
+            "/user-teardown-yes",
+            "/test-teardown"
+        ]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -95,13 +121,19 @@ main.__options = {{
     teardown: async (vu) => {{ await vu.get('/teardown'); }},
 }};"#
         ));
-        let (dir, p, seen) = fixture(&[("main", main)], json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}));
+        let (dir, p, seen) = fixture(
+            &[("main", main)],
+            json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}),
+        );
         run(&p);
         let log = seen.lock().unwrap();
         assert_eq!(log.first().unwrap(), "/setup");
         assert_eq!(log.last().unwrap(), "/teardown");
         assert!(!log.iter().any(|s| s == "/never"), "{log:?}");
-        assert_eq!(log.iter().filter(|s| *s == "/body").count(), if action == "user" { 1 } else { 3 });
+        assert_eq!(
+            log.iter().filter(|s| *s == "/body").count(),
+            if action == "user" { 1 } else { 3 }
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -123,10 +155,18 @@ for (let i = 0; i < 3; i++) {
 await vu.get('/end');
 "#,
     );
-    let (dir, p, seen) = fixture(&[("main", main)], json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2}]}));
+    let (dir, p, seen) = fixture(
+        &[("main", main)],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2}]}),
+    );
     let s = run(&p);
     assert_eq!(s.errors(), 0);
-    assert_eq!(*seen.lock().unwrap(), vec!["/once", "/0/1", "/1/1", "/2/1", "/end", "/0/1", "/1/1", "/2/1", "/end"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            "/once", "/0/1", "/1/1", "/2/1", "/end", "/0/1", "/1/1", "/2/1", "/end"
+        ]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -150,8 +190,19 @@ fn checks_reject_cycles_missing_calls_and_bad_choices() {
         "tests": {},
     });
     let p = bt_plan::from_json(std::path::Path::new("/tmp/wp2-invalid.json"), &plan);
-    for code in ["call-cycle", "unknown-fragment", "loop-control", "percentage", "choice-weight", "time-box"] {
-        assert!(p.diagnostics.iter().any(|d| d.code == code), "{code}: {:?}", p.diagnostics);
+    for code in [
+        "call-cycle",
+        "unknown-fragment",
+        "loop-control",
+        "percentage",
+        "choice-weight",
+        "time-box",
+    ] {
+        assert!(
+            p.diagnostics.iter().any(|d| d.code == code),
+            "{code}: {:?}",
+            p.diagnostics
+        );
     }
 }
 
@@ -160,7 +211,10 @@ fn duration_expiry_and_open_arrivals_run_user_teardown() {
     // The test's duration is the hard stop of both models.
     for (duration, workload) in [
         ("20ms", json!({"flow": "main"})),
-        ("30ms", json!({"flow": "main", "model": "open", "stages": [{"rate": 100}], "maxUsers": 10})),
+        (
+            "30ms",
+            json!({"flow": "main", "model": "open", "stages": [{"rate": 100}], "maxUsers": 10}),
+        ),
     ] {
         let main = common::module(
             r#"async function main(vu) {
@@ -172,7 +226,10 @@ main.__options = {
     teardown: async (vu) => { await vu.get('/cleanup'); },
 };"#,
         );
-        let (dir, p, seen) = fixture(&[("main", main)], json!({"duration": duration, "flows": [workload]}));
+        let (dir, p, seen) = fixture(
+            &[("main", main)],
+            json!({"duration": duration, "flows": [workload]}),
+        );
         let s = run(&p);
         // A request still in flight at the hard stop is interrupted, not failed.
         assert_eq!(s.errors(), 0, "{duration}: {:?}", common::reasons(&s));
@@ -191,7 +248,12 @@ main.__options = {
 fn test_setup_failure_skips_load_but_still_cleans_up() {
     let (dir, p, seen) = fixture(
         &[
-            ("before", common::flow("await vu.get('/setup-failed', {name: 'setup-failed', check: {status: 500}});")),
+            (
+                "before",
+                common::flow(
+                    "await vu.get('/setup-failed', {name: 'setup-failed', check: {status: 500}});",
+                ),
+            ),
             ("after", common::flow("await vu.get('/cleanup');")),
             ("main", common::flow("await vu.get('/never');")),
         ],
@@ -216,6 +278,9 @@ fn test_lifecycle_supports_http2_connection_tasks() {
     let dir = common::temp_dir("wp2-h2");
     let p = common::load(&dir, &plan);
     assert_eq!(run(&p).errors(), 0);
-    assert_eq!(*seen.lock().unwrap(), vec!["/setup-h2", "/body-h2", "/cleanup-h2"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["/setup-h2", "/body-h2", "/cleanup-h2"]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

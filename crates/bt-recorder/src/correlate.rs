@@ -30,8 +30,16 @@ pub const MIN_VALUE_LENGTH: usize = 6;
 #[derive(Debug, Clone)]
 pub enum Find {
     /// A regular expression and the JMeter template that builds the value from its groups.
-    Regex { pattern: Pattern, expression: String, template: String, parts: Vec<TemplatePart> },
-    JsonPath { path: serde_json_path::JsonPath, expression: String },
+    Regex {
+        pattern: Pattern,
+        expression: String,
+        template: String,
+        parts: Vec<TemplatePart>,
+    },
+    JsonPath {
+        path: serde_json_path::JsonPath,
+        expression: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +82,20 @@ impl TagFind {
             return None;
         }
         let found = shape.captures(expression)?;
-        let close = if found.get(6).is_some() { r#"["']"# } else { "" };
+        let close = if found.get(6).is_some() {
+            r#"["']"#
+        } else {
+            ""
+        };
         Some(TagFind {
             tag: regex::Regex::new(&format!(r"(?is)<{}\b[^>]*>", &found[1])).ok()?,
-            name: regex::Regex::new(&format!(r#"(?i)\s{}=["'](?:{})["']"#, &found[2], &found[3])).ok()?,
-            value: regex::Regex::new(&format!(r#"(?i)\s{}=["']({}){close}"#, &found[4], &found[5])).ok()?,
+            name: regex::Regex::new(&format!(r#"(?i)\s{}=["'](?:{})["']"#, &found[2], &found[3]))
+                .ok()?,
+            value: regex::Regex::new(&format!(
+                r#"(?i)\s{}=["']({}){close}"#,
+                &found[4], &found[5]
+            ))
+            .ok()?,
         })
     }
 
@@ -136,7 +153,11 @@ struct RawGroup {
 /// The rules shipped with the engine.
 pub fn builtin_rules() -> Vec<Rule> {
     static RULES: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
-    RULES.get_or_init(|| parse_rules(BUILTIN_RULES).expect("the built-in correlation rules are valid")).clone()
+    RULES
+        .get_or_init(|| {
+            parse_rules(BUILTIN_RULES).expect("the built-in correlation rules are valid")
+        })
+        .clone()
 }
 
 /// Reads a rule file: `{"groups": [{"name", "rules": [...]}]}` (BreakTest's format), or
@@ -145,14 +166,27 @@ pub fn builtin_rules() -> Vec<Rule> {
 /// `expression`, and optionally `template` (default `$1$`), `maxMatches` (default 1) and
 /// `enabled` (default true; a rule switched off is left out).
 pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
-    let root: Value = serde_json::from_str(text).map_err(|e| format!("not a correlation rule file: {e}"))?;
+    let root: Value =
+        serde_json::from_str(text).map_err(|e| format!("not a correlation rule file: {e}"))?;
     let mut raw: Vec<(String, RawRule)> = Vec::new();
-    let rule = |v: &Value| serde_json::from_value::<RawRule>(v.clone()).map_err(|e| format!("rule {}: {e}", v["id"].as_str().unwrap_or("?")));
+    let rule = |v: &Value| {
+        serde_json::from_value::<RawRule>(v.clone())
+            .map_err(|e| format!("rule {}: {e}", v["id"].as_str().unwrap_or("?")))
+    };
     if let Some(groups) = root.get("groups") {
-        let groups: Vec<RawGroup> = serde_json::from_value(groups.clone()).map_err(|e| format!("not a correlation rule file: {e}"))?;
-        raw.extend(groups.into_iter().flat_map(|g| g.rules.into_iter().map(move |r| (g.name.clone(), r))));
+        let groups: Vec<RawGroup> = serde_json::from_value(groups.clone())
+            .map_err(|e| format!("not a correlation rule file: {e}"))?;
+        raw.extend(
+            groups
+                .into_iter()
+                .flat_map(|g| g.rules.into_iter().map(move |r| (g.name.clone(), r))),
+        );
     } else {
-        let list = root.get("rules").unwrap_or(&root).as_array().ok_or("not a correlation rule file: expected `groups` or `rules`")?;
+        let list = root
+            .get("rules")
+            .unwrap_or(&root)
+            .as_array()
+            .ok_or("not a correlation rule file: expected `groups` or `rules`")?;
         for value in list {
             raw.push(("Custom".into(), rule(value)?));
         }
@@ -167,30 +201,74 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             continue;
         }
         if !is_identifier(&r.variable_name) {
-            return Err(format!("rule `{}`: `{}` is not a variable name", r.id, r.variable_name));
+            return Err(format!(
+                "rule `{}`: `{}` is not a variable name",
+                r.id, r.variable_name
+            ));
         }
         let field = match r.response_field.to_ascii_uppercase().as_str() {
             "BODY" => Field::Body,
             "HEADERS" => Field::Headers,
-            other => return Err(format!("rule `{}`: responseField `{other}` is not BODY or HEADERS", r.id)),
+            other => {
+                return Err(format!(
+                    "rule `{}`: responseField `{other}` is not BODY or HEADERS",
+                    r.id
+                ));
+            }
         };
         let find = match r.extractor_type.to_ascii_uppercase().as_str() {
             "REGEX" => {
-                let pattern = Pattern::new(&r.expression).map_err(|e| format!("rule `{}`: {e}", r.id))?;
+                let pattern =
+                    Pattern::new(&r.expression).map_err(|e| format!("rule `{}`: {e}", r.id))?;
                 let template = r.template.clone().unwrap_or_else(|| "$1$".into());
-                Find::Regex { parts: parse_template(&template), pattern, expression: r.expression.clone(), template }
+                Find::Regex {
+                    parts: parse_template(&template),
+                    pattern,
+                    expression: r.expression.clone(),
+                    template,
+                }
             }
             "JSON_PATH" | "JSONPATH" => {
-                let path = serde_json_path::JsonPath::parse(&r.expression).map_err(|e| format!("rule `{}`: `{}` is not a JSON path: {e}", r.id, r.expression))?;
-                Find::JsonPath { path, expression: r.expression.clone() }
+                let path = serde_json_path::JsonPath::parse(&r.expression).map_err(|e| {
+                    format!(
+                        "rule `{}`: `{}` is not a JSON path: {e}",
+                        r.id, r.expression
+                    )
+                })?;
+                Find::JsonPath {
+                    path,
+                    expression: r.expression.clone(),
+                }
             }
-            other => return Err(format!("rule `{}`: extractorType `{other}` is not REGEX or JSON_PATH", r.id)),
+            other => {
+                return Err(format!(
+                    "rule `{}`: extractorType `{other}` is not REGEX or JSON_PATH",
+                    r.id
+                ));
+            }
         };
         let tag = match &find {
-            Find::Regex { expression, template, .. } => TagFind::of(expression, template),
+            Find::Regex {
+                expression,
+                template,
+                ..
+            } => TagFind::of(expression, template),
             Find::JsonPath { .. } => None,
         };
-        rules.push(Rule { tag, name: if r.name.is_empty() { r.id.clone() } else { r.name }, id: r.id, group: r.group.unwrap_or(group), variable: r.variable_name, field, find, max_matches: r.max_matches.unwrap_or(1).max(1) });
+        rules.push(Rule {
+            tag,
+            name: if r.name.is_empty() {
+                r.id.clone()
+            } else {
+                r.name
+            },
+            id: r.id,
+            group: r.group.unwrap_or(group),
+            variable: r.variable_name,
+            field,
+            find,
+            max_matches: r.max_matches.unwrap_or(1).max(1),
+        });
     }
     Ok(rules)
 }
@@ -204,7 +282,14 @@ pub fn fast_rules(rules: &[Rule]) -> usize {
 /// user or project does not want).
 pub fn disabled_rules(text: &str) -> Vec<String> {
     let root: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    root["disabledRules"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    root["disabledRules"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The built-in rules followed by those of each file, a later rule replacing one with the same id.
@@ -212,7 +297,8 @@ pub fn disabled_rules(text: &str) -> Vec<String> {
 pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, String> {
     let mut rules = builtin_rules();
     for file in files {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let disabled = disabled_rules(&text);
         rules.retain(|r| !disabled.contains(&r.id));
         for rule in parse_rules(&text).map_err(|e| format!("{}: {e}", file.display()))? {
@@ -224,7 +310,9 @@ pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, String> {
 }
 
 fn is_identifier(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit())
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// How a request field holds its text in the importer's output.
@@ -297,14 +385,29 @@ impl Choice {
         if self.include.contains(&proposal.id) {
             return true;
         }
-        if proposal.generic { self.generic } else { !self.no_rules }
+        if proposal.generic {
+            self.generic
+        } else {
+            !self.no_rules
+        }
     }
 }
 
 /// Whether a response body of this content type can hold correlated values (not media,
 /// fonts, style sheets or archives).
 pub fn scannable(content_type: &str) -> bool {
-    const BINARY: [&str; 10] = ["image/", "audio/", "video/", "font/", "text/css", "application/octet-stream", "application/pdf", "application/zip", "application/font", "application/x-font"];
+    const BINARY: [&str; 10] = [
+        "image/",
+        "audio/",
+        "video/",
+        "font/",
+        "text/css",
+        "application/octet-stream",
+        "application/pdf",
+        "application/zip",
+        "application/font",
+        "application/x-font",
+    ];
     let lower = content_type.trim().to_ascii_lowercase();
     !BINARY.iter().any(|b| lower.starts_with(b))
 }
@@ -325,7 +428,12 @@ fn json_values(found: Vec<&Value>, out: &mut Vec<String>) {
 }
 
 /// The values a rule finds in a response, in match order.
-fn rule_values(rule: &Rule, exchange: &Exchange, headers: &str, json: Option<&Value>) -> Vec<String> {
+fn rule_values(
+    rule: &Rule,
+    exchange: &Exchange,
+    headers: &str,
+    json: Option<&Value>,
+) -> Vec<String> {
     let text = match rule.field {
         Field::Body => match &exchange.response_body {
             Some(body) => body.as_str(),
@@ -335,14 +443,18 @@ fn rule_values(rule: &Rule, exchange: &Exchange, headers: &str, json: Option<&Va
     };
     let mut out = Vec::new();
     match &rule.find {
-        Find::Regex { .. } if rule.tag.is_some() => rule.tag.as_ref().expect("tag").values(text, &mut out),
+        Find::Regex { .. } if rule.tag.is_some() => {
+            rule.tag.as_ref().expect("tag").values(text, &mut out)
+        }
         Find::Regex { pattern, parts, .. } => pattern.template_of_each(text, parts, &mut out),
         Find::JsonPath { path, .. } => {
             let parsed;
             let document = match (rule.field, json) {
                 (Field::Body, Some(json)) => json,
                 _ => {
-                    let Ok(value) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+                    let Ok(value) = serde_json::from_str::<Value>(text) else {
+                        return Vec::new();
+                    };
                     parsed = value;
                     &parsed
                 }
@@ -357,8 +469,15 @@ fn rule_values(rule: &Rule, exchange: &Exchange, headers: &str, json: Option<&Va
 /// The values a rule takes from a sample response text: the body, or for a `HEADERS` rule
 /// the headers as `Name: value` lines. For trying a rule out before using it.
 pub fn sample_values(rule: &Rule, sample: &str) -> Vec<String> {
-    let exchange = Exchange { response_body: Some(sample.to_owned()), ..Default::default() };
-    let json = if rule.field == Field::Body { json_document(&exchange) } else { None };
+    let exchange = Exchange {
+        response_body: Some(sample.to_owned()),
+        ..Default::default()
+    };
+    let json = if rule.field == Field::Body {
+        json_document(&exchange)
+    } else {
+        None
+    };
     rule_values(rule, &exchange, sample, json.as_ref())
 }
 
@@ -368,7 +487,10 @@ pub fn url_decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(byte);
                 i += 3;
                 continue;
@@ -398,7 +520,12 @@ pub fn unescape_html(value: &str) -> String {
                 "gt" => Some('>'),
                 "quot" => Some('"'),
                 "apos" => Some('\''),
-                _ => entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")).map(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32),
+                _ => entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                    .map(|h| u32::from_str_radix(h, 16).ok())
+                    .unwrap_or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
+                    .and_then(char::from_u32),
             }
         });
         match (decoded, end) {
@@ -422,25 +549,36 @@ fn forms(value: &str, variable: &str, context: Context) -> Vec<(String, String)>
     let plain = format!("${{{variable}}}");
     let mut out = vec![(value.to_owned(), plain.clone())];
     let mut add = |literal: String, template: String| {
-        if literal.len() >= MIN_VALUE_LENGTH.min(value.len()) && !out.iter().any(|(l, _)| *l == literal) {
+        if literal.len() >= MIN_VALUE_LENGTH.min(value.len())
+            && !out.iter().any(|(l, _)| *l == literal)
+        {
             out.push((literal, template));
         }
     };
     add(url_decode(value), format!("${{urlDecode({plain})}}"));
     add(unescape_html(value), format!("${{unescapeHtml({plain})}}"));
     if context == Context::Raw {
-        add(crate::curl::form_encode(value), format!("${{urlEncode({plain})}}"));
+        add(
+            crate::curl::form_encode(value),
+            format!("${{urlEncode({plain})}}"),
+        );
     }
     out
 }
 
 fn sends(exchange: &Exchange, value: &str) -> bool {
-    exchange.request.iter().any(|(context, text)| forms(value, "v", *context).iter().any(|(literal, _)| text.contains(literal.as_str())))
+    exchange.request.iter().any(|(context, text)| {
+        forms(value, "v", *context)
+            .iter()
+            .any(|(literal, _)| text.contains(literal.as_str()))
+    })
 }
 
 /// Indexes after `source` whose request sends `value`.
 fn uses(exchanges: &[Exchange], source: usize, value: &str) -> Vec<usize> {
-    (source + 1..exchanges.len()).filter(|&i| sends(&exchanges[i], value)).collect()
+    (source + 1..exchanges.len())
+        .filter(|&i| sends(&exchanges[i], value))
+        .collect()
 }
 
 fn json_document(exchange: &Exchange) -> Option<Value> {
@@ -457,7 +595,11 @@ fn regex_extract(rule: &Rule, which: usize) -> Value {
         map.insert("from".into(), json!("headers"));
     }
     match &rule.find {
-        Find::Regex { expression, template, .. } => {
+        Find::Regex {
+            expression,
+            template,
+            ..
+        } => {
             map.insert("regex".into(), json!(expression));
             if template != "$1$" {
                 map.insert("template".into(), json!(template));
@@ -474,7 +616,10 @@ fn regex_extract(rule: &Rule, which: usize) -> Value {
 }
 
 fn label_list(exchanges: &[Exchange], targets: &[usize]) -> Vec<String> {
-    targets.iter().map(|&t| exchanges[t].label.clone()).collect()
+    targets
+        .iter()
+        .map(|&t| exchanges[t].label.clone())
+        .collect()
 }
 
 /// Every proposal for these exchanges, in source order: rule matches first, then generic
@@ -523,7 +668,9 @@ pub fn propose(exchanges: &[Exchange], rules: &[Rule]) -> Vec<Proposal> {
     // A value a rule already takes is not proposed again.
     let mut taken: HashSet<(usize, String)> = HashSet::new();
     for candidate in generic {
-        if by_rule.contains(&candidate.value) || !taken.insert((candidate.source, candidate.value.clone())) {
+        if by_rule.contains(&candidate.value)
+            || !taken.insert((candidate.source, candidate.value.clone()))
+        {
             continue;
         }
         proposals.push(candidate);
@@ -538,23 +685,38 @@ fn looks_dynamic(value: &str) -> bool {
     if value.len() < MIN_VALUE_LENGTH || value.len() > 2048 || value.contains(['\n', '\r']) {
         return false;
     }
-    if matches!(value.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "undefined") {
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true" | "false" | "null" | "undefined"
+    ) {
         return false;
     }
     // Paths of static files are links, not tokens.
-    const STATIC: [&str; 12] = [".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".js", ".woff", ".woff2", ".ico", ".html"];
+    const STATIC: [&str; 12] = [
+        ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".js", ".woff", ".woff2", ".ico",
+        ".html",
+    ];
     let lower = value.to_ascii_lowercase();
-    if lower.contains('/') && STATIC.iter().any(|ext| lower.split(['?', '#']).next().unwrap_or("").ends_with(ext)) {
+    if lower.contains('/')
+        && STATIC
+            .iter()
+            .any(|ext| lower.split(['?', '#']).next().unwrap_or("").ends_with(ext))
+    {
         return false;
     }
     let digits = value.chars().filter(char::is_ascii_digit).count();
     let letters = value.chars().filter(char::is_ascii_alphabetic).count();
     // Mixed letters and digits, a long number, or a long opaque string.
-    (digits > 0 && letters > 0) || (digits >= 6 && letters == 0) || (value.len() >= 16 && !value.contains(' '))
+    (digits > 0 && letters > 0)
+        || (digits >= 6 && letters == 0)
+        || (value.len() >= 16 && !value.contains(' '))
 }
 
 fn variable_from(key: &str) -> String {
-    let mut name: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let mut name: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     name = name.trim_matches('_').to_owned();
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
         name = format!("value_{name}");
@@ -570,8 +732,19 @@ fn json_leaves(value: &Value, path: String, key: &str, out: &mut Vec<(String, St
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                let simple = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.starts_with(|c: char| c.is_ascii_digit());
-                let next = if simple { format!("{path}.{k}") } else { format!("{path}[{}]", serde_json::to_string(k).unwrap_or_default().replace('"', "'")) };
+                let simple = !k.is_empty()
+                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !k.starts_with(|c: char| c.is_ascii_digit());
+                let next = if simple {
+                    format!("{path}.{k}")
+                } else {
+                    format!(
+                        "{path}[{}]",
+                        serde_json::to_string(k)
+                            .unwrap_or_default()
+                            .replace('"', "'")
+                    )
+                };
                 json_leaves(v, next, k, out);
             }
         }
@@ -603,7 +776,10 @@ struct TokenIndex {
     tokens: HashMap<String, Vec<usize>>,
 }
 
-const DELIMITERS: &[char] = &['&', '?', '=', '/', ':', '"', '\'', ',', ';', '<', '>', '{', '}', '[', ']', '(', ')', '\\', ' ', '\t', '\n', '\r', '#'];
+const DELIMITERS: &[char] = &[
+    '&', '?', '=', '/', ':', '"', '\'', ',', ';', '<', '>', '{', '}', '[', ']', '(', ')', '\\',
+    ' ', '\t', '\n', '\r', '#',
+];
 
 impl TokenIndex {
     fn new(exchanges: &[Exchange]) -> TokenIndex {
@@ -611,7 +787,10 @@ impl TokenIndex {
         for (i, exchange) in exchanges.iter().enumerate() {
             for (_, text) in &exchange.request {
                 for form in [text.clone(), url_decode(text), unescape_html(text)] {
-                    for token in form.split(DELIMITERS).filter(|t| t.len() >= MIN_VALUE_LENGTH) {
+                    for token in form
+                        .split(DELIMITERS)
+                        .filter(|t| t.len() >= MIN_VALUE_LENGTH)
+                    {
                         let list = tokens.entry(token.to_owned()).or_default();
                         if list.last() != Some(&i) {
                             list.push(i);
@@ -626,16 +805,28 @@ impl TokenIndex {
     /// Exchanges that send `value`: by lookup for a single token, by search otherwise.
     fn senders(&self, exchanges: &[Exchange], value: &str) -> Vec<usize> {
         if value.contains(DELIMITERS) {
-            return (0..exchanges.len()).filter(|&i| sends(&exchanges[i], value)).collect();
+            return (0..exchanges.len())
+                .filter(|&i| sends(&exchanges[i], value))
+                .collect();
         }
         self.tokens.get(value).cloned().unwrap_or_default()
     }
 }
 
-fn generic_candidates(exchanges: &[Exchange], index: &TokenIndex, source: usize, json: Option<&Value>) -> Vec<Proposal> {
+fn generic_candidates(
+    exchanges: &[Exchange],
+    index: &TokenIndex,
+    source: usize,
+    json: Option<&Value>,
+) -> Vec<Proposal> {
     let exchange = &exchanges[source];
     let mut out = Vec::new();
-    let push = |kind: &str, key: &str, place: &str, value: String, extract: Value, out: &mut Vec<Proposal>| {
+    let push = |kind: &str,
+                key: &str,
+                place: &str,
+                value: String,
+                extract: Value,
+                out: &mut Vec<Proposal>| {
         if !looks_dynamic(&value) {
             return;
         }
@@ -665,49 +856,101 @@ fn generic_candidates(exchanges: &[Exchange], index: &TokenIndex, source: usize,
         let mut leaves = Vec::new();
         json_leaves(json, "$".into(), "value", &mut leaves);
         for (path, key, value) in leaves {
-            push("JSON", &key, &path, value, json!({"jsonpath": path}), &mut out);
+            push(
+                "JSON",
+                &key,
+                &path,
+                value,
+                json!({"jsonpath": path}),
+                &mut out,
+            );
         }
     }
     if let Some(body) = &exchange.response_body {
         // Form fields: <input name=… value=…>.
         static INPUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let input = INPUT.get_or_init(|| regex::Regex::new(r#"(?is)<input\b[^>]{0,800}>"#).expect("pattern"));
-        static ATTRIBUTES: std::sync::OnceLock<(regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
+        let input = INPUT
+            .get_or_init(|| regex::Regex::new(r#"(?is)<input\b[^>]{0,800}>"#).expect("pattern"));
+        static ATTRIBUTES: std::sync::OnceLock<(regex::Regex, regex::Regex)> =
+            std::sync::OnceLock::new();
         let (name_attribute, value_attribute) = ATTRIBUTES.get_or_init(|| {
-            let attribute = |name: &str| regex::Regex::new(&format!(r#"(?i)\s{name}\s*=\s*(?:"([^"]*)"|'([^']*)')"#)).expect("pattern");
+            let attribute = |name: &str| {
+                regex::Regex::new(&format!(r#"(?i)\s{name}\s*=\s*(?:"([^"]*)"|'([^']*)')"#))
+                    .expect("pattern")
+            };
             (attribute("name"), attribute("value"))
         });
         let attribute = |tag: &str, name: &str| -> Option<String> {
-            let re = if name == "name" { name_attribute } else { value_attribute };
-            re.captures(tag).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_owned())
+            let re = if name == "name" {
+                name_attribute
+            } else {
+                value_attribute
+            };
+            re.captures(tag)
+                .and_then(|c| c.get(1).or(c.get(2)))
+                .map(|m| m.as_str().to_owned())
         };
         let mut counts: HashMap<String, usize> = HashMap::new();
         for tag in input.find_iter(body).map(|m| m.as_str()) {
-            let (Some(name), Some(value)) = (attribute(tag, "name"), attribute(tag, "value")) else { continue };
+            let (Some(name), Some(value)) = (attribute(tag, "name"), attribute(tag, "value"))
+            else {
+                continue;
+            };
             let n = counts.entry(name.clone()).or_default();
             *n += 1;
             let mut extract = json!({"regex": format!(r#"(?i)<input(?=[^>]{{0,600}}\sname=["']{}["'])[^>]{{0,600}}\svalue=["']([^"']+)["']"#, escape_regex(&name))});
             if *n > 1 {
                 extract["which"] = json!(*n);
             }
-            push("form field", &name, &format!("{name}#{n}"), unescape_html(&value), extract, &mut out);
+            push(
+                "form field",
+                &name,
+                &format!("{name}#{n}"),
+                unescape_html(&value),
+                extract,
+                &mut out,
+            );
         }
     }
     // Query parameters of a redirect.
-    if let Some((_, location)) = exchange.response_headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("location")) {
+    if let Some((_, location)) = exchange
+        .response_headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("location"))
+    {
         if let Some((_, query)) = location.split_once('?') {
             for pair in query.split(['&', '#']) {
-                let Some((key, value)) = pair.split_once('=') else { continue };
+                let Some((key, value)) = pair.split_once('=') else {
+                    continue;
+                };
                 let extract = json!({"from": "headers", "regex": format!(r"(?im)^location:[^\r\n]*[?&]{}=([^&\s#]+)", escape_regex(key))});
-                push("redirect parameter", key, key, value.to_owned(), extract, &mut out);
+                push(
+                    "redirect parameter",
+                    key,
+                    key,
+                    value.to_owned(),
+                    extract,
+                    &mut out,
+                );
             }
         }
     }
     // Custom response headers that carry tokens.
     for (name, value) in &exchange.response_headers {
         let lower = name.to_ascii_lowercase();
-        if lower.starts_with("x-") && ["token", "csrf", "xsrf", "session", "nonce", "id"].iter().any(|w| lower.contains(w)) {
-            push("response header", name, name, value.clone(), json!({"header": name}), &mut out);
+        if lower.starts_with("x-")
+            && ["token", "csrf", "xsrf", "session", "nonce", "id"]
+                .iter()
+                .any(|w| lower.contains(w))
+        {
+            push(
+                "response header",
+                name,
+                name,
+                value.clone(),
+                json!({"header": name}),
+                &mut out,
+            );
         }
     }
     out
@@ -738,7 +981,9 @@ impl Applied {
     /// `text`, as written in the plan (with `$${` for a literal `${`), with correlated values
     /// replaced by their variables.
     pub fn substitute(&self, target: usize, text: &str, context: Context) -> String {
-        let Some(replacements) = self.replacements.get(&target) else { return text.to_owned() };
+        let Some(replacements) = self.replacements.get(&target) else {
+            return text.to_owned();
+        };
         let mut out = text.to_owned();
         for (value, variable) in replacements {
             let mut all = forms(value, variable, context);
@@ -755,7 +1000,11 @@ impl Applied {
 
     /// Source of each target's correlations, for keeping a source and its target out of one parallel group.
     pub fn sources_of(&self, target: usize) -> Vec<usize> {
-        self.correlations.iter().filter(|c| c.targets.contains(&target)).map(|c| c.source).collect()
+        self.correlations
+            .iter()
+            .filter(|c| c.targets.contains(&target))
+            .map(|c| c.source)
+            .collect()
     }
 }
 
@@ -768,7 +1017,9 @@ pub fn apply(proposals: &[Proposal], choice: &Choice) -> Applied {
     let mut nearest: HashMap<(usize, &str), usize> = HashMap::new();
     for (index, proposal) in chosen.iter().enumerate() {
         for &target in &proposal.targets {
-            let entry = nearest.entry((target, proposal.value.as_str())).or_insert(index);
+            let entry = nearest
+                .entry((target, proposal.value.as_str()))
+                .or_insert(index);
             if chosen[*entry].source < proposal.source {
                 *entry = index;
             }
@@ -778,27 +1029,52 @@ pub fn apply(proposals: &[Proposal], choice: &Choice) -> Applied {
     // name -> (value, last use) of correlations already given that name.
     let mut names: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     for (index, proposal) in chosen.iter().enumerate() {
-        let targets: Vec<usize> = proposal.targets.iter().copied().filter(|t| nearest.get(&(*t, proposal.value.as_str())) == Some(&index)).collect();
-        let Some(&last) = targets.last() else { continue };
+        let targets: Vec<usize> = proposal
+            .targets
+            .iter()
+            .copied()
+            .filter(|t| nearest.get(&(*t, proposal.value.as_str())) == Some(&index))
+            .collect();
+        let Some(&last) = targets.last() else {
+            continue;
+        };
         let mut variable = proposal.variable.clone();
         let mut n = 1;
         loop {
-            let free = names.get(&variable).is_none_or(|used| used.iter().all(|(value, source, last_use)| *value == proposal.value || *last_use <= proposal.source || last < *source));
+            let free = names.get(&variable).is_none_or(|used| {
+                used.iter().all(|(value, source, last_use)| {
+                    *value == proposal.value || *last_use <= proposal.source || last < *source
+                })
+            });
             if free {
                 break;
             }
             n += 1;
             variable = format!("{}_{n}", proposal.variable);
         }
-        names.entry(variable.clone()).or_default().push((proposal.value.clone(), proposal.source, last));
+        names.entry(variable.clone()).or_default().push((
+            proposal.value.clone(),
+            proposal.source,
+            last,
+        ));
         let list = applied.extracts.entry(proposal.source).or_default();
         if !list.iter().any(|(v, _)| *v == variable) {
             list.push((variable.clone(), proposal.extract.clone()));
         }
         for &target in &targets {
-            applied.replacements.entry(target).or_default().push((proposal.value.clone(), variable.clone()));
+            applied
+                .replacements
+                .entry(target)
+                .or_default()
+                .push((proposal.value.clone(), variable.clone()));
         }
-        applied.correlations.push(AppliedCorrelation { id: proposal.id.clone(), name: proposal.name.clone(), variable, source: proposal.source, targets });
+        applied.correlations.push(AppliedCorrelation {
+            id: proposal.id.clone(),
+            name: proposal.name.clone(),
+            variable,
+            source: proposal.source,
+            targets,
+        });
     }
     for list in applied.replacements.values_mut() {
         list.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
@@ -822,7 +1098,9 @@ mod tests {
         let rules = builtin_rules();
         let mut checked = 0;
         for rule in rules.iter().filter(|r| r.tag.is_some()) {
-            let Find::Regex { pattern, parts, .. } = &rule.find else { unreachable!() };
+            let Find::Regex { pattern, parts, .. } = &rule.find else {
+                unreachable!()
+            };
             let (mut slow, mut fast) = (Vec::new(), Vec::new());
             pattern.template_of_each(html, parts, &mut slow);
             rule.tag.as_ref().unwrap().values(html, &mut fast);
@@ -838,7 +1116,10 @@ pub fn user_file() -> std::path::PathBuf {
     if let Some(path) = std::env::var_os("BT_CORRELATION_RULES") {
         return std::path::PathBuf::from(path);
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     home.join(".bt").join("correlation-rules.json")
 }
 
@@ -847,6 +1128,9 @@ pub fn project_file(root: &std::path::Path) -> std::path::PathBuf {
     root.join("correlation-rules.json")
 }
 
-pub fn default_rule_files(root:&std::path::Path)->Vec<std::path::PathBuf>{
-    [user_file(),project_file(root)].into_iter().filter(|p|p.is_file()).collect()
+pub fn default_rule_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    [user_file(), project_file(root)]
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect()
 }

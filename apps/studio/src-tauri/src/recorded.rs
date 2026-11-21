@@ -23,7 +23,13 @@ fn shown(body: &Body) -> Value {
         }
         Some(text) => out["text"] = text.into(),
         None if body.bytes.is_some() => out["binary"] = true.into(),
-        None => out["omitted"] = body.omitted.clone().unwrap_or_else(|| "not stored".into()).into(),
+        None => {
+            out["omitted"] = body
+                .omitted
+                .clone()
+                .unwrap_or_else(|| "not stored".into())
+                .into()
+        }
     }
     out
 }
@@ -33,8 +39,18 @@ fn shown(body: &Body) -> Value {
 pub fn recorded_read(plan: String, id: String) -> Result<Value, String> {
     let recording = recorded::load(&recorded::dir_for(Path::new(&plan)), &id)?;
     let mut out = serde_json::to_value(&recording).map_err(|e| e.to_string())?;
-    out["request"]["body"] = recording.request.body.as_ref().map(shown).unwrap_or(Value::Null);
-    out["response"]["body"] = recording.response.body.as_ref().map(shown).unwrap_or(Value::Null);
+    out["request"]["body"] = recording
+        .request
+        .body
+        .as_ref()
+        .map(shown)
+        .unwrap_or(Value::Null);
+    out["response"]["body"] = recording
+        .response
+        .body
+        .as_ref()
+        .map(shown)
+        .unwrap_or(Value::Null);
     Ok(out)
 }
 
@@ -57,13 +73,19 @@ pub struct Status {
 /// The store as the TypeScript project at `plan` uses it. A project that cannot be read (or
 /// that is not a TypeScript project) names no recording for sure: it counts as having errors.
 fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
-    let buffers = buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
+    let buffers = buffers
+        .into_iter()
+        .map(|(p, t)| (PathBuf::from(p), t))
+        .collect();
     let dir = recorded::dir_for(Path::new(plan));
     let unreadable = || Status {
         store: recorded::status(&dir, &[]),
         plan_errors: true,
         uncertain: vec![],
-        refusal: Some("The project has errors, so the recordings it uses are not known. Fix them first.".into()),
+        refusal: Some(
+            "The project has errors, so the recordings it uses are not known. Fix them first."
+                .into(),
+        ),
     };
     if !bt_plan::typescript::is_typescript(Path::new(plan)) {
         return unreadable();
@@ -71,8 +93,14 @@ fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
     match bt_plan::typescript::prepare_buffers(Path::new(plan), buffers) {
         Ok(project) => {
             let uses = project.recording_uses();
-            let refusal = (!uses.certain()).then(|| format!("Nothing was removed: {}.", uses.reason()));
-            Status { store: recorded::status(&dir, &uses.ids), plan_errors: !uses.certain(), uncertain: uses.uncertain, refusal }
+            let refusal =
+                (!uses.certain()).then(|| format!("Nothing was removed: {}.", uses.reason()));
+            Status {
+                store: recorded::status(&dir, &uses.ids),
+                plan_errors: !uses.certain(),
+                uncertain: uses.uncertain,
+                refusal,
+            }
         }
         Err(_) => unreadable(),
     }
@@ -86,7 +114,10 @@ pub fn recorded_status(plan: String, buffers: HashMap<String, String>) -> Status
 
 /// Removes the recordings no request of the plan names; returns their ids.
 #[tauri::command]
-pub fn recorded_clean(plan: String, buffers: HashMap<String, String>) -> Result<Vec<String>, String> {
+pub fn recorded_clean(
+    plan: String,
+    buffers: HashMap<String, String>,
+) -> Result<Vec<String>, String> {
     let status = status(&plan, buffers);
     if let Some(refusal) = status.refusal {
         return Err(refusal);
@@ -101,28 +132,54 @@ mod tests {
 
     /// A single-file project whose one flow makes these requests.
     fn flow(requests: &[&str]) -> String {
-        let body: String = requests.iter().map(|r| format!("    await {r};\n")).collect();
-        format!("import {{ flow }} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n{body}}});\n")
+        let body: String = requests
+            .iter()
+            .map(|r| format!("    await {r};\n"))
+            .collect();
+        format!(
+            "import {{ flow }} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n{body}}});\n"
+        )
     }
 
     fn store(name: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let plan = dir.join("shop.ts");
-        std::fs::write(&plan, flow(&["vu.get('http://localhost/a', { id: 'ka1' })", "vu.get('http://localhost/b', { rec: 'kb2' })"])).unwrap();
+        std::fs::write(
+            &plan,
+            flow(&[
+                "vu.get('http://localhost/a', { id: 'ka1' })",
+                "vu.get('http://localhost/b', { rec: 'kb2' })",
+            ]),
+        )
+        .unwrap();
         let recording = |id: &str, body: Body| recorded::Recording {
             version: recorded::VERSION,
             id: id.into(),
-            request: recorded::Request { method: "GET".into(), url: format!("http://localhost/{id}"), ..Default::default() },
-            response: recorded::Response { status: 200, headers: vec!["Content-Type: application/json".into()], body: Some(body), ..Default::default() },
+            request: recorded::Request {
+                method: "GET".into(),
+                url: format!("http://localhost/{id}"),
+                ..Default::default()
+            },
+            response: recorded::Response {
+                status: 200,
+                headers: vec!["Content-Type: application/json".into()],
+                body: Some(body),
+                ..Default::default()
+            },
             ..Default::default()
         };
-        recorded::save(&dir.join("shop.recorded"), &[
-            recording("ka1", Body::new("application/json", b"{\"a\":1}".to_vec())),
-            recording("kb2", Body::new("image/png", vec![0x89, 0, 1])),
-            recording("kc3", Body::new("text/plain", vec![b'x'; SHOWN_LIMIT + 10])),
-        ]).unwrap();
+        recorded::save(
+            &dir.join("shop.recorded"),
+            &[
+                recording("ka1", Body::new("application/json", b"{\"a\":1}".to_vec())),
+                recording("kb2", Body::new("image/png", vec![0x89, 0, 1])),
+                recording("kc3", Body::new("text/plain", vec![b'x'; SHOWN_LIMIT + 10])),
+            ],
+        )
+        .unwrap();
         (dir, plan)
     }
 
@@ -132,14 +189,23 @@ mod tests {
         let plan = plan.to_string_lossy().into_owned();
         let text = recorded_read(plan.clone(), "ka1".into()).unwrap();
         assert_eq!(text["response"]["status"], 200);
-        assert_eq!(text["response"]["body"], json!({"mimeType": "application/json", "size": 7, "text": "{\"a\":1}"}));
+        assert_eq!(
+            text["response"]["body"],
+            json!({"mimeType": "application/json", "size": 7, "text": "{\"a\":1}"})
+        );
         assert_eq!(text["request"]["body"], Value::Null);
         let binary = recorded_read(plan.clone(), "kb2".into()).unwrap();
-        assert_eq!(binary["response"]["body"], json!({"mimeType": "image/png", "size": 3, "binary": true}));
+        assert_eq!(
+            binary["response"]["body"],
+            json!({"mimeType": "image/png", "size": 3, "binary": true})
+        );
         // A long text from its own file is cut for the interface.
         let long = recorded_read(plan.clone(), "kc3".into()).unwrap();
         assert_eq!(long["response"]["body"]["truncated"], true);
-        assert_eq!(long["response"]["body"]["text"].as_str().unwrap().len(), SHOWN_LIMIT);
+        assert_eq!(
+            long["response"]["body"]["text"].as_str().unwrap().len(),
+            SHOWN_LIMIT
+        );
         assert_eq!(long["response"]["body"]["size"], SHOWN_LIMIT + 10);
         assert!(recorded_read(plan, "nope".into()).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -150,9 +216,16 @@ mod tests {
         let (dir, plan) = store("clean");
         let path = plan.to_string_lossy().into_owned();
         let saved = recorded_status(path.clone(), HashMap::new());
-        assert_eq!((saved.store.orphaned.clone(), saved.plan_errors), (vec!["kc3".to_owned()], false));
+        assert_eq!(
+            (saved.store.orphaned.clone(), saved.plan_errors),
+            (vec!["kc3".to_owned()], false)
+        );
         // Unsaved: the second request is deleted and the first one copied with its id.
-        let edited = flow(&["vu.get('http://localhost/a', { id: 'ka1' })", "vu.get('http://localhost/c', { rec: 'ka1' })", "vu.get('http://localhost/d', { id: 'kd4' })"]);
+        let edited = flow(&[
+            "vu.get('http://localhost/a', { id: 'ka1' })",
+            "vu.get('http://localhost/c', { rec: 'ka1' })",
+            "vu.get('http://localhost/d', { id: 'kd4' })",
+        ]);
         let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited)]));
         assert_eq!(unsaved.store.orphaned, ["kb2", "kc3"]);
         assert_eq!(unsaved.store.shared, ["ka1"]);
@@ -162,8 +235,16 @@ mod tests {
         assert!(recorded_status(path.clone(), broken.clone()).plan_errors);
         assert!(recorded_clean(path.clone(), broken).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
-        assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
-        assert_eq!(recorded::stored(&dir.join("shop.recorded")).keys().collect::<Vec<_>>(), ["ka1", "kb2"]);
+        assert_eq!(
+            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            ["kc3"]
+        );
+        assert_eq!(
+            recorded::stored(&dir.join("shop.recorded"))
+                .keys()
+                .collect::<Vec<_>>(),
+            ["ka1", "kb2"]
+        );
         assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -182,15 +263,49 @@ mod tests {
 
     #[test]
     fn a_typescript_project_names_its_recordings_by_id_or_the_old_rec() {
-        let dir = std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let plan = dir.join("breaktest.config.ts");
         std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { rec: 'kb2' });\n});\n").unwrap();
-        let recording = |id: &str| recorded::Recording { version: recorded::VERSION, id: id.into(), request: recorded::Request { method: "GET".into(), url: format!("http://localhost/{id}"), ..Default::default() }, response: recorded::Response { status: 200, ..Default::default() }, ..Default::default() };
-        recorded::save(&dir.join("recorded"), &[recording("ka1"), recording("kb2"), recording("kc3"), recording("not-a-recording")]).unwrap();
+        let recording = |id: &str| recorded::Recording {
+            version: recorded::VERSION,
+            id: id.into(),
+            request: recorded::Request {
+                method: "GET".into(),
+                url: format!("http://localhost/{id}"),
+                ..Default::default()
+            },
+            response: recorded::Response {
+                status: 200,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        recorded::save(
+            &dir.join("recorded"),
+            &[
+                recording("ka1"),
+                recording("kb2"),
+                recording("kc3"),
+                recording("not-a-recording"),
+            ],
+        )
+        .unwrap();
         let status = recorded_status(plan.to_string_lossy().into_owned(), HashMap::new());
-        assert_eq!((status.store.orphaned, status.store.missing, status.plan_errors), (vec!["kc3".to_owned(), "not-a-recording".to_owned()], vec![], false));
+        assert_eq!(
+            (
+                status.store.orphaned,
+                status.store.missing,
+                status.plan_errors
+            ),
+            (
+                vec!["kc3".to_owned(), "not-a-recording".to_owned()],
+                vec![],
+                false
+            )
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -204,15 +319,32 @@ mod tests {
         let imported = "import { flow } from 'breaktest';\nconst browserHeaders = { accept: 'application/json', 'user-agent': 'X' };\nconst apiHeaders = { ...browserHeaders, 'x-api': '1' };\nexport default flow({}, async (vu) => {\n    await vu.get('http://localhost/a', { id: 'ka1', headers: { ...browserHeaders } });\n    await vu.post('http://localhost/b', { id: 'kb2', headers: { ...apiHeaders, 'x-token': vu.vars.token }, json: { ...{ a: 1 } } });\n});\n";
         std::fs::write(&plan, imported).unwrap();
         let status = recorded_status(path.clone(), HashMap::new());
-        assert_eq!((status.store.orphaned.clone(), status.plan_errors, status.uncertain.clone()), (vec!["kc3".to_owned()], false, vec![]));
-        assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
+        assert_eq!(
+            (
+                status.store.orphaned.clone(),
+                status.plan_errors,
+                status.uncertain.clone()
+            ),
+            (vec!["kc3".to_owned()], false, vec![])
+        );
+        assert_eq!(
+            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            ["kc3"]
+        );
         // An id only a run can know: nothing is removed, and the message says where.
         let dynamic = imported.replace("{ id: 'ka1',", "{ id: vu.vars.which,");
-        let status = recorded_status(path.clone(), HashMap::from([(path.clone(), dynamic.clone())]));
+        let status = recorded_status(
+            path.clone(),
+            HashMap::from([(path.clone(), dynamic.clone())]),
+        );
         assert!(status.plan_errors);
         assert_eq!(status.uncertain.len(), 1, "{:?}", status.uncertain);
-        let refused = recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)])).unwrap_err();
-        assert!(refused.contains("shop.ts:5:11") && refused.contains("id: vu.vars.which"), "{refused}");
+        let refused =
+            recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)])).unwrap_err();
+        assert!(
+            refused.contains("shop.ts:5:11") && refused.contains("id: vu.vars.which"),
+            "{refused}"
+        );
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }

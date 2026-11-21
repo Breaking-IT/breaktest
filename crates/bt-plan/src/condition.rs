@@ -107,7 +107,12 @@ fn parse_inner(s: &str, depth: usize) -> Option<Expr> {
     for op in ["==", "!=", "<=", ">=", "<", ">", " contains ", " matches "] {
         if let Some((a, b)) = split(s, op) {
             let numeric = [a, b].iter().any(|s| s.trim().parse::<f64>().is_ok());
-            return Some(Expr::Compare(operand(a)?, op.trim().into(), operand(b)?, numeric));
+            return Some(Expr::Compare(
+                operand(a)?,
+                op.trim().into(),
+                operand(b)?,
+                numeric,
+            ));
         }
     }
     if let Some(name) = s.strip_prefix("defined(").and_then(|s| s.strip_suffix(')')) {

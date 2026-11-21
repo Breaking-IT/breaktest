@@ -83,11 +83,28 @@ fn force_success_is_never_written_as_a_passing_hook() {
     let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"path": "/", "after": [{"script": {"inline": "response.ok = true;"}}]}}]}}});
     let emitted = bt_recorder::typescript::emit_project(&source, &Default::default()).unwrap();
     // `sample.fail` cannot clear a failure: the script is a TODO with its code, not a hook.
-    assert!(emitted.source.contains("// TODO(bt import): translate this script"), "{}", emitted.source);
-    assert!(emitted.source.contains("//     response.ok = true;"), "{}", emitted.source);
-    assert!(!emitted.source.contains("after(received"), "{}", emitted.source);
+    assert!(
+        emitted
+            .source
+            .contains("// TODO(bt import): translate this script"),
+        "{}",
+        emitted.source
+    );
+    assert!(
+        emitted.source.contains("//     response.ok = true;"),
+        "{}",
+        emitted.source
+    );
+    assert!(
+        !emitted.source.contains("after(received"),
+        "{}",
+        emitted.source
+    );
     assert_eq!(emitted.manual.len(), 1);
-    assert_eq!(emitted.manual[0].status, bt_recorder::typescript::Status::Todo);
+    assert_eq!(
+        emitted.manual[0].status,
+        bt_recorder::typescript::Status::Todo
+    );
 }
 
 #[test]
@@ -100,7 +117,9 @@ fn shaped_think_uses_native_seeded_sleep() {
     assert!(output.contains("await vu.sleep({ random"));
     assert!(output.contains("await vu.sleep({ gaussian"));
     assert!(!output.contains("Math.random"));
-    let folder=Folder::new();let path=folder.0.join("flow.ts");std::fs::write(&path,output).unwrap();
+    let folder = Folder::new();
+    let path = folder.0.join("flow.ts");
+    std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
 
@@ -113,10 +132,19 @@ fn extracted_values_are_read_from_vu_vars_without_after() {
     let output = bt_recorder::typescript::emit(&source).unwrap();
     assert!(!output.contains("after("), "{output}");
     assert!(!output.contains("state"), "{output}");
-    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf}`"#), "{output}");
-    assert!(output.contains(r#""x-session": vu.vars["session-id"] }"#), "{output}");
+    assert!(
+        output.contains(r#"vu.get(`/account/${vu.vars.csrf}`"#),
+        "{output}"
+    );
+    assert!(
+        output.contains(r#""x-session": vu.vars["session-id"] }"#),
+        "{output}"
+    );
     assert!(output.contains(r#"token: vu.vars.csrf }"#), "{output}");
-    assert!(!output.contains("??") && !output.contains("String("), "{output}");
+    assert!(
+        !output.contains("??") && !output.contains("String("),
+        "{output}"
+    );
     let folder = Folder::new();
     let path = folder.0.join("flow.ts");
     std::fs::write(&path, output).unwrap();
@@ -131,12 +159,21 @@ fn plans_with_scripts_keep_their_vars_through_a_shim_over_vu_vars() {
     ]}}});
     let output = bt_recorder::typescript::emit(&source).unwrap();
     // The script's `vars` reads and writes `vu.vars`; the flow reads `vu.vars` as anywhere else.
-    assert!(output.contains("const vars = { get: (key: string): any => vu.vars[key], set: put, put,"), "{output}");
+    assert!(
+        output.contains("const vars = { get: (key: string): any => vu.vars[key], set: put, put,"),
+        "{output}"
+    );
     // Nothing reaches for engine globals, which flows do not have.
     assert!(!output.contains("globalThis"), "{output}");
     assert!(output.contains(r#"vars.set("seen", "1");"#), "{output}");
-    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf}`)"#), "{output}");
-    assert!(!output.contains("vu.state") && !output.contains("response.extracted"), "{output}");
+    assert!(
+        output.contains(r#"vu.get(`/account/${vu.vars.csrf}`)"#),
+        "{output}"
+    );
+    assert!(
+        !output.contains("vu.state") && !output.contains("response.extracted"),
+        "{output}"
+    );
     let folder = Folder::new();
     let path = folder.0.join("flow.ts");
     std::fs::write(&path, output).unwrap();
@@ -179,13 +216,22 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
     let module = bt_recorder::typescript::flow_module(&source, "shop").unwrap();
     assert!(module.starts_with("import { flow, type VU } from \"breaktest\";\n\n// Headers the recorded requests share.\nconst recordedCommon = { \"accept\": \"application/json\" };\n\nasync function login(vu: VU) {\n"), "{module}");
     assert!(module.contains("\nexport const shop = flow({ name: \"Recorded shop\" }, async (vu) => {\n    await login(vu);\n"), "{module}");
-    assert!(!module.contains("defineProject") && !module.contains("export default"), "{module}");
+    assert!(
+        !module.contains("defineProject") && !module.contains("export default"),
+        "{module}"
+    );
     // Without shared transactions `VU` is not imported.
     let plain = bt_recorder::typescript::flow_module(&json!({"version": 3, "name": "A", "flows": {"a": {"steps": [{"request": {"path": "/"}}]}}}), "a").unwrap();
-    assert!(plain.starts_with("import { flow } from \"breaktest\";\n"), "{plain}");
+    assert!(
+        plain.starts_with("import { flow } from \"breaktest\";\n"),
+        "{plain}"
+    );
     let mut two = source.clone();
     two["flows"]["other"] = json!({"steps": [{"request": {"path": "/x"}}]});
-    assert!(bt_recorder::typescript::flow_module(&two, "x").is_err(), "one flow per module");
+    assert!(
+        bt_recorder::typescript::flow_module(&two, "x").is_err(),
+        "one flow per module"
+    );
 
     // Imported from a project's configuration, the loader reads it without diagnostics.
     let folder = Folder::new();

@@ -38,10 +38,16 @@ fn server() -> (String, Seen) {
                         let (name, value) = header.split_once(':').unwrap();
                         headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
                     }
-                    let length: usize = headers.get("content-length").map_or(0, |n| n.parse().unwrap());
+                    let length: usize = headers
+                        .get("content-length")
+                        .map_or(0, |n| n.parse().unwrap());
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
-                    let answer = if target.contains("/oauth/token") { format!(r#"{{"access_token":"{TOKEN}","token_type":"Bearer"}}"#) } else { "ok".into() };
+                    let answer = if target.contains("/oauth/token") {
+                        format!(r#"{{"access_token":"{TOKEN}","token_type":"Bearer"}}"#)
+                    } else {
+                        "ok".into()
+                    };
                     log.lock().unwrap().push((target, headers, body));
                     stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}", answer.len()).as_bytes()).unwrap();
                 }
@@ -54,7 +60,13 @@ fn server() -> (String, Seen) {
 /// Put before a JSON type, it is no JSON type any more.
 const OLD: &str = "x-old/";
 
-fn entry(second: u32, url: &str, content_type: &str, body: &str, response: serde_json::Value) -> serde_json::Value {
+fn entry(
+    second: u32,
+    url: &str,
+    content_type: &str,
+    body: &str,
+    response: serde_json::Value,
+) -> serde_json::Value {
     serde_json::json!({
         "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
         "request": {"method": "POST", "url": url, "headers": [{"name": "Content-Type", "value": content_type}], "postData": {"mimeType": content_type, "text": body}},
@@ -66,12 +78,34 @@ fn entry(second: u32, url: &str, content_type: &str, body: &str, response: serde
 fn recording(json_type: &dyn Fn(&str) -> String) -> String {
     let quote = r#"{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}],"gift":false,"note":null,"price":12.5,"nested":{"é":"ü \"q\" \\ / \n"}}"#;
     let cart = format!(r#"{{"token":"{TOKEN}","note":"Bearer {TOKEN}!","items":[]}}"#);
-    let types = ["application/json", "application/json; charset=utf-8", "application/vnd.api+json"];
-    let mut entries = vec![entry(0, "http://shop.test/oauth/token", "application/x-www-form-urlencoded", "grant_type=x", serde_json::json!({"mimeType": "application/json", "text": format!(r#"{{"access_token":"{TOKEN}","token_type":"Bearer"}}"#)}))];
+    let types = [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/vnd.api+json",
+    ];
+    let mut entries = vec![entry(
+        0,
+        "http://shop.test/oauth/token",
+        "application/x-www-form-urlencoded",
+        "grant_type=x",
+        serde_json::json!({"mimeType": "application/json", "text": format!(r#"{{"access_token":"{TOKEN}","token_type":"Bearer"}}"#)}),
+    )];
     for (i, t) in types.iter().enumerate() {
-        entries.push(entry(1 + i as u32, &format!("http://shop.test/api/cart/quote{i}"), &json_type(t), quote, serde_json::json!({})));
+        entries.push(entry(
+            1 + i as u32,
+            &format!("http://shop.test/api/cart/quote{i}"),
+            &json_type(t),
+            quote,
+            serde_json::json!({}),
+        ));
     }
-    entries.push(entry(5, "http://shop.test/api/cart", &json_type("application/json"), &cart, serde_json::json!({})));
+    entries.push(entry(
+        5,
+        "http://shop.test/api/cart",
+        &json_type("application/json"),
+        &cart,
+        serde_json::json!({}),
+    ));
     serde_json::json!({"log": {"entries": entries}}).to_string()
 }
 
@@ -82,7 +116,17 @@ fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
     let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{file}: {:?}", loaded.diagnostics);
-    let options = bt_engine::Options { test: Some("recorded".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = bt_engine::Options {
+        test: Some("recorded".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
     assert_eq!((summary.errors(), summary.script_errors), (0, 0), "{file}");
     assert_eq!(summary.requests(), 5, "{file}");
@@ -90,19 +134,58 @@ fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
 
 #[test]
 fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
-    let options = bt_recorder::har::Options { delay: bt_recorder::har::Delay::None, name: "recording".into(), ..Default::default() };
-    let convert = |har: &str| bt_recorder::har::convert(&bt_recorder::har::parse(har).unwrap(), &options).plan;
+    let options = bt_recorder::har::Options {
+        delay: bt_recorder::har::Delay::None,
+        name: "recording".into(),
+        ..Default::default()
+    };
+    let convert = |har: &str| {
+        bt_recorder::har::convert(&bt_recorder::har::parse(har).unwrap(), &options).plan
+    };
     let new_plan = convert(&recording(&|t| t.to_owned()));
     // Importing with a type that is not JSON gives the text bodies of before; the real type is named again.
-    let old_plan: serde_json::Value = serde_json::from_str(&convert(&recording(&|t| format!("{OLD}{t}"))).to_string().replace(OLD, "")).unwrap();
+    let old_plan: serde_json::Value = serde_json::from_str(
+        &convert(&recording(&|t| format!("{OLD}{t}")))
+            .to_string()
+            .replace(OLD, ""),
+    )
+    .unwrap();
     let bodies = |plan: &serde_json::Value| -> Vec<serde_json::Value> {
-        plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().flat_map(|t| t["transaction"]["steps"].as_array().unwrap().clone()).filter_map(|s| s["request"].get("body").cloned()).collect()
+        plan["flows"]["recorded"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["transaction"]["steps"].as_array().unwrap().clone())
+            .filter_map(|s| s["request"].get("body").cloned())
+            .collect()
     };
     let (old_bodies, new_bodies) = (bodies(&old_plan), bodies(&new_plan));
-    assert!(old_bodies.iter().filter(|b| b.as_str().is_some_and(|t| t.starts_with('{'))).count() == 4 && old_bodies.iter().all(|b| b.get("json").is_none()), "{old_plan:#}");
-    assert!(new_bodies.iter().filter(|b| b.get("json").is_some()).count() == 4 && new_bodies.iter().all(|b| !b.is_string()), "{new_plan:#}");
-    let (new_ts, old_ts) = (bt_recorder::typescript::emit(&new_plan).unwrap(), bt_recorder::typescript::emit(&old_plan).unwrap());
-    assert!(new_ts.matches("json: ").count() == 4 && !old_ts.contains("json: "), "{new_ts}\n{old_ts}");
+    assert!(
+        old_bodies
+            .iter()
+            .filter(|b| b.as_str().is_some_and(|t| t.starts_with('{')))
+            .count()
+            == 4
+            && old_bodies.iter().all(|b| b.get("json").is_none()),
+        "{old_plan:#}"
+    );
+    assert!(
+        new_bodies
+            .iter()
+            .filter(|b| b.get("json").is_some())
+            .count()
+            == 4
+            && new_bodies.iter().all(|b| !b.is_string()),
+        "{new_plan:#}"
+    );
+    let (new_ts, old_ts) = (
+        bt_recorder::typescript::emit(&new_plan).unwrap(),
+        bt_recorder::typescript::emit(&old_plan).unwrap(),
+    );
+    assert!(
+        new_ts.matches("json: ").count() == 4 && !old_ts.contains("json: "),
+        "{new_ts}\n{old_ts}"
+    );
 
     let (address, seen) = server();
     let dir = std::env::temp_dir().join(format!("bt-json-body-wire-{}", std::process::id()));
@@ -120,14 +203,28 @@ fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
     assert_eq!(reference.len(), 5);
     // The recorded content types and the correlated token went out as before.
     let by_target = |target: &str| reference.iter().find(|(t, ..)| t == target).unwrap();
-    assert_eq!(by_target("POST /api/cart/quote1").1["content-type"], "application/json; charset=utf-8");
-    assert_eq!(by_target("POST /api/cart/quote2").1["content-type"], "application/vnd.api+json");
+    assert_eq!(
+        by_target("POST /api/cart/quote1").1["content-type"],
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(
+        by_target("POST /api/cart/quote2").1["content-type"],
+        "application/vnd.api+json"
+    );
     let cart = String::from_utf8(by_target("POST /api/cart").2.clone()).unwrap();
-    assert_eq!(cart, format!(r#"{{"token":"{TOKEN}","note":"Bearer {TOKEN}!","items":[]}}"#));
+    assert_eq!(
+        cart,
+        format!(r#"{{"token":"{TOKEN}","note":"Bearer {TOKEN}!","items":[]}}"#)
+    );
     for (file, requests) in &sent[1..] {
         assert_eq!(requests.len(), reference.len(), "{file}");
         for (old, new) in reference.iter().zip(requests) {
-            assert_eq!(old, new, "{file} differs from old.ts: {}", String::from_utf8_lossy(&new.2));
+            assert_eq!(
+                old,
+                new,
+                "{file} differs from old.ts: {}",
+                String::from_utf8_lossy(&new.2)
+            );
         }
     }
 }

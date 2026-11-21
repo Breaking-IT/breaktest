@@ -8,10 +8,21 @@ pub(super) fn origin(protocol: &str, domain: &str, port: &str) -> Option<String>
     if domain.is_empty() {
         return None;
     }
-    let protocol = if protocol.trim().is_empty() { "http" } else { protocol.trim() };
+    let protocol = if protocol.trim().is_empty() {
+        "http"
+    } else {
+        protocol.trim()
+    };
     let port = port.trim();
-    let usual = port.is_empty() || port == "0" || (protocol.eq_ignore_ascii_case("http") && port == "80") || (protocol.eq_ignore_ascii_case("https") && port == "443");
-    Some(if usual { format!("{}://{}", text(protocol), text(domain)) } else { format!("{}://{}:{}", text(protocol), text(domain), text(port)) })
+    let usual = port.is_empty()
+        || port == "0"
+        || (protocol.eq_ignore_ascii_case("http") && port == "80")
+        || (protocol.eq_ignore_ascii_case("https") && port == "443");
+    Some(if usual {
+        format!("{}://{}", text(protocol), text(domain))
+    } else {
+        format!("{}://{}:{}", text(protocol), text(domain), text(port))
+    })
 }
 
 /// The plan's name for a protocol version setting.
@@ -25,19 +36,33 @@ pub(super) fn version(setting: &str) -> Option<&'static str> {
 }
 
 pub(super) fn headers_of(element: &Element, list: &str) -> Vec<(String, String)> {
-    element.elements(list).map(|h| (h.text("Header.name").to_owned(), h.text("Header.value").to_owned())).filter(|(name, _)| !name.trim().is_empty()).collect()
+    element
+        .elements(list)
+        .map(|h| {
+            (
+                h.text("Header.name").to_owned(),
+                h.text("Header.value").to_owned(),
+            )
+        })
+        .filter(|(name, _)| !name.trim().is_empty())
+        .collect()
 }
 
 /// Later headers replace earlier ones of the same name, whatever the case.
 fn merged(headers: &[(String, String)]) -> Map<String, Value> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (name, value) in headers {
-        match out.iter_mut().find(|(known, _)| known.eq_ignore_ascii_case(name)) {
+        match out
+            .iter_mut()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        {
             Some(entry) => *entry = (name.clone(), value.clone()),
             None => out.push((name.clone(), value.clone())),
         }
     }
-    out.into_iter().map(|(name, value)| (text(&name), json!(text(&value)))).collect()
+    out.into_iter()
+        .map(|(name, value)| (text(&name), json!(text(&value))))
+        .collect()
 }
 
 pub(super) fn requests<'v>(value: &'v mut Value, out: &mut Vec<&'v mut Map<String, Value>>) {
@@ -64,11 +89,20 @@ pub(super) fn factor_headers(flows: &mut Value) -> Map<String, Value> {
     if all.len() < 2 {
         return Map::new();
     }
-    let headers = |request: &Map<String, Value>| request.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
+    let headers = |request: &Map<String, Value>| {
+        request
+            .get("headers")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
     let mut shared = headers(all[0]);
     for request in &all[1..] {
         let own = headers(request);
-        shared.retain(|name, value| own.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value));
+        shared.retain(|name, value| {
+            own.iter()
+                .any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value)
+        });
     }
     for request in all {
         if let Some(Value::Object(own)) = request.get_mut("headers") {
@@ -88,7 +122,9 @@ struct Argument {
 }
 
 fn unreserved(value: &str) -> bool {
-    value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
 }
 
 fn form_encode(value: &str) -> String {
@@ -108,7 +144,10 @@ fn form_encode(value: &str) -> String {
 fn table(arguments: &[Argument]) -> Option<Map<String, Value>> {
     let mut out = Map::new();
     for argument in arguments {
-        let representable = !argument.name.is_empty() && unreserved(&argument.name) && (argument.encode || unreserved(&argument.value)) && !out.contains_key(&argument.name);
+        let representable = !argument.name.is_empty()
+            && unreserved(&argument.name)
+            && (argument.encode || unreserved(&argument.value))
+            && !out.contains_key(&argument.name);
         if !representable {
             return None;
         }
@@ -122,8 +161,16 @@ fn pairs(arguments: &[Argument]) -> String {
     arguments
         .iter()
         .map(|a| {
-            let (name, value) = if a.encode { (form_encode(&a.name), form_encode(&a.value)) } else { (a.name.clone(), a.value.clone()) };
-            if name.is_empty() { value } else { format!("{name}={value}") }
+            let (name, value) = if a.encode {
+                (form_encode(&a.name), form_encode(&a.value))
+            } else {
+                (a.name.clone(), a.value.clone())
+            };
+            if name.is_empty() {
+                value
+            } else {
+                format!("{name}={value}")
+            }
         })
         .collect::<Vec<_>>()
         .join("&")
@@ -131,7 +178,11 @@ fn pairs(arguments: &[Argument]) -> String {
 
 impl Converter<'_> {
     pub(super) fn http_defaults(&mut self, element: &Element, scope: &mut Scope) {
-        if !element.props.iter().any(|(name, _)| name.starts_with("HTTPSampler.") || name.starts_with("HTTPsampler.")) {
+        if !element
+            .props
+            .iter()
+            .any(|(name, _)| name.starts_with("HTTPSampler.") || name.starts_with("HTTPsampler."))
+        {
             return self.other(element);
         }
         let http = &mut scope.http;
@@ -148,9 +199,14 @@ impl Converter<'_> {
                 *field = value.to_owned();
             }
         }
-        scope.headers.extend(headers_of(element, "HTTPSampler.headers"));
+        scope
+            .headers
+            .extend(headers_of(element, "HTTPSampler.headers"));
         let mut notes = Vec::new();
-        if element.element("HTTPsampler.Arguments").is_some_and(|a| a.elements("Arguments.arguments").next().is_some()) {
+        if element
+            .element("HTTPsampler.Arguments")
+            .is_some_and(|a| a.elements("Arguments.arguments").next().is_some())
+        {
             notes.push("default parameters are not added to the requests");
         }
         if element.given("HTTPSampler.path").is_some() {
@@ -160,23 +216,49 @@ impl Converter<'_> {
         transport(element, &mut scope.request_settings, &mut transport_notes);
         let mut notes: Vec<String> = notes.into_iter().map(str::to_owned).collect();
         notes.extend(transport_notes);
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
     }
 
     pub(super) fn request(&mut self, element: &Element, outer: &Scope) -> Vec<Value> {
-        let protocol = element.text("HTTPSampler.protocol").trim().to_ascii_lowercase();
+        let protocol = element
+            .text("HTTPSampler.protocol")
+            .trim()
+            .to_ascii_lowercase();
         if !matches!(protocol.as_str(), "" | "http" | "https") && !protocol.contains("${") {
-            self.record(element, Outcome::Unsupported(format!("`{protocol}:` requests are not HTTP")));
+            self.record(
+                element,
+                Outcome::Unsupported(format!("`{protocol}:` requests are not HTTP")),
+            );
             return Vec::new();
         }
         let mut scope = outer.clone();
         scope.throttles.clear();
-        scope.headers.extend(headers_of(element, "HTTPSampler.headers"));
+        scope
+            .headers
+            .extend(headers_of(element, "HTTPSampler.headers"));
         self.path.push(element.name.clone());
         self.collect(&element.children, &mut scope);
         for child in &element.children {
-            if !matches!(kind(&child.class), Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
-                if child.enabled { self.other(child) } else { self.report.disabled(&child.class) }
+            if !matches!(
+                kind(&child.class),
+                Kind::Config
+                    | Kind::Timer
+                    | Kind::PreProcessor
+                    | Kind::PostProcessor
+                    | Kind::Assertion
+            ) {
+                if child.enabled {
+                    self.other(child)
+                } else {
+                    self.report.disabled(&child.class)
+                }
             }
         }
         self.path.pop();
@@ -190,17 +272,35 @@ impl Converter<'_> {
         if !exchange.is_empty() {
             request.insert(super::correlate::EXCHANGE.into(), json!(exchange));
         }
-        let method = element.given("HTTPSampler.method").unwrap_or("GET").trim().to_ascii_uppercase();
+        let method = element
+            .given("HTTPSampler.method")
+            .unwrap_or("GET")
+            .trim()
+            .to_ascii_uppercase();
         if method != "GET" {
             request.insert("method".into(), json!(method));
         }
 
         // Where it goes.
-        let pick = |own: &str, inherited: &str| if own.trim().is_empty() { inherited.to_owned() } else { own.to_owned() };
+        let pick = |own: &str, inherited: &str| {
+            if own.trim().is_empty() {
+                inherited.to_owned()
+            } else {
+                own.to_owned()
+            }
+        };
         let raw_path = element.text("HTTPSampler.path").trim().to_owned();
-        let own_origin = origin(&pick(element.text("HTTPSampler.protocol"), &scope.http.protocol), &pick(element.text("HTTPSampler.domain"), &scope.http.domain), &pick(element.text("HTTPSampler.port"), &scope.http.port));
+        let own_origin = origin(
+            &pick(element.text("HTTPSampler.protocol"), &scope.http.protocol),
+            &pick(element.text("HTTPSampler.domain"), &scope.http.domain),
+            &pick(element.text("HTTPSampler.port"), &scope.http.port),
+        );
         let absolute = raw_path.starts_with("http://") || raw_path.starts_with("https://");
-        let mut target = if absolute || raw_path.starts_with('/') || raw_path.starts_with("${") { text(&raw_path) } else { format!("/{}", text(&raw_path)) };
+        let mut target = if absolute || raw_path.starts_with('/') || raw_path.starts_with("${") {
+            text(&raw_path)
+        } else {
+            format!("/{}", text(&raw_path))
+        };
         let key = if absolute {
             "url"
         } else {
@@ -214,7 +314,9 @@ impl Converter<'_> {
                     "url"
                 }
                 (None, None) => {
-                    notes.push("the request has no server name and the plan has no default one".into());
+                    notes.push(
+                        "the request has no server name and the plan has no default one".into(),
+                    );
                     "path"
                 }
                 _ => "path",
@@ -224,9 +326,20 @@ impl Converter<'_> {
         // What it sends.
         let arguments: Vec<Argument> = element
             .element("HTTPsampler.Arguments")
-            .map(|list| list.elements("Arguments.arguments").map(|a| Argument { name: a.text("Argument.name").to_owned(), value: a.text("Argument.value").to_owned(), encode: a.flag("HTTPArgument.always_encode", false) }).collect())
+            .map(|list| {
+                list.elements("Arguments.arguments")
+                    .map(|a| Argument {
+                        name: a.text("Argument.name").to_owned(),
+                        value: a.text("Argument.value").to_owned(),
+                        encode: a.flag("HTTPArgument.always_encode", false),
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let files: Vec<&Element> = element.element("HTTPsampler.Files").map(|list| list.elements("HTTPFileArgs.files").collect()).unwrap_or_default();
+        let files: Vec<&Element> = element
+            .element("HTTPsampler.Files")
+            .map(|list| list.elements("HTTPFileArgs.files").collect())
+            .unwrap_or_default();
         let sends_body = matches!(method.as_str(), "POST" | "PUT" | "PATCH");
         let mut query = None;
         let mut body = None;
@@ -236,21 +349,28 @@ impl Converter<'_> {
             if !raw.is_empty() {
                 body = Some(json!(text(&raw)));
             }
-        } else if sends_body && (element.flag("HTTPSampler.DO_MULTIPART_POST", false) || files.iter().any(|f| f.given("File.paramname").is_some())) {
+        } else if sends_body
+            && (element.flag("HTTPSampler.DO_MULTIPART_POST", false)
+                || files.iter().any(|f| f.given("File.paramname").is_some()))
+        {
             let mut multipart = Map::new();
             match table(&arguments) {
                 Some(fields) if !fields.is_empty() => {
                     multipart.insert("fields".into(), Value::Object(fields));
                 }
                 Some(_) => {}
-                None => notes.push("multipart fields with repeated or unusual names were left out".into()),
+                None => notes
+                    .push("multipart fields with repeated or unusual names were left out".into()),
             }
             let uploads: Vec<Value> = files
                 .iter()
                 .map(|f| {
                     let mut upload = Map::new();
                     upload.insert("name".into(), json!(text(f.text("File.paramname"))));
-                    upload.insert("file".into(), json!(self.file(f.text("File.path"), "files", &mut notes)));
+                    upload.insert(
+                        "file".into(),
+                        json!(self.file(f.text("File.path"), "files", &mut notes)),
+                    );
                     if let Some(mime) = f.given("File.mimetype") {
                         upload.insert("contentType".into(), json!(text(mime)));
                     }
@@ -265,7 +385,8 @@ impl Converter<'_> {
             }
             body = Some(json!({ "multipart": multipart }));
         } else if sends_body && arguments.is_empty() && files.len() == 1 {
-            body = Some(json!({ "file": self.file(files[0].text("File.path"), "files", &mut notes) }));
+            body =
+                Some(json!({ "file": self.file(files[0].text("File.path"), "files", &mut notes) }));
         } else if sends_body && !arguments.is_empty() {
             match table(&arguments) {
                 Some(fields) => body = Some(json!({ "form": fields })),
@@ -289,8 +410,15 @@ impl Converter<'_> {
         }
 
         let mut headers = merged(&scope.headers);
-        if form_header && !headers.keys().any(|name| name.eq_ignore_ascii_case("content-type")) {
-            headers.insert("Content-Type".into(), json!("application/x-www-form-urlencoded"));
+        if form_header
+            && !headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.insert(
+                "Content-Type".into(),
+                json!("application/x-www-form-urlencoded"),
+            );
         }
         if !headers.is_empty() {
             request.insert("headers".into(), Value::Object(headers));
@@ -300,7 +428,8 @@ impl Converter<'_> {
         }
 
         // How it behaves.
-        let follows = element.flag("HTTPSampler.follow_redirects", true) || element.flag("HTTPSampler.auto_redirects", false);
+        let follows = element.flag("HTTPSampler.follow_redirects", true)
+            || element.flag("HTTPSampler.auto_redirects", false);
         // The engine does not follow redirects unless told to.
         if follows {
             request.insert("followRedirects".into(), json!(true));
@@ -308,8 +437,22 @@ impl Converter<'_> {
         if !element.flag("HTTPSampler.use_keepalive", true) {
             request.insert("keepAlive".into(), json!(false));
         }
-        for (key, name, inherited) in [("connectTimeout", "HTTPSampler.connect_timeout", &outer.http.connect_timeout), ("timeout", "HTTPSampler.response_timeout", &outer.http.response_timeout)] {
-            if let Some(own) = element.given(name).filter(|own| own.trim() != inherited.trim() && own.trim() != "0") {
+        for (key, name, inherited) in [
+            (
+                "connectTimeout",
+                "HTTPSampler.connect_timeout",
+                &outer.http.connect_timeout,
+            ),
+            (
+                "timeout",
+                "HTTPSampler.response_timeout",
+                &outer.http.response_timeout,
+            ),
+        ] {
+            if let Some(own) = element
+                .given(name)
+                .filter(|own| own.trim() != inherited.trim() && own.trim() != "0")
+            {
                 match millis(own) {
                     Some(value) => {
                         request.insert(key.into(), json!(value));
@@ -318,14 +461,23 @@ impl Converter<'_> {
                 }
             }
         }
-        if let Some(encoding) = element.given("HTTPSampler.contentEncoding").filter(|e| !e.eq_ignore_ascii_case("utf-8")) {
+        if let Some(encoding) = element
+            .given("HTTPSampler.contentEncoding")
+            .filter(|e| !e.eq_ignore_ascii_case("utf-8"))
+        {
             if encoding_rs::Encoding::for_label(encoding.trim().as_bytes()).is_some() {
                 request.insert("encoding".into(), json!(text(encoding.trim())));
             } else {
-                notes.push(format!("`{encoding}` is not a character set; UTF-8 is used"));
+                notes.push(format!(
+                    "`{encoding}` is not a character set; UTF-8 is used"
+                ));
             }
         }
-        if let Some(own) = element.given("HTTPSampler.http_protocol").and_then(version).filter(|own| Some(*own) != version(&outer.http.version)) {
+        if let Some(own) = element
+            .given("HTTPSampler.http_protocol")
+            .and_then(version)
+            .filter(|own| Some(*own) != version(&outer.http.version))
+        {
             request.insert("version".into(), json!(own));
         }
         if element.flag("HTTPSampler.image_parser", false) {
@@ -337,23 +489,48 @@ impl Converter<'_> {
             request.insert("before".into(), Value::Array(scope.before.clone()));
         }
         if !scope.after.is_empty() || !scope.assert_hooks.is_empty() {
-            request.insert("after".into(), Value::Array(scope.after.iter().chain(&scope.assert_hooks).cloned().collect()));
+            request.insert(
+                "after".into(),
+                Value::Array(
+                    scope
+                        .after
+                        .iter()
+                        .chain(&scope.assert_hooks)
+                        .cloned()
+                        .collect(),
+                ),
+            );
         }
         if !scope.extract.is_empty() {
-            request.insert("extract".into(), Value::Object(scope.extract.iter().cloned().collect()));
+            request.insert(
+                "extract".into(),
+                Value::Object(scope.extract.iter().cloned().collect()),
+            );
         }
         if !scope.asserts.is_empty() {
             request.insert("assert".into(), Value::Array(scope.asserts.clone()));
         }
 
         self.report.requests += 1;
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
         // A rate limit inside the sampler applies to it alone.
-        let mut steps: Vec<Value> = std::mem::take(&mut scope.throttles).into_iter().map(throttle_step).collect();
+        let mut steps: Vec<Value> = std::mem::take(&mut scope.throttles)
+            .into_iter()
+            .map(throttle_step)
+            .collect();
         steps.extend(scope.timers.iter().map(|pause| json!({ "think": pause })));
         steps.push(json!({ "request": request }));
         if !scope.restore.is_empty() {
-            steps.push(json!({ "set": scope.restore.iter().cloned().collect::<Map<String, Value>>() }));
+            steps.push(
+                json!({ "set": scope.restore.iter().cloned().collect::<Map<String, Value>>() }),
+            );
             // One step, so that inside a parallel block the `set` still follows the request.
             return vec![json!({ "group": { "name": text(&element.name), "steps": steps } })];
         }
@@ -366,75 +543,166 @@ fn transport(element: &Element, request: &mut Map<String, Value>, notes: &mut Ve
     if let Some(host) = element.given("HTTPSampler.proxyHost") {
         let scheme = element.given("HTTPSampler.proxyScheme").unwrap_or("http");
         let port = element.given("HTTPSampler.proxyPort").unwrap_or("8080");
-        if scheme != "http" || host.contains("${") || port.parse::<u16>().is_err() || element.text("HTTPSampler.proxyUser").contains("${") || element.text("HTTPSampler.proxyPass").contains("${") {
-            notes.push("proxy needs review: only literal HTTP proxy addresses are supported".into());
+        if scheme != "http"
+            || host.contains("${")
+            || port.parse::<u16>().is_err()
+            || element.text("HTTPSampler.proxyUser").contains("${")
+            || element.text("HTTPSampler.proxyPass").contains("${")
+        {
+            notes
+                .push("proxy needs review: only literal HTTP proxy addresses are supported".into());
         } else {
-            let mut proxy = Map::new(); proxy.insert("url".into(), json!(format!("http://{host}:{port}")));
-            for (key,prop) in [("username","HTTPSampler.proxyUser"),("password","HTTPSampler.proxyPass")] { if let Some(value)=element.given(prop) { proxy.insert(key.into(),json!(text(value))); } }
-            request.insert("proxy".into(),Value::Object(proxy));
+            let mut proxy = Map::new();
+            proxy.insert("url".into(), json!(format!("http://{host}:{port}")));
+            for (key, prop) in [
+                ("username", "HTTPSampler.proxyUser"),
+                ("password", "HTTPSampler.proxyPass"),
+            ] {
+                if let Some(value) = element.given(prop) {
+                    proxy.insert(key.into(), json!(text(value)));
+                }
+            }
+            request.insert("proxy".into(), Value::Object(proxy));
         }
     }
     if let Some(source) = element.given("HTTPSampler.ipSource") {
-        if element.text("HTTPSampler.ipSourceType").trim().is_empty() || element.text("HTTPSampler.ipSourceType")=="0" {
-            if source.parse::<std::net::IpAddr>().is_ok() { request.insert("sourceAddress".into(),json!(source)); }
-            else { notes.push("source address must be a literal IP; host/interface names need review".into()); }
-        } else { notes.push("source interface selection needs review; sourceAddress requires an IP".into()); }
+        if element.text("HTTPSampler.ipSourceType").trim().is_empty()
+            || element.text("HTTPSampler.ipSourceType") == "0"
+        {
+            if source.parse::<std::net::IpAddr>().is_ok() {
+                request.insert("sourceAddress".into(), json!(source));
+            } else {
+                notes.push(
+                    "source address must be a literal IP; host/interface names need review".into(),
+                );
+            }
+        } else {
+            notes.push(
+                "source interface selection needs review; sourceAddress requires an IP".into(),
+            );
+        }
     }
-    if let Some(mode)=element.given("HTTPSampler.responseProcessingMode") {
-        let mode=match mode {
-            "STORE_COMPRESSED"|"response_processing_store_compressed"=>Some("keep"),
-            "FETCH_AND_DISCARD"|"response_processing_fetch_discard"=>Some("discard"),
-            "STORE_ON_ERROR"|"response_processing_store_on_error"=>Some("keepOnError"),
-            _=>None,
+    if let Some(mode) = element.given("HTTPSampler.responseProcessingMode") {
+        let mode = match mode {
+            "STORE_COMPRESSED" | "response_processing_store_compressed" => Some("keep"),
+            "FETCH_AND_DISCARD" | "response_processing_fetch_discard" => Some("discard"),
+            "STORE_ON_ERROR" | "response_processing_store_on_error" => Some("keepOnError"),
+            _ => None,
         };
-        match mode { Some(mode)=>{request.insert("response".into(),json!(mode));},None=>notes.push("response processing mode is unsupported (MD5 response modes are out of scope)".into()) }
+        match mode {
+            Some(mode) => {
+                request.insert("response".into(), json!(mode));
+            }
+            None => notes.push(
+                "response processing mode is unsupported (MD5 response modes are out of scope)"
+                    .into(),
+            ),
+        }
     }
     match element.text("Sampler.ignore_policy") {
-        ""=>{},"on_success"=>{request.insert("report".into(),json!("onError"));},"always"=>{request.insert("report".into(),json!("never"));},
-        _=>notes.push("unknown sampler ignore policy; review reporting".into()),
+        "" => {}
+        "on_success" => {
+            request.insert("report".into(), json!("onError"));
+        }
+        "always" => {
+            request.insert("report".into(), json!("never"));
+        }
+        _ => notes.push("unknown sampler ignore policy; review reporting".into()),
     }
 }
 impl Converter<'_> {
     /// Resolve managers to request scope, preserving different settings in sibling groups.
     pub(super) fn request_manager(&mut self, element: &Element, scope: &mut Scope) {
-        let mut notes:Vec<String>=Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         match element.class.as_str() {
-            "DNSCacheManager"=>{
-                let mut hosts=scope.request_settings.get("hosts").and_then(Value::as_object).cloned().unwrap_or_default();
+            "DNSCacheManager" => {
+                let mut hosts = scope
+                    .request_settings
+                    .get("hosts")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
                 for host in element.elements("DNSCacheManager.hosts") {
-                    let name=host.text("StaticHost.Name");let address=host.text("StaticHost.Address");
-                    if address.parse::<std::net::IpAddr>().is_ok() { hosts.insert(name.into(),json!(address)); }
-                    else { notes.push("DNS static-host entry needs a literal IP address".into()); }
+                    let name = host.text("StaticHost.Name");
+                    let address = host.text("StaticHost.Address");
+                    if address.parse::<std::net::IpAddr>().is_ok() {
+                        hosts.insert(name.into(), json!(address));
+                    } else {
+                        notes.push("DNS static-host entry needs a literal IP address".into());
+                    }
                 }
-                if !hosts.is_empty(){scope.request_settings.insert("hosts".into(),Value::Object(hosts));}
-                if element.flag("DNSCacheManager.isCustomResolver",false) || !element.list("DNSCacheManager.servers").is_empty() {notes.push("custom DNS resolvers are not supported; fixed hosts were retained".into());}
-                if element.flag("DNSCacheManager.clearEachIteration",false) {notes.push("DNS cache clearing each iteration needs review; DNS is cached per worker".into());}
+                if !hosts.is_empty() {
+                    scope
+                        .request_settings
+                        .insert("hosts".into(), Value::Object(hosts));
+                }
+                if element.flag("DNSCacheManager.isCustomResolver", false)
+                    || !element.list("DNSCacheManager.servers").is_empty()
+                {
+                    notes.push(
+                        "custom DNS resolvers are not supported; fixed hosts were retained".into(),
+                    );
+                }
+                if element.flag("DNSCacheManager.clearEachIteration", false) {
+                    notes.push(
+                        "DNS cache clearing each iteration needs review; DNS is cached per worker"
+                            .into(),
+                    );
+                }
             }
-            "AuthManager"=>{
-                let mut auth=Vec::new();
+            "AuthManager" => {
+                let mut auth = Vec::new();
                 for item in element.elements("AuthManager.auth_list") {
-                    let mechanism=item.text("Authorization.mechanism");
+                    let mechanism = item.text("Authorization.mechanism");
                     let domain = item.text("Authorization.domain");
-                    let mapped=match mechanism {
+                    let mapped = match mechanism {
                         "NTLM" => Some("ntlm"),
                         "" | "BASIC_DIGEST" | "DIGEST" if !domain.is_empty() => {
                             notes.push("domain credentials were mapped to NTLM; verify the server's challenge".into());
                             Some("ntlm")
                         }
-                        ""|"BASIC"=>Some("basic"),"DIGEST"=>Some("digest"),"BASIC_DIGEST"=>{notes.push("legacy BASIC_DIGEST was mapped to basic; verify the server's challenge".into());Some("basic")},_=>None};
-                    if let Some(mechanism)=mapped {
-                        let mut value=json!({"url":text(item.text("Authorization.url")),"username":text(item.text("Authorization.username")),"password":text(item.text("Authorization.password"))});
-                        if mechanism!="basic"{value["mechanism"]=json!(mechanism);}
-                        if mechanism == "ntlm" && !domain.is_empty() { value["domain"] = json!(text(domain)); }
+                        "" | "BASIC" => Some("basic"),
+                        "DIGEST" => Some("digest"),
+                        "BASIC_DIGEST" => {
+                            notes.push("legacy BASIC_DIGEST was mapped to basic; verify the server's challenge".into());
+                            Some("basic")
+                        }
+                        _ => None,
+                    };
+                    if let Some(mechanism) = mapped {
+                        let mut value = json!({"url":text(item.text("Authorization.url")),"username":text(item.text("Authorization.username")),"password":text(item.text("Authorization.password"))});
+                        if mechanism != "basic" {
+                            value["mechanism"] = json!(mechanism);
+                        }
+                        if mechanism == "ntlm" && !domain.is_empty() {
+                            value["domain"] = json!(text(domain));
+                        }
                         auth.push(value);
-                    }else{notes.push("authorization mechanism needs review; Basic, Digest and NTLM are supported".into());}
-                    if (!domain.is_empty() && mapped != Some("ntlm")) || !item.text("Authorization.realm").is_empty() {notes.push("authorization domain/realm restrictions need review".into());}
+                    } else {
+                        notes.push("authorization mechanism needs review; Basic, Digest and NTLM are supported".into());
+                    }
+                    if (!domain.is_empty() && mapped != Some("ntlm"))
+                        || !item.text("Authorization.realm").is_empty()
+                    {
+                        notes.push("authorization domain/realm restrictions need review".into());
+                    }
                 }
-                scope.request_settings.insert("auth".into(),json!(auth));
-                if element.flag("AuthManager.clearEachIteration",false){notes.push("clearing cached Digest challenges each iteration needs review".into());}
+                scope.request_settings.insert("auth".into(), json!(auth));
+                if element.flag("AuthManager.clearEachIteration", false) {
+                    notes.push(
+                        "clearing cached Digest challenges each iteration needs review".into(),
+                    );
+                }
             }
-            _=>unreachable!(),
+            _ => unreachable!(),
         }
-        self.record(element,if notes.is_empty(){Outcome::Converted}else{Outcome::Review(notes.join("; "))});
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
     }
 }

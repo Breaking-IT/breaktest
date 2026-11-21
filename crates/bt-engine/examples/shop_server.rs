@@ -18,28 +18,80 @@ static ORDERS: AtomicU64 = AtomicU64::new(1000);
 
 fn md5_hex(text: &str) -> String {
     use md5::Digest;
-    md5::Md5::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    md5::Md5::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A value from a `Digest` Authorization header, for example `nonce`.
 fn digest_field<'a>(header: &'a str, name: &str) -> &'a str {
-    header.split(',').map(str::trim).find_map(|part| part.strip_prefix("Digest ").unwrap_or(part).trim().strip_prefix(name).and_then(|rest| rest.strip_prefix('='))).map(|v| v.trim_matches('"')).unwrap_or("")
+    header
+        .split(',')
+        .map(str::trim)
+        .find_map(|part| {
+            part.strip_prefix("Digest ")
+                .unwrap_or(part)
+                .trim()
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .map(|v| v.trim_matches('"'))
+        .unwrap_or("")
 }
 
 fn json(status: StatusCode, body: String) -> Response<Full<Bytes>> {
-    Response::builder().status(status).header("content-type", "application/json").body(Full::new(Bytes::from(body))).unwrap()
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body)))
+        .unwrap()
 }
 
 async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or("").to_owned();
-    let cookie = request.headers().get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let content_type = request.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let authorization = request.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let if_none_match = request.headers().get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let all_headers: serde_json::Map<String, serde_json::Value> = request.headers().iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_str().unwrap_or("").to_owned()))).collect();
+    let cookie = request
+        .headers()
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let content_type = request
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let if_none_match = request
+        .headers()
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let all_headers: serde_json::Map<String, serde_json::Value> = request
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                serde_json::Value::String(v.to_str().unwrap_or("").to_owned()),
+            )
+        })
+        .collect();
     let method = request.method().clone();
-    let body = request.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    let body = request
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
     Ok(match (method.as_str(), path.as_str()) {
         ("GET", "/api/home") => json(StatusCode::OK, r#"{"title":"Shop","ok":true}"#.into()),
         ("GET", "/api/categories") => json(StatusCode::OK, r#"{"categories":[{"slug": "shoes"},{"slug": "hats"},{"slug": "coats"}]}"#.into()),
@@ -137,9 +189,13 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
 
 pub async fn serve(listener: tokio::net::TcpListener) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else { continue };
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
         tokio::spawn(async move {
-            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(handle)).await;
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service_fn(handle))
+                .await;
         });
     }
 }
@@ -147,7 +203,9 @@ pub async fn serve(listener: tokio::net::TcpListener) {
 #[allow(dead_code)]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await.expect("port 8080 is in use");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
+        .await
+        .expect("port 8080 is in use");
     println!("shop server on http://127.0.0.1:8080");
     serve(listener).await;
 }

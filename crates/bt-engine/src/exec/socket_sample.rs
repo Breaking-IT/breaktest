@@ -137,7 +137,10 @@ impl User<'_> {
         let inspect = self.verbose && recorder.json;
         let capture_handshake = inspect
             || recorder.studio_details
-            || recorder.rows.as_ref().is_some_and(|rows| rows.records_errors());
+            || recorder
+                .rows
+                .as_ref()
+                .is_some_and(|rows| rows.records_errors());
         drop(recorder);
         let (protocol, name, payload, url, id, keep, read_once, optional_timeout, empty_status) =
             match op {

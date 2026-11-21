@@ -22,12 +22,20 @@ static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
 fn option(name: &str, default: u64) -> u64 {
     let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(default)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn answer(path: &str, body: &Bytes) -> Bytes {
     if path == "/__stats" {
-        return Bytes::from(format!("{{\"requests\":{},\"connections\":{}}}", REQUESTS.load(Ordering::Relaxed), CONNECTIONS.load(Ordering::Relaxed)));
+        return Bytes::from(format!(
+            "{{\"requests\":{},\"connections\":{}}}",
+            REQUESTS.load(Ordering::Relaxed),
+            CONNECTIONS.load(Ordering::Relaxed)
+        ));
     }
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     body.clone()
@@ -40,25 +48,45 @@ where
     CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let service = service_fn(move |request: Request<Incoming>| {
         let bytes = answer(request.uri().path(), &body);
-        async move { Ok::<_, std::convert::Infallible>(Response::builder().header("content-type", "application/octet-stream").body(Full::new(bytes)).unwrap()) }
+        async move {
+            Ok::<_, std::convert::Infallible>(
+                Response::builder()
+                    .header("content-type", "application/octet-stream")
+                    .body(Full::new(bytes))
+                    .unwrap(),
+            )
+        }
     });
-    let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(socket), service).await;
+    let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+        .serve_connection(TokioIo::new(socket), service)
+        .await;
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (http, https) = (option("--http", 18080) as u16, option("--https", 18443) as u16);
+    let (http, https) = (
+        option("--http", 18080) as u16,
+        option("--https", 18443) as u16,
+    );
     let body = Bytes::from(vec![b'x'; option("--body", 1024) as usize]);
     let made = rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])?;
     let tls = |alpn: &[&[u8]]| -> Result<rustls::ServerConfig, Box<dyn std::error::Error>> {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![made.cert.der().clone()], key)?;
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)?;
         config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
         Ok(config)
     };
     let tcp_tls = Arc::new(tls(&[b"h2", b"http/1.1"])?);
     let quic_tls = tls(&[b"h3"])?;
 
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(option("--threads", 2) as usize).enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(option("--threads", 2) as usize)
+        .enable_all()
+        .build()?;
     runtime.block_on(async move {
         let plain = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, http)).await?;
         let secure = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, https)).await?;

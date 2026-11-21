@@ -43,7 +43,9 @@ impl Capture {
     /// the run's own messages stay longest, so the end of a run is never lost.
     fn push(&mut self, mut value: Value) {
         if let Some(fields) = value.as_object_mut() {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
             fields.insert("capturedAtMs".into(), (now.as_millis() as u64).into());
         }
         let mut size = results::cap_fields(&mut value);
@@ -53,7 +55,9 @@ impl Capture {
             self.truncated = true;
             return;
         }
-        if self.bytes + size > results::FULL_BYTES && (passed || self.bytes + size > results::HARD_BYTES) {
+        if self.bytes + size > results::FULL_BYTES
+            && (passed || self.bytes + size > results::HARD_BYTES)
+        {
             value = results::slim(&value);
             size = value.to_string().len();
             self.slimmed += 1;
@@ -64,7 +68,11 @@ impl Capture {
             return;
         }
         self.bytes += size;
-        let slim = if value.get("requestHeaders").is_some() || value.get("responseBody").is_some() { results::slim(&value).to_string().len() } else { size };
+        let slim = if value.get("requestHeaders").is_some() || value.get("responseBody").is_some() {
+            results::slim(&value).to_string().len()
+        } else {
+            size
+        };
         self.sizes.push((size, slim.min(size)));
         self.events.push(value);
     }
@@ -121,7 +129,14 @@ impl Server {
         if !root.is_dir() {
             return Err("Root must be a directory".into());
         }
-        Ok(Self { root, plan: None, project: None, exe, allow_load, run: None })
+        Ok(Self {
+            root,
+            plan: None,
+            project: None,
+            exe,
+            allow_load,
+            run: None,
+        })
     }
     /// The server for the project Studio has open: it is opened at once, so `validate` works
     /// before `plan_open`.
@@ -129,14 +144,25 @@ impl Server {
         let given = self.resolve(&plan.to_string_lossy(), false)?;
         let manifest = bt_plan::load::resolve(&given);
         if !manifest.exists() {
-            return Err(format!("{} is not a TypeScript project ({})", given.display(), bt_plan::typescript::MANIFEST));
+            return Err(format!(
+                "{} is not a TypeScript project ({})",
+                given.display(),
+                bt_plan::typescript::MANIFEST
+            ));
         }
         let path = self.resolve(&manifest.to_string_lossy(), false)?;
         if !bt_plan::typescript::is_typescript(&path) {
-            return Err(format!("{} is not a TypeScript project ({})", path.display(), bt_plan::typescript::MANIFEST));
+            return Err(format!(
+                "{} is not a TypeScript project ({})",
+                path.display(),
+                bt_plan::typescript::MANIFEST
+            ));
         }
         let root = path.parent().map(Path::to_owned);
-        self.project = root.filter(|_| path.file_name().is_some_and(|n| n == bt_plan::typescript::MANIFEST));
+        self.project = root.filter(|_| {
+            path.file_name()
+                .is_some_and(|n| n == bt_plan::typescript::MANIFEST)
+        });
         self.plan = Some(path);
         Ok(self)
     }
@@ -219,7 +245,9 @@ impl Server {
     }
     /// Studio's state, when it runs with this plan open.
     pub fn snapshot(&self) -> Result<Option<Value>> {
-        let Some(snapshot) = self.bridge("snapshot", json!({}))? else { return Ok(None) };
+        let Some(snapshot) = self.bridge("snapshot", json!({}))? else {
+            return Ok(None);
+        };
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
         if self.resolve(string(&snapshot, "path")?, false)? != plan {
             return Err("Studio has a different plan open".into());
@@ -228,12 +256,28 @@ impl Server {
     }
     /// The file in Studio's editor (one of the project's files).
     fn studio_file(&self, snapshot: &Value) -> Result<PathBuf> {
-        self.resolve(snapshot["file"].as_str().map_or_else(|| string(snapshot, "path"), Ok)?, false)
+        self.resolve(
+            snapshot["file"]
+                .as_str()
+                .map_or_else(|| string(snapshot, "path"), Ok)?,
+            false,
+        )
     }
     /// A path relative to the project (or plan) folder, as tools report files.
     fn relative(&self, path: &Path) -> String {
-        let base = self.project.clone().or_else(|| self.plan.as_ref().and_then(|p| p.parent().map(Path::to_owned))).unwrap_or_else(|| self.root.clone());
-        path.strip_prefix(&base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+        let base = self
+            .project
+            .clone()
+            .or_else(|| {
+                self.plan
+                    .as_ref()
+                    .and_then(|p| p.parent().map(Path::to_owned))
+            })
+            .unwrap_or_else(|| self.root.clone());
+        path.strip_prefix(&base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
     }
     /// A file's text: Studio's editor buffer when it is the open file there, its unsaved text
     /// when Studio holds that for another file, else the file on disk.
@@ -254,7 +298,10 @@ impl Server {
     fn buffers(&self) -> Result<bt_plan::Buffers> {
         let mut out = bt_plan::Buffers::new();
         if let Some(snapshot) = self.snapshot()? {
-            out.insert(self.studio_file(&snapshot)?, string(&snapshot, "text")?.into());
+            out.insert(
+                self.studio_file(&snapshot)?,
+                string(&snapshot, "text")?.into(),
+            );
             for (file, text) in snapshot["dirtyFiles"].as_object().into_iter().flatten() {
                 if let (Ok(path), Some(text)) = (self.resolve(file, false), text.as_str()) {
                     out.insert(path, text.into());
@@ -270,11 +317,19 @@ impl Server {
                 let given = self.resolve(string(args, "path")?, false)?;
                 let manifest = bt_plan::load::resolve(&given);
                 if !manifest.exists() {
-                    return Err(format!("{} is not a TypeScript project: open a folder with {}, or that file", self.relative(&given), bt_plan::typescript::MANIFEST));
+                    return Err(format!(
+                        "{} is not a TypeScript project: open a folder with {}, or that file",
+                        self.relative(&given),
+                        bt_plan::typescript::MANIFEST
+                    ));
                 }
                 let path = self.resolve(&manifest.to_string_lossy(), false)?;
                 if !bt_plan::typescript::is_typescript(&path) {
-                    return Err(format!("{} is not a TypeScript project: open a folder with {}, or that file", self.relative(&path), bt_plan::typescript::MANIFEST));
+                    return Err(format!(
+                        "{} is not a TypeScript project: open a folder with {}, or that file",
+                        self.relative(&path),
+                        bt_plan::typescript::MANIFEST
+                    ));
                 }
                 self.ts_open(args, path)
             }
@@ -286,56 +341,106 @@ impl Server {
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
                         let result = self.status()?;
-                        if result["state"] == "finished" || Instant::now() >= deadline { return Ok(result); }
+                        if result["state"] == "finished" || Instant::now() >= deadline {
+                            return Ok(result);
+                        }
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
                 Ok(started)
             }
-            "guide" => Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())})),
-            "script_api" => Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE})),
+            "guide" => {
+                Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())}))
+            }
+            "script_api" => {
+                Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE}))
+            }
             "run_status" => self.status(),
             "run_events" => {
-                let run = self.run.as_ref().ok_or("No validation yet: call validate first")?;
+                let run = self
+                    .run
+                    .as_ref()
+                    .ok_or("No validation yet: call validate first")?;
                 Ok(results::list(&run.refresh()?.events, args))
             }
             "run_event" => {
-                let run = self.run.as_ref().ok_or("No validation yet: call validate first")?;
+                let run = self
+                    .run
+                    .as_ref()
+                    .ok_or("No validation yet: call validate first")?;
                 let capture = run.refresh()?;
                 let index = args["index"].as_u64().unwrap_or(u64::MAX) as usize;
-                let has = capture.events.get(index).and_then(|e| e["rec"].as_str()).map(|id| self.recording(id).is_ok());
+                let has = capture
+                    .events
+                    .get(index)
+                    .and_then(|e| e["rec"].as_str())
+                    .map(|id| self.recording(id).is_ok());
                 results::one(&capture.events, args, has)
             }
             "recorded_get" => {
-                let id = match (args["id"].as_str().or(args["rec"].as_str()), args["index"].as_u64()) {
+                let id = match (
+                    args["id"].as_str().or(args["rec"].as_str()),
+                    args["index"].as_u64(),
+                ) {
                     (Some(id), _) => id.to_owned(),
                     (None, Some(index)) => {
-                        let run = self.run.as_ref().ok_or("No validation yet: pass `id` or validate first")?;
+                        let run = self
+                            .run
+                            .as_ref()
+                            .ok_or("No validation yet: pass `id` or validate first")?;
                         let capture = run.refresh()?;
                         capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no request `id`: its request was not made from a recording"))?
                     }
-                    _ => return Err("Pass `id` (a request's id; `rec` also works) or `index` (a run event)".into()),
+                    _ => {
+                        return Err(
+                            "Pass `id` (a request's id; `rec` also works) or `index` (a run event)"
+                                .into(),
+                        );
+                    }
                 };
                 let r = self.recording(&id)?;
-                let max = args["maxBodyBytes"].as_u64().unwrap_or(6000).clamp(200, 100_000) as usize;
-                Ok(results::recording(&r, max, args["bodyOffset"].as_u64().unwrap_or(0) as usize))
+                let max = args["maxBodyBytes"]
+                    .as_u64()
+                    .unwrap_or(6000)
+                    .clamp(200, 100_000) as usize;
+                Ok(results::recording(
+                    &r,
+                    max,
+                    args["bodyOffset"].as_u64().unwrap_or(0) as usize,
+                ))
             }
             "recorded_compare" => {
-                let run = self.run.as_ref().ok_or("No validation yet: call validate first")?;
+                let run = self
+                    .run
+                    .as_ref()
+                    .ok_or("No validation yet: call validate first")?;
                 let capture = run.refresh()?;
                 match args["index"].as_u64() {
                     Some(index) => {
-                        let event = capture.events.get(index as usize).ok_or(format!("No event {index}"))?;
-                        let id = event["rec"].as_str().ok_or("This request has no `id`, so there is no recording to compare with")?;
+                        let event = capture
+                            .events
+                            .get(index as usize)
+                            .ok_or(format!("No event {index}"))?;
+                        let id = event["rec"].as_str().ok_or(
+                            "This request has no `id`, so there is no recording to compare with",
+                        )?;
                         let mut out = results::compare(index as usize, event, &self.recording(id)?);
-                        let stale = results::stale_values(index as usize, &capture.events, &|id| self.recording(id).ok());
+                        let stale = results::stale_values(index as usize, &capture.events, &|id| {
+                            self.recording(id).ok()
+                        });
                         if !stale.is_empty() {
                             out["staleValues"] = json!(stale);
-                            out["staleNote"] = json!("These values were sent as recorded literals: an earlier recorded response returned them, but in this run that response returned something else. Add an extractor on the request in recordedIn (sourcePath of that event) and send vu.vars.<name> here.");
+                            out["staleNote"] = json!(
+                                "These values were sent as recorded literals: an earlier recorded response returned them, but in this run that response returned something else. Add an extractor on the request in recordedIn (sourcePath of that event) and send vu.vars.<name> here."
+                            );
                         }
                         Ok(out)
                     }
-                    None => Ok(results::divergences(&capture.events, |id| self.recording(id).ok(), args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize)),
+                    None => Ok(results::divergences(
+                        &capture.events,
+                        |id| self.recording(id).ok(),
+                        args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize,
+                    )),
                 }
             }
             "run_stop" => {
@@ -369,7 +474,10 @@ impl Server {
 
     /// The recording `id` from the store of recordings beside the open plan.
     fn recording(&self, id: &str) -> Result<bt_recorder::recorded::Recording> {
-        let plan = self.plan.as_ref().ok_or("Open the plan first (plan_open)")?;
+        let plan = self
+            .plan
+            .as_ref()
+            .ok_or("Open the plan first (plan_open)")?;
         let dir = bt_recorder::recorded::dir_for(plan);
         bt_recorder::recorded::load(&dir, id).map_err(|e| format!("{e}. Recordings are written when a HAR is imported with record ids; this plan's store is {}", self.relative(&dir)))
     }
@@ -570,11 +678,27 @@ impl Server {
             }
         }
         let capture = run.refresh()?;
-        let state = if run.exit.is_some() && capture.readers == 0 { "finished" } else if run.exit.is_some() { "draining" } else { "running" };
-        let mut result = results::digest(&capture.events, state, &run.exit, capture.truncated, capture.slimmed, capture.dropped);
+        let state = if run.exit.is_some() && capture.readers == 0 {
+            "finished"
+        } else if run.exit.is_some() {
+            "draining"
+        } else {
+            "running"
+        };
+        let mut result = results::digest(
+            &capture.events,
+            state,
+            &run.exit,
+            capture.truncated,
+            capture.slimmed,
+            capture.dropped,
+        );
         // Studio's Results panel gets the events themselves, within what its bridge reads: at
         // most once a second while the run goes on, and whenever it has finished.
-        let due = state != "running" || run.forwarded.is_none_or(|(at, count)| count != capture.events.len() && at.elapsed() >= Duration::from_secs(1));
+        let due = state != "running"
+            || run.forwarded.is_none_or(|(at, count)| {
+                count != capture.events.len() && at.elapsed() >= Duration::from_secs(1)
+            });
         let studio = due.then(|| json!({"state":state,"exit":run.exit,"events":results::for_studio(&capture.events, &capture.sizes),"truncated":capture.truncated || capture.slimmed > 0}));
         let count = capture.events.len();
         drop(capture);
@@ -816,10 +940,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                                     .unwrap_or_else(|| json!({}));
                                 if !args.is_object() {
                                     Err((-32602, "arguments must be an object".into()))
-                                } else if !tools_for(&server)
-                                    .iter()
-                                    .any(|t| t["name"] == name)
-                                {
+                                } else if !tools_for(&server).iter().any(|t| t["name"] == name) {
                                     Err((-32602, format!("Unknown or unavailable tool: {name}")))
                                 } else if let Err(error) = validate_arguments(
                                     &tools_for(&server)
@@ -862,9 +983,13 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
 /// Writes AGENTS.md, CLAUDE.md (the guide of a TypeScript project) and .mcp.json.
 pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
     let root = root.canonicalize().map_err(err)?;
-    let configuration = json!({"mcpServers":{"breaktest":{"command":exe,"args":["mcp", "--root", root]}}});
+    let configuration =
+        json!({"mcpServers":{"breaktest":{"command":exe,"args":["mcp", "--root", root]}}});
     // The declarations are in the server's `guide` tool.
-    let guide = format!("{}\nThe `guide` tool of the breaktest MCP server (or `bt guide`) has the full reference: the API how-to, the repair recipe and the `breaktest` declarations.\n", typescript::guide(exe, bt_plan::typescript::MANIFEST));
+    let guide = format!(
+        "{}\nThe `guide` tool of the breaktest MCP server (or `bt guide`) has the full reference: the API how-to, the repair recipe and the `breaktest` declarations.\n",
+        typescript::guide(exe, bt_plan::typescript::MANIFEST)
+    );
     let files = [
         ("AGENTS.md", guide.clone()),
         ("CLAUDE.md", guide),

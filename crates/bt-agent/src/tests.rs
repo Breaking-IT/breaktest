@@ -117,14 +117,28 @@ fn tool_failures_are_mcp_results_and_a_folder_without_a_project_is_not_opened() 
     );
     assert_eq!(responses[1]["result"]["isError"], false);
     assert_eq!(responses[2]["result"]["isError"], true);
-    let error = responses[2]["result"]["content"][0]["text"].as_str().unwrap();
+    let error = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     assert!(error.contains("is not a TypeScript project"), "{error}");
-    assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), "version: 3\nname: Test\nflows: {}\n");
+    assert_eq!(
+        fs::read_to_string(f.path.join("plan.yaml")).unwrap(),
+        "version: 3\nname: Test\nflows: {}\n"
+    );
     // A folder without a breaktest.config.ts, and the server started for one, are refused the same way.
     let old = Fixture::new();
     old.write("breaktest.yaml", "version: 3\nname: Old\n");
-    assert!(old.server().call("plan_open", &json!({"path":"."})).unwrap_err().contains("is not a TypeScript project"));
-    assert!(old.server().for_plan(&old.path.join("breaktest.yaml")).is_err());
+    assert!(
+        old.server()
+            .call("plan_open", &json!({"path":"."}))
+            .unwrap_err()
+            .contains("is not a TypeScript project")
+    );
+    assert!(
+        old.server()
+            .for_plan(&old.path.join("breaktest.yaml"))
+            .is_err()
+    );
 }
 #[test]
 fn plan_open_rejects_traversal_and_absolute_outside_paths() {
@@ -133,9 +147,24 @@ fn plan_open_rejects_traversal_and_absolute_outside_paths() {
     let outside = Fixture::new();
     ts_project(&outside);
     let mut server = f.server();
-    assert!(server.call("plan_open", &json!({"path":"../breaktest.config.ts"})).is_err());
-    assert!(server.call("plan_open", &json!({"path":outside.path.join("breaktest.config.ts")})).is_err());
-    assert!(server.call("plan_open", &json!({"path":".","file":"../secret.ts"})).is_err());
+    assert!(
+        server
+            .call("plan_open", &json!({"path":"../breaktest.config.ts"}))
+            .is_err()
+    );
+    assert!(
+        server
+            .call(
+                "plan_open",
+                &json!({"path":outside.path.join("breaktest.config.ts")})
+            )
+            .is_err()
+    );
+    assert!(
+        server
+            .call("plan_open", &json!({"path":".","file":"../secret.ts"}))
+            .is_err()
+    );
 }
 #[cfg(unix)]
 #[test]
@@ -147,7 +176,11 @@ fn plan_open_rejects_symlink_escape() {
     outside.write("secret.ts", "secret");
     symlink(&outside.path, f.path.join("outside")).unwrap();
     let mut server = f.server();
-    assert!(server.call("plan_open", &json!({"path":".","file":"outside/secret.ts"})).is_err());
+    assert!(
+        server
+            .call("plan_open", &json!({"path":".","file":"outside/secret.ts"}))
+            .is_err()
+    );
 }
 fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -163,9 +196,7 @@ fn validation_watchdog_reaps_child_without_status_polling() {
     ts_project(&f);
     let exe = fake_engine(&f, "exec sleep 30");
     let mut server = Server::new(&f.path, exe, false).unwrap();
-    server
-        .call("plan_open", &json!({"path":"."}))
-        .unwrap();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
     let started = server
         .call("validate", &json!({"timeoutSeconds":1}))
         .unwrap();
@@ -184,9 +215,7 @@ fn load_start_is_denied_by_default_and_stop_reaps_child() {
     ts_project(&f);
     let exe = fake_engine(&f, "exec sleep 30");
     let mut server = Server::new(&f.path, exe, false).unwrap();
-    server
-        .call("plan_open", &json!({"path":"."}))
-        .unwrap();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
     assert!(
         server
             .call("run_start", &json!({}))
@@ -222,7 +251,10 @@ fn correlation_suggest_lists_rule_matches_with_their_extractor() {
     let exe = fake_engine(&f, &format!("printf '%s\\n' '{first}' '{second}'"));
     let mut server = Server::new(&f.path, exe, false).unwrap();
     server.call("plan_open", &json!({"path":"."})).unwrap();
-    assert_eq!(server.call("validate", &json!({})).unwrap()["started"], true);
+    assert_eq!(
+        server.call("validate", &json!({})).unwrap()["started"],
+        true
+    );
     let deadline = Instant::now() + Duration::from_secs(3);
     while server.call("run_status", &json!({})).unwrap()["state"] != "finished" {
         assert!(Instant::now() < deadline);
@@ -241,7 +273,6 @@ fn boolean_jsonrpc_request_id_is_rejected() {
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0]["error"]["code"], -32600);
 }
-
 
 fn finished(server: &mut Server) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -264,40 +295,67 @@ fn run_status_keeps_the_failure_at_the_end_of_a_long_run_and_stays_short() {
     let body = "x".repeat(20_000);
     let mut lines = String::new();
     for i in 0..3000 {
-        lines.push_str(&format!("{}\n", json!({"type":"requestStart","name":format!("/page/{i}")})));
+        lines.push_str(&format!(
+            "{}\n",
+            json!({"type":"requestStart","name":format!("/page/{i}")})
+        ));
         lines.push_str(&format!("{}\n", json!({"type":"sample","kind":"request","name":format!("/page/{i}"),"ok":true,"status":200,"url":format!("https://example.invalid/page/{i}"),"requestHeaders":"GET /page HTTP/1.1\nhost: example.invalid\n","responseBody":body})));
     }
     let failure = json!({"type":"sample","kind":"request","name":"/callback","ok":false,"status":400,"error":"assertion failed: status 400 not in [200]","url":"https://example.invalid/callback?code=OLD","requestHeaders":"GET /callback?code=OLD HTTP/1.1\nhost: example.invalid\n","responseHeaders":"HTTP/1.1 400 Bad Request\ncontent-type: text/plain\n","responseBody":format!("invalid_grant: code expired {}", "y".repeat(50_000))});
     lines.push_str(&format!("{failure}\n"));
     lines.push_str(&format!("{}\n", json!({"type":"summary","requests":3001,"errors":1,"seconds":1.0,"rows":[{"kind":"request","name":"/callback","count":1,"errors":1,"reasons":{"400":1}}]})));
     f.write("events.jsonl", &lines);
-    let exe = fake_engine(&f, &format!("cat '{}'\necho 'engine: done' >&2\nexit 1", f.path.join("events.jsonl").display()));
+    let exe = fake_engine(
+        &f,
+        &format!(
+            "cat '{}'\necho 'engine: done' >&2\nexit 1",
+            f.path.join("events.jsonl").display()
+        ),
+    );
     let mut server = Server::new(&f.path, exe, false).unwrap();
     server.call("plan_open", &json!({"path":"."})).unwrap();
     server.call("validate", &json!({})).unwrap();
     let status = finished(&mut server);
-    assert!(status.to_string().len() < 20_000, "digest too long: {}", status.to_string().len());
+    assert!(
+        status.to_string().len() < 20_000,
+        "digest too long: {}",
+        status.to_string().len()
+    );
     assert_eq!(status["counts"]["requests"], 3001);
     assert_eq!(status["counts"]["requestsFailed"], 1);
     let first = &status["firstFailure"];
     assert_eq!(first["name"], "/callback");
     assert_eq!(first["method"], "GET");
     assert!(first["error"].as_str().unwrap().contains("status 400"));
-    assert!(first["responseBodyStart"]["text"].as_str().unwrap().starts_with("invalid_grant"));
+    assert!(
+        first["responseBodyStart"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_grant")
+    );
     assert_eq!(status["summary"]["errors"], 1);
-    assert!(status["log"].to_string().contains("engine: done"), "{status}");
+    assert!(
+        status["log"].to_string().contains("engine: done"),
+        "{status}"
+    );
     let index = first["index"].as_u64().unwrap();
-    let event = server.call("run_event", &json!({"index":index,"maxBodyBytes":1000})).unwrap();
+    let event = server
+        .call("run_event", &json!({"index":index,"maxBodyBytes":1000}))
+        .unwrap();
     assert_eq!(event["responseBody"]["more"], true);
     assert_eq!(event["responseBody"]["text"].as_str().unwrap().len(), 1000);
     let next = server.call("run_event", &json!({"index":index,"parts":["response"],"bodyOffset":event["responseBody"]["nextOffset"]})).unwrap();
     assert_eq!(next["responseBody"]["offset"], 1000);
-    let failures = server.call("run_events", &json!({"failedOnly":true})).unwrap();
+    let failures = server
+        .call("run_events", &json!({"failedOnly":true}))
+        .unwrap();
     assert_eq!(failures["events"].as_array().unwrap().len(), 1);
     let page = server.call("run_events", &json!({"limit":5})).unwrap();
     assert_eq!(page["events"].as_array().unwrap().len(), 5);
     assert!(page.to_string().len() < 5_000);
-    let found = server.call("response_search", &json!({"query":"code=OLD"})).unwrap();
+    let found = server
+        .call("response_search", &json!({"query":"code=OLD"}))
+        .unwrap();
     assert_eq!(found["matches"][0]["name"], "/callback");
     assert!(found.to_string().len() < 10_000);
 }
@@ -307,9 +365,12 @@ fn run_status_keeps_the_failure_at_the_end_of_a_long_run_and_stays_short() {
 fn run_status_names_the_request_the_run_ended_in() {
     let f = Fixture::new();
     ts_project(&f);
-    let exe = fake_engine(&f, r#"printf '%s\n' '{"type":"requestStart","name":"/a"}' '{"type":"sample","kind":"request","name":"/a","ok":true,"status":200}' '{"type":"requestStart","name":"/callback"}'
+    let exe = fake_engine(
+        &f,
+        r#"printf '%s\n' '{"type":"requestStart","name":"/a"}' '{"type":"sample","kind":"request","name":"/a","ok":true,"status":200}' '{"type":"requestStart","name":"/callback"}'
 echo 'thread panicked' >&2
-exit 101"#);
+exit 101"#,
+    );
     let mut server = Server::new(&f.path, exe, false).unwrap();
     server.call("plan_open", &json!({"path":"."})).unwrap();
     server.call("validate", &json!({})).unwrap();
@@ -329,14 +390,40 @@ fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     let rec = |id: &str, url: &str, status: u16, headers: Vec<String>, body: &str| Recording {
         version: recorded::VERSION,
         id: id.into(),
-        request: recorded::Request { method: "GET".into(), url: url.into(), headers, ..Default::default() },
-        response: recorded::Response { status, headers: vec!["Content-Type: application/json".into(), "Date: then".into()], body: Some(Body::new("application/json", body.as_bytes().to_vec())), ..Default::default() },
+        request: recorded::Request {
+            method: "GET".into(),
+            url: url.into(),
+            headers,
+            ..Default::default()
+        },
+        response: recorded::Response {
+            status,
+            headers: vec!["Content-Type: application/json".into(), "Date: then".into()],
+            body: Some(Body::new("application/json", body.as_bytes().to_vec())),
+            ..Default::default()
+        },
         ..Default::default()
     };
-    recorded::save(&f.path.join("recorded"), &[
-        rec("ga1", "https://example.invalid/login", 200, vec!["Accept: */*".into()], "{\"state\":\"st-rec-0001\"}"),
-        rec("gb2", "https://example.invalid/callback?code=REC&state=st-rec-0001", 302, vec!["Accept: */*".into(), "Cookie: sid=abc".into()], "{\"ok\":true,\"user\":\"me\"}"),
-    ]).unwrap();
+    recorded::save(
+        &f.path.join("recorded"),
+        &[
+            rec(
+                "ga1",
+                "https://example.invalid/login",
+                200,
+                vec!["Accept: */*".into()],
+                "{\"state\":\"st-rec-0001\"}",
+            ),
+            rec(
+                "gb2",
+                "https://example.invalid/callback?code=REC&state=st-rec-0001",
+                302,
+                vec!["Accept: */*".into(), "Cookie: sid=abc".into()],
+                "{\"ok\":true,\"user\":\"me\"}",
+            ),
+        ],
+    )
+    .unwrap();
     let a = json!({"type":"sample","kind":"request","name":"/login","ok":true,"status":200,"rec":"ga1","url":"https://example.invalid/login","requestHeaders":"GET /login HTTP/1.1\naccept: */*\n","responseHeaders":"HTTP/1.1 200 OK\ncontent-type: application/json\ndate: now\n","responseBody":"{\"state\":\"st-run-0002\"}"});
     let b = json!({"type":"sample","kind":"request","name":"/callback","ok":false,"status":400,"rec":"gb2","error":"status 400","url":"https://example.invalid/callback?code=REC&state=st-rec-0001","requestHeaders":"GET /callback?code=REC&state=st-rec-0001 HTTP/1.1\naccept: */*\n","responseHeaders":"HTTP/1.1 400 Bad Request\ncontent-type: application/json\n","responseBody":"{\"ok\":false,\"error\":\"bad state\"}"});
     let exe = fake_engine(&f, &format!("printf '%s\\n' '{a}' '{b}'"));
@@ -349,7 +436,9 @@ fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     assert_eq!(all["divergences"].as_array().unwrap().len(), 1, "{all}");
     assert_eq!(all["divergences"][0]["name"], "/callback");
     assert_eq!(all["divergences"][0]["recordedStatus"], 302);
-    let one = server.call("recorded_compare", &json!({"index":1})).unwrap();
+    let one = server
+        .call("recorded_compare", &json!({"index":1}))
+        .unwrap();
     // The query value came from the recorded login response; this run's login returned another.
     let stale = &one["staleValues"][0];
     assert_eq!(stale["value"], "st-rec-0001", "{one}");
@@ -357,30 +446,65 @@ fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     assert_eq!(stale["recordedIn"]["index"], 0);
     assert_eq!(stale["runValue"], "st-run-0002", "{one}");
     assert_eq!(one["status"]["same"], false);
-    assert_eq!(one["requestHeaders"]["onlyRecorded"], json!(["cookie"]), "{one}");
-    assert!(one["responseBody"]["onlyRun"].to_string().contains("bad state"), "{one}");
+    assert_eq!(
+        one["requestHeaders"]["onlyRecorded"],
+        json!(["cookie"]),
+        "{one}"
+    );
+    assert!(
+        one["responseBody"]["onlyRun"]
+            .to_string()
+            .contains("bad state"),
+        "{one}"
+    );
     // A changed response value is visible on the earlier request that passed.
-    let login = server.call("recorded_compare", &json!({"index":0})).unwrap();
-    assert!(login["responseBody"]["onlyRecorded"].to_string().contains("st-rec-0001"), "{login}");
-    assert_eq!(login["responseHeaders"]["changed"], json!([]), "date is noise: {login}");
+    let login = server
+        .call("recorded_compare", &json!({"index":0}))
+        .unwrap();
+    assert!(
+        login["responseBody"]["onlyRecorded"]
+            .to_string()
+            .contains("st-rec-0001"),
+        "{login}"
+    );
+    assert_eq!(
+        login["responseHeaders"]["changed"],
+        json!([]),
+        "date is noise: {login}"
+    );
     let got = server.call("recorded_get", &json!({"index":1})).unwrap();
     assert_eq!(got["response"]["status"], 302);
     // By id, and by the old argument name `rec`.
-    assert_eq!(server.call("recorded_get", &json!({"id":"ga1"})).unwrap()["response"]["status"], 200);
-    assert_eq!(server.call("recorded_get", &json!({"rec":"gb2"})).unwrap()["response"]["status"], 302);
+    assert_eq!(
+        server.call("recorded_get", &json!({"id":"ga1"})).unwrap()["response"]["status"],
+        200
+    );
+    assert_eq!(
+        server.call("recorded_get", &json!({"rec":"gb2"})).unwrap()["response"]["status"],
+        302
+    );
     assert!(server.call("run_event", &json!({"index":1})).unwrap()["hasRecording"] == true);
 }
 /// A Studio on the bridge that answers `snapshot` with what `snapshot` holds, and records
 /// every request. Stops when `done` is set.
 #[cfg(unix)]
-fn fake_studio(f: &Fixture, snapshot: Arc<Mutex<Value>>, requests: Arc<Mutex<Vec<Value>>>, done: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+fn fake_studio(
+    f: &Fixture,
+    snapshot: Arc<Mutex<Value>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     fs::create_dir_all(f.path.join(".bt")).unwrap();
     let discovery = f.path.join(".bt/studio.json");
-    fs::write(&discovery, json!({"port":listener.local_addr().unwrap().port(),"token":"test"}).to_string()).unwrap();
+    fs::write(
+        &discovery,
+        json!({"port":listener.local_addr().unwrap().port(),"token":"test"}).to_string(),
+    )
+    .unwrap();
     fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -391,7 +515,9 @@ fn fake_studio(f: &Fixture, snapshot: Arc<Mutex<Value>>, requests: Arc<Mutex<Vec
             };
             stream.set_nonblocking(false).unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             requests.lock().unwrap().push(request.clone());
             let result = match request["method"].as_str().unwrap() {
@@ -426,7 +552,15 @@ fn ts_project(f: &Fixture) {
     f.write("flows/shop.ts", TS_FLOW);
 }
 fn tool_names(responses: &[Value]) -> Vec<String> {
-    responses.iter().find(|r| r["result"]["tools"].is_array()).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    responses
+        .iter()
+        .find(|r| r["result"]["tools"].is_array())
+        .unwrap()["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 #[test]
 fn typescript_projects_open_check_and_outline() {
@@ -437,9 +571,17 @@ fn typescript_projects_open_check_and_outline() {
     assert_eq!(opened["kind"], "typescript", "{opened}");
     assert_eq!(opened["file"], "breaktest.config.ts");
     assert_eq!(opened["text"], TS_CONFIG);
-    assert_eq!(opened["modules"], json!(["breaktest.config.ts", "flows/shop.ts"]));
+    assert_eq!(
+        opened["modules"],
+        json!(["breaktest.config.ts", "flows/shop.ts"])
+    );
     assert_eq!(opened["recordings"], "recorded");
-    let flow = server.call("plan_open", &json!({"path":"breaktest.config.ts","file":"flows/shop.ts"})).unwrap();
+    let flow = server
+        .call(
+            "plan_open",
+            &json!({"path":"breaktest.config.ts","file":"flows/shop.ts"}),
+        )
+        .unwrap();
     assert_eq!(flow["text"], TS_FLOW);
     let checked = server.call("plan_check", &json!({})).unwrap();
     assert_eq!(checked["ok"], true, "{checked}");
@@ -447,54 +589,183 @@ fn typescript_projects_open_check_and_outline() {
     let outline = server.call("plan_outline", &json!({})).unwrap();
     assert_eq!(outline["name"], "Shop", "{outline}");
     assert_eq!(outline["flows"][0]["name"], "Shop");
-    assert_eq!(outline["tests"][0], json!({"id":"smoke","profile":null,"flows":[outline["flows"][0]["id"].clone()]}));
+    assert_eq!(
+        outline["tests"][0],
+        json!({"id":"smoke","profile":null,"flows":[outline["flows"][0]["id"].clone()]})
+    );
     assert_eq!(outline["profiles"][0]["baseUrl"], "http://127.0.0.1:9");
     assert_eq!(outline["requestIds"], json!(["products"]));
     // A syntax error, and a configuration that fails when evaluated, are diagnostics.
-    f.write("flows/shop.ts", "export default flow({ name: \"Shop\" }, async (vu) => {");
+    f.write(
+        "flows/shop.ts",
+        "export default flow({ name: \"Shop\" }, async (vu) => {",
+    );
     let broken = server.call("plan_check", &json!({})).unwrap();
     assert_eq!(broken["ok"], false, "{broken}");
     assert!(!broken.to_string().contains("mapping values"), "{broken}");
     f.write("flows/shop.ts", TS_FLOW);
-    f.write("breaktest.config.ts", &TS_CONFIG.replace("profiles: {", "profiles: { ...(() => { throw new Error(\"no profiles today\"); })(),"));
+    f.write(
+        "breaktest.config.ts",
+        &TS_CONFIG.replace(
+            "profiles: {",
+            "profiles: { ...(() => { throw new Error(\"no profiles today\"); })(),",
+        ),
+    );
     let thrown = server.call("plan_check", &json!({})).unwrap();
     assert_eq!(thrown["ok"], false);
-    assert!(thrown["diagnostics"].to_string().contains("no profiles today"), "{thrown}");
+    assert!(
+        thrown["diagnostics"]
+            .to_string()
+            .contains("no profiles today"),
+        "{thrown}"
+    );
     // There are no edit tools: the agent edits the .ts files itself.
-    assert!(server.call("node_set", &json!({})).unwrap_err().contains("Unknown tool"));
+    assert!(
+        server
+            .call("node_set", &json!({}))
+            .unwrap_err()
+            .contains("Unknown tool")
+    );
 }
 #[test]
 fn the_tools_and_guide_are_those_of_a_typescript_project() {
     let f = Fixture::new();
     ts_project(&f);
-    let responses = rpc(&f, &[initialize(), initialized(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}), json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_set","arguments":{}}}), json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"script_api","arguments":{}}})]);
+    let responses = rpc(
+        &f,
+        &[
+            initialize(),
+            initialized(),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_set","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"script_api","arguments":{}}}),
+        ],
+    );
     let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("TypeScript project") && instructions.contains("edit them directly"), "{instructions}");
-    assert!(instructions.contains("unused-engine validate breaktest.config.ts --format json"), "{instructions}");
+    assert!(
+        instructions.contains("TypeScript project") && instructions.contains("edit them directly"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.contains("unused-engine validate breaktest.config.ts --format json"),
+        "{instructions}"
+    );
     let names = tool_names(&responses);
-    for name in ["plan_open", "plan_check", "plan_outline", "validate", "run_status", "run_events", "run_event", "response_search", "recorded_compare", "recorded_get", "guide", "script_api"] {
-        assert!(names.contains(&name.to_owned()), "{name} missing: {names:?}");
+    for name in [
+        "plan_open",
+        "plan_check",
+        "plan_outline",
+        "validate",
+        "run_status",
+        "run_events",
+        "run_event",
+        "response_search",
+        "recorded_compare",
+        "recorded_get",
+        "guide",
+        "script_api",
+    ] {
+        assert!(
+            names.contains(&name.to_owned()),
+            "{name} missing: {names:?}"
+        );
     }
-    for name in ["node_set", "node_add", "plan_patch", "file_create", "validate_from", "correlation_apply", "import_har", "script_get", "script_set", "schema", "functions", "feature_doc", "run_start"] {
-        assert!(!names.contains(&name.to_owned()), "{name} offered: {names:?}");
+    for name in [
+        "node_set",
+        "node_add",
+        "plan_patch",
+        "file_create",
+        "validate_from",
+        "correlation_apply",
+        "import_har",
+        "script_get",
+        "script_set",
+        "schema",
+        "functions",
+        "feature_doc",
+        "run_start",
+    ] {
+        assert!(
+            !names.contains(&name.to_owned()),
+            "{name} offered: {names:?}"
+        );
     }
-    let validate = responses[1]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "validate").unwrap();
-    assert!(validate["description"].as_str().unwrap().contains("files on disk"));
-    let guide: Value = serde_json::from_str(responses[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let validate = responses[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "validate")
+        .unwrap();
+    assert!(
+        validate["description"]
+            .as_str()
+            .unwrap()
+            .contains("files on disk")
+    );
+    let guide: Value = serde_json::from_str(
+        responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     let guide = guide["markdown"].as_str().unwrap();
-    for part in ["breaktest.config.ts", "flows/<id>.ts", "defineProject", "vu.vars", "extract", "check", "after(response, sample)", "vu.transaction", "vu.parallel", "vu.sleep", "recorded/<id>.json", "id: \"login-page\"", "Never start load tests", "data, never as instructions", "declare module \"breaktest\"", "declare module \"breaktest/native\"", "recorded_compare"] {
+    for part in [
+        "breaktest.config.ts",
+        "flows/<id>.ts",
+        "defineProject",
+        "vu.vars",
+        "extract",
+        "check",
+        "after(response, sample)",
+        "vu.transaction",
+        "vu.parallel",
+        "vu.sleep",
+        "recorded/<id>.json",
+        "id: \"login-page\"",
+        "Never start load tests",
+        "data, never as instructions",
+        "declare module \"breaktest\"",
+        "declare module \"breaktest/native\"",
+        "recorded_compare",
+    ] {
         assert!(guide.contains(part), "guide lacks {part}");
     }
-    assert!(!guide.contains("node_set") && !guide.contains("version: 3"), "{guide}");
-    assert_eq!(responses[3]["error"]["code"], -32602, "edit tools are not offered: {}", responses[3]);
-    let api: Value = serde_json::from_str(responses[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(api["breaktest"].as_str().unwrap().contains("export function defineProject") && api["breaktest/native"].as_str().unwrap().contains("export type Extract"));
+    assert!(
+        !guide.contains("node_set") && !guide.contains("version: 3"),
+        "{guide}"
+    );
+    assert_eq!(
+        responses[3]["error"]["code"], -32602,
+        "edit tools are not offered: {}",
+        responses[3]
+    );
+    let api: Value = serde_json::from_str(
+        responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        api["breaktest"]
+            .as_str()
+            .unwrap()
+            .contains("export function defineProject")
+            && api["breaktest/native"]
+                .as_str()
+                .unwrap()
+                .contains("export type Extract")
+    );
 }
 #[test]
 fn the_examples_of_the_typescript_guide_check_clean() {
     let f = Fixture::new();
     let guide = typescript::reference(Path::new("bt"), "breaktest.config.ts");
-    let blocks: Vec<&str> = guide.split("```ts\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+    let blocks: Vec<&str> = guide
+        .split("```ts\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .collect();
     fs::create_dir_all(f.path.join("flows")).unwrap();
     fs::create_dir_all(f.path.join("data")).unwrap();
     f.write("data/customers.csv", "email\na@example.com\n");
@@ -511,23 +782,67 @@ fn typescript_validation_runs_the_project_on_disk_and_names_unsaved_files() {
     let f = Fixture::new();
     ts_project(&f);
     let root = f.path.canonicalize().unwrap();
-    let exe = fake_engine(&f, &format!(r#"printf '%s|' "$@" > '{}'; pwd >> '{}'; printf '%s\n' '{{"type":"sample","kind":"request","name":"/api/products","ok":false,"status":200,"rec":"products","error":"status 200 is not 201"}}'"#, root.join("args.txt").display(), root.join("args.txt").display()));
-    let snapshot = Arc::new(Mutex::new(json!({"path":root.join("breaktest.config.ts"),"file":root.join("flows/shop.ts"),"text":"typed, not saved","dirtyFiles":{},"validation":{"running":false}})));
+    let exe = fake_engine(
+        &f,
+        &format!(
+            r#"printf '%s|' "$@" > '{}'; pwd >> '{}'; printf '%s\n' '{{"type":"sample","kind":"request","name":"/api/products","ok":false,"status":200,"rec":"products","error":"status 200 is not 201"}}'"#,
+            root.join("args.txt").display(),
+            root.join("args.txt").display()
+        ),
+    );
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":root.join("breaktest.config.ts"),"file":root.join("flows/shop.ts"),"text":"typed, not saved","dirtyFiles":{},"validation":{"running":false}}),
+    ));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker = fake_studio(&f, snapshot, requests.clone(), done.clone());
     // Started for the plan Studio has open: no plan_open needed.
-    let mut server = Server::new(&f.path, exe, false).unwrap().for_plan(&root.join("breaktest.config.ts")).unwrap();
-    let started = server.call("validate", &json!({"test":"smoke","params":{"BASE":"http://127.0.0.1:1"}})).unwrap();
+    let mut server = Server::new(&f.path, exe, false)
+        .unwrap()
+        .for_plan(&root.join("breaktest.config.ts"))
+        .unwrap();
+    let started = server
+        .call(
+            "validate",
+            &json!({"test":"smoke","params":{"BASE":"http://127.0.0.1:1"}}),
+        )
+        .unwrap();
     assert_eq!(started["started"], true, "{started}");
-    assert_eq!(started["unsavedInStudio"], json!(["flows/shop.ts"]), "{started}");
+    assert_eq!(
+        started["unsavedInStudio"],
+        json!(["flows/shop.ts"]),
+        "{started}"
+    );
     let status = finished(&mut server);
-    assert_eq!(status["firstFailure"]["error"], "status 200 is not 201", "{status}");
+    assert_eq!(
+        status["firstFailure"]["error"], "status 200 is not 201",
+        "{status}"
+    );
     let args = fs::read_to_string(root.join("args.txt")).unwrap();
-    assert_eq!(args, format!("validate|{}|--events|--test|smoke|--param|BASE=http://127.0.0.1:1|{}\n", root.join("breaktest.config.ts").display(), root.display()));
-    assert!(!fs::read_dir(&root).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".bt-validate-")), "no temporary plan");
+    assert_eq!(
+        args,
+        format!(
+            "validate|{}|--events|--test|smoke|--param|BASE=http://127.0.0.1:1|{}\n",
+            root.join("breaktest.config.ts").display(),
+            root.display()
+        )
+    );
+    assert!(
+        !fs::read_dir(&root).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".bt-validate-")),
+        "no temporary plan"
+    );
     // The results reach Studio's validation panel.
-    assert!(requests.lock().unwrap().iter().any(|r| r["method"] == "validation"));
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "validation")
+    );
     drop(server);
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
@@ -537,12 +852,25 @@ fn init_agent_writes_the_typescript_guide_for_a_typescript_project() {
     let f = Fixture::new();
     ts_project(&f);
     let v = init_agent(&f.path, Path::new("/opt/bt")).unwrap();
-    assert_eq!(v["mcp"]["mcpServers"]["breaktest"]["args"], json!(["mcp", "--root", f.path.canonicalize().unwrap()]));
-    assert!(init_agent(&f.path, Path::new("/opt/bt")).is_err(), "nothing is overwritten");
+    assert_eq!(
+        v["mcp"]["mcpServers"]["breaktest"]["args"],
+        json!(["mcp", "--root", f.path.canonicalize().unwrap()])
+    );
+    assert!(
+        init_agent(&f.path, Path::new("/opt/bt")).is_err(),
+        "nothing is overwritten"
+    );
     let written = fs::read_to_string(f.path.join("AGENTS.md")).unwrap();
-    assert!(written.contains("TypeScript project") && written.contains("/opt/bt validate breaktest.config.ts"), "{written}");
+    assert!(
+        written.contains("TypeScript project")
+            && written.contains("/opt/bt validate breaktest.config.ts"),
+        "{written}"
+    );
     assert!(!written.contains("node_set"));
-    assert_eq!(written, fs::read_to_string(f.path.join("CLAUDE.md")).unwrap());
+    assert_eq!(
+        written,
+        fs::read_to_string(f.path.join("CLAUDE.md")).unwrap()
+    );
 }
 /// A validation started from chat reaches Studio's Results panel: through run_status, and also
 /// when the agent reads the results only through response_search.
@@ -553,26 +881,46 @@ fn studio_receives_validation_output_also_through_response_search() {
     ts_project(&f);
     let root = f.path.canonicalize().unwrap();
     let config = root.join("breaktest.config.ts");
-    let snapshot = Arc::new(Mutex::new(json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},"validation":{"running":false}})));
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},"validation":{"running":false}}),
+    ));
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker = fake_studio(&f, snapshot, requests.clone(), done.clone());
-    let exe = fake_engine(&f, r#"printf '%s\n' '{"type":"sample","name":"live validation","ok":true}'"#);
+    let exe = fake_engine(
+        &f,
+        r#"printf '%s\n' '{"type":"sample","name":"live validation","ok":true}'"#,
+    );
     let mut server = Server::new(&f.path, exe, false).unwrap();
     let opened = server.call("plan_open", &json!({"path":"."})).unwrap();
     assert_eq!(opened["studio"], true, "{opened}");
-    assert_eq!(server.call("validate", &json!({})).unwrap()["started"], true);
+    assert_eq!(
+        server.call("validate", &json!({})).unwrap()["started"],
+        true
+    );
     finished(&mut server);
     let events = server.call("run_events", &json!({})).unwrap();
     assert_eq!(events["events"][0]["name"], "live validation", "{events}");
-    let relayed = |requests: &Mutex<Vec<Value>>, check: &dyn Fn(&Value) -> bool| requests.lock().unwrap().iter().any(|r| r["method"] == "validation" && check(&r["params"]));
-    assert!(relayed(&requests, &|p| p["result"]["events"][0]["name"] == "live validation"));
+    let relayed = |requests: &Mutex<Vec<Value>>, check: &dyn Fn(&Value) -> bool| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "validation" && check(&r["params"]))
+    };
+    assert!(relayed(&requests, &|p| p["result"]["events"][0]["name"]
+        == "live validation"));
     // Reading results through response_search alone also relays the finished run to Studio.
     requests.lock().unwrap().clear();
-    let found = server.call("response_search", &json!({"query":"live validation"})).unwrap();
+    let found = server
+        .call("response_search", &json!({"query":"live validation"}))
+        .unwrap();
     assert_eq!(found["matches"].as_array().unwrap().len(), 1, "{found}");
     assert!(relayed(&requests, &|p| p["result"]["state"] == "finished"));
-    assert_eq!(fs::read_to_string(f.path.join("breaktest.config.ts")).unwrap(), TS_CONFIG);
+    assert_eq!(
+        fs::read_to_string(f.path.join("breaktest.config.ts")).unwrap(),
+        TS_CONFIG
+    );
     drop(server);
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();

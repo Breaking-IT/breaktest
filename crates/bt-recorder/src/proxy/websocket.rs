@@ -105,9 +105,7 @@ pub(super) async fn upgrade(
             direction(sr, cw, &trail, false, ext.as_deref())
         );
     });
-    response
-        .body(full(Bytes::new()))
-        .map_err(|e| e.to_string())
+    response.body(full(Bytes::new())).map_err(|e| e.to_string())
 }
 async fn handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: S,

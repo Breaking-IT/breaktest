@@ -32,17 +32,39 @@ impl Runtime {
         Self::create(dir, timeout, None)
     }
 
-    pub fn for_run(dir: impl Into<PathBuf>, stop: Arc<std::sync::atomic::AtomicBool>) -> Arc<Runtime> {
+    pub fn for_run(
+        dir: impl Into<PathBuf>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<Runtime> {
         Self::create(dir, Duration::from_secs(5), Some(stop))
     }
 
-    fn create(dir: impl Into<PathBuf>, timeout: Duration, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Arc<Runtime> {
-        Arc::new(Runtime { dir: dir.into(), timeout, stop, shared: Mutex::default(), flow_csv: Mutex::default(), csv_warned: Mutex::default(), appender: OnceLock::new(), watched: Arc::default(), watchdog: OnceLock::new(), code: OnceLock::new() })
+    fn create(
+        dir: impl Into<PathBuf>,
+        timeout: Duration,
+        stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Arc<Runtime> {
+        Arc::new(Runtime {
+            dir: dir.into(),
+            timeout,
+            stop,
+            shared: Mutex::default(),
+            flow_csv: Mutex::default(),
+            csv_warned: Mutex::default(),
+            appender: OnceLock::new(),
+            watched: Arc::default(),
+            watchdog: OnceLock::new(),
+            code: OnceLock::new(),
+        })
     }
 
     pub(super) fn path(&self, relative: &str) -> PathBuf {
         let path = Path::new(relative);
-        if path.is_absolute() { path.to_path_buf() } else { self.dir.join(path) }
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.dir.join(path)
+        }
     }
 
     /// Queues `text` to be added to the end of `path`, on the appender thread.
@@ -63,24 +85,40 @@ impl Runtime {
 
     /// Puts an isolate under the time limit; one thread for the run checks every watch.
     pub(super) fn watch(&self, handle: v8::IsolateHandle) -> Arc<Watch> {
-        let watch = Arc::new(Watch { handle, state: Mutex::new(WatchState { deadline: None, active: false, fired: false }) });
+        let watch = Arc::new(Watch {
+            handle,
+            state: Mutex::new(WatchState {
+                deadline: None,
+                active: false,
+                fired: false,
+            }),
+        });
         self.watched.lock().unwrap().push(Arc::downgrade(&watch));
         self.watchdog.get_or_init(|| {
             let cancel = self.stop.clone();
             let watched = Arc::downgrade(&self.watched);
-            let tick = (self.timeout / 20).clamp(Duration::from_millis(1), Duration::from_millis(50));
+            let tick =
+                (self.timeout / 20).clamp(Duration::from_millis(1), Duration::from_millis(50));
             std::thread::Builder::new()
                 .name("bt-script-watchdog".into())
                 .spawn(move || {
                     while let Some(watched) = watched.upgrade() {
                         let now = Instant::now();
-                        watched.lock().unwrap().retain(|watch| match watch.upgrade() {
-                            Some(watch) => {
-                                watch.check(now, cancel.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)));
-                                true
-                            }
-                            None => false,
-                        });
+                        watched
+                            .lock()
+                            .unwrap()
+                            .retain(|watch| match watch.upgrade() {
+                                Some(watch) => {
+                                    watch.check(
+                                        now,
+                                        cancel.as_ref().is_some_and(|stop| {
+                                            stop.load(std::sync::atomic::Ordering::Relaxed)
+                                        }),
+                                    );
+                                    true
+                                }
+                                None => false,
+                            });
                         drop(watched);
                         std::thread::sleep(tick);
                     }
@@ -151,13 +189,20 @@ fn spawn_appender() -> mpsc::Sender<Append> {
                     Append::Text(path, text) => {
                         let file = match open.get_mut(&path) {
                             Some(file) => Ok(file),
-                            None => std::fs::OpenOptions::new().create(true).append(true).open(&path).map(|file| open.entry(path.clone()).or_insert(file)),
+                            None => std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&path)
+                                .map(|file| open.entry(path.clone()).or_insert(file)),
                         };
                         let written = file.and_then(|file| file.write_all(text.as_bytes()));
                         if let Err(error) = written
                             && reported.insert(path.clone())
                         {
-                            eprintln!("       [error] files.append cannot write {}: {error}", path.display());
+                            eprintln!(
+                                "       [error] files.append cannot write {}: {error}",
+                                path.display()
+                            );
                         }
                     }
                     Append::Flush(done) => {

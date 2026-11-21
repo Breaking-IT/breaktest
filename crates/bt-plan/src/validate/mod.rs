@@ -7,16 +7,15 @@ use crate::model::*;
 use crate::template;
 use std::collections::BTreeSet;
 
-mod http;
-mod request;
-mod flow;
-mod flow_graph;
-mod extract;
 mod assert;
 mod data;
-mod workload;
+mod extract;
+mod flow;
+mod flow_graph;
+mod http;
+mod request;
 mod retry;
-
+mod workload;
 
 struct Checker<'a> {
     loaded: &'a mut Loaded,
@@ -43,35 +42,82 @@ struct Checker<'a> {
 }
 
 fn at(base: &[String], more: &[&str]) -> Vec<String> {
-    base.iter().cloned().chain(more.iter().map(|s| (*s).to_owned())).collect()
+    base.iter()
+        .cloned()
+        .chain(more.iter().map(|s| (*s).to_owned()))
+        .collect()
 }
 
 pub fn validate(loaded: &mut Loaded) {
-    let Some(plan) = loaded.plan.clone() else { return };
-    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new(), ids: Default::default() };
+    let Some(plan) = loaded.plan.clone() else {
+        return;
+    };
+    let mut c = Checker {
+        loaded,
+        plan: &plan,
+        defined: BTreeSet::new(),
+        used: Vec::new(),
+        has_script: false,
+        dynamic_prefixes: Vec::new(),
+        no_base_url: None,
+        profiles_read: false,
+        runtime_defined: BTreeSet::new(),
+        pauses: Vec::new(),
+        ids: Default::default(),
+    };
 
     if plan.version != 3 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("the resolved plan data has version 3; found version {}. Plans are TypeScript projects now: pack the project again with this engine (see docs/TYPESCRIPT.md)", plan.version));
     }
     if plan.flows.is_empty() {
-        c.error(0, &at(&[], &["flows"]), "no-flows", "a plan needs at least one flow");
+        c.error(
+            0,
+            &at(&[], &["flows"]),
+            "no-flows",
+            "a plan needs at least one flow",
+        );
     }
     c.settings();
     c.profiles();
     c.profiles_read = true;
     // A `path` needs a base URL from the flow itself or from every profile that can run it.
-    let without: Vec<&String> = plan.profiles.iter().filter(|(_, p)| p.http.base_url.is_none()).map(|(name, _)| name).collect();
+    let without: Vec<&String> = plan
+        .profiles
+        .iter()
+        .filter(|(_, p)| p.http.base_url.is_none())
+        .map(|(name, _)| name)
+        .collect();
     let from_profiles = if plan.profiles.is_empty() {
         Some("`path` needs `http.baseUrl` on a profile, and the plan has no profile; add one, or give a full `url`".to_owned())
     } else if !without.is_empty() {
-        let names = without.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-        Some(if without.len() == 1 { format!("`path` needs `http.baseUrl`, and profile {names} sets none; set it there, or give a full `url`") } else { format!("`path` needs `http.baseUrl`, and profiles {names} set none; set it there, or give a full `url`") })
+        let names = without
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(if without.len() == 1 {
+            format!(
+                "`path` needs `http.baseUrl`, and profile {names} sets none; set it there, or give a full `url`"
+            )
+        } else {
+            format!(
+                "`path` needs `http.baseUrl`, and profiles {names} set none; set it there, or give a full `url`"
+            )
+        })
     } else {
         None
     };
-    let overridden = |flow: &Flow| flow.overrides.as_ref().is_some_and(|o| o.http.base_url.is_some());
+    let overridden = |flow: &Flow| {
+        flow.overrides
+            .as_ref()
+            .is_some_and(|o| o.http.base_url.is_some())
+    };
     for (id, flow) in &plan.flows {
-        c.no_base_url = if overridden(flow) { None } else { from_profiles.clone() };
+        c.no_base_url = if overridden(flow) {
+            None
+        } else {
+            from_profiles.clone()
+        };
         let base = at(&[], &["flows", id, "steps"]);
         if flow.steps.is_empty() {
             c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
@@ -81,8 +127,20 @@ pub fn validate(loaded: &mut Loaded) {
         c.steps(0, &at(&[], &["flows", id, "teardown"]), &flow.teardown);
     }
     // Shared steps run inside any flow: only a plan where no flow could give a base URL is wrong.
-    c.no_base_url = if plan.flows.values().any(overridden) || plan.profiles.values().any(|p| p.http.base_url.is_some()) { None } else { from_profiles.clone() };
-    for (id, fragment) in &plan.shared.transactions { c.steps(0, &at(&[], &["shared", "transactions", id, "steps"]), &fragment.steps); }
+    c.no_base_url = if plan.flows.values().any(overridden)
+        || plan.profiles.values().any(|p| p.http.base_url.is_some())
+    {
+        None
+    } else {
+        from_profiles.clone()
+    };
+    for (id, fragment) in &plan.shared.transactions {
+        c.steps(
+            0,
+            &at(&[], &["shared", "transactions", id, "steps"]),
+            &fragment.steps,
+        );
+    }
     c.flow_graph();
     c.end_if_failed_graph();
     c.flow_profiles();
@@ -92,21 +150,39 @@ pub fn validate(loaded: &mut Loaded) {
 }
 
 impl Checker<'_> {
-    fn error(&mut self, file: usize, path: &[String], code: &'static str, message: impl Into<String>) {
-        self.loaded.report(Severity::Error, code, file, path, message);
+    fn error(
+        &mut self,
+        file: usize,
+        path: &[String],
+        code: &'static str,
+        message: impl Into<String>,
+    ) {
+        self.loaded
+            .report(Severity::Error, code, file, path, message);
     }
 
-    fn warning(&mut self, file: usize, path: &[String], code: &'static str, message: impl Into<String>) {
-        self.loaded.report(Severity::Warning, code, file, path, message);
+    fn warning(
+        &mut self,
+        file: usize,
+        path: &[String],
+        code: &'static str,
+        message: impl Into<String>,
+    ) {
+        self.loaded
+            .report(Severity::Warning, code, file, path, message);
     }
 
     /// Checks `${...}` syntax and remembers which variables the text uses.
     fn text(&mut self, file: usize, path: &[String], text: &str) {
         match template::variables(text) {
-            Ok(names) => self.used.extend(names.into_iter().map(|name| (file, path.to_vec(), name))),
+            Ok(names) => self
+                .used
+                .extend(names.into_iter().map(|name| (file, path.to_vec(), name))),
             Err(message) => self.error(file, path, "template", message),
         }
-        for name in template::assigned(text) { self.define(file, path, &name); }
+        for name in template::assigned(text) {
+            self.define(file, path, &name);
+        }
         for message in template::call_problems(text) {
             self.error(file, path, "function", message);
         }
@@ -129,8 +205,19 @@ impl Checker<'_> {
         }
     }
 
-    fn file_exists(&mut self, file: usize, path: &[String], relative: &str, what: &'static str) -> Option<std::path::PathBuf> {
-        self.loaded.references.push(crate::load::FileRef { file, path: path.to_vec(), relative: relative.to_owned(), what });
+    fn file_exists(
+        &mut self,
+        file: usize,
+        path: &[String],
+        relative: &str,
+        what: &'static str,
+    ) -> Option<std::path::PathBuf> {
+        self.loaded.references.push(crate::load::FileRef {
+            file,
+            path: path.to_vec(),
+            relative: relative.to_owned(),
+            what,
+        });
         if relative.contains("${") {
             self.text(file, path, relative);
             return None;
@@ -139,31 +226,62 @@ impl Checker<'_> {
         if crate::archive::is_file(&target) {
             Some(target)
         } else {
-            self.error(file, path, "missing-file", format!("{what} `{relative}` does not exist (looked for {})", target.display()));
+            self.error(
+                file,
+                path,
+                "missing-file",
+                format!(
+                    "{what} `{relative}` does not exist (looked for {})",
+                    target.display()
+                ),
+            );
             None
         }
     }
 
     fn profiles(&mut self) {
         let plan = self.plan;
-        let defaults: Vec<&String> = plan.profiles.iter().filter(|(_, p)| p.default).map(|(name, _)| name).collect();
+        let defaults: Vec<&String> = plan
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.default)
+            .map(|(name, _)| name)
+            .collect();
         if defaults.len() > 1 {
-            let names = defaults.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-            self.error(0, &at(&[], &["profiles", defaults[1], "default"]), "several-default-profiles", format!("only one profile can be the default; {names} all are"));
+            let names = defaults
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.error(
+                0,
+                &at(&[], &["profiles", defaults[1], "default"]),
+                "several-default-profiles",
+                format!("only one profile can be the default; {names} all are"),
+            );
         }
         // What each profile sets, through its variables and its files.
         let mut sets = Vec::new();
         for (name, profile) in &plan.profiles {
             let others = std::mem::take(&mut self.defined);
             for (i, asset) in profile.assets.iter().enumerate() {
-                self.file_exists(0, &at(&[], &["profiles", name, "assets", &i.to_string()]), asset, "profile asset");
+                self.file_exists(
+                    0,
+                    &at(&[], &["profiles", name, "assets", &i.to_string()]),
+                    asset,
+                    "profile asset",
+                );
             }
             for (i, entry) in profile.files.iter().enumerate() {
                 let here = at(&[], &["profiles", name, "files", &i.to_string()]);
                 self.profile_file(&here, entry);
             }
             for variable in profile.variables.keys() {
-                self.define(0, &at(&[], &["profiles", name, "variables", variable]), variable);
+                self.define(
+                    0,
+                    &at(&[], &["profiles", name, "variables", variable]),
+                    variable,
+                );
             }
             let own = std::mem::replace(&mut self.defined, others);
             self.defined.extend(own.iter().cloned());
@@ -171,9 +289,21 @@ impl Checker<'_> {
         }
         let all: BTreeSet<&String> = sets.iter().flatten().collect();
         for (name, own) in plan.profiles.keys().zip(&sets) {
-            let missing: Vec<String> = all.iter().filter(|v| !own.contains(**v)).map(|v| format!("`{v}`")).collect();
+            let missing: Vec<String> = all
+                .iter()
+                .filter(|v| !own.contains(**v))
+                .map(|v| format!("`{v}`"))
+                .collect();
             if !missing.is_empty() {
-                self.warning(0, &at(&[], &["profiles", name]), "profile-missing-variable", format!("profile `{name}` does not set {}, which other profiles do", missing.join(", ")));
+                self.warning(
+                    0,
+                    &at(&[], &["profiles", name]),
+                    "profile-missing-variable",
+                    format!(
+                        "profile `{name}` does not set {}, which other profiles do",
+                        missing.join(", ")
+                    ),
+                );
             }
         }
     }
@@ -184,14 +314,22 @@ impl Checker<'_> {
             let at = at(here, &["records"]);
             if let Some(path) = self.file_exists(0, &at, &source.records, "test data") {
                 match crate::values::records(&path) {
-                    Ok((names, _)) => for key in names { self.define(0, &at, &key); },
+                    Ok((names, _)) => {
+                        for key in names {
+                            self.define(0, &at, &key);
+                        }
+                    }
                     Err(reason) => self.error(0, &at, "profile-file", reason),
                 }
             }
             return;
         }
         if let Some(csv) = entry.csv() {
-            let file_at = if matches!(entry, ProfileFile::Csv(_)) { at(here, &["file"]) } else { here.to_vec() };
+            let file_at = if matches!(entry, ProfileFile::Csv(_)) {
+                at(here, &["file"])
+            } else {
+                here.to_vec()
+            };
             return self.csv_at(0, here, &file_at, &csv);
         }
         let relative = entry.path();
@@ -205,7 +343,12 @@ impl Checker<'_> {
                         self.define(0, here, &variable);
                     }
                 }
-                Err(reason) => self.error(0, here, "profile-file", format!("profile file `{relative}` {reason}")),
+                Err(reason) => self.error(
+                    0,
+                    here,
+                    "profile-file",
+                    format!("profile file `{relative}` {reason}"),
+                ),
             }
         }
     }
@@ -230,9 +373,15 @@ impl Checker<'_> {
     fn regex(&mut self, file: usize, path: &[String], pattern: &str) {
         self.text(file, path, pattern);
         if !pattern.contains("${")
-            && let Err(reason) = crate::pattern::Pattern::new(pattern) {
-                self.error(file, path, "regex", format!("not a valid regular expression: {reason}"));
-            }
+            && let Err(reason) = crate::pattern::Pattern::new(pattern)
+        {
+            self.error(
+                file,
+                path,
+                "regex",
+                format!("not a valid regular expression: {reason}"),
+            );
+        }
     }
 
     /// A pause that is exactly one `${name}` gets its value from the profile: each profile
@@ -269,7 +418,10 @@ impl Checker<'_> {
                 let values = if range { vec![&min, &max] } else { vec![&min] };
                 let mut parsed = Vec::new();
                 for value in values {
-                    let Some((text, name)) = resolve(value) else { parsed.push(None); continue };
+                    let Some((text, name)) = resolve(value) else {
+                        parsed.push(None);
+                        continue;
+                    };
                     match crate::duration::parse(&text) {
                         Ok(duration) => parsed.push(Some((duration, text, name))),
                         Err(error) => {
@@ -277,7 +429,9 @@ impl Checker<'_> {
                             // A literal is reported where it is written; only variables here.
                             let Some(name) = name else { continue };
                             let trimmed = text.trim();
-                            let reason = if !trimmed.is_empty() && crate::duration::parse(&format!("{trimmed}s")).is_ok() {
+                            let reason = if !trimmed.is_empty()
+                                && crate::duration::parse(&format!("{trimmed}s")).is_ok()
+                            {
                                 format!("a duration needs a unit, e.g. {trimmed}s")
                             } else {
                                 error
@@ -286,14 +440,21 @@ impl Checker<'_> {
                         }
                     }
                 }
-                if let [Some((low, low_text, low_name)), Some((high, high_text, high_name))] = parsed.as_slice()
+                if let [
+                    Some((low, low_text, low_name)),
+                    Some((high, high_text, high_name)),
+                ] = parsed.as_slice()
                     && low > high
                 {
                     let show = |text: &str, name: &Option<String>| match name {
                         Some(name) => format!("`${{{name}}}` (`{text}`)"),
                         None => format!("`{text}`"),
                     };
-                    let message = format!("in profile `{profile_name}` the pause's `min` {} is larger than its `max` {}", show(low_text, low_name), show(high_text, high_name));
+                    let message = format!(
+                        "in profile `{profile_name}` the pause's `min` {} is larger than its `max` {}",
+                        show(low_text, low_name),
+                        show(high_text, high_name)
+                    );
                     self.error(file, &path, "out-of-range", message);
                 }
             }
@@ -307,7 +468,12 @@ impl Checker<'_> {
         }
         let used = std::mem::take(&mut self.used);
         for (file, path, name) in used {
-            if !self.defined.contains(&name) && !self.dynamic_prefixes.iter().any(|p| name.starts_with(p.as_str())) {
+            if !self.defined.contains(&name)
+                && !self
+                    .dynamic_prefixes
+                    .iter()
+                    .any(|p| name.starts_with(p.as_str()))
+            {
                 self.warning(file, &path, "unknown-variable", format!("variable `{name}` is never set: no profile, extractor, CSV file or `set` step defines it"));
             }
         }

@@ -8,16 +8,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
-mod engine;
-mod record;
-mod recorder_settings;
 mod bridge;
+mod engine;
 mod har_project;
-mod recorded;
 mod menu;
+mod record;
+mod recorded;
+mod recorder_settings;
 mod rules;
-mod validation_window;
 mod translate;
+mod validation_window;
 
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
@@ -27,8 +27,13 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
-async fn configuration_check(plan:PathBuf,buffers:bt_plan::Buffers)->Result<Vec<bt_plan::Diagnostic>,String>{
-    tauri::async_runtime::spawn_blocking(move||bt_agent::check::diagnostics(&plan,buffers)).await.map_err(|e|e.to_string())
+async fn configuration_check(
+    plan: PathBuf,
+    buffers: bt_plan::Buffers,
+) -> Result<Vec<bt_plan::Diagnostic>, String> {
+    tauri::async_runtime::spawn_blocking(move || bt_agent::check::diagnostics(&plan, buffers))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Reads one of a project's files to edit it.
@@ -56,22 +61,55 @@ struct FileEntry {
 }
 
 fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<FileEntry> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for entry in entries.flatten() {
-        if *budget == 0 { break; }
+        if *budget == 0 {
+            break;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         // Hidden files and build output are not part of a test project.
-        if name.starts_with('.') || name == "node_modules" || name == "target" || bt_plan::stored_result_entry(root,&path) { continue; }
+        if name.starts_with('.')
+            || name == "node_modules"
+            || name == "target"
+            || bt_plan::stored_result_entry(root, &path)
+        {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
         *budget -= 1;
-        let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        let children = if meta.is_dir() && depth < 8 { list_dir(root, &path, depth + 1, budget) } else { Vec::new() };
-        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
-        out.push(FileEntry { name, path: relative, dir: meta.is_dir(), size: meta.len(), modified, children });
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let children = if meta.is_dir() && depth < 8 {
+            list_dir(root, &path, depth + 1, budget)
+        } else {
+            Vec::new()
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        out.push(FileEntry {
+            name,
+            path: relative,
+            dir: meta.is_dir(),
+            size: meta.len(),
+            modified,
+            children,
+        });
     }
-    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     out
 }
 
@@ -91,7 +129,9 @@ fn list_files(dir: String) -> Vec<FileEntry> {
 #[tauri::command]
 fn delete_file(path: String) -> Result<(), String> {
     let target = Path::new(&path);
-    if !target.is_file() { return Err(format!("{path} is not a file")); }
+    if !target.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
     std::fs::remove_file(target).map_err(|e| format!("cannot delete {path}: {e}"))
 }
 
@@ -110,7 +150,9 @@ fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(),
         }
     }
     // A new flow or shared block may be the first file in its folder.
-    if let Some(dir) = Path::new(&path).parent() { std::fs::create_dir_all(dir).map_err(|e| format!("cannot save {path}: {e}"))?; }
+    if let Some(dir) = Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot save {path}: {e}"))?;
+    }
     std::fs::write(&path, text).map_err(|e| format!("cannot save {path}: {e}"))
 }
 
@@ -132,14 +174,26 @@ struct Imported {
 /// Converts a HAR recording into a TypeScript project file (and its upload files) at `out`,
 /// a `.ts` file.
 #[tauri::command]
-fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> Result<Imported, String> {
+fn har_import(
+    path: String,
+    out: String,
+    options: bt_recorder::har::Options,
+) -> Result<Imported, String> {
     let converted = bt_recorder::har::import(Path::new(&path), Path::new(&out), &options)?;
-    Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
+    Ok(Imported {
+        path: out,
+        requests: converted.requests,
+        transactions: converted.transactions,
+        notes: converted.notes,
+    })
 }
 
 /// The correlations proposed for a HAR recording with these options, for review.
 #[tauri::command(async)]
-fn har_correlations(path: String, options: bt_recorder::har::Options) -> Result<Vec<bt_recorder::correlate::Proposal>, String> {
+fn har_correlations(
+    path: String,
+    options: bt_recorder::har::Options,
+) -> Result<Vec<bt_recorder::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     bt_recorder::har::proposals(&bt_recorder::har::parse(&json)?, &options)
 }
@@ -153,7 +207,12 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
     let dir = out_path.parent().unwrap_or(Path::new("."));
     let converted = bt_recorder::curl::convert(&text, dir, &name)?;
     bt_recorder::har::write(out_path, &converted)?;
-    Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
+    Ok(Imported {
+        path: out,
+        requests: converted.requests,
+        transactions: converted.transactions,
+        notes: converted.notes,
+    })
 }
 
 #[derive(Serialize)]
@@ -174,32 +233,55 @@ struct JmxImported {
 async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(manifest) = manifest {
-            let (module, report) = bt_import::import_typescript_into(Path::new(&path), Path::new(&manifest))?;
-            Ok(JmxImported { path: manifest, module: Some(module), summary: report.summary(), report })
+            let (module, report) =
+                bt_import::import_typescript_into(Path::new(&path), Path::new(&manifest))?;
+            Ok(JmxImported {
+                path: manifest,
+                module: Some(module),
+                summary: report.summary(),
+                report,
+            })
         } else {
             convert_jmx(&path)
         }
-    }).await.map_err(|e| format!("the conversion stopped: {e}"))?
+    })
+    .await
+    .map_err(|e| format!("the conversion stopped: {e}"))?
 }
 
 fn convert_jmx(path: &str) -> Result<JmxImported, String> {
     let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
-    Ok(JmxImported { path: config.to_string_lossy().into_owned(), module: None, summary: imported.report.summary(), report: imported.report })
+    Ok(JmxImported {
+        path: config.to_string_lossy().into_owned(),
+        module: None,
+        summary: imported.report.summary(),
+        report: imported.report,
+    })
 }
 
 /// Packs the project of `plan` into the archive `out` with the engine (`bt pack`); without
 /// `include_data` its CSV data files are left out (`--no-data`). The engine's JSON report is
 /// the result, its errors the failure.
 #[tauri::command]
-async fn export_pack(plan: String, out: String, include_data: bool) -> Result<serde_json::Value, String> {
+async fn export_pack(
+    plan: String,
+    out: String,
+    include_data: bool,
+) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let engine = engine();
         let mut command = Command::new(&engine);
-        command.args(["--format", "json", "pack"]).arg(&plan).arg("--output").arg(&out);
+        command
+            .args(["--format", "json", "pack"])
+            .arg(&plan)
+            .arg("--output")
+            .arg(&out);
         if !include_data {
             command.arg("--no-data");
         }
-        let output = command.output().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
+        let output = command
+            .output()
+            .map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
         pack_report(output.status.success(), &output.stdout, &output.stderr)
     })
     .await
@@ -210,25 +292,51 @@ async fn export_pack(plan: String, out: String, include_data: bool) -> Result<se
 fn pack_report(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<serde_json::Value, String> {
     let report = serde_json::from_slice::<serde_json::Value>(stdout).ok();
     if success {
-        return report.ok_or_else(|| format!("the engine gave no pack report: {}", String::from_utf8_lossy(stderr).trim()));
+        return report.ok_or_else(|| {
+            format!(
+                "the engine gave no pack report: {}",
+                String::from_utf8_lossy(stderr).trim()
+            )
+        });
     }
-    let errors: Vec<&str> = report.as_ref().and_then(|r| r["errors"].as_array()).map(|e| e.iter().filter_map(|e| e.as_str()).collect()).unwrap_or_default();
-    Err(if errors.is_empty() { String::from_utf8_lossy(stderr).trim().to_owned() } else { errors.join("\n") })
+    let errors: Vec<&str> = report
+        .as_ref()
+        .and_then(|r| r["errors"].as_array())
+        .map(|e| e.iter().filter_map(|e| e.as_str()).collect())
+        .unwrap_or_default();
+    Err(if errors.is_empty() {
+        String::from_utf8_lossy(stderr).trim().to_owned()
+    } else {
+        errors.join("\n")
+    })
 }
 
 /// The project (or file) given on the command line, if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
-    std::env::args().skip(1).find(|a| !a.starts_with('-')).and_then(|a| std::fs::canonicalize(a).ok()).map(|p| p.to_string_lossy().into_owned())
+    std::env::args()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .and_then(|a| std::fs::canonicalize(a).ok())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// On an explicit desktop restart, transfer editor buffers from the still-running window.
 #[tauri::command]
 fn initial_editor() -> Result<Option<serde_json::Value>, String> {
-    if !std::env::args().any(|arg| arg == "--resume-editor") { return Ok(None); }
+    if !std::env::args().any(|arg| arg == "--resume-editor") {
+        return Ok(None);
+    }
     let path = PathBuf::from(initial_path().ok_or("Missing project to resume")?);
-    let server = bt_agent::Server::new(path.parent().ok_or("Missing project folder")?, engine(), false)?.for_plan(&path)?;
-    Ok(server.snapshot()?.map(|s| serde_json::json!({"file":s["file"],"text":s["text"],"dirtyFiles":s["dirtyFiles"]})))
+    let server = bt_agent::Server::new(
+        path.parent().ok_or("Missing project folder")?,
+        engine(),
+        false,
+    )?
+    .for_plan(&path)?;
+    Ok(server.snapshot()?.map(
+        |s| serde_json::json!({"file":s["file"],"text":s["text"],"dirtyFiles":s["dirtyFiles"]}),
+    ))
 }
 
 /// Lets the interface write to this program's error output: start-up progress and failures
@@ -241,7 +349,10 @@ fn note(message: String) {
 #[derive(Default)]
 struct Running(Mutex<Option<ActiveEngine>>);
 
-struct ActiveEngine { child: Child, validate: bool }
+struct ActiveEngine {
+    child: Child,
+    validate: bool,
+}
 
 /// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
 /// or on the PATH.
@@ -251,32 +362,67 @@ fn engine() -> PathBuf {
     }
     let name = if cfg!(windows) { "bt.exe" } else { "bt" };
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(path) = engine::find(&exe, name, Path::is_file) { return path; }
+        if let Some(path) = engine::find(&exe, name, Path::is_file) {
+            return path;
+        }
     }
     PathBuf::from(name)
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, on_error: Option<String>, think_time: Option<bool>, flow: Option<String>, parallel: Option<bool>, proxy: Option<String>, run_name: Option<String>, description: Option<String>) -> Result<(), String> {
+fn start(
+    app: AppHandle,
+    running: State<Running>,
+    path: String,
+    test: Option<String>,
+    validate: bool,
+    insecure: bool,
+    on_error: Option<String>,
+    think_time: Option<bool>,
+    flow: Option<String>,
+    parallel: Option<bool>,
+    proxy: Option<String>,
+    run_name: Option<String>,
+    description: Option<String>,
+) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
         return Err("a run is already in progress or draining results".into());
     }
     let engine = engine();
     let mut command = Command::new(&engine);
-    if let Some(proxy) = proxy { command.env("BT_STUDIO_PROXY", proxy); }
-    command.env("BT_STUDIO_INFO_LOG", "1").env("BT_STUDIO_RUN_DETAILS", "1");
-    command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--control");
+    if let Some(proxy) = proxy {
+        command.env("BT_STUDIO_PROXY", proxy);
+    }
+    command
+        .env("BT_STUDIO_INFO_LOG", "1")
+        .env("BT_STUDIO_RUN_DETAILS", "1");
+    command
+        .arg(if validate { "validate" } else { "run" })
+        .arg(&path)
+        .arg("--control");
     command.arg("--events");
     if !validate {
         // Studio history and raw sample queries use the open project's database.
-        command.env_remove("BT_DB_URL").env_remove("BT_DB_RUN_ID").env_remove("BT_DB_TOKEN").env_remove("BREAKTEST_DB_ADMIN_TOKEN");
-        if let Some(name) = run_name { command.arg(format!("--run-name={name}")); }
-        if let Some(notes) = description { command.arg(format!("--description={notes}")); }
+        command
+            .env_remove("BT_DB_URL")
+            .env_remove("BT_DB_RUN_ID")
+            .env_remove("BT_DB_TOKEN")
+            .env_remove("BREAKTEST_DB_ADMIN_TOKEN");
+        if let Some(name) = run_name {
+            command.arg(format!("--run-name={name}"));
+        }
+        if let Some(notes) = description {
+            command.arg(format!("--description={notes}"));
+        }
     }
     if validate {
-        if let Some(flow) = flow { command.args(["--flow", &flow]); }
-        if parallel == Some(true) { command.arg("--parallel"); }
+        if let Some(flow) = flow {
+            command.args(["--flow", &flow]);
+        }
+        if parallel == Some(true) {
+            command.arg("--parallel");
+        }
     }
     if let Some(test) = test {
         command.args(["--test", &test]);
@@ -284,12 +430,24 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
     if insecure {
         command.arg("--insecure");
     }
-    if let Some(policy) = on_error { command.args(["--on-error", &policy]); }
-    if validate && think_time == Some(true) { command.arg("--think-time"); }
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
+    if let Some(policy) = on_error {
+        command.args(["--on-error", &policy]);
+    }
+    if validate && think_time == Some(true) {
+        command.arg("--think-time");
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
     let stdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");
-    let _ = app.emit("bt-event", serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}));
+    let _ = app.emit(
+        "bt-event",
+        serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}),
+    );
     *slot = Some(ActiveEngine { child, validate });
 
     let logs = app.clone();
@@ -308,7 +466,13 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
         let state = events.state::<Running>();
-        let code = state.0.lock().unwrap().take().and_then(|mut active| active.child.wait().ok()).and_then(|status| status.code());
+        let code = state
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(|mut active| active.child.wait().ok())
+            .and_then(|status| status.code());
         let _ = events.emit("bt-exit", code);
     });
     Ok(())
@@ -317,7 +481,8 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
 #[tauri::command]
 fn open_recorder_store(store: String) -> Result<(), String> {
     let stores: std::collections::HashMap<String, String> =
-        serde_json::from_str(include_str!("../../src/lib/recorder-stores.json")).map_err(|e| e.to_string())?;
+        serde_json::from_str(include_str!("../../src/lib/recorder-stores.json"))
+            .map_err(|e| e.to_string())?;
     let url = stores.get(&store).ok_or("Unknown recorder store")?;
     open_external(std::ffi::OsStr::new(url))
 }
@@ -326,43 +491,86 @@ fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
     #[cfg(target_os = "windows")]
-    let mut command = { let mut c = Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c };
+    let mut command = {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = Command::new("xdg-open");
     let mut child = command.arg(target).spawn().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || { let _ = child.wait(); });
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
 #[tauri::command]
-async fn result_history(path: String, id: Option<String>, series: Option<(String,String,Option<String>)>, range:Option<[f64;2]>, chart_width: Option<f64>, compact: Option<bool>) -> Result<tauri::ipc::Response, String> {
+async fn result_history(
+    path: String,
+    id: Option<String>,
+    series: Option<(String, String, Option<String>)>,
+    range: Option<[f64; 2]>,
+    chart_width: Option<f64>,
+    compact: Option<bool>,
+) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut command = Command::new(engine());
         command.arg("results").arg(path);
         if let Some(id) = id {
             command.arg("--run-id").arg(id);
-            if series.is_none() && range.is_none() { command.arg(if compact == Some(true) { "--studio-dashboard" } else { "--dashboard" }); }
-            if let Some(series) = series { command.arg("--scatter").arg(serde_json::json!(series).to_string()); }
-            if let Some(width)=chart_width { command.arg("--chart-width").arg(width.to_string()); }
-            if let Some(range)=range { command.arg("--window").arg(serde_json::json!(range).to_string()); }
+            if series.is_none() && range.is_none() {
+                command.arg(if compact == Some(true) {
+                    "--studio-dashboard"
+                } else {
+                    "--dashboard"
+                });
+            }
+            if let Some(series) = series {
+                command
+                    .arg("--scatter")
+                    .arg(serde_json::json!(series).to_string());
+            }
+            if let Some(width) = chart_width {
+                command.arg("--chart-width").arg(width.to_string());
+            }
+            if let Some(range) = range {
+                command
+                    .arg("--window")
+                    .arg(serde_json::json!(range).to_string());
+            }
         }
         let output = command.output().map_err(|e| e.to_string())?;
-        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
         let json = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
         let value = serde_json::value::RawValue::from_string(json).map_err(|e| e.to_string())?;
-        Ok(tauri::ipc::Response::new(Box::<str>::from(value).into_string()))
-    }).await.map_err(|e| e.to_string())?
+        Ok(tauri::ipc::Response::new(
+            Box::<str>::from(value).into_string(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn result_library(app: AppHandle) -> Result<String,String> {
-    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("imported");
+fn result_library(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("imported");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
-async fn transfer_result(path:String, file:String, id:Option<String>) -> Result<serde_json::Value,String> {
+async fn transfer_result(
+    path: String,
+    file: String,
+    id: Option<String>,
+) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = Command::new(engine());
         cmd.arg("results").arg(path);
@@ -370,30 +578,48 @@ async fn transfer_result(path:String, file:String, id:Option<String>) -> Result<
             Some(id) => cmd.arg("--run-id").arg(id).arg("--export"),
             None => cmd.arg("--import"),
         };
-        let output = cmd.arg(file).output().map_err(|e|e.to_string())?;
-        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
-        serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())
-    }).await.map_err(|e|e.to_string())?
+        let output = cmd.arg(file).output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn edit_result(path: String, edit: serde_json::Value) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut child = Command::new(engine()).arg("results").arg(path).arg("--edit")
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
-            .spawn().map_err(|e| e.to_string())?;
+        let mut child = Command::new(engine())
+            .arg("results")
+            .arg(path)
+            .arg("--edit")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
         let sent = serde_json::to_writer(child.stdin.take().unwrap(), &edit);
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
         sent.map_err(|e| e.to_string())
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn scatter(running: State<Running>, series: Option<(String, String, Option<String>)>) -> Result<(), String> {
+fn scatter(
+    running: State<Running>,
+    series: Option<(String, String, Option<String>)>,
+) -> Result<(), String> {
     if let Some(engine) = running.0.lock().unwrap().as_mut() {
         if let Some(stdin) = &mut engine.child.stdin {
-            writeln!(stdin, "{}", serde_json::json!({"scatter":series})).map_err(|e| e.to_string())?;
+            writeln!(stdin, "{}", serde_json::json!({"scatter":series}))
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -403,9 +629,19 @@ fn scatter(running: State<Running>, series: Option<(String, String, Option<Strin
 fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
         let child = &mut active.child;
-        if force == Some(true) { return child.kill().map_err(|e| format!("cannot force stop engine: {e}")); }
-        let stdin = child.stdin.as_mut().ok_or("engine control pipe is unavailable")?;
-        stdin.write_all(b"stop\n").and_then(|_| stdin.flush()).map_err(|e| format!("cannot stop engine: {e}"))?;
+        if force == Some(true) {
+            return child
+                .kill()
+                .map_err(|e| format!("cannot force stop engine: {e}"));
+        }
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or("engine control pipe is unavailable")?;
+        stdin
+            .write_all(b"stop\n")
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("cannot stop engine: {e}"))?;
         if active.validate {
             let pid = child.id();
             // Normally the engine cancels within one poll and flushes results. A synchronous
@@ -414,7 +650,9 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let state = app.state::<Running>();
                 if let Some(active) = state.0.lock().unwrap().as_mut() {
-                    if active.validate && active.child.id() == pid { let _ = active.child.kill(); }
+                    if active.validate && active.child.id() == pid {
+                        let _ = active.child.kill();
+                    }
                 }
             });
         }
@@ -431,7 +669,9 @@ fn main() {
         .manage(menu::MenuState::default())
         .manage(validation_window::Closing::default())
         .setup(|app| {
-            app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?;
+            app.state::<bridge::Bridge>()
+                .start(app.handle().clone())
+                .map_err(std::io::Error::other)?;
             menu::install(app.handle())?;
             validation_window::install(app.handle());
             // A newly built bt can take over a second to launch on macOS. Pay that cost
@@ -447,13 +687,79 @@ fn main() {
             });
             Ok(())
         })
-        .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, create_project, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, result_history, result_library, transfer_result, edit_result, scatter, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, recorder_settings::recorder_settings_load, recorder_settings::recorder_settings_save, record::record_prepare_certificate, record::record_start, record::record_open_certificate, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .on_page_load(|webview, payload| {
+            eprintln!(
+                "[page] {:?} {}",
+                payload.event(),
+                webview.url().map(|u| u.to_string()).unwrap_or_default()
+            )
+        })
+        .invoke_handler(tauri::generate_handler![
+            bridge::bridge_publish,
+            bridge::chat::agent_list,
+            bridge::chat::agent_send,
+            bridge::chat::agent_undo,
+            bridge::chat::agent_chat_state,
+            bridge::chat::agent_new_chat,
+            bridge::chat::agent_stop,
+            configuration_check,
+            read_file,
+            create_project,
+            list_files,
+            enable_editor_support,
+            delete_file,
+            save_plan,
+            initial_path,
+            initial_editor,
+            start,
+            stop,
+            result_history,
+            result_library,
+            transfer_result,
+            edit_result,
+            scatter,
+            open_recorder_store,
+            note,
+            har_analyze,
+            har_import,
+            curl_import,
+            har_correlations,
+            recorder_settings::recorder_settings_load,
+            recorder_settings::recorder_settings_save,
+            record::record_prepare_certificate,
+            record::record_start,
+            record::record_open_certificate,
+            record::record_mark,
+            record::record_status,
+            record::record_stop,
+            record::record_cancel,
+            jmx_import,
+            export_pack,
+            translate::translate_script,
+            har_project::har_import_project,
+            recorded::recorded_read,
+            recorded::recorded_status,
+            recorded::recorded_clean,
+            rules::rules_load,
+            rules::rules_save,
+            rules::rules_test,
+            rules::rules_files,
+            menu::menu_recent,
+            menu::menu_state,
+            validation_window::validation_window,
+            validation_window::validation_window_title,
+            validation_window::validation_window_close,
+            validation_window::focus_main
+        ])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::ExitRequested { .. }) { validation_window::closing(app); }
-            if matches!(event, tauri::RunEvent::Exit) { app.state::<bridge::Bridge>().cleanup(); }
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                validation_window::closing(app);
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<bridge::Bridge>().cleanup();
+            }
         });
 }
 
@@ -462,25 +768,25 @@ mod script_file_tests {
     use super::*;
     #[test]
     fn a_save_over_a_file_changed_on_disk_is_refused() {
-        let dir=std::env::temp_dir().join(format!("bt-save-plan-{}",std::process::id()));
-        let _=std::fs::remove_dir_all(&dir);
-        let path=dir.join("flows/a.ts").to_string_lossy().into_owned();
+        let dir = std::env::temp_dir().join(format!("bt-save-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("flows/a.ts").to_string_lossy().into_owned();
         // A new file, in a folder that does not exist yet.
-        save_plan(path.clone(),"one".into(),None).unwrap();
-        save_plan(path.clone(),"two".into(),Some("one".into())).unwrap();
+        save_plan(path.clone(), "one".into(), None).unwrap();
+        save_plan(path.clone(), "two".into(), Some("one".into())).unwrap();
         // The agent changed it after the editor saved "two".
-        std::fs::write(&path,"agent").unwrap();
-        let error=save_plan(path.clone(),"mine".into(),Some("two".into())).unwrap_err();
-        assert!(error.ends_with(STALE),"{error}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(),"agent");
+        std::fs::write(&path, "agent").unwrap();
+        let error = save_plan(path.clone(), "mine".into(), Some("two".into())).unwrap_err();
+        assert!(error.ends_with(STALE), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent");
         // Deleted on disk: also not what the editor read.
         std::fs::remove_file(&path).unwrap();
-        assert!(save_plan(path.clone(),"mine".into(),Some("two".into())).is_err());
+        assert!(save_plan(path.clone(), "mine".into(), Some("two".into())).is_err());
         assert!(!Path::new(&path).exists());
         // Once the editor has read the new text, its save goes through.
-        std::fs::write(&path,"agent").unwrap();
-        save_plan(path.clone(),"mine".into(),Some("agent".into())).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(),"mine");
+        std::fs::write(&path, "agent").unwrap();
+        save_plan(path.clone(), "mine".into(), Some("agent".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -490,11 +796,26 @@ mod pack_tests {
     use super::*;
     #[test]
     fn the_pack_report_is_the_result_and_its_errors_the_failure() {
-        let packed = pack_report(true, br#"{"output":"/p/shop.btz","files":[],"external":["data/users.csv"]}"#, b"").unwrap();
+        let packed = pack_report(
+            true,
+            br#"{"output":"/p/shop.btz","files":[],"external":["data/users.csv"]}"#,
+            b"",
+        )
+        .unwrap();
         assert_eq!(packed["external"][0], "data/users.csv");
-        assert_eq!(pack_report(false, br#"{"errors":["one","two"],"warnings":[]}"#, b"").unwrap_err(), "one\ntwo");
-        assert_eq!(pack_report(false, b"", b"error: unexpected argument\n").unwrap_err(), "error: unexpected argument");
-        assert!(pack_report(true, b"", b"boom").unwrap_err().contains("boom"));
+        assert_eq!(
+            pack_report(false, br#"{"errors":["one","two"],"warnings":[]}"#, b"").unwrap_err(),
+            "one\ntwo"
+        );
+        assert_eq!(
+            pack_report(false, b"", b"error: unexpected argument\n").unwrap_err(),
+            "error: unexpected argument"
+        );
+        assert!(
+            pack_report(true, b"", b"boom")
+                .unwrap_err()
+                .contains("boom")
+        );
     }
 }
 
@@ -506,12 +827,20 @@ mod jmx_tests {
         let dir = std::env::temp_dir().join(format!("bt-studio-jmx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
         std::fs::copy(fixtures.join("assertions.jmx"), &source).unwrap();
         let imported = convert_jmx(&source.to_string_lossy()).unwrap();
-        assert_eq!(Path::new(&imported.path), dir.join("shop-plan/breaktest.config.ts"));
-        assert!(imported.summary.contains("requests"), "{}", imported.summary);
+        assert_eq!(
+            Path::new(&imported.path),
+            dir.join("shop-plan/breaktest.config.ts")
+        );
+        assert!(
+            imported.summary.contains("requests"),
+            "{}",
+            imported.summary
+        );
         assert!(!imported.report.review.is_empty());
         // A TypeScript project: the code is accepted without running it.
         let text = read_file(imported.path.clone()).unwrap();
@@ -519,19 +848,37 @@ mod jmx_tests {
         assert!(bt_plan::typescript::prepare(Path::new(&imported.path)).is_ok());
         assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
-        assert!(convert_jmx(&source.to_string_lossy()).unwrap().path.ends_with("shop-plan-2/breaktest.config.ts"));
+        assert!(
+            convert_jmx(&source.to_string_lossy())
+                .unwrap()
+                .path
+                .ends_with("shop-plan-2/breaktest.config.ts")
+        );
         // The command, which converts on a thread of its own. What TypeScript cannot say as the
         // JMX did (a script, a disabled sampler) is marked in the project, not refused.
         let classic = dir.join("classic.jmx");
         std::fs::copy(fixtures.join("classic.jmx"), &classic).unwrap();
         std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
-        let imported = tauri::async_runtime::block_on(jmx_import(classic.to_string_lossy().into_owned(), None)).unwrap();
-        assert!(read_file(imported.path.clone()).unwrap().contains("TODO(bt import)"));
+        let imported = tauri::async_runtime::block_on(jmx_import(
+            classic.to_string_lossy().into_owned(),
+            None,
+        ))
+        .unwrap();
+        assert!(
+            read_file(imported.path.clone())
+                .unwrap()
+                .contains("TODO(bt import)")
+        );
         assert!(!imported.report.manual.is_empty());
         // A JMX it cannot convert gives the error the window shows, and no folder.
         let included = dir.join("included.jmx");
         std::fs::copy(fixtures.join("included.jmx"), &included).unwrap();
-        let error = tauri::async_runtime::block_on(jmx_import(included.to_string_lossy().into_owned(), None)).err().unwrap();
+        let error = tauri::async_runtime::block_on(jmx_import(
+            included.to_string_lossy().into_owned(),
+            None,
+        ))
+        .err()
+        .unwrap();
         assert!(error.contains("has no enabled thread group"), "{error}");
         assert!(!dir.join("included-plan").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -550,12 +897,19 @@ mod project_tests {
         std::fs::write(dir.join("breaktest.config.ts"), "export default {};\n").unwrap();
         std::fs::write(dir.join("data/users.csv"), "name\nanna\n").unwrap();
         let listed = list_files(dir.to_string_lossy().into_owned());
-        assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["data", "breaktest.config.ts"]);
+        assert_eq!(
+            listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["data", "breaktest.config.ts"]
+        );
         assert_eq!(listed[0].children[0].path, "data/users.csv");
         assert_eq!(listed[0].children[0].size, 10);
         delete_file(dir.join("data/users.csv").to_string_lossy().into_owned()).unwrap();
         assert!(delete_file(dir.join("data").to_string_lossy().into_owned()).is_err());
-        assert!(list_files(dir.to_string_lossy().into_owned())[0].children.is_empty());
+        assert!(
+            list_files(dir.to_string_lossy().into_owned())[0]
+                .children
+                .is_empty()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -572,11 +926,13 @@ mod typescript_import_tests {
     }
 
     fn har(dir: &Path) -> String {
-        let entry = |second: u32, url: &str| serde_json::json!({
-            "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
-            "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}]},
-            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": "{}"}},
-        });
+        let entry = |second: u32, url: &str| {
+            serde_json::json!({
+                "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
+                "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}]},
+                "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": "{}"}},
+            })
+        };
         let path = dir.join("shop.har");
         let log = serde_json::json!({"log": {"entries": [entry(0, "https://shop.example.com/api/home"), entry(1, "https://shop.example.com/api/products")]}});
         std::fs::write(&path, log.to_string()).unwrap();
@@ -592,10 +948,16 @@ mod typescript_import_tests {
         assert_eq!(used.len(), requests, "{used:?}");
         let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
         assert_eq!(status.stored.len(), requests);
-        assert!(status.missing.is_empty() && status.orphaned.is_empty(), "{status:?}");
+        assert!(
+            status.missing.is_empty() && status.orphaned.is_empty(),
+            "{status:?}"
+        );
         // A project is found by its folder too.
         if config.ends_with("breaktest.config.ts") {
-            assert_eq!(bt_recorder::recorded::dir_for(config.parent().unwrap()), bt_recorder::recorded::dir_for(config));
+            assert_eq!(
+                bt_recorder::recorded::dir_for(config.parent().unwrap()),
+                bt_recorder::recorded::dir_for(config)
+            );
         }
     }
 
@@ -605,22 +967,48 @@ mod typescript_import_tests {
         let source = har(&dir);
         // A single file: its recordings are in `<name>.recorded`.
         let single = dir.join("shop.ts");
-        let imported = har_import(source.clone(), single.to_string_lossy().into(), Default::default()).unwrap();
+        let imported = har_import(
+            source.clone(),
+            single.to_string_lossy().into(),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(imported.requests, 2);
-        assert!(std::fs::read_to_string(&single).unwrap().contains("defineProject"));
-        assert_eq!(bt_recorder::recorded::dir_for(&single), dir.join("shop.recorded"));
+        assert!(
+            std::fs::read_to_string(&single)
+                .unwrap()
+                .contains("defineProject")
+        );
+        assert_eq!(
+            bt_recorder::recorded::dir_for(&single),
+            dir.join("shop.recorded")
+        );
         accepted(&single, 2);
         // A new project folder, which the import creates: its recordings are in `recorded/`.
         let config = dir.join("project/breaktest.config.ts");
-        har_import(source.clone(), config.to_string_lossy().into(), Default::default()).unwrap();
-        assert_eq!(bt_recorder::recorded::dir_for(&config), dir.join("project/recorded"));
+        har_import(
+            source.clone(),
+            config.to_string_lossy().into(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            bt_recorder::recorded::dir_for(&config),
+            dir.join("project/recorded")
+        );
         accepted(&config, 2);
         assert_eq!(bt_plan::load::resolve(&dir.join("project")), config);
         // Another output file is refused before anything is written, recordings included.
-        let stored = || std::fs::read_dir(dir.join("shop.recorded")).unwrap().count();
+        let stored = || {
+            std::fs::read_dir(dir.join("shop.recorded"))
+                .unwrap()
+                .count()
+        };
         let before = stored();
         let other = dir.join("shop.json");
-        let error = har_import(source, other.to_string_lossy().into(), Default::default()).err().unwrap();
+        let error = har_import(source, other.to_string_lossy().into(), Default::default())
+            .err()
+            .unwrap();
         assert!(error.contains("bt writes TypeScript projects"), "{error}");
         assert!(!other.exists());
         assert_eq!(stored(), before);
@@ -631,13 +1019,29 @@ mod typescript_import_tests {
     fn a_curl_import_to_a_ts_path_makes_a_typescript_file() {
         let dir = scratch("curl");
         let out = dir.join("api.ts");
-        let imported = curl_import("curl 'https://api.example.com/items?x=1' -H 'accept: application/json'".into(), out.to_string_lossy().into(), "api".into()).unwrap();
+        let imported = curl_import(
+            "curl 'https://api.example.com/items?x=1' -H 'accept: application/json'".into(),
+            out.to_string_lossy().into(),
+            "api".into(),
+        )
+        .unwrap();
         assert_eq!(imported.requests, 1);
         let text = std::fs::read_to_string(&out).unwrap();
-        assert!(text.contains("defineProject") && text.contains("\"/items\"") && text.contains("x: \"1\""), "{text}");
+        assert!(
+            text.contains("defineProject")
+                && text.contains("\"/items\"")
+                && text.contains("x: \"1\""),
+            "{text}"
+        );
         assert!(bt_plan::typescript::prepare(&out).is_ok());
         let other = dir.join("api.json");
-        let error = curl_import("curl https://api.example.com/".into(), other.to_string_lossy().into(), "api".into()).err().unwrap();
+        let error = curl_import(
+            "curl https://api.example.com/".into(),
+            other.to_string_lossy().into(),
+            "api".into(),
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("bt writes TypeScript projects"), "{error}");
         assert!(!other.exists());
         std::fs::remove_dir_all(dir).unwrap();

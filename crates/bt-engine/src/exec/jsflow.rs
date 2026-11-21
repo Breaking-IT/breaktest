@@ -3,10 +3,11 @@ use super::*;
 use crate::script::{Extracted, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
-type Waiting<'a> =
-    Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
+type Waiting<'a> = Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
 fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
-    if flow.phase == "setup" { return Some(Abort::StopUser); }
+    if flow.phase == "setup" {
+        return Some(Abort::StopUser);
+    }
     match ops.policy.get() {
         Some(0) => None,
         Some(1) => Some(Abort::NextIteration),
@@ -40,7 +41,9 @@ impl<'p> User<'p> {
         callback: Option<v8::Global<v8::Function>>,
         child: Option<v8::Global<v8::Object>>,
     ) -> Result<(), Abort> {
-        if self.run_stopped() { return Err(Abort::StopUser); }
+        if self.run_stopped() {
+            return Err(Abort::StopUser);
+        }
         let child_instance = RefCell::new(child);
         let instance = if callback.is_some() {
             &child_instance
@@ -109,12 +112,18 @@ impl<'p> User<'p> {
                 // reporting partially executed transactions as failed transactions.
                 let mut active: Vec<_> = attempts.drain().collect();
                 active.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
-                for (_, (attempt, _, _)) in active { attempt.release(&self.recorder); }
+                for (_, (attempt, _, _)) in active {
+                    attempt.release(&self.recorder);
+                }
                 return Err(Abort::StopUser);
             }
             if let Some(abort) = self.script_stop().or_else(|| self.interrupted()) {
                 if let Some(message) = ops.invalid.take() {
-                    self.recorder.borrow_mut().diagnostic("TypeScript flow", &format!("flow `{}`: {message}", flow.name), None);
+                    self.recorder.borrow_mut().diagnostic(
+                        "TypeScript flow",
+                        &format!("flow `{}`: {message}", flow.name),
+                        None,
+                    );
                     reported_failure = true;
                 }
                 stop = Some(abort);
@@ -175,11 +184,10 @@ impl<'p> User<'p> {
                             continue;
                         }
                         let parent = instance.borrow().as_ref().unwrap().clone();
-                        let child = engine.borrow_mut().flow_child(
-                            &parent,
-                            &self.script_call(),
-                            &ops,
-                        );
+                        let child =
+                            engine
+                                .borrow_mut()
+                                .flow_child(&parent, &self.script_call(), &ops);
                         waiting.push(Box::pin(async move {
                             let child = match child {
                                 Ok(v) => v,
@@ -250,33 +258,74 @@ impl<'p> User<'p> {
                             }
                         }
                     }
-                    Op::CustomMetric { successful: ok, fields, name, elapsed, end, tx, retry } => {
+                    Op::CustomMetric {
+                        successful: ok,
+                        fields,
+                        name,
+                        elapsed,
+                        end,
+                        tx,
+                        retry,
+                    } => {
                         let parent = txs.get(tx as usize).and_then(Option::as_deref).or(outer);
                         let status = fields.status.unwrap_or(0);
-                        let error = (!ok).then(|| fields.error.unwrap_or_else(|| match fields.status {
-                            Some(code) => format!("Custom sample failed (status {code})"),
-                            None => "Custom sample failed".into(),
-                        }));
+                        let error = (!ok).then(|| {
+                            fields.error.unwrap_or_else(|| match fields.status {
+                                Some(code) => format!("Custom sample failed (status {code})"),
+                                None => "Custom sample failed".into(),
+                            })
+                        });
                         let sent = u64::from(fields.sent_bytes);
                         let received = u64::from(fields.received_bytes);
                         if let Some(tx) = parent {
-                            if !ok { tx.failed.set(true); }
+                            if !ok {
+                                tx.failed.set(true);
+                            }
                             tx.sent.set(tx.sent.get() + sent);
                             tx.received.set(tx.received.get() + received);
                         }
                         let detail = error.as_ref().map(|message| bt_writer_db::ErrorDetail {
-                            message, protocol: "custom", url: "", assertions: "", request_headers: "",
-                            response_headers: "", response_body: None, request_body: None,
+                            message,
+                            protocol: "custom",
+                            url: "",
+                            assertions: "",
+                            request_headers: "",
+                            response_headers: "",
+                            response_body: None,
+                            request_body: None,
                         });
-                        let record = || self.recorder.borrow_mut().record_at(&Sample {
-                            kind: Kind::Custom, name: &name, elapsed, ok, flow: self.validation_flow,
-                            transaction_id: parent.map(|t| t.id.as_str()), transaction_started: parent.map(|t| t.started),
-                            parent: parent.map(|t| t.name.as_str()), latency: Duration::from_secs_f64(fields.latency_ms / 1000.0),
-                            connect: fields.connect_ms.map(|ms| Duration::from_secs_f64(ms / 1000.0)),
-                            sent, received, status, recording_id: None, source_path: None,
-                            response_stats: None, detail: detail.as_ref(), error: error.as_deref(),
-                        }, end);
-                        if let Some((attempt, ..)) = attempts.get(&retry) { attempt.clone().sync_scope(record); } else { record(); }
+                        let record = || {
+                            self.recorder.borrow_mut().record_at(
+                                &Sample {
+                                    kind: Kind::Custom,
+                                    name: &name,
+                                    elapsed,
+                                    ok,
+                                    flow: self.validation_flow,
+                                    transaction_id: parent.map(|t| t.id.as_str()),
+                                    transaction_started: parent.map(|t| t.started),
+                                    parent: parent.map(|t| t.name.as_str()),
+                                    latency: Duration::from_secs_f64(fields.latency_ms / 1000.0),
+                                    connect: fields
+                                        .connect_ms
+                                        .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
+                                    sent,
+                                    received,
+                                    status,
+                                    recording_id: None,
+                                    source_path: None,
+                                    response_stats: None,
+                                    detail: detail.as_ref(),
+                                    error: error.as_deref(),
+                                },
+                                end,
+                            )
+                        };
+                        if let Some((attempt, ..)) = attempts.get(&retry) {
+                            attempt.clone().sync_scope(record);
+                        } else {
+                            record();
+                        }
                     }
                     Op::Sleep { resolver, delay } => {
                         if stop.is_some() {
@@ -290,23 +339,46 @@ impl<'p> User<'p> {
                         }
                         waiting.push(Box::pin(async move {
                             if !self.skips_pauses() {
-                                let duration=delay.pick(&mut self.rng.borrow_mut());
+                                let duration = delay.pick(&mut self.rng.borrow_mut());
                                 self.pause(duration).await;
                             }
                             (resolver, Settle::Undefined, None)
                         }));
                     }
-                    Op::WebSocketMatch { resolver, socket_id, generation, handler } => {
+                    Op::WebSocketMatch {
+                        resolver,
+                        socket_id,
+                        generation,
+                        handler,
+                    } => {
                         let engine = engine.clone();
                         let ops = &ops;
                         waiting.push(Box::pin(async move {
-                            let value = match self.next_websocket_match(&socket_id, generation, handler).await {
+                            let value = match self
+                                .next_websocket_match(&socket_id, generation, handler)
+                                .await
+                            {
                                 Ok(Some(body)) => {
                                     let response = NativeResponse {
-                                        ok: true, status: 200, size: body.len() as u64, latency: 0.0, duration: 0.0,
-                                        headers: Default::default(), body: Some(body), read_once: false, extracted: Default::default(),
+                                        ok: true,
+                                        status: 200,
+                                        size: body.len() as u64,
+                                        latency: 0.0,
+                                        duration: 0.0,
+                                        headers: Default::default(),
+                                        body: Some(body),
+                                        read_once: false,
+                                        extracted: Default::default(),
                                     };
-                                    engine.borrow_mut().flow_response(response, None, &self.script_call(), ops, &mut Vec::new())
+                                    engine
+                                        .borrow_mut()
+                                        .flow_response(
+                                            response,
+                                            None,
+                                            &self.script_call(),
+                                            ops,
+                                            &mut Vec::new(),
+                                        )
                                         .unwrap_or_else(Settle::Reject)
                                 }
                                 Ok(None) => Settle::Undefined,
@@ -315,9 +387,19 @@ impl<'p> User<'p> {
                             (resolver, value, None)
                         }));
                     }
-                    Op::Socket { resolver, operation, tx, retry } => {
+                    Op::Socket {
+                        resolver,
+                        operation,
+                        tx,
+                        retry,
+                    } => {
                         if stop.is_some() {
-                            engine.borrow_mut().flow_resume(resolver, Settle::Reject("ScopeClosedError: flow stopped".into()), &self.script_call(), &ops);
+                            engine.borrow_mut().flow_resume(
+                                resolver,
+                                Settle::Reject("ScopeClosedError: flow stopped".into()),
+                                &self.script_call(),
+                                &ops,
+                            );
                             continue;
                         }
                         let tx = txs.get(tx as usize).and_then(Clone::clone);
@@ -330,16 +412,32 @@ impl<'p> User<'p> {
                                 Some(attempt) => attempt.clone().scope(sample).await,
                                 None => sample.await,
                             };
-                            let Some((response, error)) = result else { return (resolver, Settle::Undefined, None) };
+                            let Some((response, error)) = result else {
+                                return (resolver, Settle::Undefined, None);
+                            };
                             if let Some(error) = error {
                                 if attempt.is_some() {
-                                    return (resolver, Settle::Reject(format!("AttemptFailed: {error}")), None);
+                                    return (
+                                        resolver,
+                                        Settle::Reject(format!("AttemptFailed: {error}")),
+                                        None,
+                                    );
                                 }
-                                if let Some(abort) = flow_error_abort(flow, ops, self.error_abort().err()) {
+                                if let Some(abort) =
+                                    flow_error_abort(flow, ops, self.error_abort().err())
+                                {
                                     return (resolver, Settle::Reject(error), Some(abort));
                                 }
                             }
-                            let value = engine.borrow_mut().flow_response(response, None, &self.script_call(), ops, &mut Vec::new())
+                            let value = engine
+                                .borrow_mut()
+                                .flow_response(
+                                    response,
+                                    None,
+                                    &self.script_call(),
+                                    ops,
+                                    &mut Vec::new(),
+                                )
                                 .unwrap_or_else(Settle::Reject);
                             (resolver, value, None)
                         }));
@@ -367,12 +465,15 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
-                        let prepared = self.site_shape(flow, site, mode, &method, &path, options, keys, changing);
+                        let prepared = self
+                            .site_shape(flow, site, mode, &method, &path, options, keys, changing);
                         let discard = prepared.as_ref().is_ok_and(|p| p.1) && after.is_none();
                         let shape = prepared.map(|(mut shape, _)| {
                             // Explicit JSON wins over body, as it does for text and files.
                             // The payload belongs to this call, never to a cached template.
-                            if let Some(bytes) = binary_body && matches!(shape.request.body, Body::None) {
+                            if let Some(bytes) = binary_body
+                                && matches!(shape.request.body, Body::None)
+                            {
                                 Rc::make_mut(&mut shape).request.body = Body::File(bytes);
                             }
                             shape
@@ -522,16 +623,15 @@ impl<'p> User<'p> {
                 );
                 break Err(stop.unwrap_or(Abort::StopUser));
             };
-            if self.run_stopped() { continue; }
+            if self.run_stopped() {
+                continue;
+            }
             if let Some(abort) = abort {
                 stop = Some(abort);
             }
-            engine.borrow_mut().flow_resume(
-                resolver,
-                value,
-                &self.script_call(),
-                &ops,
-            );
+            engine
+                .borrow_mut()
+                .flow_resume(resolver, value, &self.script_call(), &ops);
         };
         drop(waiting);
         // Any still-open transactions failed or were interrupted; publish once in child-first order.
@@ -564,7 +664,10 @@ impl<'p> User<'p> {
         if new_user {
             (0..self.program.vars.len()).for_each(&mut add);
         } else if phase == "iteration" && self.iteration.get() > 0 {
-            self.profile_data.iter().flat_map(|source| source.slots.iter().copied()).for_each(add);
+            self.profile_data
+                .iter()
+                .flat_map(|source| source.slots.iter().copied())
+                .for_each(add);
         }
     }
     fn finish_js_tx(
@@ -584,7 +687,9 @@ impl<'p> User<'p> {
             .flatten();
         let up = up.as_deref().or(outer);
         let record = || {
-            self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow,
+            self.recorder.borrow_mut().record(&Sample {
+                recording_id: None,
+                flow: self.validation_flow,
                 transaction_id: Some(&inner.id),
                 transaction_started: Some(inner.started),
                 response_stats: None,
@@ -633,19 +738,39 @@ impl<'p> User<'p> {
         let discards = |o: &Value| o.get("__discard").and_then(Value::as_bool).unwrap_or(false);
         if mode == 0 {
             let o = options.ok_or("request options are missing")?;
-            return Ok((Rc::new(self.flow_shape(flow, method, path, &o)?), discards(&o)));
+            return Ok((
+                Rc::new(self.flow_shape(flow, method, path, &o)?),
+                discards(&o),
+            ));
         }
         let key = (flow.id, site);
         let Some(o) = options else {
-            let kept = SITE_OPTIONS.with(|c| c.borrow().get(&site).cloned()).ok_or("request call site is not prepared")?;
-            let hit = SITE_SHAPES.with(|c| c.borrow().get(&key).filter(|e| e.method == method).map(|e| (e.path == path, e.shape.clone(), e.discard)));
+            let kept = SITE_OPTIONS
+                .with(|c| c.borrow().get(&site).cloned())
+                .ok_or("request call site is not prepared")?;
+            let hit = SITE_SHAPES.with(|c| {
+                c.borrow()
+                    .get(&key)
+                    .filter(|e| e.method == method)
+                    .map(|e| (e.path == path, e.shape.clone(), e.discard))
+            });
             let (same_path, shape, discard) = match hit {
                 Some(hit) => hit,
                 None => {
                     // Another flow uses the site, or the method changed: prepare from the kept options.
                     let shape = Rc::new(self.flow_shape(flow, method, path, &kept.options)?);
                     let discard = discards(&kept.options);
-                    SITE_SHAPES.with(|c| c.borrow_mut().insert(key, SiteShape { method: method.to_owned(), path: path.to_owned(), shape: shape.clone(), discard }));
+                    SITE_SHAPES.with(|c| {
+                        c.borrow_mut().insert(
+                            key,
+                            SiteShape {
+                                method: method.to_owned(),
+                                path: path.to_owned(),
+                                shape: shape.clone(),
+                                discard,
+                            },
+                        )
+                    });
                     (true, shape, discard)
                 }
             };
@@ -662,7 +787,11 @@ impl<'p> User<'p> {
                 if site.misses > 64 && site.hits * 4 < site.misses {
                     return (None, false);
                 }
-                let Some(at) = site.list.iter().position(|(p, values, _)| p == path && *values == changing) else {
+                let Some(at) = site
+                    .list
+                    .iter()
+                    .position(|(p, values, _)| p == path && *values == changing)
+                else {
                     site.misses += 1;
                     return (None, true);
                 };
@@ -680,7 +809,9 @@ impl<'p> User<'p> {
             if !remember {
                 // Not kept for later calls: bind a request of the site's pool that no call
                 // in flight holds, instead of copying the whole request every call.
-                if let Some(next) = self.pooled(flow, key, &shape, path, same_path, &kept, &changing)? {
+                if let Some(next) =
+                    self.pooled(flow, key, &shape, path, same_path, &kept, &changing)?
+                {
                     return Ok((next, discard));
                 }
             }
@@ -691,10 +822,16 @@ impl<'p> User<'p> {
                 for (name, value) in kept.keys.iter().zip(&changing) {
                     match value {
                         Some(value) => full[name.as_str()] = value.clone(),
-                        None => { full.as_object_mut().map(|fields| fields.remove(name.as_str())); }
+                        None => {
+                            full.as_object_mut()
+                                .map(|fields| fields.remove(name.as_str()));
+                        }
                     }
                 }
-                return Ok((Rc::new(self.flow_shape(flow, method, path, &full)?), discard));
+                return Ok((
+                    Rc::new(self.flow_shape(flow, method, path, &full)?),
+                    discard,
+                ));
             }
             let next = Rc::new(next);
             // Values too large to be worth comparing on every call are not kept.
@@ -702,7 +839,8 @@ impl<'p> User<'p> {
                 SITE_RECENT.with(|c| {
                     let mut c = c.borrow_mut();
                     let site = c.entry(key).or_default();
-                    site.list.insert(0, (path.to_owned(), changing, next.clone()));
+                    site.list
+                        .insert(0, (path.to_owned(), changing, next.clone()));
                     site.list.truncate(8);
                 });
             }
@@ -711,24 +849,61 @@ impl<'p> User<'p> {
         let shape = Rc::new(self.flow_shape(flow, method, path, &o)?);
         let discard = discards(&o);
         // Only options that made a valid request are kept: an error is reported on every call.
-        SITE_OPTIONS.with(|c| c.borrow_mut().insert(site, Rc::new(SiteOptions { options: Rc::new(o), keys: keys.into() })));
-        SITE_SHAPES.with(|c| c.borrow_mut().insert(key, SiteShape { method: method.to_owned(), path: path.to_owned(), shape: shape.clone(), discard }));
+        SITE_OPTIONS.with(|c| {
+            c.borrow_mut().insert(
+                site,
+                Rc::new(SiteOptions {
+                    options: Rc::new(o),
+                    keys: keys.into(),
+                }),
+            )
+        });
+        SITE_SHAPES.with(|c| {
+            c.borrow_mut().insert(
+                key,
+                SiteShape {
+                    method: method.to_owned(),
+                    path: path.to_owned(),
+                    shape: shape.clone(),
+                    discard,
+                },
+            )
+        });
         Ok((shape, discard))
     }
     /// A request of the site's pool bound to this call; None when the pool is full and every
     /// request in it is in flight, or when the options do not fit the kept request.
     #[allow(clippy::too_many_arguments)]
-    fn pooled(&self, flow: &JsFlow, key: (u64, u32), base: &Rc<Shape>, path: &str, same_path: bool, kept: &SiteOptions, changing: &[Option<Value>]) -> Result<Option<Rc<Shape>>, String> {
+    fn pooled(
+        &self,
+        flow: &JsFlow,
+        key: (u64, u32),
+        base: &Rc<Shape>,
+        path: &str,
+        same_path: bool,
+        kept: &SiteOptions,
+        changing: &[Option<Value>],
+    ) -> Result<Option<Rc<Shape>>, String> {
         SITE_POOLS.with(|pools| {
             let mut pools = pools.borrow_mut();
-            let pool = pools.entry(key).or_insert_with(|| Pool { base: base.clone(), list: Vec::new(), at: 0 });
+            let pool = pools.entry(key).or_insert_with(|| Pool {
+                base: base.clone(),
+                list: Vec::new(),
+                at: 0,
+            });
             if !Rc::ptr_eq(&pool.base, base) {
                 // The site's request was prepared again (another method): start over.
-                *pool = Pool { base: base.clone(), list: Vec::new(), at: 0 };
+                *pool = Pool {
+                    base: base.clone(),
+                    list: Vec::new(),
+                    at: 0,
+                };
             }
             let n = pool.list.len();
             // Requests finish about in the order they start: look from after the last one taken.
-            let free = (0..n).map(|k| (pool.at + k) % n).find(|&i| Rc::strong_count(&pool.list[i].0) == 1);
+            let free = (0..n)
+                .map(|k| (pool.at + k) % n)
+                .find(|&i| Rc::strong_count(&pool.list[i].0) == 1);
             let index = match free {
                 Some(index) => index,
                 None if n < 256 => {
@@ -757,7 +932,15 @@ impl<'p> User<'p> {
     }
     /// Gives a kept request the address and the changed options of this call. False when a
     /// changed option no longer fits the kept request (other header names, another type).
-    fn rebind(&self, flow: &JsFlow, shape: &mut Shape, path: &str, same_path: bool, kept: &SiteOptions, changing: &[Option<Value>]) -> Result<bool, String> {
+    fn rebind(
+        &self,
+        flow: &JsFlow,
+        shape: &mut Shape,
+        path: &str,
+        same_path: bool,
+        kept: &SiteOptions,
+        changing: &[Option<Value>],
+    ) -> Result<bool, String> {
         let get = |name: &str| match kept.keys.iter().position(|key| key == name) {
             Some(index) => changing.get(index).and_then(Option::as_ref),
             None => kept.options.get(name),
@@ -774,7 +957,11 @@ impl<'p> User<'p> {
         };
         // The address is the kept one unless the path or the query can differ.
         if !same_path || kept.keys.iter().any(|key| key == "query") {
-            let target = if path.starts_with("http://") || path.starts_with("https://") { path.to_owned() } else { format!("{}{path}", flow.base) };
+            let target = if path.starts_with("http://") || path.starts_with("https://") {
+                path.to_owned()
+            } else {
+                format!("{}{path}", flow.base)
+            };
             let mut url = url::Url::parse(&target).map_err(|e| e.to_string())?;
             if let Some(query) = query {
                 for (k, v) in query {
@@ -795,12 +982,21 @@ impl<'p> User<'p> {
             };
         }
         if kept.keys.iter().any(|key| key == "headers") {
-            let (Some(Value::Object(now)), Some(Value::Object(first))) = (get("headers"), kept.options.get("headers")) else { return Ok(false) };
+            let (Some(Value::Object(now)), Some(Value::Object(first))) =
+                (get("headers"), kept.options.get("headers"))
+            else {
+                return Ok(false);
+            };
             if now.len() != first.len() || !now.keys().all(|name| first.contains_key(name)) {
                 return Ok(false);
             }
             for (name, value) in now {
-                match shape.request.headers.iter_mut().find(|(header, _)| header.as_str().eq_ignore_ascii_case(name)) {
+                match shape
+                    .request
+                    .headers
+                    .iter_mut()
+                    .find(|(header, _)| header.as_str().eq_ignore_ascii_case(name))
+                {
                     Some((_, kept)) => match value {
                         Value::String(text) => set_literal(kept, text),
                         other => set_literal(kept, &scalar(other)),
@@ -810,7 +1006,9 @@ impl<'p> User<'p> {
             }
         }
         if kept.keys.iter().any(|key| key == "json") {
-            let Some(json) = get("json") else { return Ok(false) };
+            let Some(json) = get("json") else {
+                return Ok(false);
+            };
             if !matches!(shape.request.body, Body::Json(_)) {
                 return Ok(false);
             }
@@ -889,14 +1087,48 @@ impl<'p> User<'p> {
         let mut structural = serde_json::Map::new();
         if let Some(fields) = o.as_object() {
             for (key, value) in fields {
-                if ["name", "body", "json", "query", "__source", "__discard", "id", "rec"].contains(&key.as_str()) { continue; }
+                if [
+                    "name",
+                    "body",
+                    "json",
+                    "query",
+                    "__source",
+                    "__discard",
+                    "id",
+                    "rec",
+                ]
+                .contains(&key.as_str())
+                {
+                    continue;
+                }
                 let value = if key == "headers" {
-                    Value::Object(value.as_object().unwrap().keys().map(|k| (k.clone(), Value::Null)).collect())
-                } else { value.clone() };
+                    Value::Object(
+                        value
+                            .as_object()
+                            .unwrap()
+                            .keys()
+                            .map(|k| (k.clone(), Value::Null))
+                            .collect(),
+                    )
+                } else {
+                    value.clone()
+                };
                 structural.insert(key.clone(), value);
             }
         }
-        structural.insert("__bodyKind".into(), Value::String(if o.get("json").is_some() || o.pointer("/body/json").is_some() { "json" } else if o.pointer("/body/form").is_some() { "form" } else { "other" }.into()));
+        structural.insert(
+            "__bodyKind".into(),
+            Value::String(
+                if o.get("json").is_some() || o.pointer("/body/json").is_some() {
+                    "json"
+                } else if o.pointer("/body/form").is_some() {
+                    "form"
+                } else {
+                    "other"
+                }
+                .into(),
+            ),
+        );
         let structural = Value::Object(structural);
         let cache_key = (flow.id, method.to_owned(), structural);
         let cached = FLOW_SHAPES.with(|c| c.borrow().get(&cache_key).cloned());
@@ -913,7 +1145,12 @@ impl<'p> User<'p> {
             shape.request.id = None;
             if let Some(headers) = o.get("headers").and_then(Value::as_object) {
                 for (name, value) in &mut shape.request.headers {
-                    if headers.keys().any(|key| name.as_str().eq_ignore_ascii_case(key)) { *value = Tpl::literal(""); }
+                    if headers
+                        .keys()
+                        .any(|key| name.as_str().eq_ignore_ascii_case(key))
+                    {
+                        *value = Tpl::literal("");
+                    }
                 }
             }
             FLOW_SHAPES.with(|c| {
@@ -1006,7 +1243,11 @@ impl<'p> User<'p> {
                 let model: bt_plan::model::Extract = serde_json::from_value(e)
                     .map_err(|e| format!("invalid extractor {name}: {e}"))?;
                 let extractor = crate::program::flow_extractor(name, &model, &slot_of)?;
-                extracted.push((name.clone(), extractor.slot, matches!(extractor.which, crate::program::Which::All)));
+                extracted.push((
+                    name.clone(),
+                    extractor.slot,
+                    matches!(extractor.which, crate::program::Which::All),
+                ));
                 extract.push(extractor);
             }
         }
@@ -1052,7 +1293,9 @@ impl<'p> User<'p> {
                                 prefix: Tpl::literal(&r.url),
                                 username: Tpl::literal(&r.username),
                                 password: Tpl::literal(&r.password),
-                                mechanism: r.mechanism.unwrap_or(bt_plan::model::AuthMechanism::Basic),
+                                mechanism: r
+                                    .mechanism
+                                    .unwrap_or(bt_plan::model::AuthMechanism::Basic),
                                 domain: r.domain.as_deref().map(Tpl::literal),
                             })
                             .collect()
@@ -1155,7 +1398,11 @@ impl<'p> User<'p> {
 /// Makes a template the literal `text`, reusing its allocation when it already is a literal.
 /// The `id` option of a request call, or the deprecated `rec`; `id` wins when both are given.
 fn request_id(options: &Value) -> Option<Box<str>> {
-    options.get("id").or_else(|| options.get("rec")).and_then(Value::as_str).map(Into::into)
+    options
+        .get("id")
+        .or_else(|| options.get("rec"))
+        .and_then(Value::as_str)
+        .map(Into::into)
 }
 fn set_literal(tpl: &mut Tpl, text: &str) {
     if let [crate::program::Seg::Text(kept)] = tpl.0.as_mut_slice() {
@@ -1170,7 +1417,12 @@ fn set_literal(tpl: &mut Tpl, text: &str) {
 fn small(value: &Value) -> bool {
     match value {
         Value::String(text) => text.len() <= 256,
-        Value::Object(fields) => fields.len() <= 16 && fields.values().all(|v| !v.is_object() && !v.is_array() && small(v)),
+        Value::Object(fields) => {
+            fields.len() <= 16
+                && fields
+                    .values()
+                    .all(|v| !v.is_object() && !v.is_array() && small(v))
+        }
         Value::Array(_) => false,
         _ => true,
     }

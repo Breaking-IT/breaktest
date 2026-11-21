@@ -82,8 +82,11 @@ fn mapped(name: &str, args: Vec<String>) -> Option<String> {
             };
             (native, vec![get(0)], args.get(1).cloned())
         }
-        "__strReplace" if (3..=4).contains(&args.len()) =>
-            ("replace", vec![get(0), get(1), get(2)], args.get(3).cloned()),
+        "__strReplace" if (3..=4).contains(&args.len()) => (
+            "replace",
+            vec![get(0), get(1), get(2)],
+            args.get(3).cloned(),
+        ),
         "__substring" if (2..=4).contains(&args.len()) => {
             let mut values = vec![get(0), get(1)];
             if !get(2).is_empty() {
@@ -119,8 +122,11 @@ fn segments(parts: Vec<Segment>) -> String {
         .collect()
 }
 pub(super) fn translate(raw: &str) -> String {
-    static INDEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\$\{__jm__(.*?)__idx\}").unwrap());
-    let raw = INDEX.replace_all(raw, |c: &regex::Captures| format!("${{{}}}",super::loop_index(&c[1])));
+    static INDEX: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\$\{__jm__(.*?)__idx\}").unwrap());
+    let raw = INDEX.replace_all(raw, |c: &regex::Captures| {
+        format!("${{{}}}", super::loop_index(&c[1]))
+    });
     let escaped = raw.replace("$$", "$$$$");
     template::parse(&escaped).map(segments).unwrap_or(escaped)
 }
@@ -139,14 +145,35 @@ mod tests {
         let condition = |raw: &str| super::super::flow::condition(raw);
         for (raw, native) in [
             (r#"${__groovy("${count}" != "0")}"#, r#""${count}" != "0""#),
-            (r#"${__jexl3("${state}" == "done",)}"#, r#""${state}" == "done""#),
-            (r#"${__groovy(vars.get('auth').equals('false'))}"#, "${auth} == 'false'"),
+            (
+                r#"${__jexl3("${state}" == "done",)}"#,
+                r#""${state}" == "done""#,
+            ),
+            (
+                r#"${__groovy(vars.get('auth').equals('false'))}"#,
+                "${auth} == 'false'",
+            ),
             (r#"${__groovy(Integer.parseInt("${n}") < 60)}"#, "${n} < 60"),
-            (r#"${__groovy(vars.get("balance")?.toInteger() < 30000)}"#, "${balance} < 30000"),
-            (r#"${__groovy(vars.get('docId')?.toLowerCase() != 'false')}"#, "${lower('${docId}')} != 'false'"),
-            ("${__groovy((Math.random() < 0.2) ? true : false,)}", "${random('1', '1000000')} <= 200000"),
-            ("${__groovy(java.util.concurrent.ThreadLocalRandom.current().nextDouble() < (60 / 100))}", "${random('1', '1000000')} <= 600000"),
-            ("${__groovy((Math.abs(new Random().nextInt() % 100) + 1) <= 40)}", "${random('1', '100')} <= 40"),
+            (
+                r#"${__groovy(vars.get("balance")?.toInteger() < 30000)}"#,
+                "${balance} < 30000",
+            ),
+            (
+                r#"${__groovy(vars.get('docId')?.toLowerCase() != 'false')}"#,
+                "${lower('${docId}')} != 'false'",
+            ),
+            (
+                "${__groovy((Math.random() < 0.2) ? true : false,)}",
+                "${random('1', '1000000')} <= 200000",
+            ),
+            (
+                "${__groovy(java.util.concurrent.ThreadLocalRandom.current().nextDouble() < (60 / 100))}",
+                "${random('1', '1000000')} <= 600000",
+            ),
+            (
+                "${__groovy((Math.abs(new Random().nextInt() % 100) + 1) <= 40)}",
+                "${random('1', '100')} <= 40",
+            ),
         ] {
             let (converted, review) = condition(raw);
             assert_eq!((converted.as_str(), review), (native, false), "{raw}");

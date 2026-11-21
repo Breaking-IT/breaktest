@@ -42,11 +42,22 @@ fn server() -> (String, Seen) {
                         let (name, value) = header.split_once(':').unwrap();
                         headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
                     }
-                    let length: usize = headers.get("content-length").map_or(0, |n| n.parse().unwrap());
+                    let length: usize = headers
+                        .get("content-length")
+                        .map_or(0, |n| n.parse().unwrap());
                     reader.read_exact(&mut vec![0; length]).unwrap();
-                    let extra = if target.contains("/api/csrf") { format!("x-csrf-token: {TOKEN}\r\n") } else { String::new() };
+                    let extra = if target.contains("/api/csrf") {
+                        format!("x-csrf-token: {TOKEN}\r\n")
+                    } else {
+                        String::new()
+                    };
                     log.lock().unwrap().push((target, headers));
-                    stream.write_all(format!("HTTP/1.1 200 OK\r\n{extra}content-length: 2\r\n\r\nok").as_bytes()).unwrap();
+                    stream
+                        .write_all(
+                            format!("HTTP/1.1 200 OK\r\n{extra}content-length: 2\r\n\r\nok")
+                                .as_bytes(),
+                        )
+                        .unwrap();
                 }
             });
         }
@@ -55,7 +66,12 @@ fn server() -> (String, Seen) {
 }
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-recorder/tests/fixtures/header-sets").join(name)).unwrap()
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bt-recorder/tests/fixtures/header-sets")
+            .join(name),
+    )
+    .unwrap()
 }
 
 /// Runs a project, written to `dir/file` with its base URL on the server, once.
@@ -66,7 +82,17 @@ fn run(dir: &Path, file: &str, text: &str, address: &str) {
     let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let options = bt_engine::Options { test: Some("recorded".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = bt_engine::Options {
+        test: Some("recorded".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
     assert_eq!((summary.errors(), summary.script_errors), (0, 0), "{file}");
     assert_eq!(summary.requests(), 20, "{file}");
@@ -78,21 +104,38 @@ fn old_and_new_import_output_send_the_same_headers() {
     let dir: PathBuf = std::env::temp_dir().join(format!("bt-header-sets-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let options = bt_recorder::har::Options {
-        delay: bt_recorder::har::Delay::Random { min_ms: 1, max_ms: 2 },
+        delay: bt_recorder::har::Delay::Random {
+            min_ms: 1,
+            max_ms: 2,
+        },
         think_variables: Some(Default::default()),
         name: "recording".into(),
         ..Default::default()
     };
-    let new_plan = bt_recorder::har::convert(&bt_recorder::har::parse(&fixture("recording.har")).unwrap(), &options).plan;
+    let new_plan = bt_recorder::har::convert(
+        &bt_recorder::har::parse(&fixture("recording.har")).unwrap(),
+        &options,
+    )
+    .plan;
     let new_ts = bt_recorder::typescript::emit(&new_plan).unwrap();
-    assert!(new_ts.contains("...apiHeaders") && !new_ts.contains("vu.state") && !old_shim(&new_ts), "{new_ts}");
-    assert!(old_shim(&fixture("old.ts")), "the old project has the state shim");
+    assert!(
+        new_ts.contains("...apiHeaders") && !new_ts.contains("vu.state") && !old_shim(&new_ts),
+        "{new_ts}"
+    );
+    assert!(
+        old_shim(&fixture("old.ts")),
+        "the old project has the state shim"
+    );
     // The old output's plan data, written as TypeScript today.
     let old_json: serde_json::Value = serde_json::from_str(&fixture("old.json")).unwrap();
     let old_emitted = bt_recorder::typescript::emit(&old_json).unwrap();
     // The old project runs last: what the others send is compared first.
     let mut reference = None;
-    for (file, text) in [("new.ts", new_ts), ("old-json.ts", old_emitted), ("old.ts", fixture("old.ts"))] {
+    for (file, text) in [
+        ("new.ts", new_ts),
+        ("old-json.ts", old_emitted),
+        ("old.ts", fixture("old.ts")),
+    ] {
         seen.lock().unwrap().clear();
         run(&dir, file, &text, &address);
         // Requests that ran in parallel can arrive in any order.
@@ -101,10 +144,32 @@ fn old_and_new_import_output_send_the_same_headers() {
         let Some(reference) = &reference else {
             assert_eq!(requests.len(), 20);
             // The extracted token was sent, and the recorded headers came through.
-            assert_eq!(requests.iter().filter(|(_, h)| h.get("x-csrf-token").map(String::as_str) == Some(TOKEN)).count(), 2);
-            assert!(requests.iter().all(|(target, h)| h.get("referer").is_some() || target == "GET /"), "{requests:#?}");
-            let home = &requests.iter().find(|(target, _)| target == "GET /").unwrap().1;
-            assert_eq!((home["sec-fetch-site"].as_str(), home["sec-fetch-dest"].as_str()), ("cross-site", "document"), "{home:?}");
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(_, h)| h.get("x-csrf-token").map(String::as_str) == Some(TOKEN))
+                    .count(),
+                2
+            );
+            assert!(
+                requests
+                    .iter()
+                    .all(|(target, h)| h.get("referer").is_some() || target == "GET /"),
+                "{requests:#?}"
+            );
+            let home = &requests
+                .iter()
+                .find(|(target, _)| target == "GET /")
+                .unwrap()
+                .1;
+            assert_eq!(
+                (
+                    home["sec-fetch-site"].as_str(),
+                    home["sec-fetch-dest"].as_str()
+                ),
+                ("cross-site", "document"),
+                "{home:?}"
+            );
             assert!(home["user-agent"].contains("Chrome/153"), "{home:?}");
             reference = Some(requests);
             continue;
@@ -118,5 +183,7 @@ fn old_and_new_import_output_send_the_same_headers() {
 }
 
 fn old_shim(text: &str) -> bool {
-    text.contains("for (const key of [\"thinkMax\",\"thinkMin\"]) { if (!Object.hasOwn(vu.state, key))")
+    text.contains(
+        "for (const key of [\"thinkMax\",\"thinkMin\"]) { if (!Object.hasOwn(vu.state, key))",
+    )
 }

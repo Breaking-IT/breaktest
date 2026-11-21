@@ -58,27 +58,38 @@ fn fixture(flows: &[(&str, Value)], test: Value, profile: Value) -> Fixture {
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let log = log.clone();
-                tokio::spawn(async move {
-                    let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let _ = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(move |r: hyper::Request<hyper::body::Incoming>| {
-                                let cookie = r.headers().get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                                let cookie = r
+                                    .headers()
+                                    .get("cookie")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_owned();
                                 log.lock().unwrap().push((r.uri().to_string(), cookie));
                                 let response = respond(r.uri().path());
                                 async move { Ok::<_, std::convert::Infallible>(response) }
                             }),
                         )
                         .await;
-                });
-            }
-        })
+                    });
+                }
+            })
     });
     let mut plan = common::plan(&format!("http://{}", rx.recv().unwrap()), flows, test);
     for (key, value) in profile.as_object().unwrap() {
@@ -92,7 +103,11 @@ fn fixture(flows: &[(&str, Value)], test: Value, profile: Value) -> Fixture {
 /// One flow `main` that runs `body` (after `CHECK`), once, in test `test`. A failed check ends
 /// the flow, and the next iteration goes on.
 fn script(body: &str) -> Fixture {
-    fixture(&[("main", common::flow(&format!("{CHECK}\n{body}")))], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}), json!({}))
+    fixture(
+        &[("main", common::flow(&format!("{CHECK}\n{body}")))],
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}),
+        json!({}),
+    )
 }
 
 fn run(f: &Fixture) -> Summary {
@@ -102,11 +117,19 @@ fn run(f: &Fixture) -> Summary {
 /// No failed request, and no flow that threw (a failed `check` throws).
 fn assert_clean(s: &Summary) {
     assert_eq!(s.errors(), 0, "{:#?}", common::reasons(s));
-    assert_eq!(s.script_errors, 0, "a flow failed; its message went to stderr");
+    assert_eq!(
+        s.script_errors, 0,
+        "a flow failed; its message went to stderr"
+    );
 }
 
 fn paths(f: &Fixture) -> Vec<String> {
-    f.seen.lock().unwrap().iter().map(|(path, _)| path.clone()).collect()
+    f.seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 #[test]
@@ -132,10 +155,22 @@ await vu.get('/order/' + vu.vars.order);
     );
     // A hook's failure fails the sample; with the default onError the iteration ends there.
     let s = run(&f);
-    assert_eq!(s.entries[&(Kind::Request, "order".into())].errors, 0, "{:#?}", common::reasons(&s));
+    assert_eq!(
+        s.entries[&(Kind::Request, "order".into())].errors,
+        0,
+        "{:#?}",
+        common::reasons(&s)
+    );
     let rejected = &s.entries[&(Kind::Request, "rejected-by-hook".into())];
     assert_eq!(rejected.errors, 1);
-    assert!(rejected.reasons.keys().any(|r| r.contains("order 42 is on hold")), "{:?}", rejected.reasons);
+    assert!(
+        rejected
+            .reasons
+            .keys()
+            .any(|r| r.contains("order 42 is on hold")),
+        "{:?}",
+        rejected.reasons
+    );
     assert_eq!(paths(&f), vec!["/json", "/json"]);
 }
 
@@ -149,7 +184,11 @@ await vu.get('/missing', {name: 'expected-404', check: {status: 404}, after(resp
 await vu.get('/order/' + 42);
 "##,
     );
-    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}), json!({}));
+    let f = fixture(
+        &[("main", main)],
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}),
+        json!({}),
+    );
     let s = run(&f);
     assert_eq!(s.errors(), 1, "{:#?}", common::reasons(&s));
     assert_eq!(s.entries[&(Kind::Request, "expected-404".into())].errors, 0);
@@ -180,7 +219,10 @@ await vu.get("/done/" + digest);"##,
     );
     let s = run(&f);
     assert_clean(&s);
-    assert_eq!(paths(&f), vec!["/done/a9993e364706816aba3e25717850c26c9cd0d89d"]);
+    assert_eq!(
+        paths(&f),
+        vec!["/done/a9993e364706816aba3e25717850c26c9cd0d89d"]
+    );
 }
 
 #[test]
@@ -271,7 +313,10 @@ check(files.lines("out/log.txt").length === 6, "appends are read back in order: 
     assert_eq!(log.lines().count(), 6, "{log}");
     for user in 1..=3 {
         for iteration in 0..2 {
-            assert!(log.contains(&format!("user {user} iteration {iteration}\n")), "{log}");
+            assert!(
+                log.contains(&format!("user {user} iteration {iteration}\n")),
+                "{log}"
+            );
         }
     }
 }
@@ -283,7 +328,11 @@ fn vu_tells_the_user_its_id_and_iteration() {
 check(typeof vu.id === "number" && vu.id >= 1, "id");
 await vu.get(`/${{vu.id}}/${{vu.iteration}}`);"##
     ));
-    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"name": "shoppers", "flow": "main", "stages": [{"users": 2}], "loops": 2}]}), json!({}));
+    let f = fixture(
+        &[("main", main)],
+        json!({"duration": "1m", "flows": [{"name": "shoppers", "flow": "main", "stages": [{"users": 2}], "loops": 2}]}),
+        json!({}),
+    );
     assert_clean(&run(&f));
     let mut seen = paths(&f);
     seen.sort();
@@ -307,7 +356,13 @@ check(cookies.get("session") === undefined, "the global cookies are the same jar
     assert_clean(&run(&f));
     let seen = f.seen.lock().unwrap().clone();
     assert_eq!(seen[1].0, "/with");
-    assert!(seen[1].1.contains("session=s3cr3t") && seen[1].1.contains("token=t1") && !seen[1].1.contains("admin"), "{:?}", seen[1]);
+    assert!(
+        seen[1].1.contains("session=s3cr3t")
+            && seen[1].1.contains("token=t1")
+            && !seen[1].1.contains("admin"),
+        "{:?}",
+        seen[1]
+    );
     assert_eq!(seen[2], ("/without".to_owned(), String::new()));
 }
 
@@ -335,13 +390,26 @@ await vu.get('/item/' + doc.find("/shop/item")[1].attr("id"));"##,
 fn shared_values_cross_users_and_threads() {
     let f = fixture(
         &[
-            ("prepare", common::flow(r#"shared.set("token", "abc"); shared.set("gone", "x"); shared.remove("gone");"#)),
-            ("main", common::flow(r#"await vu.get('/use/' + shared.get("token") + '/' + (shared.get("gone") === undefined));"#)),
+            (
+                "prepare",
+                common::flow(
+                    r#"shared.set("token", "abc"); shared.set("gone", "x"); shared.remove("gone");"#,
+                ),
+            ),
+            (
+                "main",
+                common::flow(
+                    r#"await vu.get('/use/' + shared.get("token") + '/' + (shared.get("gone") === undefined));"#,
+                ),
+            ),
         ],
         json!({"setup": ["prepare"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 4}], "loops": 1}]}),
         json!({}),
     );
-    let options = Options { workers: Some(2), ..common::options("test") };
+    let options = Options {
+        workers: Some(2),
+        ..common::options("test")
+    };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&s);
     assert_eq!(paths(&f), vec!["/use/abc/true"; 4]);
@@ -349,7 +417,7 @@ fn shared_values_cross_users_and_threads() {
 
 #[test]
 fn stop_ends_the_iteration_the_user_or_the_test() {
-    // `vu.stop`: the request after it is not sent, and the flow's teardown runs. 
+    // `vu.stop`: the request after it is not sent, and the flow's teardown runs.
     for (action, expected) in [("iteration", 3), ("user", 1), ("test", 1)] {
         let main = common::module(&format!(
             r#"async function main(vu) {{
@@ -359,17 +427,30 @@ fn stop_ends_the_iteration_the_user_or_the_test() {
 }}
 main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};"#
         ));
-        let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}), json!({}));
+        let f = fixture(
+            &[("main", main)],
+            json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}),
+            json!({}),
+        );
         let s = run(&f);
         assert_clean(&s);
         let seen = paths(&f);
-        assert_eq!(seen.iter().filter(|p| *p == "/body").count(), expected, "{action}: {seen:?}");
+        assert_eq!(
+            seen.iter().filter(|p| *p == "/body").count(),
+            expected,
+            "{action}: {seen:?}"
+        );
         assert!(!seen.contains(&"/never".to_owned()), "{action}: {seen:?}");
         assert_eq!(seen.last().unwrap(), "/teardown");
     }
     // Stopping before a request: the request is not sent.
     let f = fixture(
-        &[("main", common::flow("if (vu.iteration === 1) vu.stop('iteration');\nawait vu.get('/skipped');"))],
+        &[(
+            "main",
+            common::flow(
+                "if (vu.iteration === 1) vu.stop('iteration');\nawait vu.get('/skipped');",
+            ),
+        )],
         json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}),
         json!({}),
     );

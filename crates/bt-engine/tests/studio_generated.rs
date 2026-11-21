@@ -51,7 +51,9 @@ fn header_regexes_start_at_a_line() {
     assert_eq!(found, ["42"]);
     // Without the anchor the first match is inside `x-location`.
     let mut loose = Vec::new();
-    Pattern::new("location: /a/([^\\r\\n]+)").unwrap().group_of_up_to(headers, 1, 1, &mut loose);
+    Pattern::new("location: /a/([^\\r\\n]+)")
+        .unwrap()
+        .group_of_up_to(headers, 1, 1, &mut loose);
     assert_eq!(loose, ["41"]);
 }
 
@@ -65,10 +67,22 @@ fn a_class_of_a_whole_character_compiles() {
 
 #[test]
 fn contains_text_escaped_for_templates_is_literal() {
-    for (written, meant) in [("price $${amount}", "price ${amount}"), ("$$$$5", "$$5"), ("or $$", "or $"), ("$${", "${")] {
-        assert_eq!(template::parse(written).unwrap(), vec![Segment::Text(meant.into())], "{written}");
+    for (written, meant) in [
+        ("price $${amount}", "price ${amount}"),
+        ("$$$$5", "$$5"),
+        ("or $$", "or $"),
+        ("$${", "${"),
+    ] {
+        assert_eq!(
+            template::parse(written).unwrap(),
+            vec![Segment::Text(meant.into())],
+            "{written}"
+        );
     }
     // Unescaped, the same text is a reference or an error.
-    assert!(matches!(template::parse("price ${amount}").unwrap()[1], Segment::Variable(_)));
+    assert!(matches!(
+        template::parse("price ${amount}").unwrap()[1],
+        Segment::Variable(_)
+    ));
     assert!(template::parse("${").is_err());
 }

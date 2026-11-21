@@ -10,23 +10,23 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod assert;
+mod data;
+mod extract;
+mod flow;
 mod http;
 mod request;
-mod extract;
-mod assert;
-mod flow;
-mod data;
-mod workload;
 mod retry;
+mod workload;
 
+pub use assert::*;
+pub use data::*;
+pub use extract::*;
+pub use flow::*;
 pub use http::*;
 pub use request::*;
-pub use extract::*;
-pub use assert::*;
-pub use flow::*;
-pub use data::*;
-pub use workload::*;
 pub use retry::*;
+pub use workload::*;
 
 pub type Map<V> = IndexMap<String, V>;
 
@@ -155,17 +155,21 @@ impl ProfileFile {
     pub fn csv(&self) -> Option<Csv> {
         match self {
             ProfileFile::Csv(csv) => Some(csv.clone()),
-            ProfileFile::Path(path) if crate::values::kind(path) == Some(crate::values::Kind::Csv) => Some(Csv {
-                file: path.clone(),
-                header: None,
-                quoted: None,
-                order: None,
-                seed: None,
-                variables: Vec::new(),
-                delimiter: None,
-                sharing: None,
-                on_end: None,
-            }),
+            ProfileFile::Path(path)
+                if crate::values::kind(path) == Some(crate::values::Kind::Csv) =>
+            {
+                Some(Csv {
+                    file: path.clone(),
+                    header: None,
+                    quoted: None,
+                    order: None,
+                    seed: None,
+                    variables: Vec::new(),
+                    delimiter: None,
+                    sharing: None,
+                    on_end: None,
+                })
+            }
             ProfileFile::Path(_) | ProfileFile::Records(_) => None,
         }
     }
@@ -204,24 +208,48 @@ pub struct Effective {
 impl Plan {
     /// The profile with `default: true`, or the only one.
     pub fn default_profile(&self) -> Option<&str> {
-        self.profiles.iter().find(|(_, p)| p.default).map(|(name, _)| name.as_str()).or_else(|| if self.profiles.len() == 1 { self.profiles.keys().next().map(String::as_str) } else { None })
+        self.profiles
+            .iter()
+            .find(|(_, p)| p.default)
+            .map(|(name, _)| name.as_str())
+            .or_else(|| {
+                if self.profiles.len() == 1 {
+                    self.profiles.keys().next().map(String::as_str)
+                } else {
+                    None
+                }
+            })
     }
 
     /// Settings for `flow` when `profile` runs; built-in settings when the profile is absent.
     pub fn effective(&self, profile: Option<&str>, flow: Option<&Flow>) -> Effective {
         let base = profile.and_then(|name| self.profiles.get(name));
         let mut out = match base {
-            Some(p) => Effective { http: p.http.clone(), headers: p.headers.clone(), variables: p.variables.clone(), cookies: p.cookies.unwrap_or(true) },
-            None => Effective { cookies: true, ..Default::default() },
+            Some(p) => Effective {
+                http: p.http.clone(),
+                headers: p.headers.clone(),
+                variables: p.variables.clone(),
+                cookies: p.cookies.unwrap_or(true),
+            },
+            None => Effective {
+                cookies: true,
+                ..Default::default()
+            },
         };
         if let Some(overrides) = flow.and_then(|f| f.overrides.as_ref()) {
             out.http = overrides.http.over(&out.http);
             for (name, value) in &overrides.headers {
                 // Header names are case-insensitive: an override replaces the profile's spelling.
-                out.headers.retain(|known, _| !known.eq_ignore_ascii_case(name));
+                out.headers
+                    .retain(|known, _| !known.eq_ignore_ascii_case(name));
                 out.headers.insert(name.clone(), value.clone());
             }
-            out.variables.extend(overrides.variables.iter().map(|(k, v)| (k.clone(), v.clone())));
+            out.variables.extend(
+                overrides
+                    .variables
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
         }
         out
     }
@@ -275,7 +303,15 @@ pub struct Flow {
 
 impl Flow {
     pub fn empty() -> Flow {
-        Flow { name: None, profile: None, on_error: None, overrides: None, setup: Vec::new(), teardown: Vec::new(), steps: Vec::new() }
+        Flow {
+            name: None,
+            profile: None,
+            on_error: None,
+            overrides: None,
+            setup: Vec::new(),
+            teardown: Vec::new(),
+            steps: Vec::new(),
+        }
     }
 }
 
@@ -390,24 +426,34 @@ struct EnabledStep {
     #[serde(flatten)]
     body: StepBody,
 }
-fn is_true(value: &bool) -> bool { *value }
+fn is_true(value: &bool) -> bool {
+    *value
+}
 
 impl<'de> Deserialize<'de> for Step {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = Step;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("one step with optional enabled flag") }
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("one step with optional enabled flag")
+            }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Step, A::Error> {
                 let mut enabled = None;
                 let mut step = None;
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "enabled" {
-                        if enabled.is_some() { return Err(serde::de::Error::duplicate_field("enabled")); }
+                        if enabled.is_some() {
+                            return Err(serde::de::Error::duplicate_field("enabled"));
+                        }
                         enabled = Some(map.next_value::<bool>()?);
                         continue;
                     }
-                    if step.is_some() { return Err(serde::de::Error::custom("a step must contain exactly one element")); }
+                    if step.is_some() {
+                        return Err(serde::de::Error::custom(
+                            "a step must contain exactly one element",
+                        ));
+                    }
                     step = Some(match key.as_str() {
                         "request" => Step::Request(map.next_value()?),
                         "transaction" => Step::Transaction(map.next_value()?),
@@ -435,11 +481,39 @@ impl<'de> Deserialize<'de> for Step {
                         "recordSample" => Step::RecordSample(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
                         "throttle" => Step::Throttle(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "background", "retry", "endIfFailed", "repeat", "while", "if", "forEach", "think", "csv", "counter", "random", "set", "script", "throttle"])),
+                        other => {
+                            return Err(serde::de::Error::unknown_variant(
+                                other,
+                                &[
+                                    "request",
+                                    "transaction",
+                                    "parallel",
+                                    "background",
+                                    "retry",
+                                    "endIfFailed",
+                                    "repeat",
+                                    "while",
+                                    "if",
+                                    "forEach",
+                                    "think",
+                                    "csv",
+                                    "counter",
+                                    "random",
+                                    "set",
+                                    "script",
+                                    "throttle",
+                                ],
+                            ));
+                        }
                     });
                 }
-                let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
-                Ok(if enabled.unwrap_or(true) { step } else { Step::Disabled(Box::new(step)) })
+                let step =
+                    step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
+                Ok(if enabled.unwrap_or(true) {
+                    step
+                } else {
+                    Step::Disabled(Box::new(step))
+                })
             }
         }
         deserializer.deserialize_map(Visitor)
@@ -447,7 +521,10 @@ impl<'de> Deserialize<'de> for Step {
 }
 impl Serialize for Step {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (enabled, step) = match self { Step::Disabled(inner) => (false, inner.as_ref()), other => (true, other) };
+        let (enabled, step) = match self {
+            Step::Disabled(inner) => (false, inner.as_ref()),
+            other => (true, other),
+        };
         let body = match step {
             Step::Request(value) => StepBody::Request(value.clone()),
             Step::Transaction(value) => StepBody::Transaction(value.clone()),
@@ -481,7 +558,9 @@ impl Serialize for Step {
     }
 }
 impl JsonSchema for Step {
-    fn schema_name() -> std::borrow::Cow<'static, str> { "Step".into() }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Step".into()
+    }
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         EnabledStep::json_schema(generator)
     }

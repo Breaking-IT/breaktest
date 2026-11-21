@@ -91,9 +91,10 @@ fn persist(root: &Path, entry: &Value, write_metadata: bool) -> Result<()> {
     let mut list = catalog(root)?;
     if write_metadata {
         atomic_json(&root.join(id).join("run.json"), entry)?;
-    } else if !root.join(id).is_dir() || list
-        .iter()
-        .any(|r| r["id"] == id && r["status"] != "unfinalized")
+    } else if !root.join(id).is_dir()
+        || list
+            .iter()
+            .any(|r| r["id"] == id && r["status"] != "unfinalized")
     {
         return Ok(());
     }
@@ -319,7 +320,12 @@ mod native {
                     "failed"
                 } else if stopped {
                     "stopped"
-                } else if outcome.as_ref().is_ok_and(|s| s.thresholds.results.iter().any(|rule| !rule.passed)) {
+                } else if outcome.as_ref().is_ok_and(|s| s
+                    .thresholds
+                    .results
+                    .iter()
+                    .any(|rule| !rule.passed))
+                {
                     "failed"
                 } else {
                     "finished"
@@ -365,7 +371,8 @@ mod native {
         if table == "requests_raw" {
             columns.push("response_code");
         }
-        let wanted = |row: &Value| table != "requests_raw" || (row[3] == "CUSTOM") == (kind == "custom");
+        let wanted =
+            |row: &Value| table != "requests_raw" || (row[3] == "CUSTOM") == (kind == "custom");
         let mut points = Vec::new();
         let mut span = 1_000_000;
         // Search backwards so a late-opening chart shows the most recent samples.
@@ -373,8 +380,11 @@ mod native {
         while end > start && points.len() < SCATTER_LIMIT {
             let left = (end - span).max(start);
             let remaining = SCATTER_LIMIT - points.len();
-            let answer = db.admin(path, &json!({"table":table, "filters":filters,
-                "columns":columns, "start_us":left, "end_us":end, "limit":remaining+1}))?;
+            let answer = db.admin(
+                path,
+                &json!({"table":table, "filters":filters,
+                "columns":columns, "start_us":left, "end_us":end, "limit":remaining+1}),
+            )?;
             let rows = answer["rows"].as_array().ok_or("Missing scatter rows")?;
             if rows.len() > remaining && end - left > 1 {
                 span = ((end - left) / 2).max(1);
@@ -398,7 +408,8 @@ mod native {
             .map(usize::from)
             .unwrap_or(1);
         #[cfg(windows)]
-        let memory = bt_local_db::host_memory_bytes().map(|(total,_)| total as f64 / 1_073_741_824.0);
+        let memory =
+            bt_local_db::host_memory_bytes().map(|(total, _)| total as f64 / 1_073_741_824.0);
         #[cfg(unix)]
         // Both sysconf selectors return a scalar or -1 when unavailable.
         let memory = unsafe {
@@ -517,24 +528,26 @@ pub fn dashboard(
     series: Option<&bt_engine::runner::ScatterSeries>,
     window: Option<[f64; 2]>,
 ) -> Result<Value> {
-    let _view=edit::read_publication(root)?;
+    let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
     dashboard::load(root, id, series, window, false)
 }
 
 pub fn studio_dashboard(root: &Path, id: &str) -> Result<Box<serde_json::value::RawValue>> {
-    let _view=edit::read_publication(root)?;
+    let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
     dashboard_cache::get(root, id)
 }
 
 pub fn history(root: &Path, selected: Option<&str>) -> Result<Value> {
-    let _view=edit::read_publication(root)?;
+    let _view = edit::read_publication(root)?;
     if let Some(id) = selected {
         check_bundle(root, id)?;
         return detail(root, id);
     }
-    if root.join(edit::PENDING).exists() { drop(lock_catalog(root)?); }
+    if root.join(edit::PENDING).exists() {
+        drop(lock_catalog(root)?);
+    }
     let list = catalog(root)?;
     if !root.is_dir() {
         return Ok(json!(list));
@@ -574,9 +587,13 @@ pub fn history(root: &Path, selected: Option<&str>) -> Result<Value> {
                 return Err(format!("metadata identity mismatch in {id}"));
             }
             if row["status"] == "unfinalized" {
-                let Some(_owner) = edit::interrupted_writer(&path)? else { return Ok(row); };
-                row=read(&metadata)?;
-                if row["status"]!="unfinalized" {return Ok(row);}
+                let Some(_owner) = edit::interrupted_writer(&path)? else {
+                    return Ok(row);
+                };
+                row = read(&metadata)?;
+                if row["status"] != "unfinalized" {
+                    return Ok(row);
+                }
                 if !path.join("bundle.json").is_file() && !path.join("data/bundle.json").is_file() {
                     row["status"] = json!("interrupted");
                     return Ok(row);

@@ -33,8 +33,17 @@ impl Pattern {
             Ok(regex) => Ok(Pattern::Fancy(Box::new(regex))),
             Err(_) => {
                 // Report against what was written, not the escaped form.
-                let reason = regex::Regex::new(pattern).err().unwrap_or(first).to_string();
-                Err(reason.lines().last().unwrap_or("invalid").trim().trim_start_matches("error: ").to_owned())
+                let reason = regex::Regex::new(pattern)
+                    .err()
+                    .unwrap_or(first)
+                    .to_string();
+                Err(reason
+                    .lines()
+                    .last()
+                    .unwrap_or("invalid")
+                    .trim()
+                    .trim_start_matches("error: ")
+                    .to_owned())
             }
         }
     }
@@ -71,8 +80,19 @@ impl Pattern {
     /// Missing optional groups do not count, matching `group_of_each` semantics.
     pub fn group_of_up_to(&self, text: &str, group: usize, limit: usize, out: &mut Vec<String>) {
         match self {
-            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned())).take(limit)),
-            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned())).take(limit)),
+            Pattern::Plain(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))
+                    .take(limit),
+            ),
+            Pattern::Fancy(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .map_while(Result::ok)
+                    .filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))
+                    .take(limit),
+            ),
         }
     }
 
@@ -83,16 +103,36 @@ impl Pattern {
     }
 
     /// Formats at most `limit` matches, retaining empty optional template groups.
-    pub fn template_of_up_to(&self, text: &str, parts: &[TemplatePart], limit: usize, out: &mut Vec<String>) {
+    pub fn template_of_up_to(
+        &self,
+        text: &str,
+        parts: &[TemplatePart],
+        limit: usize,
+        out: &mut Vec<String>,
+    ) {
         let fill = |get: &dyn Fn(usize) -> Option<String>| -> String {
-            parts.iter().map(|part| match part {
-                TemplatePart::Text(text) => text.clone(),
-                TemplatePart::Group(n) => get(*n).unwrap_or_default(),
-            }).collect()
+            parts
+                .iter()
+                .map(|part| match part {
+                    TemplatePart::Text(text) => text.clone(),
+                    TemplatePart::Group(n) => get(*n).unwrap_or_default(),
+                })
+                .collect()
         };
         match self {
-            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned()))).take(limit)),
-            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned()))).take(limit)),
+            Pattern::Plain(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))
+                    .take(limit),
+            ),
+            Pattern::Fancy(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .map_while(Result::ok)
+                    .map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))
+                    .take(limit),
+            ),
         }
     }
 
@@ -121,7 +161,10 @@ pub fn parse_template(template: &str) -> Vec<TemplatePart> {
     while let Some(start) = rest.find('$') {
         let after = &rest[start + 1..];
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && after[digits..].starts_with('$') && let Ok(group) = after[..digits].parse() {
+        if digits > 0
+            && after[digits..].starts_with('$')
+            && let Ok(group) = after[..digits].parse()
+        {
             text.push_str(&rest[..start]);
             if !text.is_empty() {
                 parts.push(TemplatePart::Text(std::mem::take(&mut text)));
@@ -150,7 +193,12 @@ pub fn escape_literals(pattern: &str) -> String {
     // was a class escape such as `\w`.
     let mut class: Option<usize> = None;
     let mut after_class_escape = false;
-    let is_class_escape = |c: char| matches!(c, 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'p' | 'P' | 'h' | 'H' | 'v' | 'V');
+    let is_class_escape = |c: char| {
+        matches!(
+            c,
+            'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'p' | 'P' | 'h' | 'H' | 'v' | 'V'
+        )
+    };
     while i < chars.len() {
         let c = chars[i];
         match class {
@@ -159,10 +207,14 @@ pub fn escape_literals(pattern: &str) -> String {
                     // \Q...\E quotes everything in between.
                     let start = i + 2;
                     let mut end = start;
-                    while end < chars.len() && !(chars[end] == '\\' && chars.get(end + 1) == Some(&'E')) {
+                    while end < chars.len()
+                        && !(chars[end] == '\\' && chars.get(end + 1) == Some(&'E'))
+                    {
                         end += 1;
                     }
-                    out.push_str(&regex::escape(&chars[start..end].iter().collect::<String>()));
+                    out.push_str(&regex::escape(
+                        &chars[start..end].iter().collect::<String>(),
+                    ));
                     i = end + 2;
                     continue;
                 }
@@ -171,7 +223,10 @@ pub fn escape_literals(pattern: &str) -> String {
                         // `\<` and `\>` are plain characters in Java; word boundaries in Rust.
                         Some('<') | Some('>') => out.push(chars[i + 1]),
                         // \p{Name}, \x{41}: the braces belong to the escape.
-                        Some(&next) if matches!(next, 'p' | 'P' | 'x') && chars.get(i + 2) == Some(&'{') => {
+                        Some(&next)
+                            if matches!(next, 'p' | 'P' | 'x')
+                                && chars.get(i + 2) == Some(&'{') =>
+                        {
                             let mut j = i;
                             while j < chars.len() && chars[j] != '}' {
                                 out.push(chars[j]);
@@ -263,10 +318,15 @@ pub fn escape_literals(pattern: &str) -> String {
                     after_class_escape = false;
                 }
                 '-' => {
-                    let next_is_class = chars.get(i + 1) == Some(&'\\') && chars.get(i + 2).is_some_and(|&n| is_class_escape(n));
+                    let next_is_class = chars.get(i + 1) == Some(&'\\')
+                        && chars.get(i + 2).is_some_and(|&n| is_class_escape(n));
                     let next_ends = chars.get(i + 1) == Some(&']');
                     let at_start = class == Some(i);
-                    if after_class_escape || next_is_class || chars.get(i + 1) == Some(&'-') || (out.ends_with('-') && !next_ends && !at_start) {
+                    if after_class_escape
+                        || next_is_class
+                        || chars.get(i + 1) == Some(&'-')
+                        || (out.ends_with('-') && !next_ends && !at_start)
+                    {
                         out.push_str("\\-");
                     } else {
                         out.push('-');
@@ -306,12 +366,16 @@ fn is_repetition(text: &[char]) -> bool {
 
 /// Whether the `}` about to be written closes a `{n,m}` already written.
 fn closes_repetition(out: &str) -> bool {
-    let Some(open) = out.rfind('{') else { return false };
+    let Some(open) = out.rfind('{') else {
+        return false;
+    };
     if out[..open].ends_with('\\') {
         return false;
     }
     let inside = &out[open + 1..];
-    !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit() || c == ',') && inside.starts_with(|c: char| c.is_ascii_digit())
+    !inside.is_empty()
+        && inside.chars().all(|c| c.is_ascii_digit() || c == ',')
+        && inside.starts_with(|c: char| c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -324,11 +388,28 @@ mod tests {
 
     #[test]
     fn jmeter_templates_join_groups() {
-        assert_eq!(parse_template("$1$,$2$"), vec![TemplatePart::Group(1), TemplatePart::Text(",".into()), TemplatePart::Group(2)]);
-        assert_eq!(parse_template("$1$1"), vec![TemplatePart::Group(1), TemplatePart::Text("1".into())]);
-        assert_eq!(parse_template("a$b$"), vec![TemplatePart::Text("a$b$".into())]);
+        assert_eq!(
+            parse_template("$1$,$2$"),
+            vec![
+                TemplatePart::Group(1),
+                TemplatePart::Text(",".into()),
+                TemplatePart::Group(2)
+            ]
+        );
+        assert_eq!(
+            parse_template("$1$1"),
+            vec![TemplatePart::Group(1), TemplatePart::Text("1".into())]
+        );
+        assert_eq!(
+            parse_template("a$b$"),
+            vec![TemplatePart::Text("a$b$".into())]
+        );
         let mut out = Vec::new();
-        Pattern::new(r"(\w)=(\d)(x)?").unwrap().template_of_each("a=1 b=2x", &parse_template("$2$_$1$$3$"), &mut out);
+        Pattern::new(r"(\w)=(\d)(x)?").unwrap().template_of_each(
+            "a=1 b=2x",
+            &parse_template("$2$_$1$$3$"),
+            &mut out,
+        );
         assert_eq!(out, ["1_a", "2_bx"]);
     }
 
@@ -346,7 +427,13 @@ mod tests {
                 let template = parse_template("[$1$]");
                 let mut found = Vec::new();
                 pattern.template_of_up_to("b ab b ab ab", &template, limit, &mut found);
-                assert_eq!(found, ["[]", "[a]", "[]", "[a]", "[a]"].into_iter().take(limit).collect::<Vec<_>>());
+                assert_eq!(
+                    found,
+                    ["[]", "[a]", "[]", "[a]", "[a]"]
+                        .into_iter()
+                        .take(limit)
+                        .collect::<Vec<_>>()
+                );
             }
         }
     }
@@ -363,7 +450,19 @@ mod tests {
 
     #[test]
     fn java_literals_are_accepted() {
-        for p in [r#""data":{"id":(\d+)"#, r"([\w-_]+\.css)", r"[/\w-~_]+", r"([\w-=:]+)", r#"{"id":"(.*?)"}"#, r"\Q1+1\E=(\d)", r"a{2,3}b", r"x{3}", r"[a-z]{2}", r"\p{L}+", r"[\p{L}-]+"] {
+        for p in [
+            r#""data":{"id":(\d+)"#,
+            r"([\w-_]+\.css)",
+            r"[/\w-~_]+",
+            r"([\w-=:]+)",
+            r#"{"id":"(.*?)"}"#,
+            r"\Q1+1\E=(\d)",
+            r"a{2,3}b",
+            r"x{3}",
+            r"[a-z]{2}",
+            r"\p{L}+",
+            r"[\p{L}-]+",
+        ] {
             assert!(plain(p), "{p} -> {}", escape_literals(p));
         }
         let p = Pattern::new(r#""data":{"id":(\d+)"#).unwrap();
@@ -371,7 +470,9 @@ mod tests {
         p.group_of_each(r#"{"data":{"id":42}}"#, 1, &mut out);
         assert_eq!(out, ["42"]);
         let mut out = Vec::new();
-        Pattern::new(r"([\w-_]+)\.css").unwrap().group_of_each("x/my-file_1.css", 1, &mut out);
+        Pattern::new(r"([\w-_]+)\.css")
+            .unwrap()
+            .group_of_each("x/my-file_1.css", 1, &mut out);
         assert_eq!(out, ["my-file_1"]);
         assert!(Pattern::new(r"a{2,3}b").unwrap().is_match("aab"));
         assert!(Pattern::new(r"\Q1+1\E").unwrap().is_match("1+1"));

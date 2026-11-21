@@ -1,17 +1,37 @@
 //! Request parity: wire bytes, connection queues, response retention and reporting.
 mod common;
+use bt_engine::metrics::Kind;
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
-use bt_engine::metrics::Kind;
-use std::{sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}}, time::Duration};
-use tokio::io::{AsyncReadExt,AsyncWriteExt};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-struct Server { url: String, heads: Arc<Mutex<Vec<String>>>, peak: Arc<AtomicUsize>, connections: Arc<AtomicUsize> }
+struct Server {
+    url: String,
+    heads: Arc<Mutex<Vec<String>>>,
+    peak: Arc<AtomicUsize>,
+    connections: Arc<AtomicUsize>,
+}
 fn server(delay: Duration, body: &'static str, status: u16) -> Server {
-    let heads=Arc::new(Mutex::new(Vec::new()));let active=Arc::new(AtomicUsize::new(0));let peak=Arc::new(AtomicUsize::new(0));let connections=Arc::new(AtomicUsize::new(0));
-    let (tx,rx)=std::sync::mpsc::channel();
-    let (h,a,p,c)=(heads.clone(),active.clone(),peak.clone(),connections.clone());
-    std::thread::spawn(move||tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (h, a, p, c) = (
+        heads.clone(),
+        active.clone(),
+        peak.clone(),
+        connections.clone(),
+    );
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
         let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();tx.send(l.local_addr().unwrap()).unwrap();
         loop { let Ok((mut socket,_))=l.accept().await else{return};c.fetch_add(1,Ordering::Relaxed);let(h,a,p)=(h.clone(),a.clone(),p.clone());
             tokio::spawn(async move { loop {
@@ -23,133 +43,344 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
                 let sent=socket.write_all(response.as_bytes()).await;a.fetch_sub(1,Ordering::Relaxed);if sent.is_err(){return}
             }});
         }
-    }));
-    Server{url:format!("http://{}",rx.recv().unwrap()),heads,peak,connections}
+    })
+    });
+    Server {
+        url: format!("http://{}", rx.recv().unwrap()),
+        heads,
+        peak,
+        connections,
+    }
 }
 /// Runs test `test` of the plan, loaded from a new folder.
-fn run(plan:&Value)->Summary {
-    let loaded=common::load(&common::temp_dir("wp1"),plan);
-    bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"))),&Options{test:Some("test".into()),workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
+fn run(plan: &Value) -> Summary {
+    let loaded = common::load(&common::temp_dir("wp1"), plan);
+    bt_engine::run(
+        Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
+        &Options {
+            test: Some("test".into()),
+            workers: Some(1),
+            insecure: true,
+            validate: false,
+            quiet: true,
+            writer: None,
+            events: false,
+            csv: None,
+            stop: None,
+        },
+    )
+    .unwrap()
 }
 /// A plan whose flow `main` runs `body` with `onError: continue`, once, under a profile with
 /// `http` settings `http` (and `baseUrl` `url`).
-fn plan(url:&str,http:Value,body:&str)->Value { plan_with(url,http,common::flow_on_error("continue",body),1) }
-fn plan_with(url:&str,mut http:Value,main:Value,loops:u32)->Value {
-    http["baseUrl"]=json!(url);
+fn plan(url: &str, http: Value, body: &str) -> Value {
+    plan_with(url, http, common::flow_on_error("continue", body), 1)
+}
+fn plan_with(url: &str, mut http: Value, main: Value, loops: u32) -> Value {
+    http["baseUrl"] = json!(url);
     json!({"version":3,"name":"WP1","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
 }
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
-    let s=server(Duration::from_millis(40),"ok",200);
-    let body="const branches=[];\nfor(let n=0;n<18;n++) branches.push(()=>vu.get('/',{name:`r${n}`,timeout:'150ms'}));\nawait vu.parallel(branches,{concurrency:18});";
-    let result=run(&plan(&s.url,json!({"maxConnectionsPerHost":2}),body));assert_eq!(result.requests(),18);assert_eq!(result.errors(),0,"{result}");
-    assert_eq!(s.peak.load(Ordering::Relaxed),2);assert_eq!(s.connections.load(Ordering::Relaxed),2);
-    assert!(result.entries.values().all(|stats| stats.max_ms() < 150.0), "queue time leaked into request timing");
+    let s = server(Duration::from_millis(40), "ok", 200);
+    let body = "const branches=[];\nfor(let n=0;n<18;n++) branches.push(()=>vu.get('/',{name:`r${n}`,timeout:'150ms'}));\nawait vu.parallel(branches,{concurrency:18});";
+    let result = run(&plan(&s.url, json!({"maxConnectionsPerHost":2}), body));
+    assert_eq!(result.requests(), 18);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert_eq!(s.peak.load(Ordering::Relaxed), 2);
+    assert_eq!(s.connections.load(Ordering::Relaxed), 2);
+    assert!(
+        result.entries.values().all(|stats| stats.max_ms() < 150.0),
+        "queue time leaked into request timing"
+    );
 }
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
-    let s=server(Duration::ZERO,"ok",200);
+    let s = server(Duration::ZERO, "ok", 200);
     // The profile's spelling is sent as written; a request's header replaces the profile's of
     // the same name, whatever its case. (The second request's header was set by a `before`
     // script hook; a flow writes it in the request's headers.)
-    let mut plan=plan(&s.url,json!({}),"await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});");
-    plan["profiles"]["local"]["headers"]=json!({"x-custom-case":"default","X-Profile-Case":"profile"});
-    assert_eq!(run(&plan).errors(),0);
-    let h=s.heads.lock().unwrap();let lower:Vec<String>=h.iter().map(|h|h.to_ascii_lowercase()).collect();
-    assert!(h[0].contains("X-Profile-Case: profile\r\n"),"{h:?}");assert!(h[1].contains("X-Profile-Case: profile\r\n"),"{h:?}");
-    assert!(lower[0].contains("x-custom-case: value\r\n"));assert!(lower[0].contains("x-mixed: original\r\n"));assert!(!lower[0].contains("x-custom-case: default"));assert!(lower[1].contains("x-script-case: script\r\n"));assert!(lower[1].contains("x-custom-case: second\r\n"));assert_eq!(s.connections.load(Ordering::Relaxed),1);
+    let mut plan = plan(
+        &s.url,
+        json!({}),
+        "await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});",
+    );
+    plan["profiles"]["local"]["headers"] =
+        json!({"x-custom-case":"default","X-Profile-Case":"profile"});
+    assert_eq!(run(&plan).errors(), 0);
+    let h = s.heads.lock().unwrap();
+    let lower: Vec<String> = h.iter().map(|h| h.to_ascii_lowercase()).collect();
+    assert!(h[0].contains("X-Profile-Case: profile\r\n"), "{h:?}");
+    assert!(h[1].contains("X-Profile-Case: profile\r\n"), "{h:?}");
+    assert!(lower[0].contains("x-custom-case: value\r\n"));
+    assert!(lower[0].contains("x-mixed: original\r\n"));
+    assert!(!lower[0].contains("x-custom-case: default"));
+    assert!(lower[1].contains("x-script-case: script\r\n"));
+    assert!(lower[1].contains("x-custom-case: second\r\n"));
+    assert_eq!(s.connections.load(Ordering::Relaxed), 1);
 }
 #[test]
 #[ignore = "engine: a TypeScript flow's request headers are sent lower-cased; only the profile's keep their spelling"]
 fn request_header_names_keep_their_spelling() {
-    let s=server(Duration::ZERO,"ok",200);
-    let mut plan=plan(&s.url,json!({}),"await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});");
-    plan["profiles"]["local"]["headers"]=json!({"x-custom-case":"default"});
-    assert_eq!(run(&plan).errors(),0);
-    let h=s.heads.lock().unwrap();assert!(h[0].contains("X-Custom-Case: value\r\n"),"{h:?}");assert!(h[0].contains("x-MiXeD: original\r\n"));assert!(!h[0].contains("x-custom-case: default"));assert!(h[1].contains("x-Script-Case: script\r\n"));assert!(h[1].contains("X-Custom-Case: second\r\n"));
+    let s = server(Duration::ZERO, "ok", 200);
+    let mut plan = plan(
+        &s.url,
+        json!({}),
+        "await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});",
+    );
+    plan["profiles"]["local"]["headers"] = json!({"x-custom-case":"default"});
+    assert_eq!(run(&plan).errors(), 0);
+    let h = s.heads.lock().unwrap();
+    assert!(h[0].contains("X-Custom-Case: value\r\n"), "{h:?}");
+    assert!(h[0].contains("x-MiXeD: original\r\n"));
+    assert!(!h[0].contains("x-custom-case: default"));
+    assert!(h[1].contains("x-Script-Case: script\r\n"));
+    assert!(h[1].contains("X-Custom-Case: second\r\n"));
 }
 #[test]
 fn reporting_is_applied_after_hooks_and_assertions_without_disabling_error_actions() {
-    let s=server(Duration::ZERO,"payload",200);
+    let s = server(Duration::ZERO, "payload", 200);
     // The hook of an unreported request runs, and what it sets is seen after it.
-    let body=r#"let ran=false;
+    let body = r#"let ran=false;
 await vu.transaction('parent',async()=>{
     await vu.get('/',{name:'hidden',report:'never',check:{contains:'missing'},after:()=>{ran=true;}});
     await vu.get('/',{name:'successful',report:'onError'});
     await vu.get('/',{name:'failed',report:'onError',check:{contains:'missing'}});
 });
 if(ran) await vu.get('/',{name:'after-hook'});"#;
-    let result=run(&plan(&s.url,json!({}),body));assert_eq!(result.requests(),2,"{result}");assert_eq!(result.entries[&(Kind::Transaction,"parent".into())].errors,1);assert!(!result.entries.contains_key(&(Kind::Request,"hidden".into())));
-    assert!(result.entries.contains_key(&(Kind::Request,"after-hook".into())),"{result}");
+    let result = run(&plan(&s.url, json!({}), body));
+    assert_eq!(result.requests(), 2, "{result}");
+    assert_eq!(
+        result.entries[&(Kind::Transaction, "parent".into())].errors,
+        1
+    );
+    assert!(
+        !result
+            .entries
+            .contains_key(&(Kind::Request, "hidden".into()))
+    );
+    assert!(
+        result
+            .entries
+            .contains_key(&(Kind::Request, "after-hook".into())),
+        "{result}"
+    );
     // An unreported failure is not published, but it still fails its transaction.
-    let result=run(&plan(&s.url,json!({}),"await vu.transaction('ignored',async()=>{await vu.get('/',{report:'never',check:{contains:'missing'}});});"));
-    assert_eq!(result.requests(),0);assert_eq!(result.entries[&(Kind::Transaction,"ignored".into())].errors,1);
+    let result = run(&plan(
+        &s.url,
+        json!({}),
+        "await vu.transaction('ignored',async()=>{await vu.get('/',{report:'never',check:{contains:'missing'}});});",
+    ));
+    assert_eq!(result.requests(), 0);
+    assert_eq!(
+        result.entries[&(Kind::Transaction, "ignored".into())].errors,
+        1
+    );
 }
 #[test]
 fn discard_still_allows_analysis_and_scoped_proxy_source_and_hosts_work() {
-    let a=server(Duration::ZERO,"alpha",200);let b=server(Duration::ZERO,"beta",200);
-    let body=format!("await vu.get('http://unresolvable.invalid/a',{{proxy:{{url:'{}'}},sourceAddress:'127.0.0.1',response:'discard',check:{{contains:'alpha'}}}});\nawait vu.get('http://unresolvable.invalid/b',{{proxy:{{url:'{}'}},check:{{contains:'beta'}}}});",a.url,b.url);
-    let result=run(&plan(&a.url,json!({}),&body));assert_eq!(result.errors(),0,"{result}");assert!(a.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/a HTTP/1.1"));assert!(b.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/b HTTP/1.1"));
+    let a = server(Duration::ZERO, "alpha", 200);
+    let b = server(Duration::ZERO, "beta", 200);
+    let body = format!(
+        "await vu.get('http://unresolvable.invalid/a',{{proxy:{{url:'{}'}},sourceAddress:'127.0.0.1',response:'discard',check:{{contains:'alpha'}}}});\nawait vu.get('http://unresolvable.invalid/b',{{proxy:{{url:'{}'}},check:{{contains:'beta'}}}});",
+        a.url, b.url
+    );
+    let result = run(&plan(&a.url, json!({}), &body));
+    assert_eq!(result.errors(), 0, "{result}");
+    assert!(a.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/a HTTP/1.1"));
+    assert!(b.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/b HTTP/1.1"));
 }
 #[test]
 fn invalid_request_options_are_rejected_before_running() {
     // Static checks of request data, as importers produce it.
-    let plan=plan_with("http://localhost",json!({"maxConnectionsPerHost":0}),json!({"onError":"continue","steps":[{"request":{"path":"/","sourceAddress":"invalid","proxy":{"url":"socks://localhost"}}}]}),1);
-    let loaded=bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"),&plan);
-    for code in ["connection-limit","address","proxy"]{assert!(loaded.diagnostics.iter().any(|d|d.code==code),"{:?}",loaded.diagnostics);}
+    let plan = plan_with(
+        "http://localhost",
+        json!({"maxConnectionsPerHost":0}),
+        json!({"onError":"continue","steps":[{"request":{"path":"/","sourceAddress":"invalid","proxy":{"url":"socks://localhost"}}}]}),
+        1,
+    );
+    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"), &plan);
+    for code in ["connection-limit", "address", "proxy"] {
+        assert!(
+            loaded.diagnostics.iter().any(|d| d.code == code),
+            "{:?}",
+            loaded.diagnostics
+        );
+    }
 }
 
 #[test]
 fn keep_on_error_buffers_only_error_status_when_no_analysis_needs_the_body() {
-    use bt_engine::http::{BodyMode,Client,Prepared,Tls,Versions};
-    let ok=server(Duration::ZERO,"successful body",200);let bad=server(Duration::ZERO,"error body",503);
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let client=Client::new(Arc::new(Tls::new(Versions::Http11,true,None).unwrap()),Default::default(),Default::default(),false,Duration::from_secs(1));
-        for (url,mode,expected) in [(&ok.url,BodyMode::OnError,""),(&bad.url,BodyMode::OnError,"error body"),(&ok.url,BodyMode::Keep,"successful body"),(&bad.url,BodyMode::Discard,"")] {
-            let mut request=Prepared {method:http::Method::GET,url:url.parse().unwrap(),headers:vec![],body:bytes::Bytes::new(),keep_alive:true,connect_timeout:None,version:None,credentials:None,header_names:Default::default(),route:None,response_timeout:Duration::from_secs(1),queued:std::cell::Cell::new(Duration::ZERO)};
-            let response=client.send(&mut request,mode,false).await.unwrap();assert_eq!(response.body.as_ref(),expected.as_bytes());
-        }
-    });
+    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+    let ok = server(Duration::ZERO, "successful body", 200);
+    let bad = server(Duration::ZERO, "error body", 503);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new(
+                Arc::new(Tls::new(Versions::Http11, true, None).unwrap()),
+                Default::default(),
+                Default::default(),
+                false,
+                Duration::from_secs(1),
+            );
+            for (url, mode, expected) in [
+                (&ok.url, BodyMode::OnError, ""),
+                (&bad.url, BodyMode::OnError, "error body"),
+                (&ok.url, BodyMode::Keep, "successful body"),
+                (&bad.url, BodyMode::Discard, ""),
+            ] {
+                let mut request = Prepared {
+                    method: http::Method::GET,
+                    url: url.parse().unwrap(),
+                    headers: vec![],
+                    body: bytes::Bytes::new(),
+                    keep_alive: true,
+                    connect_timeout: None,
+                    version: None,
+                    credentials: None,
+                    header_names: Default::default(),
+                    route: None,
+                    response_timeout: Duration::from_secs(1),
+                    queued: std::cell::Cell::new(Duration::ZERO),
+                };
+                let response = client.send(&mut request, mode, false).await.unwrap();
+                assert_eq!(response.body.as_ref(), expected.as_bytes());
+            }
+        });
 }
-fn tls_config(alpn:&[u8])->rustls::ServerConfig {
-    use rustls::pki_types::{CertificateDer,PrivateKeyDer,PrivatePkcs8KeyDer};
-    let made=rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();let cert:CertificateDer<'static>=made.cert.der().clone();let key=PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
-    let mut config=rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert],key).unwrap();config.alpn_protocols=vec![alpn.to_vec()];config
+fn tls_config(alpn: &[u8]) -> rustls::ServerConfig {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert: CertificateDer<'static> = made.cert.der().clone();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    config.alpn_protocols = vec![alpn.to_vec()];
+    config
 }
 #[test]
 fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
-    use hyper::service::service_fn;use http_body_util::Full;use bytes::Bytes;use hyper_util::rt::{TokioIo,TokioExecutor};
-    let connections=Arc::new(AtomicUsize::new(0));let active=Arc::new(AtomicUsize::new(0));let peak=Arc::new(AtomicUsize::new(0));let(c,a,p)=(connections.clone(),active.clone(),peak.clone());let(tx,rx)=std::sync::mpsc::channel();
-    std::thread::spawn(move||tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();tx.send(listener.local_addr().unwrap().port()).unwrap();let acceptor=tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"h2")));
-        loop {let Ok((tcp,_))=listener.accept().await else{return};c.fetch_add(1,Ordering::Relaxed);let(acceptor,a,p)=(acceptor.clone(),a.clone(),p.clone());tokio::spawn(async move {
-            let stream=acceptor.accept(tcp).await.unwrap();let service=service_fn(move |_req|{let(a,p)=(a.clone(),p.clone());async move{let n=a.fetch_add(1,Ordering::Relaxed)+1;p.fetch_max(n,Ordering::Relaxed);tokio::time::sleep(Duration::from_millis(50)).await;a.fetch_sub(1,Ordering::Relaxed);Ok::<_,std::convert::Infallible>(hyper::Response::new(Full::new(Bytes::from_static(b"ok"))))}});
-            let _=hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(stream),service).await;
-        });}
-    }));
-    let url=format!("https://localhost:{}",rx.recv().unwrap());let body="const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
-    for (http, warm_up) in [(json!({}), true), (json!({}), false), (json!({"maxConnectionsPerHost":2}), false)] {
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    let connections = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (c, a, p) = (connections.clone(), active.clone(), peak.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"h2")));
+                loop {
+                    let Ok((tcp, _)) = listener.accept().await else {
+                        return;
+                    };
+                    c.fetch_add(1, Ordering::Relaxed);
+                    let (acceptor, a, p) = (acceptor.clone(), a.clone(), p.clone());
+                    tokio::spawn(async move {
+                        let stream = acceptor.accept(tcp).await.unwrap();
+                        let service = service_fn(move |_req| {
+                            let (a, p) = (a.clone(), p.clone());
+                            async move {
+                                let n = a.fetch_add(1, Ordering::Relaxed) + 1;
+                                p.fetch_max(n, Ordering::Relaxed);
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                a.fetch_sub(1, Ordering::Relaxed);
+                                Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                                    Bytes::from_static(b"ok"),
+                                )))
+                            }
+                        });
+                        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            })
+    });
+    let url = format!("https://localhost:{}", rx.recv().unwrap());
+    let body = "const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
+    for (http, warm_up) in [
+        (json!({}), true),
+        (json!({}), false),
+        (json!({"maxConnectionsPerHost":2}), false),
+    ] {
         let before = connections.load(Ordering::Relaxed);
         peak.store(0, Ordering::Relaxed);
-        let script = if warm_up { format!("await vu.get('/warmup');\n{body}") } else { body.to_owned() };
+        let script = if warm_up {
+            format!("await vu.get('/warmup');\n{body}")
+        } else {
+            body.to_owned()
+        };
         let result = run(&plan(&url, http, &script));
         assert_eq!(result.errors(), 0, "{result}");
         assert_eq!(result.requests(), if warm_up { 9 } else { 8 });
         assert_eq!(connections.load(Ordering::Relaxed) - before, 1);
-        assert!(peak.load(Ordering::Relaxed) > 2, "HTTP/2 streams must overlap");
+        assert!(
+            peak.load(Ordering::Relaxed) > 2,
+            "HTTP/2 streams must overlap"
+        );
     }
     // Pool publication must not make the first multiplexed response look reused.
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, async {
         use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
-        let client = Client::new(Arc::new(Tls::new(Versions::Http2, true, None).unwrap()), Default::default(),
-            Arc::new(bt_engine::settings::HttpSettings { max_connections_per_host: Some(2), ..Default::default() }), false, Duration::from_secs(2));
+        let client = Client::new(
+            Arc::new(Tls::new(Versions::Http2, true, None).unwrap()),
+            Default::default(),
+            Arc::new(bt_engine::settings::HttpSettings {
+                max_connections_per_host: Some(2),
+                ..Default::default()
+            }),
+            false,
+            Duration::from_secs(2),
+        );
         client.capture.set(true);
-        let mut request = Prepared { method: http::Method::GET, url: url.parse().unwrap(), headers: vec![], body: bytes::Bytes::new(),
-            keep_alive: true, connect_timeout: None, version: None, credentials: None, header_names: None, route: None,
-            response_timeout: Duration::from_secs(2), queued: Default::default() };
-        let first = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
-        let second = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
+        let mut request = Prepared {
+            method: http::Method::GET,
+            url: url.parse().unwrap(),
+            headers: vec![],
+            body: bytes::Bytes::new(),
+            keep_alive: true,
+            connect_timeout: None,
+            version: None,
+            credentials: None,
+            header_names: None,
+            route: None,
+            response_timeout: Duration::from_secs(2),
+            queued: Default::default(),
+        };
+        let first = client
+            .send(&mut request, BodyMode::Keep, false)
+            .await
+            .unwrap()
+            .stats
+            .unwrap();
+        let second = client
+            .send(&mut request, BodyMode::Keep, false)
+            .await
+            .unwrap()
+            .stats
+            .unwrap();
         assert!(!first.reused);
         assert!(first.connection.ssl_ms.is_some());
         assert!(second.reused);
@@ -160,35 +391,76 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
 
 #[test]
 fn negotiated_https_h1_preserves_casing_on_the_first_request() {
-    let (tx,rx)=std::sync::mpsc::channel();let (sent,received)=std::sync::mpsc::channel();
-    std::thread::spawn(move||tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();tx.send(listener.local_addr().unwrap().port()).unwrap();
-        let (tcp,_)=listener.accept().await.unwrap();let acceptor=tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));let mut socket=acceptor.accept(tcp).await.unwrap();let mut head=Vec::new();let mut byte=[0];while !head.ends_with(b"\r\n\r\n"){socket.read_exact(&mut byte).await.unwrap();head.push(byte[0]);}sent.send(String::from_utf8(head).unwrap()).unwrap();socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
-    }));
-    let url=format!("https://localhost:{}",rx.recv().unwrap());// The header comes from the profile: a flow's own request headers are sent lower-cased (see
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let (tcp, _) = listener.accept().await.unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));
+                let mut socket = acceptor.accept(tcp).await.unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).await.unwrap();
+                    head.push(byte[0]);
+                }
+                sent.send(String::from_utf8(head).unwrap()).unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await
+                    .unwrap();
+            })
+    });
+    let url = format!("https://localhost:{}", rx.recv().unwrap()); // The header comes from the profile: a flow's own request headers are sent lower-cased (see
     // `request_header_names_keep_their_spelling`).
-    let mut plan=plan(&url,json!({}),"await vu.get('/');");plan["profiles"]["local"]["headers"]=json!({"X-First-TLS":"preserved"});
-    let result=run(&plan);assert_eq!(result.errors(),0,"{result}");assert!(received.recv().unwrap().contains("X-First-TLS: preserved\r\n"));
+    let mut plan = plan(&url, json!({}), "await vu.get('/');");
+    plan["profiles"]["local"]["headers"] = json!({"X-First-TLS":"preserved"});
+    let result = run(&plan);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert!(
+        received
+            .recv()
+            .unwrap()
+            .contains("X-First-TLS: preserved\r\n")
+    );
 }
 
 #[test]
 fn scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests() {
-    let s=server(Duration::ZERO,"ok",200);let port=s.url.rsplit(':').next().unwrap();
+    let s = server(Duration::ZERO, "ok", 200);
+    let port = s.url.rsplit(':').next().unwrap();
     // The first rule's URL was the template `http://${host}`; a flow builds it from `vu.vars`.
-    let body=format!(r#"await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:`http://${{vu.vars.host}}`,username:'one',password:'pass'}}]}});
-await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:'',username:'two',password:'pass'}}]}});"#);
-    let mut plan=plan(&s.url,json!({}),&body);
-    plan["profiles"]["local"]["variables"]=json!({"host":"alias.test"});
-    let result=run(&plan);assert_eq!(result.errors(),0,"{result}");let heads=s.heads.lock().unwrap();assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M="));// The two call sites hold equal fixed hosts, but each gets its own connection route, so
+    let body = format!(
+        r#"await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:`http://${{vu.vars.host}}`,username:'one',password:'pass'}}]}});
+await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:'',username:'two',password:'pass'}}]}});"#
+    );
+    let mut plan = plan(&s.url, json!({}), &body);
+    plan["profiles"]["local"]["variables"] = json!({"host":"alias.test"});
+    let result = run(&plan);
+    assert_eq!(result.errors(), 0, "{result}");
+    let heads = s.heads.lock().unwrap();
+    assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));
+    assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M=")); // The two call sites hold equal fixed hosts, but each gets its own connection route, so
     // they no longer share a connection after all (one connection).
-    assert!(s.connections.load(Ordering::Relaxed)<=2);
+    assert!(s.connections.load(Ordering::Relaxed) <= 2);
 }
 #[test]
 fn ignored_failure_still_stops_the_user_when_requested() {
-    let s=server(Duration::ZERO,"ok",200);
+    let s = server(Duration::ZERO, "ok", 200);
     // An unreported failure still triggers the flow's `onError: stopUser`.
-    let main=common::flow_on_error("stopUser","await vu.get('/',{name:'ignored',report:'never',check:{contains:'missing'}});\nawait vu.get('/',{name:'never-reached'});");
-    let result=run(&plan_with(&s.url,json!({}),main,2));assert_eq!(result.requests(),0);assert_eq!(s.heads.lock().unwrap().len(),1);
+    let main = common::flow_on_error(
+        "stopUser",
+        "await vu.get('/',{name:'ignored',report:'never',check:{contains:'missing'}});\nawait vu.get('/',{name:'never-reached'});",
+    );
+    let result = run(&plan_with(&s.url, json!({}), main, 2));
+    assert_eq!(result.requests(), 0);
+    assert_eq!(s.heads.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -197,9 +469,14 @@ fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
     use bytes::Bytes;
     // Non-compressible binary data exercises many TLS records and rejects accidental text copying.
     let mut state = 123456789u32;
-    let body: Vec<u8> = (0..192 * 1024).map(|_| {
-        state ^= state << 13; state ^= state >> 17; state ^= state << 5; state as u8
-    }).collect();
+    let body: Vec<u8> = (0..192 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     std::io::Write::write_all(&mut encoder, &body).unwrap();
     let compressed = encoder.finish().unwrap();
@@ -252,22 +529,54 @@ fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
             });
         });
         let url = format!("https://localhost:{}/", rx.recv().unwrap());
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let client = Client::new(Arc::new(Tls::new(Versions::Http11, true, None).unwrap()), Default::default(),
-                Arc::new(Default::default()), false, Duration::from_secs(5));
+            let client = Client::new(
+                Arc::new(Tls::new(Versions::Http11, true, None).unwrap()),
+                Default::default(),
+                Arc::new(Default::default()),
+                false,
+                Duration::from_secs(5),
+            );
             client.capture.set(true);
-            let mut request = Prepared { method: http::Method::POST, url: url.parse().unwrap(), headers: vec![],
-                body: Bytes::copy_from_slice(&body), keep_alive: true, connect_timeout: None, version: None,
-                credentials: None, header_names: None, route: None, response_timeout: Duration::from_secs(5), queued: Default::default() };
-            for (index, mode) in [BodyMode::Keep, BodyMode::Discard, BodyMode::OnError, BodyMode::OnError, BodyMode::Keep].into_iter().enumerate() {
+            let mut request = Prepared {
+                method: http::Method::POST,
+                url: url.parse().unwrap(),
+                headers: vec![],
+                body: Bytes::copy_from_slice(&body),
+                keep_alive: true,
+                connect_timeout: None,
+                version: None,
+                credentials: None,
+                header_names: None,
+                route: None,
+                response_timeout: Duration::from_secs(5),
+                queued: Default::default(),
+            };
+            for (index, mode) in [
+                BodyMode::Keep,
+                BodyMode::Discard,
+                BodyMode::OnError,
+                BodyMode::OnError,
+                BodyMode::Keep,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let response = client.send(&mut request, mode, false).await.unwrap();
-                assert_eq!(response.status, if index == 3 {503} else {200});
-                if index == 1 || index == 2 { assert!(response.body.is_empty()); }
-                else { assert_eq!(response.body.as_ref(), body.as_slice()); }
+                assert_eq!(response.status, if index == 3 { 503 } else { 200 });
+                if index == 1 || index == 2 {
+                    assert!(response.body.is_empty());
+                } else {
+                    assert_eq!(response.body.as_ref(), body.as_slice());
+                }
                 assert!(response.received > body.len() as u64);
                 assert_eq!(response.stats.unwrap().reused, index > 0);
-                request.method = http::Method::GET; request.body = Bytes::new();
+                request.method = http::Method::GET;
+                request.body = Bytes::new();
             }
         });
         server.join().unwrap();

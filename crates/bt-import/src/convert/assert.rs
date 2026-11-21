@@ -32,7 +32,10 @@ fn boolean_xpath(xpath: &str) -> bool {
         }
     }
     let outside = outside.trim();
-    outside.contains(['=', '<', '>']) || outside.starts_with(|c: char| c.is_ascii_alphabetic()) && outside.contains('(') && !outside.starts_with("//")
+    outside.contains(['=', '<', '>'])
+        || outside.starts_with(|c: char| c.is_ascii_alphabetic())
+            && outside.contains('(')
+            && !outside.starts_with("//")
 }
 
 impl Converter<'_> {
@@ -54,13 +57,19 @@ impl Converter<'_> {
                     if element.flag("EXPECT_NULL", false) {
                         problem = Some("a check for a JSON null is not converted".into());
                     } else if element.flag("ISREGEX", true) && !plain(expected) {
-                        problem = Some(format!("the expected value `{expected}` is a regular expression; only plain values are converted"));
+                        problem = Some(format!(
+                            "the expected value `{expected}` is a regular expression; only plain values are converted"
+                        ));
                     } else {
                         check.insert("equals".into(), json!(text(expected)));
                     }
                 }
                 if problem.is_none() {
-                    out.push(if element.flag("INVERT", false) { json!({ "not": check }) } else { Value::Object(check) });
+                    out.push(if element.flag("INVERT", false) {
+                        json!({ "not": check })
+                    } else {
+                        Value::Object(check)
+                    });
                 }
             }
             "DurationAssertion" => match millis(element.text("DurationAssertion.duration")) {
@@ -71,11 +80,24 @@ impl Converter<'_> {
                 let raw = element.text("SizeAssertion.size").trim();
                 match raw.parse::<u64>() {
                     Ok(size) => {
-                        let field = element.text("Assertion.test_field").trim().rsplit('.').next().unwrap_or("").to_owned();
+                        let field = element
+                            .text("Assertion.test_field")
+                            .trim()
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
                         match field.as_str() {
                             "" | "response_network_size" => {}
-                            "response_data" => notes.push("JMeter measures the body only; `size` counts all bytes received".into()),
-                            other => problem = Some(format!("the size of `{other}` is not converted; `size` counts all bytes received")),
+                            "response_data" => notes.push(
+                                "JMeter measures the body only; `size` counts all bytes received"
+                                    .into(),
+                            ),
+                            other => {
+                                problem = Some(format!(
+                                    "the size of `{other}` is not converted; `size` counts all bytes received"
+                                ))
+                            }
                         }
                         let range = |min: Option<u64>, max: Option<u64>| {
                             let mut size_check = Map::new();
@@ -109,15 +131,26 @@ impl Converter<'_> {
             }
             "XPathAssertion" | "XPath2Assertion" => {
                 // JMeter versions and plugins spell the keys with different prefixes.
-                let prefixes: &[&str] = if element.class == "XPath2Assertion" { &["XPath2Assertion", "XPath2", "XPath"] } else { &["XPath"] };
-                let get = |key: &str| prefixes.iter().find_map(|p| element.given(&format!("{p}.{key}"))).unwrap_or("");
+                let prefixes: &[&str] = if element.class == "XPath2Assertion" {
+                    &["XPath2Assertion", "XPath2", "XPath"]
+                } else {
+                    &["XPath"]
+                };
+                let get = |key: &str| {
+                    prefixes
+                        .iter()
+                        .find_map(|p| element.given(&format!("{p}.{key}")))
+                        .unwrap_or("")
+                };
                 let xpath = get("xpath").trim().to_owned();
                 if xpath.is_empty() {
                     problem = Some("the XPath is empty".into());
                 } else if get("negate").trim() == "true" {
                     problem = Some("a negated XPath assertion is not converted".into());
                 } else if boolean_xpath(&xpath) {
-                    problem = Some(format!("the XPath `{xpath}` tests a value; only XPaths that must find a node are converted"));
+                    problem = Some(format!(
+                        "the XPath `{xpath}` tests a value; only XPaths that must find a node are converted"
+                    ));
                 } else {
                     // An XPath extractor that must find something fails the request as the assertion would.
                     let mut body = Map::new();
@@ -127,7 +160,10 @@ impl Converter<'_> {
                         body.insert("namespaces".into(), Value::Object(namespaces));
                     }
                     body.insert("required".into(), json!(true));
-                    extract.push((format!("assert_{}", slug(&element.name)), Value::Object(body)));
+                    extract.push((
+                        format!("assert_{}", slug(&element.name)),
+                        Value::Object(body),
+                    ));
                     if element.flag("XPath.validate", false) {
                         notes.push("DTD validation is not done".into());
                     }
@@ -139,25 +175,59 @@ impl Converter<'_> {
             }
         }
         notes.extend(problem);
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
         (out, extract)
     }
 
     /// Response Assertion: what it tests (`Assertion.test_field`), how (`test_type`: 1 matches,
     /// 2 contains, 4 not, 8 equals, 16 substring, 32 or), and "Ignore Status". Returns why it
     /// could not be converted, when it could not.
-    fn response_assertion(&mut self, element: &Element, out: &mut Vec<Value>, notes: &mut Vec<String>) -> Option<String> {
-        let strings: Vec<String> = element.list("Asserion.test_strings").iter().filter_map(|(_, p)| if let crate::jmx::Prop::Text(t) = p { Some(t.clone()) } else { None }).collect();
-        let kind = element.text("Assertion.test_type").trim().parse::<u32>().unwrap_or(16);
+    fn response_assertion(
+        &mut self,
+        element: &Element,
+        out: &mut Vec<Value>,
+        notes: &mut Vec<String>,
+    ) -> Option<String> {
+        let strings: Vec<String> = element
+            .list("Asserion.test_strings")
+            .iter()
+            .filter_map(|(_, p)| {
+                if let crate::jmx::Prop::Text(t) = p {
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let kind = element
+            .text("Assertion.test_type")
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(16);
         let (negated, any) = (kind & 4 != 0, kind & 32 != 0);
         let ignore_status = element.flag("Assertion.assume_success", false);
-        let field = element.text("Assertion.test_field").trim().trim_start_matches("Assertion.").to_owned();
-        let variable = (element.text("Assertion.scope").trim() == "variable").then(|| element.text("Scope.variable").trim().to_owned()).filter(|v| !v.is_empty());
+        let field = element
+            .text("Assertion.test_field")
+            .trim()
+            .trim_start_matches("Assertion.")
+            .to_owned();
+        let variable = (element.text("Assertion.scope").trim() == "variable")
+            .then(|| element.text("Scope.variable").trim().to_owned())
+            .filter(|v| !v.is_empty());
         let input = match (&variable, field.as_str()) {
             (Some(name), _) => Some(json!({ "variable": name })),
             (None, "" | "response_data") => None,
             (None, "response_data_as_document") => {
-                notes.push("JMeter reads the body as a document (Tika); the plain body is tested".into());
+                notes.push(
+                    "JMeter reads the body as a document (Tika); the plain body is tested".into(),
+                );
                 None
             }
             (None, "response_code") => Some(json!("status")),
@@ -172,12 +242,25 @@ impl Converter<'_> {
             }
         };
         let status = input.as_ref().is_some_and(|i| i == "status");
-        let codes: Option<Vec<u16>> = strings.iter().map(|s| s.trim().parse::<u16>().ok().filter(|c| (100..600).contains(c))).collect();
+        let codes: Option<Vec<u16>> = strings
+            .iter()
+            .map(|s| {
+                s.trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|c| (100..600).contains(c))
+            })
+            .collect();
         // Substring, contains and matches on a three-digit code all mean the code itself.
         let mode = kind & 0b11011;
         let mut checks: Vec<Value> = Vec::new();
         match codes {
-            Some(codes) if status && !codes.is_empty() && matches!(mode, 1 | 2 | 8 | 16) && (any || codes.len() == 1 || negated) => {
+            Some(codes)
+                if status
+                    && !codes.is_empty()
+                    && matches!(mode, 1 | 2 | 8 | 16)
+                    && (any || codes.len() == 1 || negated) =>
+            {
                 checks.push(json!({ "status": if codes.len() == 1 { json!(codes[0]) } else { json!(codes) } }));
             }
             _ if strings.is_empty() => {}
@@ -185,7 +268,9 @@ impl Converter<'_> {
                 // "Or": one regular expression with each pattern as an alternative.
                 let literal = |s: &String| quoted(&text(s));
                 let pattern = |s: &String| format!("(?:{})", text(s));
-                let alternatives = |each: &dyn Fn(&String) -> String| strings.iter().map(each).collect::<Vec<_>>().join("|");
+                let alternatives = |each: &dyn Fn(&String) -> String| {
+                    strings.iter().map(each).collect::<Vec<_>>().join("|")
+                };
                 let regex = match mode {
                     16 => format!("(?:{})", alternatives(&literal)),
                     2 => alternatives(&pattern),
@@ -208,7 +293,10 @@ impl Converter<'_> {
             }
         }
         if negated && any && checks.len() > 1 {
-            return Some("\"not\" with \"or\" (pass when any pattern does not match) is not converted".into());
+            return Some(
+                "\"not\" with \"or\" (pass when any pattern does not match) is not converted"
+                    .into(),
+            );
         }
         let mut tests_status = false;
         for mut check in checks {
@@ -218,7 +306,11 @@ impl Converter<'_> {
             {
                 map.insert("in".into(), input.clone());
             }
-            out.push(if negated { json!({ "not": check }) } else { check });
+            out.push(if negated {
+                json!({ "not": check })
+            } else {
+                check
+            });
         }
         // "Ignore Status": the status alone does not fail the request. A negated status check
         // only excludes codes, so it needs this too.

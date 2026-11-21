@@ -42,33 +42,55 @@ pub(super) fn condition(raw: &str) -> (String, bool) {
 /// part has one, otherwise JavaScript (the native grammar has no negation). `None` when the
 /// element has none. The second value says whether someone should check it.
 fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool)> {
-    let Some(crate::jmx::Prop::List(list)) = element.prop(&format!("{prefix}.conditions")) else { return None };
+    let Some(crate::jmx::Prop::List(list)) = element.prop(&format!("{prefix}.conditions")) else {
+        return None;
+    };
     let any = element.text(&format!("{prefix}.conditionMatch")).trim() == "any";
     let field = |c: &Element, name: &str| c.text(&format!("{prefix}.condition.{name}")).to_owned();
     let (mut native, mut script, mut review) = (Vec::new(), Vec::new(), false);
     for (_, prop) in list {
-        let crate::jmx::Prop::Element(c) = prop else { continue };
+        let crate::jmx::Prop::Element(c) = prop else {
+            continue;
+        };
         let (a, b) = (field(c, "operand1"), field(c, "operand2"));
         if a.trim().is_empty() && b.trim().is_empty() {
             continue;
         }
         let operator = field(c, "operator");
-        let operator = if operator.trim().is_empty() { "equals" } else { operator.trim() };
+        let operator = if operator.trim().is_empty() {
+            "equals"
+        } else {
+            operator.trim()
+        };
         let (na, mut nb) = (native_operand(&a), native_operand(&b));
         if (operator.starts_with("greater_than") || operator.starts_with("less_than"))
             && b.trim().parse::<f64>().is_ok_and(f64::is_finite)
         {
             nb = b.trim().to_owned();
         }
-        let name = a.trim().strip_prefix("${").and_then(|n| n.strip_suffix('}')).unwrap_or(a.trim()).to_owned();
+        let name = a
+            .trim()
+            .strip_prefix("${")
+            .and_then(|n| n.strip_suffix('}'))
+            .unwrap_or(a.trim())
+            .to_owned();
         let literal = !b.contains("${");
         native.push(match operator {
             "equals" => Some(format!("{na} == {nb}")),
             "not_equals" => Some(format!("{na} != {nb}")),
             "contains" => Some(format!("{na} contains {nb}")),
-            "matches_regex" => Some(format!("{na} matches {}", native_operand(&format!("^(?:{b})$")))),
-            "starts_with" if literal => Some(format!("{na} matches {}", native_operand(&format!("^{}", regex::escape(&b))))),
-            "ends_with" if literal => Some(format!("{na} matches {}", native_operand(&format!("{}$", regex::escape(&b))))),
+            "matches_regex" => Some(format!(
+                "{na} matches {}",
+                native_operand(&format!("^(?:{b})$"))
+            )),
+            "starts_with" if literal => Some(format!(
+                "{na} matches {}",
+                native_operand(&format!("^{}", regex::escape(&b)))
+            )),
+            "ends_with" if literal => Some(format!(
+                "{na} matches {}",
+                native_operand(&format!("{}$", regex::escape(&b)))
+            )),
             "greater_than" => Some(format!("{na} > {nb}")),
             "greater_than_or_equal" => Some(format!("{na} >= {nb}")),
             "less_than" => Some(format!("{na} < {nb}")),
@@ -76,7 +98,10 @@ fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool
             "exists" => Some(format!("defined({name})")),
             _ => None,
         });
-        let (ja, jb) = (script_operand(&a, &mut review), script_operand(&b, &mut review));
+        let (ja, jb) = (
+            script_operand(&a, &mut review),
+            script_operand(&b, &mut review),
+        );
         script.push(match operator {
             "equals" => format!("{ja} === {jb}"),
             "not_equals" => format!("{ja} !== {jb}"),
@@ -104,7 +129,17 @@ fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool
         return None;
     }
     let join = if any { " || " } else { " && " };
-    let wrap = |parts: Vec<String>| if parts.len() == 1 { parts.into_iter().next().unwrap() } else { parts.iter().map(|p| format!("({p})")).collect::<Vec<_>>().join(join) };
+    let wrap = |parts: Vec<String>| {
+        if parts.len() == 1 {
+            parts.into_iter().next().unwrap()
+        } else {
+            parts
+                .iter()
+                .map(|p| format!("({p})"))
+                .collect::<Vec<_>>()
+                .join(join)
+        }
+    };
     if native.iter().all(Option::is_some) {
         let expression = wrap(native.into_iter().flatten().collect());
         if bt_plan::condition::parse(&expression).is_some() {
@@ -118,7 +153,14 @@ fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool
 /// as text (JMeter compares strings).
 fn native_operand(raw: &str) -> String {
     let converted = text(raw);
-    let lone = converted.strip_prefix("${").and_then(|n| n.strip_suffix('}')).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+    let lone = converted
+        .strip_prefix("${")
+        .and_then(|n| n.strip_suffix('}'))
+        .is_some_and(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        });
     if lone {
         return converted;
     }
@@ -128,7 +170,8 @@ fn native_operand(raw: &str) -> String {
 /// An operand as JavaScript text: variables read with `vars.get`, the rest as string literals.
 fn script_operand(raw: &str, review: &mut bool) -> String {
     use std::sync::LazyLock;
-    static VARIABLE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}").expect("pattern"));
+    static VARIABLE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}").expect("pattern"));
     let mut parts = Vec::new();
     let mut last = 0;
     for found in VARIABLE.captures_iter(raw) {
@@ -136,14 +179,21 @@ fn script_operand(raw: &str, review: &mut bool) -> String {
         if whole.start() > last {
             parts.push(serde_json::to_string(&raw[last..whole.start()]).unwrap());
         }
-        parts.push(format!("String(vars.get({}) ?? \"\")", serde_json::to_string(&found[1]).unwrap()));
+        parts.push(format!(
+            "String(vars.get({}) ?? \"\")",
+            serde_json::to_string(&found[1]).unwrap()
+        ));
         last = whole.end();
     }
     if last < raw.len() || parts.is_empty() {
         parts.push(serde_json::to_string(&raw[last..]).unwrap());
     }
     *review |= raw[last..].contains("${") || parts.iter().any(|p| p.contains("${"));
-    if parts.len() == 1 { parts.remove(0) } else { format!("({})", parts.join(" + ")) }
+    if parts.len() == 1 {
+        parts.remove(0)
+    } else {
+        format!("({})", parts.join(" + "))
+    }
 }
 
 /// A simple Groovy or JEXL condition (`${__groovy("${x}" != "0")}`) as a native one, when
@@ -154,22 +204,59 @@ fn groovy_condition(raw: &str) -> Option<String> {
     use regex::Regex;
     use std::sync::LazyLock;
     const NAME: &str = r"\$\{[A-Za-z_][A-Za-z0-9_.]*\}";
-    static WRAPPER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\$\{__(?:groovy|jexl2|jexl3)\((.*?)\s*,?\s*\)\}$").expect("pattern"));
-    static GET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"vars\.get\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)["']\s*\)"#).expect("pattern"));
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r#"(?:Integer\.parseInt|Long\.parseLong|Double\.parseDouble)\(\s*"?({NAME})"?\s*\)|({NAME})\??\.(?:toInteger|toLong|toDouble)\(\)"#)).expect("pattern"));
-    static LOWER: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"({NAME})\??\.(toLowerCase|toUpperCase)\(\)")).expect("pattern"));
-    static EQUALS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r#"({NAME}|"[^"]*"|'[^']*')\??\.equals\(\s*("[^"]*"|'[^']*'|{NAME})\s*\)"#)).expect("pattern"));
-    static TERNARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\((.*)\)\s*\?\s*true\s*:\s*false$").expect("pattern"));
-    static DRAW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:Math\.random\(\)|(?:java\.util\.concurrent\.)?ThreadLocalRandom\.current\(\)\.nextDouble\(\)|new\s+(?:java\.util\.)?Random\(\)\.nextDouble\(\))\s*<\s*(\(?\s*[0-9.]+\s*(?:/\s*[0-9.]+\s*)?\)?)").expect("pattern"));
-    static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*Math\.abs\(\s*new\s+(?:java\.util\.)?Random\(\)\.nextInt\(\)\s*%\s*(\d+)\s*\)\s*\+\s*1\s*\)").expect("pattern"));
-    static ORDERED_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"["']\s*[<>]|[<>]=?\s*["']"#).expect("pattern"));
+    static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)^\$\{__(?:groovy|jexl2|jexl3)\((.*?)\s*,?\s*\)\}$").expect("pattern")
+    });
+    static GET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"vars\.get\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)["']\s*\)"#).expect("pattern")
+    });
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r#"(?:Integer\.parseInt|Long\.parseLong|Double\.parseDouble)\(\s*"?({NAME})"?\s*\)|({NAME})\??\.(?:toInteger|toLong|toDouble)\(\)"#)).expect("pattern")
+    });
+    static LOWER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"({NAME})\??\.(toLowerCase|toUpperCase)\(\)")).expect("pattern")
+    });
+    static EQUALS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"({NAME}|"[^"]*"|'[^']*')\??\.equals\(\s*("[^"]*"|'[^']*'|{NAME})\s*\)"#
+        ))
+        .expect("pattern")
+    });
+    static TERNARY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)^\((.*)\)\s*\?\s*true\s*:\s*false$").expect("pattern"));
+    static DRAW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:Math\.random\(\)|(?:java\.util\.concurrent\.)?ThreadLocalRandom\.current\(\)\.nextDouble\(\)|new\s+(?:java\.util\.)?Random\(\)\.nextDouble\(\))\s*<\s*(\(?\s*[0-9.]+\s*(?:/\s*[0-9.]+\s*)?\)?)").expect("pattern")
+    });
+    static PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\(\s*Math\.abs\(\s*new\s+(?:java\.util\.)?Random\(\)\.nextInt\(\)\s*%\s*(\d+)\s*\)\s*\+\s*1\s*\)").expect("pattern")
+    });
+    static ORDERED_TEXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"["']\s*[<>]|[<>]=?\s*["']"#).expect("pattern"));
     let inner = WRAPPER.captures(raw.trim())?[1].trim().to_owned();
     if inner.contains(';') || inner.contains("def ") {
         return None;
     }
     let mut expression = GET.replace_all(&inner, "$${$1}").into_owned();
-    expression = NUMBER.replace_all(&expression, |c: &regex::Captures| c.get(1).or(c.get(2)).map_or(String::new(), |m| m.as_str().to_owned())).into_owned();
-    expression = LOWER.replace_all(&expression, |c: &regex::Captures| format!("${{{}({})}}", if &c[2] == "toLowerCase" { "lower" } else { "upper" }, &c[1])).into_owned();
+    expression = NUMBER
+        .replace_all(&expression, |c: &regex::Captures| {
+            c.get(1)
+                .or(c.get(2))
+                .map_or(String::new(), |m| m.as_str().to_owned())
+        })
+        .into_owned();
+    expression = LOWER
+        .replace_all(&expression, |c: &regex::Captures| {
+            format!(
+                "${{{}({})}}",
+                if &c[2] == "toLowerCase" {
+                    "lower"
+                } else {
+                    "upper"
+                },
+                &c[1]
+            )
+        })
+        .into_owned();
     expression = EQUALS.replace_all(&expression, "$1 == $2").into_owned();
     if let Some(found) = TERNARY.captures(expression.trim()) {
         expression = found[1].to_owned();
@@ -179,12 +266,20 @@ fn groovy_condition(raw: &str) -> Option<String> {
         .replace_all(&expression, |c: &regex::Captures| {
             let probability = c[1].trim().trim_start_matches('(').trim_end_matches(')');
             let value = match probability.split_once('/') {
-                Some((a, b)) => a.trim().parse::<f64>().ok().zip(b.trim().parse::<f64>().ok().filter(|b| *b != 0.0)).map(|(a, b)| a / b),
+                Some((a, b)) => a
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .zip(b.trim().parse::<f64>().ok().filter(|b| *b != 0.0))
+                    .map(|(a, b)| a / b),
                 None => probability.parse::<f64>().ok(),
             };
             match value {
                 // One draw in a million keeps the probability to six decimals.
-                Some(p) => format!("${{random(1,1000000)}} <= {}", (p * 1_000_000.0).round() as u64),
+                Some(p) => format!(
+                    "${{random(1,1000000)}} <= {}",
+                    (p * 1_000_000.0).round() as u64
+                ),
                 None => {
                     problem = true;
                     String::new()
@@ -192,12 +287,16 @@ fn groovy_condition(raw: &str) -> Option<String> {
             }
         })
         .into_owned();
-    expression = PERCENT.replace_all(&expression, "$${random(1,$1)}").into_owned();
+    expression = PERCENT
+        .replace_all(&expression, "$${random(1,$1)}")
+        .into_owned();
     if problem || ORDERED_TEXT.is_match(&expression) {
         return None;
     }
     let native = text(&expression);
-    (bt_plan::template::call_problems(&native).is_empty() && bt_plan::condition::parse(&native).is_some()).then_some(native)
+    (bt_plan::template::call_problems(&native).is_empty()
+        && bt_plan::condition::parse(&native).is_some())
+    .then_some(native)
 }
 
 /// A delay or pacing setting of the BreakTest transaction controller or thread group:
@@ -223,7 +322,11 @@ pub(super) fn shaped(
 
 /// Enabled samplers in these elements and below them.
 fn samplers(children: &[Element]) -> usize {
-    children.iter().filter(|c| c.enabled).map(|c| usize::from(kind(&c.class) == Kind::Sampler) + samplers(&c.children)).sum()
+    children
+        .iter()
+        .filter(|c| c.enabled)
+        .map(|c| usize::from(kind(&c.class) == Kind::Sampler) + samplers(&c.children))
+        .sum()
 }
 
 impl Converter<'_> {
@@ -236,13 +339,20 @@ impl Converter<'_> {
         let value = match (raw.parse::<f64>(), property(&raw)) {
             (Ok(n), _) => Some(n),
             (Err(_), Some((name, default))) => {
-                notes.push(format!("the rate came from the property `{name}`; its default {default} is written"));
+                notes.push(format!(
+                    "the rate came from the property `{name}`; its default {default} is written"
+                ));
                 default.parse::<f64>().ok()
             }
             _ => None,
         };
         let Some(value) = value.filter(|n| n.is_finite() && *n >= 0.0) else {
-            self.record(element, Outcome::Review(format!("the throughput `{raw}` is not a number; no rate limit was written")));
+            self.record(
+                element,
+                Outcome::Review(format!(
+                    "the throughput `{raw}` is not a number; no rate limit was written"
+                )),
+            );
             return None;
         };
         if value == 0.0 {
@@ -253,15 +363,29 @@ impl Converter<'_> {
         let mut per_minute = value;
         let mut scope = "workload";
         if element.class == "PreciseThroughputTimer" {
-            let period = element.text("throughputPeriod").trim().parse::<f64>().ok().filter(|p| *p > 0.0).unwrap_or(3600.0);
+            let period = element
+                .text("throughputPeriod")
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|p| *p > 0.0)
+                .unwrap_or(3600.0);
             per_minute = value * 60.0 / period;
-            if element.text("batchSize").trim().parse::<u32>().is_ok_and(|b| b > 1) {
+            if element
+                .text("batchSize")
+                .trim()
+                .parse::<u32>()
+                .is_ok_and(|b| b > 1)
+            {
                 notes.push("requests are spaced evenly; batches are not reproduced".into());
             }
         } else {
             match element.text("calcMode").trim() {
                 "0" => scope = "user",
-                "1" | "3" => notes.push("JMeter shares this rate with every thread group; here each workload has it".into()),
+                "1" | "3" => notes.push(
+                    "JMeter shares this rate with every thread group; here each workload has it"
+                        .into(),
+                ),
                 _ => {}
             }
         }
@@ -272,7 +396,14 @@ impl Converter<'_> {
                 per_minute /= count as f64;
             }
         }
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
         Some(json!({ "rate": format!("{}/min", number_text(per_minute)), "scope": scope }))
     }
 
@@ -289,22 +420,34 @@ impl Converter<'_> {
         let ms = |n: f64| format!("{}ms", n.round() as u64);
         let mut note = None;
         let converted = match element.class.as_str() {
-            "ConstantTimer" => millis(delay).map(|d| json!(d)).or_else(|| template(delay).filter(|_| delay.contains("${")).map(|d| json!(format!("{d}ms")))),
+            "ConstantTimer" => millis(delay).map(|d| json!(d)).or_else(|| {
+                template(delay)
+                    .filter(|_| delay.contains("${"))
+                    .map(|d| json!(format!("{d}ms")))
+            }),
             "UniformRandomTimer" => match (number(delay), number(range)) {
-                (Some(base), Some(range)) => Some(json!({ "random": { "min": ms(base), "max": ms(base + range) } })),
+                (Some(base), Some(range)) => {
+                    Some(json!({ "random": { "min": ms(base), "max": ms(base + range) } }))
+                }
                 // The same with variables: the engine adds them up when it pauses.
                 _ => match (template(delay), template(range)) {
-                    (Some(base), Some(range)) => Some(json!({ "random": { "min": format!("{base}ms"), "max": format!("${{sum({base},{range})}}ms") } })),
+                    (Some(base), Some(range)) => Some(
+                        json!({ "random": { "min": format!("{base}ms"), "max": format!("${{sum({base},{range})}}ms") } }),
+                    ),
                     _ => None,
                 },
             },
             // Offset plus or minus the deviation covers about two thirds of JMeter's pauses.
             "GaussianRandomTimer" => match (number(delay), number(range)) {
-                (Some(base), Some(deviation)) => Some(json!({ "gaussian": { "min": ms((base - deviation).max(0.0)), "max": ms(base + deviation) } })),
+                (Some(base), Some(deviation)) => Some(
+                    json!({ "gaussian": { "min": ms((base - deviation).max(0.0)), "max": ms(base + deviation) } }),
+                ),
                 _ => match (template(delay), template(range)) {
                     (Some(base), Some(deviation)) => {
                         note = Some("with variables the pause is centred on offset + deviation, not on the offset: a pause cannot be below zero".to_owned());
-                        Some(json!({ "gaussian": { "min": format!("{base}ms"), "max": format!("${{sum({base},{deviation},{deviation})}}ms") } }))
+                        Some(
+                            json!({ "gaussian": { "min": format!("{base}ms"), "max": format!("${{sum({base},{deviation},{deviation})}}ms") } }),
+                        )
                     }
                     _ => None,
                 },
@@ -313,7 +456,10 @@ impl Converter<'_> {
             // twice lambda, the same mean.
             "PoissonRandomTimer" => match (number(delay), number(range)) {
                 (Some(base), Some(lambda)) => {
-                    note = Some("a Poisson pause is written as an even spread with the same mean".to_owned());
+                    note = Some(
+                        "a Poisson pause is written as an even spread with the same mean"
+                            .to_owned(),
+                    );
                     Some(json!({ "random": { "min": ms(base), "max": ms(base + 2.0 * lambda) } }))
                 }
                 _ => None,
@@ -368,7 +514,10 @@ impl Converter<'_> {
         scope.throttles.clear();
         self.collect(&element.children, &mut scope);
         self.path.pop();
-        let mut steps: Vec<Value> = std::mem::take(&mut scope.throttles).into_iter().map(throttle_step).collect();
+        let mut steps: Vec<Value> = std::mem::take(&mut scope.throttles)
+            .into_iter()
+            .map(throttle_step)
+            .collect();
         steps.extend(scope.timers.iter().map(|pause| json!({ "think": pause })));
         let duration = element.text("ActionProcessor.duration");
         match millis(duration) {
@@ -395,7 +544,10 @@ impl Converter<'_> {
         }
         if matches!(
             element.class.as_str(),
-            "RandomController" | "InterleaveControl" | "SwitchController" | "WeightedSwitchController"
+            "RandomController"
+                | "InterleaveControl"
+                | "SwitchController"
+                | "WeightedSwitchController"
         ) {
             return self.choice_controller(element, scope);
         }
@@ -405,10 +557,17 @@ impl Converter<'_> {
         let mut steps = self.walk(&element.children, scope);
         // `__jm__<name>__idx` of a while or forEach loop: counted here, from 0.
         let mut before: Vec<Value> = Vec::new();
-        if matches!(element.class.as_str(), "WhileController" | "ForeachController") && self.indexed.contains(&element.name) {
+        if matches!(
+            element.class.as_str(),
+            "WhileController" | "ForeachController"
+        ) && self.indexed.contains(&element.name)
+        {
             let index = loop_index(&element.name);
             before.push(json!({ "set": { &index: "-1" } }));
-            steps.insert(0, json!({ "set": { &index: format!("${{sum(${{{index}}},1)}}") } }));
+            steps.insert(
+                0,
+                json!({ "set": { &index: format!("${{sum(${{{index}}},1)}}") } }),
+            );
         }
         // `walk` put this controller's name on the path; the report names it once.
         let name = self.path.pop();
@@ -502,20 +661,52 @@ impl Converter<'_> {
                 // each is the default, except GRACEFUL for the iteration end.
                 type Choices = &'static [(&'static str, &'static str)];
                 let options: [(&str, &str, Choices); 4] = [
-                    ("ForkController.iteration_end_action", "onIterationEnd", &[("IMMEDIATE", "cancel"), ("GRACEFUL", "stop"), ("WAIT", "wait"), ("KEEP_RUNNING", "keep")]),
-                    ("ForkController.running_action", "ifRunning", &[("SKIP", "skip"), ("RESTART", "restart"), ("WAIT", "wait")]),
-                    ("ForkController.error_action", "onError", &[("CONTINUE", "continue"), ("STOP_FORK", "stop"), ("END_ITERATION_GRACEFUL", "endIteration"), ("END_ITERATION_IMMEDIATE", "endIterationNow")]),
-                    ("ForkController.final_stop_action", "onTestEnd", &[("GRACEFUL", "stop"), ("IMMEDIATE", "cancel")]),
+                    (
+                        "ForkController.iteration_end_action",
+                        "onIterationEnd",
+                        &[
+                            ("IMMEDIATE", "cancel"),
+                            ("GRACEFUL", "stop"),
+                            ("WAIT", "wait"),
+                            ("KEEP_RUNNING", "keep"),
+                        ],
+                    ),
+                    (
+                        "ForkController.running_action",
+                        "ifRunning",
+                        &[("SKIP", "skip"), ("RESTART", "restart"), ("WAIT", "wait")],
+                    ),
+                    (
+                        "ForkController.error_action",
+                        "onError",
+                        &[
+                            ("CONTINUE", "continue"),
+                            ("STOP_FORK", "stop"),
+                            ("END_ITERATION_GRACEFUL", "endIteration"),
+                            ("END_ITERATION_IMMEDIATE", "endIterationNow"),
+                        ],
+                    ),
+                    (
+                        "ForkController.final_stop_action",
+                        "onTestEnd",
+                        &[("GRACEFUL", "stop"), ("IMMEDIATE", "cancel")],
+                    ),
                 ];
                 for (property, key, values) in options {
-                    let Some(given) = element.given(property) else { continue };
+                    let Some(given) = element.given(property) else {
+                        continue;
+                    };
                     match values.iter().find(|(jmeter, _)| *jmeter == given.trim()) {
                         // The fork's defaults are the plan's: written only when they differ.
-                        Some((_, value)) if *value != values[if key == "onIterationEnd" { 1 } else { 0 }].1 => {
+                        Some((_, value))
+                            if *value != values[if key == "onIterationEnd" { 1 } else { 0 }].1 =>
+                        {
                             background.insert(key.into(), json!(value));
                         }
                         Some(_) => {}
-                        None => notes.push(format!("{property} `{given}` is unknown; the default is used")),
+                        None => notes.push(format!(
+                            "{property} `{given}` is unknown; the default is used"
+                        )),
                     }
                 }
                 background.insert("steps".into(), Value::Array(steps));
@@ -525,7 +716,12 @@ impl Converter<'_> {
             // once; with PARENT_SAMPLE they report as one sample.
             "ParallelSampler" => {
                 let mut parallel = Map::new();
-                let limit = element.text("MAX_THREAD_NUMBER").trim().parse::<u32>().ok().filter(|n| *n > 0);
+                let limit = element
+                    .text("MAX_THREAD_NUMBER")
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0);
                 // Without a limit every child runs at once: the default of 100 covers that
                 // unless there are more children. 100 itself is the default and is left out.
                 let max = match limit {
@@ -573,8 +769,12 @@ impl Converter<'_> {
                     json!({ "repeat": { "count": count, "index": loop_index(&element.name), "steps": steps } }),
                 )
             }
-            "IfController" if element.text("IfController.condition").trim().is_empty() && structured_condition(element, "IfController").is_some() => {
-                let (expression, review) = structured_condition(element, "IfController").unwrap_or_default();
+            "IfController"
+                if element.text("IfController.condition").trim().is_empty()
+                    && structured_condition(element, "IfController").is_some() =>
+            {
+                let (expression, review) =
+                    structured_condition(element, "IfController").unwrap_or_default();
                 if review {
                     notes.push("check the structured condition's JavaScript".into());
                 }
@@ -599,26 +799,39 @@ impl Converter<'_> {
                 if !element.flag("ForeachController.useSeparator", true) {
                     notes.push("the input variables are read as a list from an extractor with `which: all`; JMeter read `<input><n>` without `_`".into());
                 }
-                if !element.text("ForeachController.startIndex").trim().is_empty() || !element.text("ForeachController.endIndex").trim().is_empty() {
+                if !element
+                    .text("ForeachController.startIndex")
+                    .trim()
+                    .is_empty()
+                    || !element.text("ForeachController.endIndex").trim().is_empty()
+                {
                     notes.push("start and end index are not converted; every value is used".into());
                 }
                 if input.is_empty() || output.is_empty() {
                     notes.push("the loop has no input or output variable".into());
                     None
                 } else {
-                    Some(json!({ "forEach": { "in": format!("${{{}}}", text(input)), "as": text(output), "steps": steps } }))
+                    Some(
+                        json!({ "forEach": { "in": format!("${{{}}}", text(input)), "as": text(output), "steps": steps } }),
+                    )
                 }
             }
             "CriticalSectionController" => {
-                notes.push("users do not wait for each other here: the lock is not converted".into());
+                notes.push(
+                    "users do not wait for each other here: the lock is not converted".into(),
+                );
                 Some(json!({ "group": { "name": text(&element.name), "steps": steps } }))
             }
             "RandomOrderController" => {
                 notes.push("the children run in the written order, not shuffled".into());
                 Some(json!({ "group": { "name": text(&element.name), "steps": steps } }))
             }
-            "WhileController" if element.text("WhileController.condition").trim().is_empty() && structured_condition(element, "WhileController").is_some() => {
-                let (expression, review) = structured_condition(element, "WhileController").unwrap_or_default();
+            "WhileController"
+                if element.text("WhileController.condition").trim().is_empty()
+                    && structured_condition(element, "WhileController").is_some() =>
+            {
+                let (expression, review) =
+                    structured_condition(element, "WhileController").unwrap_or_default();
                 if review {
                     notes.push("check the structured condition's JavaScript".into());
                 }
@@ -657,23 +870,40 @@ impl Converter<'_> {
 
     /// Include Controller: the plan in the file is converted where the controller stands.
     fn include(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
-        let raw = element.text("IncludeController.includepath").trim().to_owned();
+        let raw = element
+            .text("IncludeController.includepath")
+            .trim()
+            .to_owned();
         let path = Path::new(&raw);
-        let path = if path.is_absolute() { Some(path.to_path_buf()) } else { self.source_dir.map(|dir| dir.join(path)) };
+        let path = if path.is_absolute() {
+            Some(path.to_path_buf())
+        } else {
+            self.source_dir.map(|dir| dir.join(path))
+        };
         let read = match path {
-            _ if raw.is_empty() || raw.contains("${") => Err(format!("the file name `{raw}` is empty or computed")),
-            None => Err(format!("`{raw}` cannot be found without the folder of the plan")),
+            _ if raw.is_empty() || raw.contains("${") => {
+                Err(format!("the file name `{raw}` is empty or computed"))
+            }
+            None => Err(format!(
+                "`{raw}` cannot be found without the folder of the plan"
+            )),
             Some(path) => crate::jmx::read(&path),
         };
         let source = match read {
             Ok(source) => source,
             Err(problem) => {
-                self.record(element, Outcome::Review(format!("the included plan is not converted: {problem}")));
+                self.record(
+                    element,
+                    Outcome::Review(format!("the included plan is not converted: {problem}")),
+                );
                 return vec![self.not_converted(element)];
             }
         };
         if self.path.len() > 64 {
-            self.record(element, Outcome::Review("includes nest more than 64 levels".into()));
+            self.record(
+                element,
+                Outcome::Review("includes nest more than 64 levels".into()),
+            );
             return vec![self.not_converted(element)];
         }
         // The included test plan's own elements; a test fragment there only holds them.
@@ -822,17 +1052,45 @@ impl Converter<'_> {
                 // row never runs.
                 let mut rows: Vec<f64> = Vec::new();
                 for (_, row) in element.list("Weights") {
-                    let crate::jmx::Prop::List(cells) = row else { continue };
-                    let texts: Vec<&str> = cells.iter().filter_map(|(_, c)| if let crate::jmx::Prop::Text(t) = c { Some(t.as_str()) } else { None }).collect();
-                    let weight = texts.iter().find_map(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0);
-                    rows.push(if texts.contains(&"false") { 0.0 } else { weight });
+                    let crate::jmx::Prop::List(cells) = row else {
+                        continue;
+                    };
+                    let texts: Vec<&str> = cells
+                        .iter()
+                        .filter_map(|(_, c)| {
+                            if let crate::jmx::Prop::Text(t) = c {
+                                Some(t.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let weight = texts
+                        .iter()
+                        .find_map(|t| t.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    rows.push(if texts.contains(&"false") {
+                        0.0
+                    } else {
+                        weight
+                    });
                 }
-                let runnable: Vec<&Element> = element.children.iter().filter(|e| matches!(kind(&e.class), Kind::Sampler | Kind::Controller)).collect();
+                let runnable: Vec<&Element> = element
+                    .children
+                    .iter()
+                    .filter(|e| matches!(kind(&e.class), Kind::Sampler | Kind::Controller))
+                    .collect();
                 if rows.len() != runnable.len() {
-                    notes.push("the weights do not line up with the children; each child has weight 1");
+                    notes.push(
+                        "the weights do not line up with the children; each child has weight 1",
+                    );
                     rows = vec![1.0; runnable.len()];
                 }
-                let weights = runnable.iter().zip(&rows).filter(|(e, _)| e.enabled).map(|(_, w)| *w);
+                let weights = runnable
+                    .iter()
+                    .zip(&rows)
+                    .filter(|(e, _)| e.enabled)
+                    .map(|(_, w)| *w);
                 let mut weighted = Vec::new();
                 for (mut option, weight) in options.into_iter().zip(weights) {
                     if weight > 0.0 {
@@ -902,11 +1160,19 @@ impl Converter<'_> {
             .unwrap_or("200")
             .parse::<u16>();
         let millis = element.given("RESPONSE_TIME").unwrap_or("0").parse::<u64>();
-        let successful = element.given("SUCCESFULL").or_else(|| element.given("SUCCESSFUL")).map(str::parse::<bool>).transpose();
+        let successful = element
+            .given("SUCCESFULL")
+            .or_else(|| element.given("SUCCESSFUL"))
+            .map(str::parse::<bool>)
+            .transpose();
         match (status, millis, successful) {
-            (Ok(status), Ok(ms), Ok(flag)) if (100..=599).contains(&status) && ms <= i32::MAX as u64 => {
+            (Ok(status), Ok(ms), Ok(flag))
+                if (100..=599).contains(&status) && ms <= i32::MAX as u64 =>
+            {
                 self.record(element, Outcome::Review("Recorded the configured response time and status with vu.sample(). Add vu.sleep() explicitly if pacing is needed. Simulated response data is omitted.".into()));
-                vec![json!({"recordSample":{"name":text(&element.name),"status":status,"successful":flag.unwrap_or(status < 400),"responseTimeMs":ms}})]
+                vec![
+                    json!({"recordSample":{"name":text(&element.name),"status":status,"successful":flag.unwrap_or(status < 400),"responseTimeMs":ms}}),
+                ]
             }
             _ => {
                 self.record(element, Outcome::Review("computed or invalid sample status, success or response time needs manual translation".into()));

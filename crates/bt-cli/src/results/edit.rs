@@ -178,14 +178,17 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
                     // never reopen an interrupted ID. The catalog and publication locks
                     // serialize edits. Release this probe before moving the directory:
                     // Windows cannot rename a tree containing an open child file.
-                    drop(interrupted_writer(&root.join(id))?
-                        .ok_or("Wait for the run to finish before deleting it")?);
+                    drop(
+                        interrupted_writer(&root.join(id))?
+                            .ok_or("Wait for the run to finish before deleting it")?,
+                    );
                 }
             }
             let trash = staging_directory(root)?;
             ids_to_repair(root, &ids)?;
             for id in &ids {
-                fs::rename(root.join(id), trash.path().join(id)).map_err(|e| format!("Moving run {id} to trash: {e}"))?;
+                fs::rename(root.join(id), trash.path().join(id))
+                    .map_err(|e| format!("Moving run {id} to trash: {e}"))?;
                 dashboard_cache::remove_external(root, id)?;
             }
             recover_index(root)?;

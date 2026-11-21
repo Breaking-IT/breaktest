@@ -27,8 +27,15 @@ pub fn module(source: &str) -> Value {
 /// As [`flow`], with the flow's `onError` (`continue`, `stop`, `stopUser`, `stopTest`): set in
 /// the plan as the loader does and on the script as the compiler does.
 pub fn flow_on_error(on_error: &str, body: &str) -> Value {
-    let mut flow = module(&format!("async function main(vu) {{\n{body}\n}}\nmain.__options = {{ onError: {} }};", serde_json::to_string(on_error).unwrap()));
-    flow["onError"] = json!(if on_error == "continue" { "continue" } else { "stop" });
+    let mut flow = module(&format!(
+        "async function main(vu) {{\n{body}\n}}\nmain.__options = {{ onError: {} }};",
+        serde_json::to_string(on_error).unwrap()
+    ));
+    flow["onError"] = json!(if on_error == "continue" {
+        "continue"
+    } else {
+        "stop"
+    });
     flow
 }
 
@@ -47,7 +54,11 @@ pub fn plan(base_url: &str, flows: &[(&str, Value)], test: Value) -> Value {
 /// A new empty folder for a test's files (CSV data, uploads, archives).
 pub fn temp_dir(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("bt-engine-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-engine-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -63,15 +74,32 @@ pub fn load(dir: &Path, plan: &Value) -> bt_plan::Loaded {
 
 /// Options for a quiet run of test `test` on one worker.
 pub fn options(test: &str) -> Options {
-    Options { test: Some(test.into()), workers: Some(1), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options {
+        test: Some(test.into()),
+        workers: Some(1),
+        insecure: true,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    }
 }
 
 /// Runs test `test` of the plan.
 pub fn run(loaded: &bt_plan::Loaded, test: &str) -> Summary {
-    bt_engine::run(Arc::new(bt_engine::compile(loaded).unwrap_or_else(|e| panic!("{e:?}"))), &options(test)).unwrap()
+    bt_engine::run(
+        Arc::new(bt_engine::compile(loaded).unwrap_or_else(|e| panic!("{e:?}"))),
+        &options(test),
+    )
+    .unwrap()
 }
 
 /// Every error reason of the run, for assertion messages.
 pub fn reasons(s: &Summary) -> Vec<String> {
-    s.entries.iter().flat_map(|((_, name), stats)| stats.reasons.keys().map(move |r| format!("{name}: {r}"))).collect()
+    s.entries
+        .iter()
+        .flat_map(|((_, name), stats)| stats.reasons.keys().map(move |r| format!("{name}: {r}")))
+        .collect()
 }

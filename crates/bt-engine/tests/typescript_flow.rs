@@ -37,8 +37,13 @@ impl Drop for Fixture {
 
 fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
     if let Some(owner) = path.strip_prefix("/events/") {
-        let events = (0..3).map(|i| format!("id: {i}\ndata: {owner}\n\n")).collect::<String>();
-        return Response::builder().header("content-type","text/event-stream").body(Full::new(Bytes::from(events))).unwrap();
+        let events = (0..3)
+            .map(|i| format!("id: {i}\ndata: {owner}\n\n"))
+            .collect::<String>();
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Full::new(Bytes::from(events)))
+            .unwrap();
     }
     let mut response = Response::builder();
     let body: &'static [u8] = match path {
@@ -79,7 +84,9 @@ fn flow_fixture(source: &str, workload: serde_json::Value) -> Fixture {
 }
 
 /// The server and a folder for the plan `load` makes, given the server's address.
-fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_plan::load::Loaded) -> Fixture {
+fn fixture_of(
+    load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_plan::load::Loaded,
+) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let custom = Arc::new(Mutex::new(Vec::new()));
@@ -114,13 +121,24 @@ fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_pl
                                     .unwrap_or("")
                                     .to_owned();
                                 log.lock().unwrap().push((r.uri().to_string(), cookie));
-                                let own = r.headers().iter().filter(|(n, _)| n.as_str().starts_with("x-")).map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_owned())).collect();
+                                let own = r
+                                    .headers()
+                                    .iter()
+                                    .filter(|(n, _)| n.as_str().starts_with("x-"))
+                                    .map(|(n, v)| {
+                                        (n.to_string(), v.to_str().unwrap_or("").to_owned())
+                                    })
+                                    .collect();
                                 custom_log.lock().unwrap().push((r.uri().to_string(), own));
                                 let slow = r.uri().path() == "/slow";
                                 let wait = r.uri().path() == "/wait";
                                 let waiting = waiting_log.clone();
                                 let response = respond(r.uri().path());
-                                let echo = if r.uri().path() == "/echo" { Some(r.into_body()) } else { None };
+                                let echo = if r.uri().path() == "/echo" {
+                                    Some(r.into_body())
+                                } else {
+                                    None
+                                };
                                 async move {
                                     if slow {
                                         tokio::time::sleep(std::time::Duration::from_secs(10))
@@ -129,13 +147,20 @@ fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_pl
                                     if wait {
                                         let now = waiting[0].fetch_add(1, Ordering::SeqCst) + 1;
                                         waiting[1].fetch_max(now, Ordering::SeqCst);
-                                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(200))
+                                            .await;
                                         waiting[0].fetch_sub(1, Ordering::SeqCst);
                                     }
                                     let response = if let Some(body) = echo {
-                                        Response::builder().header("content-type", "application/json")
-                                            .body(Full::new(body.collect().await.unwrap().to_bytes())).unwrap()
-                                    } else { response };
+                                        Response::builder()
+                                            .header("content-type", "application/json")
+                                            .body(Full::new(
+                                                body.collect().await.unwrap().to_bytes(),
+                                            ))
+                                            .unwrap()
+                                    } else {
+                                        response
+                                    };
                                     Ok::<_, std::convert::Infallible>(response)
                                 }
                             }),
@@ -154,7 +179,14 @@ fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_pl
     let address = rx.recv().unwrap();
     let loaded = load(&dir, address);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    Fixture { dir, base: format!("http://{address}"), loaded, seen, custom, waiting }
+    Fixture {
+        dir,
+        base: format!("http://{address}"),
+        loaded,
+        seen,
+        custom,
+        waiting,
+    }
 }
 
 fn run(f: &Fixture) -> Summary {
@@ -200,7 +232,10 @@ fn paths(f: &Fixture) -> Vec<String> {
 
 /// A plan whose flow `main` runs `code` once.
 fn js(code: &str) -> Fixture {
-    flow_fixture(&bt_plan::json::flow_script(code), serde_json::json!({"flow": "main", "loops": 1}))
+    flow_fixture(
+        &bt_plan::json::flow_script(code),
+        serde_json::json!({"flow": "main", "loops": 1}),
+    )
 }
 #[test]
 fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
@@ -220,16 +255,27 @@ fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
         }
     "#);
     let csv = f.dir.join("metrics.csv");
-    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    };
     let before = now_ms();
     let summary = run_with_csv(&f, Some(csv.clone()));
     assert_clean(&summary);
     assert_eq!(summary.requests(), 0);
     let rows = std::fs::read_to_string(csv).unwrap();
     let mut lines = rows.lines();
-    let scale = if lines.next().unwrap().starts_with("end_time_unix_us") { 1000 } else { 1 };
-    let metrics: Vec<_> = lines.map(|line| line.split(',').collect::<Vec<_>>())
-        .filter(|row| row[1] == "custom").collect();
+    let scale = if lines.next().unwrap().starts_with("end_time_unix_us") {
+        1000
+    } else {
+        1
+    };
+    let metrics: Vec<_> = lines
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        .filter(|row| row[1] == "custom")
+        .collect();
     assert_eq!(metrics.len(), 2, "{rows}");
     assert_eq!(metrics[0][0], (123456789 * scale).to_string());
     assert_eq!(&metrics[0][2..4], &["decode", "decode"]);
@@ -237,16 +283,30 @@ fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
     assert_eq!(metrics[1][6], "0");
     let recorded = metrics[1][0].parse::<u128>().unwrap() / scale;
     assert!((before..=now_ms()).contains(&recorded));
-    assert!(summary.to_json()["rows"].as_array().unwrap().iter().any(|row|
-        row["kind"] == "custom" && row["name"] == "decode" && row["avgMs"] == 13.0));
+    assert!(
+        summary.to_json()["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "custom" && row["name"] == "decode" && row["avgMs"] == 13.0)
+    );
 }
 
 #[test]
 fn custom_fractional_milliseconds_follow_run_precision() {
-    use bt_plan::model::MetricsPrecision::{Milliseconds, Microseconds};
+    use bt_plan::model::MetricsPrecision::{Microseconds, Milliseconds};
     let mut f = js(r#"vu.sample("decode", 12.5);"#);
-    for (precision, expected_ms, csv_value) in [(Milliseconds, 12.0, "12"), (Microseconds, 12.5, "12500")] {
-        f.loaded.plan.as_mut().unwrap().tests.get_mut("test").unwrap().metrics_precision = precision;
+    for (precision, expected_ms, csv_value) in
+        [(Milliseconds, 12.0, "12"), (Microseconds, 12.5, "12500")]
+    {
+        f.loaded
+            .plan
+            .as_mut()
+            .unwrap()
+            .tests
+            .get_mut("test")
+            .unwrap()
+            .metrics_precision = precision;
         let csv = f.dir.join(format!("{precision:?}.csv"));
         let summary = run_with_csv(&f, Some(csv.clone()));
         assert_clean(&summary);
@@ -279,8 +339,14 @@ fn custom_metric_outcomes_and_optional_fields() {
     assert_eq!(summary.script_errors, 0);
     assert_eq!(summary.requests(), 0);
     assert_eq!(summary.errors(), 2);
-    assert_eq!(summary.entries[&(Kind::Custom, "status only".into())].errors, 0);
-    assert_eq!(summary.entries[&(Kind::Custom, "override".into())].errors, 0);
+    assert_eq!(
+        summary.entries[&(Kind::Custom, "status only".into())].errors,
+        0
+    );
+    assert_eq!(
+        summary.entries[&(Kind::Custom, "override".into())].errors,
+        0
+    );
     let rows = std::fs::read_to_string(csv).unwrap();
     assert!(rows.contains("1234,custom,reported failure,,false,,12,0,,0,0,bad input"));
     assert!(rows.contains("custom,override,,true,404,12"));
@@ -418,7 +484,10 @@ fn validation_events_include_dynamic_extractions_without_panicking() {
 
 /// A plan whose flow `main` is the module `source`, run twice.
 fn js_module(source: &str) -> Fixture {
-    flow_fixture(&format!("\"use flow\";\n{source}\n"), serde_json::json!({"flow": "main", "loops": 2}))
+    flow_fixture(
+        &format!("\"use flow\";\n{source}\n"),
+        serde_json::json!({"flow": "main", "loops": 2}),
+    )
 }
 #[test]
 fn state_setup_teardown_and_expired_response_handles() {
@@ -695,7 +764,7 @@ fn unreachable_cached_bodies_are_reclaimed_within_one_invocation() {
 
 #[test]
 fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
-    let code=r#""use flow";
+    let code = r#""use flow";
         const handles=new Map();
         async function main(vu){
             const own=await vu.get('/json',{response:'keep'}), cached=own.json();
@@ -709,7 +778,10 @@ fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
             if(own.json()!==cached||own.header('x-trace')!=='abc')throw new Error('live user handle lost');
         }
     "#;
-    let f = flow_fixture(code, serde_json::json!({"flow": "main", "stages": [{"users": 3}], "loops": 1}));
+    let f = flow_fixture(
+        code,
+        serde_json::json!({"flow": "main", "stages": [{"users": 3}], "loops": 1}),
+    );
     let summary = run(&f);
     assert_clean(&summary);
     assert_eq!(summary.requests(), 303);
@@ -732,19 +804,37 @@ fn unsupported_gc_callbacks_cannot_escape_the_flow_scheduler() {
     assert_eq!(paths(&f).len(), 2);
 }
 
-
 /// An invalid sleep range is not left to the flow (a `catch` around it would hide it): it fails
 /// the flow and stops the test. Valid pauses, and a retry's wait, are skipped in validation.
 #[test]
 fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
-    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:true,quiet:true,writer:None,events:false,csv:None,stop:None};
-    for shape in ["{random:{min:'2s',max:'1s'}}","{gaussian:{min:'2s',max:'1s'}}"] {
-        let f=js(&format!("try{{await vu.sleep({shape});}}catch(e){{}}\nawait vu.get('/done');"));
-        let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
-        assert_eq!(summary.script_errors,1,"{shape}: invalid sleep range accepted");
-        assert_eq!(summary.requests(),0,"{shape}: the flow went on");
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: true,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    for shape in [
+        "{random:{min:'2s',max:'1s'}}",
+        "{gaussian:{min:'2s',max:'1s'}}",
+    ] {
+        let f = js(&format!(
+            "try{{await vu.sleep({shape});}}catch(e){{}}\nawait vu.get('/done');"
+        ));
+        let summary =
+            bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+        assert_eq!(
+            summary.script_errors, 1,
+            "{shape}: invalid sleep range accepted"
+        );
+        assert_eq!(summary.requests(), 0, "{shape}: the flow went on");
     }
-    let f=js(r#"
+    let f = js(r#"
         await vu.sleep('1m30s');
         let attempt=0;
         const retried=await vu.retry({times:1,wait:'1m30s',report:'last'},async()=>{if(attempt++===0)throw new Error('retry');});
@@ -753,9 +843,12 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
         await vu.sleep({gaussian:{min:'10s',max:'20s'}});
         await vu.get('/done');
     "#);
-    let started=std::time::Instant::now();
-    let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
-    assert_clean(&summary);assert_eq!(summary.requests(),1);assert!(started.elapsed()<std::time::Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    let summary =
+        bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
 #[test]
@@ -780,22 +873,29 @@ fn direct_request_options_preserve_json_conversion_and_exceptions() {
         try{await vu.get('/never',{query:{omit:undefined}});}catch(e){undefinedValue=e.message;}
         if(!undefinedValue.includes('query parameter "omit" is undefined'))throw new Error('undefined query value: '+undefinedValue);
     "#);
-    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),1);
-    let url=url::Url::parse(&format!("http://local{}",paths(&f)[0])).unwrap();
-    let values:std::collections::HashMap<_,_>=url.query_pairs().into_owned().collect();
-    assert_eq!(values["integer"],"200");
-    assert_eq!(values["nan"],"null");assert_eq!(values["array"],"[null,null,3]");
-    assert_eq!(values["date"],"2020-01-01T00:00:00.000Z");
-    assert_eq!(values["large"],"1000000000000000100");
-    assert_eq!(values["boxed"],"false");assert_eq!(values["custom"],"custom");
-    if let Some(raw)=values.get("raw"){assert_eq!(raw,"123");}
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(), 1);
+    let url = url::Url::parse(&format!("http://local{}", paths(&f)[0])).unwrap();
+    let values: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(values["integer"], "200");
+    assert_eq!(values["nan"], "null");
+    assert_eq!(values["array"], "[null,null,3]");
+    assert_eq!(values["date"], "2020-01-01T00:00:00.000Z");
+    assert_eq!(values["large"], "1000000000000000100");
+    assert_eq!(values["boxed"], "false");
+    assert_eq!(values["custom"], "custom");
+    if let Some(raw) = values.get("raw") {
+        assert_eq!(raw, "123");
+    }
 }
 
 #[test]
 fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live() {
-    let mut f=js("");
-    let base=f.base.clone();
-    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+    let mut f = js("");
+    let base = f.base.clone();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             const factory=globalThis.__flowResponse;let wrappers=0;
             globalThis.__flowResponse=(...args)=>{{wrappers++;return factory(...args);}};
@@ -811,13 +911,18 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
             }}finally{{globalThis.__flowResponse=factory;}}
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});
-    "#,base=serde_json::to_string(&base).unwrap());
-    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
-    let project=bt_plan::typescript::prepare(&path).unwrap();
-    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    f.loaded=project.resolve(&json).unwrap();
-    let s=run(&f);assert_eq!(s.requests(),6);assert_eq!(s.errors(),1,"{:?}",reasons(&s));
-    assert_eq!(s.script_errors,0);
+    "#,
+        base = serde_json::to_string(&base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_eq!(s.requests(), 6);
+    assert_eq!(s.errors(), 1, "{:?}", reasons(&s));
+    assert_eq!(s.script_errors, 0);
 }
 
 #[test]
@@ -825,7 +930,7 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
 // rejection is still reported exactly once: for the user whose code rejected it. Promises are
 // not tagged with the user that made them; that needed a hook on every promise of every user.
 fn rejection_of_a_shared_promise_is_reported_once_for_the_rejecting_user() {
-    let code=r#""use flow";
+    let code = r#""use flow";
         let creator=null, reject;
         async function main(vu){
             if(creator===null){
@@ -839,24 +944,35 @@ fn rejection_of_a_shared_promise_is_reported_once_for_the_rejecting_user() {
             }
         }
     "#;
-    let f=flow_fixture(code,serde_json::json!({"flow":"main","stages":[{"users":2}],"loops":1}));
-    let summary=run(&f);
-    assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
-    assert!(paths(&f).is_empty(),"{:?}",paths(&f));
+    let f = flow_fixture(
+        code,
+        serde_json::json!({"flow":"main","stages":[{"users":2}],"loops":1}),
+    );
+    let summary = run(&f);
+    assert_eq!(summary.script_errors, 1);
+    assert_eq!(summary.errors(), 0);
+    assert!(paths(&f).is_empty(), "{:?}", paths(&f));
 }
 
 #[test]
 fn cached_request_templates_preserve_changing_bodies_and_header_values() {
-    let f=js(r#"
+    let f = js(r#"
         for(let n=0;n<3;n++) {
             const text=String(n).repeat(16384);
             const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},response:'keep',check:{status:200}});
             if(r.json().n!==n||r.json().text!==text)throw new Error('cached request body is stale');
         }
     "#);
-    let summary=run(&f);assert_clean(&summary);assert_eq!(summary.requests(),3);
-    let seen=f.seen.lock().unwrap();
-    assert_eq!(seen.iter().map(|(_,cookie)|cookie.as_str()).collect::<Vec<_>>(),vec!["n=0","n=1","n=2"]);
+    let summary = run(&f);
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 3);
+    let seen = f.seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .map(|(_, cookie)| cookie.as_str())
+            .collect::<Vec<_>>(),
+        vec!["n=0", "n=1", "n=2"]
+    );
 }
 
 /// A compiled call site is prepared once. What can differ between its calls (the name, the
@@ -864,9 +980,10 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
 /// that stop fitting the prepared request are prepared again in full.
 #[test]
 fn call_sites_send_each_calls_own_values() {
-    let mut f=js("");
-    let base=f.base.clone();
-    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+    let mut f = js("");
+    let base = f.base.clone();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
         const common={{Accept:'text/plain'}};
         export const main=flow({{onError:'continue'}},async vu=>{{
             for(let n=0;n<4;n++){{
@@ -878,28 +995,59 @@ fn call_sites_send_each_calls_own_values() {
             for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(&base).unwrap());
-    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
-    let project=bt_plan::typescript::prepare(&path).unwrap();
-    let code:String=project.files[0].code.split_whitespace().collect();
-    assert!(code.contains(r#"2,["name","json","headers","query"])"#),"{code}");
-    assert!(code.contains(r#"2,["headers"])"#),"{code}");
-    assert_eq!(code.matches("1,null)").count(),2,"{code}");
-    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    f.loaded=project.resolve(&json).unwrap();
-    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),48);
-    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
-    let mut expected=Vec::new();
+    "#,
+        base = serde_json::to_string(&base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let code: String = project.files[0].code.split_whitespace().collect();
+    assert!(
+        code.contains(r#"2,["name","json","headers","query"])"#),
+        "{code}"
+    );
+    assert!(code.contains(r#"2,["headers"])"#), "{code}");
+    assert_eq!(code.matches("1,null)").count(), 2, "{code}");
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(), 48);
+    let mut seen = f.seen.lock().unwrap().clone();
+    seen.sort();
+    let mut expected = Vec::new();
     for _ in 0..4 {
-        for n in 0..4 {expected.push((format!("/echo?q={n}"),format!("n={n}")));}
-        for n in 0..3 {expected.push((format!("/done?fixed={n}"),"fixed".to_owned()));}
-        for n in 0..3 {expected.push(("/done".to_owned(),if n==1 {String::new()} else {format!("opt={n}")}));}
-        for n in 0..2 {expected.push((format!("/done?bare={n}"),String::new()));}
+        for n in 0..4 {
+            expected.push((format!("/echo?q={n}"), format!("n={n}")));
+        }
+        for n in 0..3 {
+            expected.push((format!("/done?fixed={n}"), "fixed".to_owned()));
+        }
+        for n in 0..3 {
+            expected.push((
+                "/done".to_owned(),
+                if n == 1 {
+                    String::new()
+                } else {
+                    format!("opt={n}")
+                },
+            ));
+        }
+        for n in 0..2 {
+            expected.push((format!("/done?bare={n}"), String::new()));
+        }
     }
     expected.sort();
-    assert_eq!(seen,expected);
-    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|name.starts_with("echo-")).collect();names.sort();names.dedup();
-    assert_eq!(names,["echo-0","echo-1","echo-2","echo-3"]);
+    assert_eq!(seen, expected);
+    let mut names: Vec<String> = s
+        .entries
+        .keys()
+        .map(|(_, name)| name.clone())
+        .filter(|name| name.starts_with("echo-"))
+        .collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names, ["echo-0", "echo-1", "echo-2", "echo-3"]);
 }
 
 /// What a transaction outside a retry attempt has pending is counted by the engine, not kept
@@ -920,7 +1068,11 @@ fn nested_transactions_drain_their_own_unawaited_work() {
     "#);
     let s = run(&f);
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
-    assert!(s.entries.iter().any(|((_, name), stats)| name == "inner" && stats.errors > 0));
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, name), stats)| name == "inner" && stats.errors > 0)
+    );
     assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
 }
 
@@ -942,8 +1094,16 @@ fn transactions_inside_retry_attempts_drain_unawaited_work() {
     "#);
     let s = run(&f);
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
-    assert!(s.entries.iter().any(|((_, name), stats)| name == "in-retry" && stats.errors > 0));
-    assert!(s.entries.iter().any(|((_, name), stats)| name == "around" && stats.errors == 0));
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, name), stats)| name == "in-retry" && stats.errors > 0)
+    );
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, name), stats)| name == "around" && stats.errors == 0)
+    );
     assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
 }
 
@@ -981,9 +1141,10 @@ fn bodiless_handles_stay_live_in_their_scope_and_expire_after_it() {
 /// The address and the name a call gave one must not leak into the next call that uses it.
 #[test]
 fn pooled_call_site_requests_carry_only_their_own_values() {
-    let mut f=js("");
-    let base=f.base.clone();
-    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+    let mut f = js("");
+    let base = f.base.clone();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             for(let n=0;n<150;n++){{
                 const path=n%5===1?'/done?x='+n:'/done';
@@ -995,26 +1156,80 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
             }}
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(&base).unwrap());
-    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
-    let project=bt_plan::typescript::prepare(&path).unwrap();
-    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    f.loaded=project.resolve(&json).unwrap();
-    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),600);
-    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
-    let mut expected=Vec::new();
+    "#,
+        base = serde_json::to_string(&base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(), 600);
+    let mut seen = f.seen.lock().unwrap().clone();
+    seen.sort();
+    let mut expected = Vec::new();
     for i in 0..2 {
-        for n in 0..150 {expected.push((if n%5==1 {format!("/done?x={n}")} else {"/done".to_owned()},format!("c={n}-{i}")));}
-        for n in 0..150 {expected.push((if n%5==1 {format!("/json?y={n}")} else {"/json".to_owned()},format!("d={n}-{i}")));}
+        for n in 0..150 {
+            expected.push((
+                if n % 5 == 1 {
+                    format!("/done?x={n}")
+                } else {
+                    "/done".to_owned()
+                },
+                format!("c={n}-{i}"),
+            ));
+        }
+        for n in 0..150 {
+            expected.push((
+                if n % 5 == 1 {
+                    format!("/json?y={n}")
+                } else {
+                    "/json".to_owned()
+                },
+                format!("d={n}-{i}"),
+            ));
+        }
     }
     expected.sort();
-    assert_eq!(seen,expected);
+    assert_eq!(seen, expected);
     // Without a name a request is named after its address; with one, by the name.
-    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|!name.starts_with("pool-")).collect();names.sort();names.dedup();
-    let mut unnamed:Vec<String>=std::iter::once("/done".to_owned()).chain((0..150).filter(|n|n%5==1).map(|n|format!("/done?x={n}"))).collect();unnamed.sort();
-    assert_eq!(names,unnamed);
-    let pooled:Vec<(String,u64)>={let mut v:Vec<_>=s.entries.iter().filter(|((_,name),_)|name.starts_with("pool-")).map(|((_,name),stats)|(name.clone(),stats.count)).collect();v.sort();v};
-    assert_eq!(pooled,vec![("pool-0".to_owned(),100),("pool-1".to_owned(),100),("pool-2".to_owned(),100)]);
+    let mut names: Vec<String> = s
+        .entries
+        .keys()
+        .map(|(_, name)| name.clone())
+        .filter(|name| !name.starts_with("pool-"))
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut unnamed: Vec<String> = std::iter::once("/done".to_owned())
+        .chain(
+            (0..150)
+                .filter(|n| n % 5 == 1)
+                .map(|n| format!("/done?x={n}")),
+        )
+        .collect();
+    unnamed.sort();
+    assert_eq!(names, unnamed);
+    let pooled: Vec<(String, u64)> = {
+        let mut v: Vec<_> = s
+            .entries
+            .iter()
+            .filter(|((_, name), _)| name.starts_with("pool-"))
+            .map(|((_, name), stats)| (name.clone(), stats.count))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        pooled,
+        vec![
+            ("pool-0".to_owned(), 100),
+            ("pool-1".to_owned(), 100),
+            ("pool-2".to_owned(), 100)
+        ]
+    );
 }
 
 /// Extracted values land in `vu.vars` of their own user: from discarded requests, parallel
@@ -1022,9 +1237,10 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
 /// name without a match keeps its value. Each user sends its own values.
 #[test]
 fn extracted_values_are_kept_in_vu_vars_per_user() {
-    let mut f=js("");
-    let base=f.base.clone();
-    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+    let mut f = js("");
+    let base = f.base.clone();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             const me=String(vu.id);
             if(vu.iteration===0&&vu.vars.who!==undefined)throw new Error('vars not empty at start');
@@ -1051,20 +1267,49 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
             await vu.get(`/done?sent=${{vu.vars.who}}-${{vu.vars.par}}`);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(&base).unwrap());
-    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
-    let project=bt_plan::typescript::prepare(&path).unwrap();
+    "#,
+        base = serde_json::to_string(&base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
     // The first extracting request is a statement: compiled as discarded, without a handle.
-    assert!(project.files[0].code.contains("__btSite(") && project.files[0].code.contains(", true, "),"{}",project.files[0].code);
-    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    f.loaded=project.resolve(&json).unwrap();
-    let s=run(&f);assert_clean(&s);
-    let mut sent:Vec<String>=paths(&f).into_iter().filter(|p|p.starts_with("/done")).collect();sent.sort();
-    let mut users:Vec<String>=sent.iter().filter_map(|p|p.strip_prefix("/done?who=")).map(str::to_owned).collect();users.dedup();
-    assert_eq!(users.len(),2,"{sent:?}");
+    assert!(
+        project.files[0].code.contains("__btSite(") && project.files[0].code.contains(", true, "),
+        "{}",
+        project.files[0].code
+    );
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_clean(&s);
+    let mut sent: Vec<String> = paths(&f)
+        .into_iter()
+        .filter(|p| p.starts_with("/done"))
+        .collect();
+    sent.sort();
+    let mut users: Vec<String> = sent
+        .iter()
+        .filter_map(|p| p.strip_prefix("/done?who="))
+        .map(str::to_owned)
+        .collect();
+    users.dedup();
+    assert_eq!(users.len(), 2, "{sent:?}");
     for user in &users {
-        assert_eq!(sent.iter().filter(|p|**p==format!("/done?who={user}")).count(),2,"{sent:?}");
-        assert_eq!(sent.iter().filter(|p|**p==format!("/done?sent={user}-p{user}")).count(),2,"{sent:?}");
+        assert_eq!(
+            sent.iter()
+                .filter(|p| **p == format!("/done?who={user}"))
+                .count(),
+            2,
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent.iter()
+                .filter(|p| **p == format!("/done?sent={user}-p{user}"))
+                .count(),
+            2,
+            "{sent:?}"
+        );
     }
 }
 
@@ -1075,10 +1320,11 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
 /// value or path that is undefined fails the request before it is sent, naming it.
 #[test]
 fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
-    let mut f=js("");
-    let base=f.base.clone();
-    std::fs::write(f.dir.join("users.csv"),"user,pass\nanna,a1\nbert,b2\n").unwrap();
-    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+    let mut f = js("");
+    let base = f.base.clone();
+    std::fs::write(f.dir.join("users.csv"), "user,pass\nanna,a1\nbert,b2\n").unwrap();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{name:'main',onError:'continue',overrides:{{variables:{{flowVar:'from-flow'}}}}}},async vu=>{{
             await vu.get('/vars',{{query:{{q:vu.vars.region}},headers:{{"x-region":vu.vars.region,"x-user":vu.vars.user,"x-flow":vu.vars.flowVar,"x-param":vu.vars.fromParam}}}});
             await vu.sleep({{random:{{min:vu.vars.thinkMin,max:vu.vars.thinkMax}}}});
@@ -1095,24 +1341,56 @@ fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
             if(!failures[2].includes('request path is undefined'))throw new Error(failures[2]);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(&base).unwrap());
-    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
-    let project=bt_plan::typescript::prepare(&path).unwrap();
-    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    f.loaded=project.resolve(&json).unwrap();
-    let mut program=bt_engine::compile(&f.loaded).unwrap();
-    program.params.insert("origin".into(),"cli".into());
-    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None};
-    let s=bt_engine::run(Arc::new(program),&options).unwrap();
+    "#,
+        base = serde_json::to_string(&base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let mut program = bt_engine::compile(&f.loaded).unwrap();
+    program.params.insert("origin".into(), "cli".into());
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    let s = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_clean(&s);
-    let custom=f.custom.lock().unwrap().clone();
-    let header=|at:usize,name:&str|custom[at].1.iter().find(|(n,_)|n==name).map(|(_,v)|v.clone()).unwrap_or_default();
-    assert_eq!(custom.iter().map(|(p,_)|p.as_str()).collect::<Vec<_>>(),["/vars?q=eu","/assigned","/vars?q=us","/assigned"],"nothing undefined was sent");
+    let custom = f.custom.lock().unwrap().clone();
+    let header = |at: usize, name: &str| {
+        custom[at]
+            .1
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        custom.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        ["/vars?q=eu", "/assigned", "/vars?q=us", "/assigned"],
+        "nothing undefined was sent"
+    );
     // The first iteration: the profile's values, the flow's, the param and the first CSV row.
-    assert_eq!([header(0,"x-region"),header(0,"x-user"),header(0,"x-flow"),header(0,"x-param")],["eu","anna","from-flow","cli"]);
-    assert_eq!(header(1,"x-region"),"us");
+    assert_eq!(
+        [
+            header(0, "x-region"),
+            header(0, "x-user"),
+            header(0, "x-flow"),
+            header(0, "x-param")
+        ],
+        ["eu", "anna", "from-flow", "cli"]
+    );
+    assert_eq!(header(1, "x-region"), "us");
     // The next iteration: the assignment is kept, the CSV row moved on.
-    assert_eq!([header(2,"x-region"),header(2,"x-user")],["us","bert"]);
+    assert_eq!([header(2, "x-region"), header(2, "x-user")], ["us", "bert"]);
 }
 
 /// A TypeScript project of one flow with `body`, against the fixture's server, compiled by the
@@ -1144,7 +1422,13 @@ fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
         .map(|((kind, name), stats)| {
             let mut reasons: Vec<String> = stats.reasons.keys().cloned().collect();
             reasons.sort();
-            (format!("{kind:?}"), name.clone(), stats.count, stats.errors, reasons)
+            (
+                format!("{kind:?}"),
+                name.clone(),
+                stats.count,
+                stats.errors,
+                reasons,
+            )
         })
         .collect();
     out.sort();
@@ -1155,19 +1439,29 @@ fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
 /// in two rounds, results in the order written. The loader wrote them as callbacks.
 #[test]
 fn direct_requests_in_parallel_run_under_the_block_concurrency() {
-    let (f, code) = ts_flow_code("stop", r#"
+    let (f, code) = ts_flow_code(
+        "stop",
+        r#"
         const started = Date.now();
         const results = await vu.parallel([vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/json')], {concurrency: 2});
         if (results.length !== 5 || results[4].header('x-trace') !== 'abc' || results[0].status !== 200) throw new Error('results out of order');
         if (Date.now() - started < 400) throw new Error('not two rounds: ' + (Date.now() - started));
-    "#);
+    "#,
+    );
     assert!(code.matches("() => vu.get(").count() >= 5, "{code}");
     let s = run(&f);
     assert_clean(&s);
     assert_eq!(paths(&f).len(), 5);
-    assert_eq!(f.waiting[1].load(Ordering::SeqCst), 2, "at most two at once");
+    assert_eq!(
+        f.waiting[1].load(Ordering::SeqCst),
+        2,
+        "at most two at once"
+    );
     // Without a limit every branch starts at once.
-    let all = ts_flow("stop", "await vu.parallel([vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/wait')]);");
+    let all = ts_flow(
+        "stop",
+        "await vu.parallel([vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/wait')]);",
+    );
     assert_clean(&run(&all));
     assert_eq!(all.waiting[1].load(Ordering::SeqCst), 4);
 }
@@ -1176,7 +1470,9 @@ fn direct_requests_in_parallel_run_under_the_block_concurrency() {
 /// with its branches, outside the concurrency limit, and keeps its result in place.
 #[test]
 fn a_request_started_before_parallel_is_awaited_outside_its_limit() {
-    let f = ts_flow("stop", r#"
+    let f = ts_flow(
+        "stop",
+        r#"
         const early = vu.get('/wait');
         const [a, b] = await vu.parallel([early, () => vu.get('/json'), vu.get('/wait')], {concurrency: 1});
         if (a.status !== 200 || b.header('x-trace') !== 'abc') throw new Error('results out of place');
@@ -1186,7 +1482,8 @@ fn a_request_started_before_parallel_is_awaited_outside_its_limit() {
         let refused = '';
         try { await vu.parallel([1]); } catch (e) { refused = String(e); }
         if (!refused.includes('a parallel branch is a callback')) throw new Error(refused);
-    "#);
+    "#,
+    );
     let s = run(&f);
     assert_clean(&s);
     assert_eq!(paths(&f).len(), 5);
@@ -1201,7 +1498,10 @@ fn direct_and_callback_branches_behave_alike() {
     for on_error in ["continue", "stop"] {
         let mut runs = Vec::new();
         for branch in ["", "() => "] {
-            let f = ts_flow(on_error, &format!(r#"
+            let f = ts_flow(
+                on_error,
+                &format!(
+                    r#"
                 await vu.transaction('T', async () => {{
                     const [a] = await vu.parallel([
                         {branch}vu.get('/json', {{name: 'J', extract: {{id: {{jsonpath: '$.order.id'}}}}, after(r, s) {{ if (r.extracted.id === '42') s.fail('after ran'); }}}}),
@@ -1211,15 +1511,32 @@ fn direct_and_callback_branches_behave_alike() {
                     if (a.extracted.id !== '42') throw new Error('no extraction');
                 }});
                 await vu.get('/done');
-            "#));
+            "#
+                ),
+            );
             let s = run(&f);
             runs.push((entries(&s), paths(&f), s.script_errors));
         }
-        assert_eq!(runs[0], runs[1], "{on_error}: direct and callback branches differ");
+        assert_eq!(
+            runs[0], runs[1],
+            "{on_error}: direct and callback branches differ"
+        );
         let (entries, paths, _) = &runs[0];
-        let entry = |name: &str| entries.iter().find(|e| e.1 == name).unwrap_or_else(|| panic!("{name}: {entries:?}"));
-        assert!(entry("J").4.iter().any(|r| r.contains("after ran")), "{entries:?}");
-        assert_eq!(entry("T").3, 1, "the transaction holds its branches' failures: {entries:?}");
+        let entry = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.1 == name)
+                .unwrap_or_else(|| panic!("{name}: {entries:?}"))
+        };
+        assert!(
+            entry("J").4.iter().any(|r| r.contains("after ran")),
+            "{entries:?}"
+        );
+        assert_eq!(
+            entry("T").3,
+            1,
+            "the transaction holds its branches' failures: {entries:?}"
+        );
         match on_error {
             // Failed samples do not reject: every branch runs and the flow goes on.
             "continue" => {
@@ -1239,7 +1556,9 @@ fn direct_and_callback_branches_behave_alike() {
 /// variable natively still reads the matches one per line.
 #[test]
 fn all_matches_are_an_array() {
-    let f = ts_flow("continue", r#"
+    let f = ts_flow(
+        "continue",
+        r#"
         const fail = (what, value) => { throw new Error(what + ': ' + JSON.stringify(value)); };
         const r = await vu.post('/echo', {
             json: {items: [{id: 'a'}, {id: 'b\nc'}, {id: 'd'}]},
@@ -1276,25 +1595,41 @@ fn all_matches_are_an_array() {
         if (JSON.stringify(vu.vars.items) !== '["z"]' || JSON.stringify(one.extracted.items) !== '["z"]') fail('one match', vu.vars.items);
         // The response keeps its own list: a later request does not change it.
         if (r.extracted.items.length !== 3) fail('first response changed', r.extracted.items);
-    "#);
+    "#,
+    );
     let s = run(&f);
     assert_clean(&s);
-    assert!(paths(&f).contains(&"/done?second=b-c&n=3".to_owned()), "{:?}", paths(&f));
+    assert!(
+        paths(&f).contains(&"/done?second=b-c&n=3".to_owned()),
+        "{:?}",
+        paths(&f)
+    );
 }
 
 /// An all-match extractor that is required and matches nothing fails its request and leaves
 /// `[]` in `vu.vars`.
 #[test]
 fn required_all_match_without_match_fails_and_gives_an_empty_array() {
-    let f = ts_flow("continue", r#"
+    let f = ts_flow(
+        "continue",
+        r#"
         vu.vars.items = ['old'];
         await vu.post('/echo', {name: 'E', json: {}, extract: {items: {jsonpath: '$.items[*].id', which: 'all'}}});
         await vu.get(`/done?n=${vu.vars.items.length}&array=${Array.isArray(vu.vars.items)}`);
-    "#);
+    "#,
+    );
     let s = run(&f);
     assert_eq!(s.errors(), 1, "{:#?}", reasons(&s));
-    assert!(reasons(&s).iter().any(|r| r.contains("found nothing")), "{:#?}", reasons(&s));
-    assert!(paths(&f).contains(&"/done?n=0&array=true".to_owned()), "{:?}", paths(&f));
+    assert!(
+        reasons(&s).iter().any(|r| r.contains("found nothing")),
+        "{:#?}",
+        reasons(&s)
+    );
+    assert!(
+        paths(&f).contains(&"/done?n=0&array=true".to_owned()),
+        "{:?}",
+        paths(&f)
+    );
 }
 
 #[test]
@@ -1305,9 +1640,13 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
 
     let server = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
-    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     #[cfg(target_vendor = "apple")]
-    socket2::SockRef::from(&server).set_send_buffer_size(65535).unwrap();
+    socket2::SockRef::from(&server)
+        .set_send_buffer_size(65535)
+        .unwrap();
     let echo = std::thread::spawn(move || {
         let mut peers = std::collections::HashSet::new();
         let mut packet = vec![0; 65535];
@@ -1355,7 +1694,10 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
     assert_eq!(echo.join().unwrap().len(), 2);
     for (kind, name) in [(Kind::Request, "Echo"), (Kind::Transaction, "Datagram")] {
         let stats = &s.entries[&(kind, name.into())];
-        assert_eq!((stats.count, stats.sent, stats.received), (4, 4 * 32768, 4 * 32768));
+        assert_eq!(
+            (stats.count, stats.sent, stats.received),
+            (4, 4 * 32768, 4 * 32768)
+        );
     }
 }
 
@@ -1367,7 +1709,9 @@ fn udp_timeout_close_reuse_and_empty_datagrams() {
 
     let server = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
-    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let echo = std::thread::spawn(move || {
         let mut packet = [0; 32];
         let (count, _) = server.recv_from(&mut packet).unwrap();
@@ -1407,7 +1751,9 @@ fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
     use std::time::Duration;
     let server = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
-    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let echo = std::thread::spawn(move || {
         let mut packet = [0; 16];
         for expected in [b"open".as_slice(), b"trigger"] {
@@ -1463,16 +1809,17 @@ fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
     "#);
     let s = run(&f);
     assert_clean(&s);
-    assert_eq!(s.requests(),5);
+    assert_eq!(s.requests(), 5);
 }
 
 #[test]
 fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
     let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = peer.local_addr().unwrap().port();
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
     let server = std::thread::spawn(move || {
-        let mut buffer = [0;64];
+        let mut buffer = [0; 64];
         for _ in 0..4 {
             let (n, addr) = peer.recv_from(&mut buffer).unwrap();
             peer.send_to(b"ping", addr).unwrap();
@@ -1505,8 +1852,11 @@ fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
     let s = run(&js(&code));
     server.join().unwrap();
     assert_clean(&s);
-    for name in ["Discard send","Discard receive"] {
-        assert_eq!(s.entries[&(bt_engine::metrics::Kind::Request,name.into())].received,7);
+    for name in ["Discard send", "Discard receive"] {
+        assert_eq!(
+            s.entries[&(bt_engine::metrics::Kind::Request, name.into())].received,
+            7
+        );
     }
 }
 
@@ -1526,7 +1876,13 @@ fn udp_option_values_from_test_data_fail_the_sample_not_the_script() {
     for name in ["No port", "Bad bind", "Bad timeout"] {
         assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
     }
-    assert!(reasons(&s).iter().any(|r| r.contains("port must be an integer") && r.contains("NaN")), "{:?}", reasons(&s));
+    assert!(
+        reasons(&s)
+            .iter()
+            .any(|r| r.contains("port must be an integer") && r.contains("NaN")),
+        "{:?}",
+        reasons(&s)
+    );
 }
 
 #[test]
@@ -1544,75 +1900,96 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
             .block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
-                let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
-                    let done = done.clone();
-                    async move {
-                        let (mut response, upgrade) = WebSocket::upgrade_with_options(
-                            &mut req,
-                            yawc::Options::default().with_low_latency_compression(),
-                        )
-                        .unwrap();
-                        response.headers_mut().insert("sec-websocket-protocol", http::HeaderValue::from_static("market"));
-                        response.headers_mut().insert("set-cookie", http::HeaderValue::from_static("feed=active; Path=/"));
-                        tokio::spawn(async move {
-                            let mut ws = upgrade.await.unwrap();
-                            let mut request = Bytes::new();
-                            let mut pair = Vec::new();
-                            let mut pong_seen = false;
-                            while let Ok(f) = ws.next_frame().await {
-                                match f.opcode() {
-                                    OpCode::Text if f.payload().starts_with(b"order/") => {
-                                        request = f.into_payload();
-                                        ws.send(Frame::ping("wire-ping")).await.unwrap();
-                                        ws.send(Frame::text("market noise")).await.unwrap();
-                                        ws.send(Frame::text("challenge:123")).await.unwrap();
-                                    }
-                                    OpCode::Text if f.payload().as_ref() == b"answer:123" => {
-                                        assert!(pong_seen, "incoming ping must get an automatic pong");
-                                        ws.send(Frame::text(format!(
-                                            "receipt:{}",
-                                            std::str::from_utf8(&request).unwrap()
-                                        )))
-                                        .await
-                                        .unwrap();
-                                    }
-                                    OpCode::Text if f.payload().starts_with(b"pair/") => {
-                                        pair.push(f.into_payload());
-                                        if pair.len() == 2 {
-                                            ws.send(Frame::pong("unrelated pong")).await.unwrap();
-                                            for payload in pair.drain(..).rev() {
-                                                ws.send(Frame::text(payload)).await.unwrap();
-                                            }
+                let service = hyper::service::service_fn(
+                    move |mut req: hyper::Request<hyper::body::Incoming>| {
+                        let done = done.clone();
+                        async move {
+                            let (mut response, upgrade) = WebSocket::upgrade_with_options(
+                                &mut req,
+                                yawc::Options::default().with_low_latency_compression(),
+                            )
+                            .unwrap();
+                            response.headers_mut().insert(
+                                "sec-websocket-protocol",
+                                http::HeaderValue::from_static("market"),
+                            );
+                            response.headers_mut().insert(
+                                "set-cookie",
+                                http::HeaderValue::from_static("feed=active; Path=/"),
+                            );
+                            tokio::spawn(async move {
+                                let mut ws = upgrade.await.unwrap();
+                                let mut request = Bytes::new();
+                                let mut pair = Vec::new();
+                                let mut pong_seen = false;
+                                while let Ok(f) = ws.next_frame().await {
+                                    match f.opcode() {
+                                        OpCode::Text if f.payload().starts_with(b"order/") => {
+                                            request = f.into_payload();
+                                            ws.send(Frame::ping("wire-ping")).await.unwrap();
+                                            ws.send(Frame::text("market noise")).await.unwrap();
+                                            ws.send(Frame::text("challenge:123")).await.unwrap();
                                         }
-                                    }
-                                    OpCode::Pong if f.payload().as_ref() == b"wire-ping" => {
-                                        pong_seen = true;
-                                    }
-                                    OpCode::Text if f.payload().as_ref() == b"finish" => {
-                                        ws.send(Frame::text("final notification")).await.unwrap();
-                                        ws.send(Frame::close(yawc::close::CloseCode::Normal, b"done"))
+                                        OpCode::Text if f.payload().as_ref() == b"answer:123" => {
+                                            assert!(
+                                                pong_seen,
+                                                "incoming ping must get an automatic pong"
+                                            );
+                                            ws.send(Frame::text(format!(
+                                                "receipt:{}",
+                                                std::str::from_utf8(&request).unwrap()
+                                            )))
                                             .await
                                             .unwrap();
+                                        }
+                                        OpCode::Text if f.payload().starts_with(b"pair/") => {
+                                            pair.push(f.into_payload());
+                                            if pair.len() == 2 {
+                                                ws.send(Frame::pong("unrelated pong"))
+                                                    .await
+                                                    .unwrap();
+                                                for payload in pair.drain(..).rev() {
+                                                    ws.send(Frame::text(payload)).await.unwrap();
+                                                }
+                                            }
+                                        }
+                                        OpCode::Pong if f.payload().as_ref() == b"wire-ping" => {
+                                            pong_seen = true;
+                                        }
+                                        OpCode::Text if f.payload().as_ref() == b"finish" => {
+                                            ws.send(Frame::text("final notification"))
+                                                .await
+                                                .unwrap();
+                                            ws.send(Frame::close(
+                                                yawc::close::CloseCode::Normal,
+                                                b"done",
+                                            ))
+                                            .await
+                                            .unwrap();
+                                        }
+                                        OpCode::Binary => {
+                                            ws.send(Frame::binary(f.into_payload())).await.unwrap()
+                                        }
+                                        OpCode::Close => {
+                                            let _ = ws.next_frame().await;
+                                            break;
+                                        }
+                                        _ => {}
                                     }
-                                    OpCode::Binary => ws.send(Frame::binary(f.into_payload())).await.unwrap(),
-                                    OpCode::Close => {
-                                        let _ = ws.next_frame().await;
-                                        break;
-                                    }
-                                    _ => {}
                                 }
-                            }
-                            done.send(()).unwrap();
-                        });
-                        Ok::<_, std::convert::Infallible>(response)
-                    }
-                });
+                                done.send(()).unwrap();
+                            });
+                            Ok::<_, std::convert::Infallible>(response)
+                        }
+                    },
+                );
                 let mut jobs = tokio::task::JoinSet::new();
                 for _ in 0..16 {
-                    let (tcp, _) = tokio::time::timeout(std::time::Duration::from_secs(6), listener.accept())
-                        .await
-                        .unwrap()
-                        .unwrap();
+                    let (tcp, _) =
+                        tokio::time::timeout(std::time::Duration::from_secs(6), listener.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
                     jobs.spawn(
                         hyper::server::conn::http1::Builder::new()
                             .serve_connection(TokioIo::new(tcp), service.clone())
@@ -1707,16 +2084,35 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
     let result = run(&f);
     assert_eq!(result.errors(), 24, "{:?}", reasons(&result));
     assert_eq!(result.script_errors, 0);
-    assert_eq!(*f.seen.lock().unwrap(), vec![("/handshake-cookie".into(), "feed=active".into()); 4]);
+    assert_eq!(
+        *f.seen.lock().unwrap(),
+        vec![("/handshake-cookie".into(), "feed=active".into()); 4]
+    );
     assert_eq!(
         result.entries[&(bt_engine::metrics::Kind::Request, "WS Close".into())].count,
         8
     );
     use bt_engine::metrics::Kind;
-    assert_eq!(result.entries[&(Kind::Custom, "Prices push".into())].count, 28);
-    assert!(!result.entries.contains_key(&(Kind::Custom, "WS Connect / message".into())));
-    for name in ["Handler answered", "Exact match", "Audited reply", "Binary match"] {
-        assert_eq!(result.entries[&(Kind::Custom, name.into())].count, 8, "{name}");
+    assert_eq!(
+        result.entries[&(Kind::Custom, "Prices push".into())].count,
+        28
+    );
+    assert!(
+        !result
+            .entries
+            .contains_key(&(Kind::Custom, "WS Connect / message".into()))
+    );
+    for name in [
+        "Handler answered",
+        "Exact match",
+        "Audited reply",
+        "Binary match",
+    ] {
+        assert_eq!(
+            result.entries[&(Kind::Custom, name.into())].count,
+            8,
+            "{name}"
+        );
     }
     peer.join().unwrap();
 }
@@ -1729,7 +2125,8 @@ fn sse_streams_match_independently_and_cancel_pending_reads_on_close() {
     let peer = std::thread::spawn(move || {
         for n in 0..2 {
             let (mut tcp, _) = listener.accept().unwrap();
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
             let mut r = BufReader::new(tcp.try_clone().unwrap());
             let mut line = String::new();
             while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
@@ -1788,15 +2185,20 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
             .build()
             .unwrap()
             .block_on(async move {
-                let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-                let key = rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
-                let mut config =
-                    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                        .with_safe_default_protocol_versions()
-                        .unwrap()
-                        .with_no_client_auth()
-                        .with_single_cert(vec![certified.cert.der().clone()], key)
-                        .unwrap();
+                let certified =
+                    rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+                let key = rustls::pki_types::PrivateKeyDer::try_from(
+                    certified.signing_key.serialize_der(),
+                )
+                .unwrap();
+                let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certified.cert.der().clone()], key)
+                .unwrap();
                 config.alpn_protocols = vec![b"h2".to_vec()];
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (tcp, _) = listener.accept().await.unwrap();
@@ -1807,7 +2209,10 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
                 assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
                 let service = service_fn(|req: hyper::Request<hyper::body::Incoming>| async move {
                     assert_eq!(req.version(), http::Version::HTTP_2);
-                    assert_eq!(req.into_body().collect().await.unwrap().to_bytes().as_ref(), &[0, 255]);
+                    assert_eq!(
+                        req.into_body().collect().await.unwrap().to_bytes().as_ref(),
+                        &[0, 255]
+                    );
                     let mut burst = String::new();
                     for id in 0..1500 {
                         burst.push_str(&format!("id: {id}\ndata: complete\n\n"));
@@ -1820,9 +2225,10 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
                             .unwrap(),
                     )
                 });
-                let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-                    .serve_connection(TokioIo::new(tls), service)
-                    .await;
+                let _ =
+                    hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                        .serve_connection(TokioIo::new(tls), service)
+                        .await;
             });
     });
     let f = js(&format!(
@@ -1854,7 +2260,8 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
         csv: None,
         stop: None,
     };
-    let result = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+    let result =
+        bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     peer.join().unwrap();
     assert_eq!(result.script_errors, 0, "{:?}", reasons(&result));
     assert_eq!(result.errors(), 1, "{:?}", reasons(&result));
@@ -1892,17 +2299,23 @@ fn sse_each_vu_consumes_its_setup_streams_across_iterations() {
     let summary = run(&fixture);
     assert_clean(&summary);
     assert_eq!(paths(&fixture).len(), 8);
-    assert_eq!(summary.entries[&(bt_engine::metrics::Kind::Request, "SSE Receive".into())].count, 24);
+    assert_eq!(
+        summary.entries[&(bt_engine::metrics::Kind::Request, "SSE Receive".into())].count,
+        24
+    );
 }
 
 #[test]
 fn websocket_connects_through_the_plans_host_addresses_and_to_ipv6_literals() {
     // A name only the plan's `hosts` can resolve: the fixture's HTTP server answers the upgrade.
     let f = fixture_of(|dir, address| {
-        let code = format!(r#"
+        let code = format!(
+            r#"
             const named = await vu.wsConnect({{socketId:"named", url:"ws://ws.test:{port}/named", timeout:"2s"}});
             if (named.ok || named.status === 0) throw Error("host address ignored: " + named.status);
-        "#, port = address.port());
+        "#,
+            port = address.port()
+        );
         let mut main = bt_plan::json::script_flow(&bt_plan::json::flow_script(&code));
         main["onError"] = serde_json::json!("continue");
         let plan = serde_json::json!({
@@ -1918,19 +2331,23 @@ fn websocket_connects_through_the_plans_host_addresses_and_to_ipv6_literals() {
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
     assert!(paths(&f).contains(&"/named".to_owned()), "{:?}", paths(&f));
 
-    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else { return };
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+        return;
+    };
     let port = listener.local_addr().unwrap().port();
     let peer = std::thread::spawn(move || {
         use std::io::{Read, Write};
         let (mut tcp, _) = listener.accept().unwrap();
         let mut head = [0; 1024];
         let _ = tcp.read(&mut head).unwrap();
-        tcp.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+        tcp.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
     });
     let code = r#"
         const literal = await vu.wsConnect({socketId:"v6", url:"ws://[::1]:PORT/", timeout:"2s"});
         if (literal.status !== 403) throw Error("IPv6 literal not reached: " + literal.status);
-    "#.replace("PORT", &port.to_string());
+    "#
+    .replace("PORT", &port.to_string());
     let s = run(&js(&code));
     peer.join().unwrap();
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
@@ -1944,7 +2361,8 @@ fn websocket_proxy_connect_brackets_ipv6_literals() {
     let proxy = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
         let (mut tcp, _) = listener.accept().unwrap();
-        tcp.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
         let mut tcp = BufReader::new(tcp);
         let mut line = String::new();
         tcp.read_line(&mut line).unwrap();
@@ -1955,11 +2373,15 @@ fn websocket_proxy_connect_brackets_ipv6_literals() {
         line.clear();
         tcp.read_line(&mut line).unwrap();
         assert_eq!(line, "\r\n");
-        tcp.get_mut().write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+        tcp.get_mut()
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .unwrap();
         line.clear();
         tcp.read_line(&mut line).unwrap();
         assert_eq!(line, "GET /stream HTTP/1.1\r\n");
-        tcp.get_mut().write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+        tcp.get_mut()
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
     });
     let fixture = fixture_of(|dir, address| {
         let code = r#"
@@ -2002,7 +2424,9 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
                     break;
                 }
             }
-            let mut body = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            let mut body = String::from(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
             for n in 0..40 {
                 body.push_str(&format!("event: order-{connection}-{n}\ndata: {n}\n\n"));
             }
@@ -2016,7 +2440,8 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
         const done = await vu.sseReceive({socketId, match:{eventName:"done"}, timeout:"2s"});
         if (!done.ok) throw Error("stream not read");
         await vu.sseClose({socketId});
-    "#.replace("PORT", &port.to_string());
+    "#
+    .replace("PORT", &port.to_string());
     let fixture = flow_fixture(
         &bt_plan::json::flow_script(&code),
         serde_json::json!({"flow": "main", "loops": 2, "stages": [{"users": 3}]}),
@@ -2032,14 +2457,26 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
         csv: None,
         stop: None,
     };
-    let summary = bt_engine::run(Arc::new(bt_engine::compile(&fixture.loaded).unwrap()), &options).unwrap();
+    let summary = bt_engine::run(
+        Arc::new(bt_engine::compile(&fixture.loaded).unwrap()),
+        &options,
+    )
+    .unwrap();
     assert_clean(&summary);
     peer.join().unwrap();
     assert_eq!(summary.requests(), 18);
-    let arrivals: Vec<_> = summary.entries.iter()
+    let arrivals: Vec<_> = summary
+        .entries
+        .iter()
         .filter(|((kind, name), _)| *kind == Kind::Custom && name.starts_with("Feed / "))
         .collect();
     assert_eq!(arrivals.len(), 33);
-    assert_eq!(arrivals.iter().map(|(_, stats)| stats.count).sum::<u64>(), 6 * 41);
-    assert_eq!(summary.entries[&(Kind::Custom, "Feed / other".into())].count, 6 * 41 - 32);
+    assert_eq!(
+        arrivals.iter().map(|(_, stats)| stats.count).sum::<u64>(),
+        6 * 41
+    );
+    assert_eq!(
+        summary.entries[&(Kind::Custom, "Feed / other".into())].count,
+        6 * 41 - 32
+    );
 }

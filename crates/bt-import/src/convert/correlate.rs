@@ -50,10 +50,20 @@ fn texts(request: &mut Map<String, Value>, visit: &mut dyn FnMut(Context, &mut S
 
 /// Applies the correlation rules to `plan` using the recorded responses, and takes the exchange
 /// ids out of the requests again.
-pub(super) fn recorded(plan: &mut Value, recordings: &HashMap<String, Recorded>, report: &mut Report) {
+pub(super) fn recorded(
+    plan: &mut Value,
+    recordings: &HashMap<String, Recorded>,
+    report: &mut Report,
+) {
     let mut requests = Vec::new();
     super::request::requests(plan, &mut requests);
-    let ids: Vec<Option<String>> = requests.iter_mut().map(|r| r.remove(EXCHANGE).and_then(|v| v.as_str().map(str::to_owned))).collect();
+    let ids: Vec<Option<String>> = requests
+        .iter_mut()
+        .map(|r| {
+            r.remove(EXCHANGE)
+                .and_then(|v| v.as_str().map(str::to_owned))
+        })
+        .collect();
     if recordings.is_empty() || ids.iter().all(Option::is_none) {
         return;
     }
@@ -62,15 +72,31 @@ pub(super) fn recorded(plan: &mut Value, recordings: &HashMap<String, Recorded>,
         .zip(&ids)
         .map(|(request, id)| {
             let mut sent = Vec::new();
-            texts(request, &mut |context, text| sent.push((context, text.clone())));
+            texts(request, &mut |context, text| {
+                sent.push((context, text.clone()))
+            });
             let recorded = id.as_ref().and_then(|id| recordings.get(id));
-            let method = request.get("method").and_then(Value::as_str).unwrap_or("GET");
-            let place = request.get("path").or(request.get("url")).and_then(Value::as_str).unwrap_or("");
+            let method = request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET");
+            let place = request
+                .get("path")
+                .or(request.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             Exchange {
                 request: sent,
                 response_headers: recorded.map(|r| r.headers.clone()).unwrap_or_default(),
                 response_body: recorded.and_then(|r| r.body.clone()).filter(|_| {
-                    let content_type = recorded.and_then(|r| r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type"))).map(|(_, v)| v.as_str()).unwrap_or("");
+                    let content_type = recorded
+                        .and_then(|r| {
+                            r.headers
+                                .iter()
+                                .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+                        })
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("");
                     correlate::scannable(content_type)
                 }),
                 label: format!("{method} {}", place.split('?').next().unwrap_or(place)),
@@ -81,20 +107,30 @@ pub(super) fn recorded(plan: &mut Value, recordings: &HashMap<String, Recorded>,
     let applied = correlate::apply(&proposals, &correlate::Choice::default());
     for (source, extracts) in &applied.extracts {
         let request = &mut requests[*source];
-        let extract = request.entry("extract").or_insert_with(|| Value::Object(Map::new()));
+        let extract = request
+            .entry("extract")
+            .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(map) = extract {
             for (variable, extractor) in extracts {
-                map.entry(variable.clone()).or_insert_with(|| extractor.clone());
+                map.entry(variable.clone())
+                    .or_insert_with(|| extractor.clone());
             }
         }
     }
     for (target, request) in requests.iter_mut().enumerate() {
         if applied.replacements.contains_key(&target) {
-            texts(request, &mut |context, text| *text = applied.substitute(target, text, context));
+            texts(request, &mut |context, text| {
+                *text = applied.substitute(target, text, context)
+            });
         }
     }
     for correlation in &applied.correlations {
         let source = &exchanges[correlation.source].label;
-        report.correlations.push(format!("`{}` ({}): taken from `{source}`, sent by {} later request(s)", correlation.variable, correlation.name, correlation.targets.len()));
+        report.correlations.push(format!(
+            "`{}` ({}): taken from `{source}`, sent by {} later request(s)",
+            correlation.variable,
+            correlation.name,
+            correlation.targets.len()
+        ));
     }
 }
