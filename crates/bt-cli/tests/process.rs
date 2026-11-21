@@ -1162,6 +1162,19 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     assert_eq!(all["count"], 2);
     assert_eq!(all["values"]["errorPct"], 50.0);
     assert_eq!(all["values"]["peakRpm"], 1.0);
+    let combined = "{ scope: 'request', metric: 'errorPct', lte: 50 }";
+    let individual = "{ scope: 'request', aggregation: 'individual', metric: 'errorPct', lte: 50 }";
+    edit_config(&plan, combined, &format!("{combined}, {individual}"));
+    let mixed = run("run");
+    assert_eq!(mixed.status.code(), Some(1));
+    let summary = events(mixed.stdout).pop().unwrap();
+    let results = summary["thresholds"].as_array().unwrap();
+    assert_eq!(results[0]["passed"], true);
+    for (name, passed) in [("Good", true), ("Bad", false)] {
+        let row = results.iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(row["passed"], passed);
+    }
+    edit_config(&plan, &format!("{combined}, {individual}"), combined);
     edit_config(&plan, "lte: 50", "lt: 50");
     edit_config(&plan, "gte: 1", "gt: 1");
     edit_config(&plan, "name: 'Visit'", "name: 'Missing'");
@@ -1246,6 +1259,8 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         let cache = root.join(id).join("studio-dashboard-v1.zst");
         assert!(cache.is_file(), "projection must be ready when the run finishes");
         let cached = dashboard(&root, &["--studio-dashboard"]);
+        assert!(cached["summary"]["thresholdBaseline"].as_array().unwrap().iter()
+            .any(|row| row["scope"] == "transaction" && row["name"] == "Visit"));
         assert_eq!(cached["finalStatistics"], detail);
         assert!(cached["series"].as_array().unwrap().contains(&serde_json::json!(["custom","Page","Visit"])));
         std::fs::write(&cache, b"truncated").unwrap();

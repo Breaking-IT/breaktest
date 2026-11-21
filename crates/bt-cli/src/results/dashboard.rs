@@ -221,7 +221,7 @@ pub(super) fn load(
         })
     }).collect();
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
-        "summary":{"type":"summary","thresholds":metadata["thresholds"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+        "summary":{"type":"summary","thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
     if compact {

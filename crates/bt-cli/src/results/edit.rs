@@ -76,7 +76,7 @@ pub(super) fn recover_index(root: &Path) -> Result<()> {
         } // Unmodified import
         list.retain(|row| row["id"] != id);
         if path.is_dir() {
-            list.push(read(&path.join("run.json"))?);
+            list.push(catalog_entry(read(&path.join("run.json"))?));
         }
     }
     list.sort_by_key(|row| std::cmp::Reverse(row["startedMs"].as_i64()));
@@ -288,6 +288,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             "sealed":true,"gaps":marker["gaps"],"unknown_coverage":marker["unknown"],
             "run_complete":row["status"] != "incomplete"
         });
+        row.as_object_mut().unwrap().remove("thresholdBaseline");
         row["trimOriginUs"] = json!(from);
         row["id"] = json!(target);
         if copy {

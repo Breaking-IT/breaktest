@@ -268,7 +268,8 @@ pub fn run_controlled(program: Arc<Program>, options: &Options, flow: Option<&st
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let final_tick = events && !options.validate;
-    let track_rpm = final_tick || rules.iter().any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
+    let capture_baseline = !options.validate && (final_tick || options.writer.as_ref().is_some_and(|w| w.local.is_some()));
+    let track_rpm = capture_baseline || rules.iter().any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
     let range_details = final_tick && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let report = Arc::new(report);
@@ -640,7 +641,7 @@ pub fn run_controlled(program: Arc<Program>, options: &Options, flow: Option<&st
     } else if merged.script_errors > 0 || matches!(written, Some(Err(_))) || matches!(csv_written, Some(Err(_))) {
         Some("run or result collection failed")
     } else { None };
-    let thresholds = crate::thresholds::evaluate(&entries, precision, rules, final_tick && incomplete.is_none(), incomplete);
+    let thresholds = crate::thresholds::evaluate(&entries, precision, rules, capture_baseline && incomplete.is_none(), incomplete);
     Ok(Summary {
         thresholds,
         metrics_precision: precision,

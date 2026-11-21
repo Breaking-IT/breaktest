@@ -2,6 +2,7 @@
   // The test screen: how long the test runs, with which profile, and the load of each flow
   // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
   import { getIn, moveIn, type Json } from './form-value';
+  import type { OutlineNode } from "./backend";
   import ThresholdEditor from "./ThresholdEditor.svelte";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
@@ -9,12 +10,18 @@
   import { addEntry, addStage, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
 
-  let { data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
+  let { outline = [], data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
   const test: any = $derived(getIn(data, path) ?? {});
   const entries: any[] = $derived(Array.isArray(test.flows) ? test.flows : []);
   const flowName = (id: string) => flows.find(f => f.id === id)?.name ?? id;
+  const testOutline = $derived.by(() => {
+    const ids = [...entries.map(e => e.flow), ...(Array.isArray(test.setup) ? test.setup : []), ...(Array.isArray(test.teardown) ? test.teardown : [])]
+      .filter((id): id is string => typeof id === "string").map(id => id.replace(/^\$\{(.*)\}$/, "$1"));
+    const labels = new Set(ids.map(flowName));
+    return outline.filter(node => node.kind === "flow" && labels.has(node.label));
+  });
   const chart = $derived(loadSeries(test, flowName));
   const closed = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'closed'));
   const open = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'open'));
@@ -91,7 +98,7 @@
   {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
 
   {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && ["lt", "lte", "gt", "gte", "eq", "neq", "limit"].some(key => key in r))}
-    <ThresholdEditor test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
+    <ThresholdEditor outline={testOutline} test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
   {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
 
   <h4>Flows <span class="dim">({entries.length})</span></h4>

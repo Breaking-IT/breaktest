@@ -17,6 +17,9 @@ impl Checker<'_> {
                 if !rule.limit.is_finite() || rule.limit < 0.0 || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0) {
                     self.error(0, &path, "invalid-threshold", "threshold limits must be finite and nonnegative; errorPct must be between 0 and 100");
                 }
+                if rule.aggregation == Some(ThresholdAggregation::Individual) && rule.name.is_some() {
+                    self.error(0, &path, "invalid-threshold", "individual aggregation applies to every name; omit name");
+                }
                 if rule.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
                     self.error(0, &path, "invalid-threshold", "omit name to select all samples or enter an exact name");
                 }

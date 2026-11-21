@@ -196,7 +196,7 @@
     });
   }
   let ticks = $state.raw<Tick[]>([]);
-  import { recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
   let baselineKey = "";
   let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
   function runsFor(key: string): RecentRun[] {
@@ -207,7 +207,18 @@
     } catch { return []; }
   }
   const historyKey = (project: string, test: string) => "bt-threshold-runs:" + JSON.stringify([project, test]);
-  setContext<RecentRuns>(recentThresholdRuns, test => plan ? runsFor(historyKey(plan, test)) : []);
+  setContext<RecentRuns>(recentThresholdRuns, async test => {
+    void historyRevision;
+    if (!plan || !api) return [];
+    const cached = runsFor(historyKey(plan, test));
+    try {
+      const saved = await savedThresholdRuns(api, plan, test);
+      return saved.length ? saved : cached;
+    } catch (error) {
+      if (cached.length) return cached;
+      throw error;
+    }
+  });
   function rememberRun(result: Summary) {
     if (!baselineKey || stopping || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
     const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
