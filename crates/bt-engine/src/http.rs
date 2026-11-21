@@ -1400,7 +1400,12 @@ impl Client {
 
 /// Asks a proxy to open a tunnel to `host:port` (HTTP CONNECT) and waits for its answer.
 async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&str>) -> Result<(), String> {
-    let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(authorization) = authorization {
         request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
     }
@@ -1431,7 +1436,7 @@ async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&s
     }
     let status = String::from_utf8_lossy(&answer);
     let line = status.lines().next().unwrap_or("");
-    if line.split(' ').nth(1) == Some("200") { Ok(()) } else { Err(format!("the proxy refused the tunnel to {host}:{port}: {line}")) }
+    if line.split(' ').nth(1) == Some("200") { Ok(()) } else { Err(format!("the proxy refused the tunnel to {authority}: {line}")) }
 }
 
 fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {

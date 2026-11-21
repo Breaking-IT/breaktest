@@ -1799,10 +1799,10 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
                     assert_eq!(req.version(), http::Version::HTTP_2);
                     assert_eq!(req.into_body().collect().await.unwrap().to_bytes().as_ref(), &[0, 255]);
                     let mut burst = String::new();
-                    for id in 0..320 {
+                    for id in 0..1500 {
                         burst.push_str(&format!("id: {id}\ndata: complete\n\n"));
                     }
-                    burst.push_str("data: partial");
+                    burst.push_str("event: done\ndata: end\n\ndata: partial");
                     Ok::<_, std::convert::Infallible>(
                         Response::builder()
                             .header("content-type", "text/event-stream")
@@ -1818,11 +1818,16 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
     let f = js(&format!(
         r#"
         const socketId="h2";
-        await vu.sseConnect({{socketId,url:"https://127.0.0.1:{port}/feed",method:"POST",body:new Uint8Array([0,255]),countIncoming:false}});
-        for(let i = 0; i < 320; i++) {{
+        await vu.sseConnect({{socketId,url:"https://127.0.0.1:{port}/feed",method:"POST",body:new Uint8Array([0,255]),countIncoming:false,listeners:{{done:{{eventName:"done"}}}}}});
+        // Wait for the whole burst to be queued before draining the default inbox.
+        const done = await vu.sseReceive({{socketId,listener:"done"}});
+        if (!done.ok) throw Error("burst did not finish");
+        for(let i = 0; i < 1500; i++) {{
             const next=await vu.sseReceive({{socketId}});
             if(next.text()!=="complete" || next.extracted.eventId!==String(i))throw Error("corrupt burst at " + i);
         }}
+        const queuedDone=await vu.sseReceive({{socketId}});
+        if (queuedDone.extracted.eventName!=="done") throw Error("missing final event");
         const eof=await vu.sseReceive({{socketId,timeout:"2s"}});
         if(eof.ok || eof.status===408)throw Error("expected EOF");
         await vu.sseClose({{socketId}});
@@ -1922,23 +1927,78 @@ fn websocket_connects_through_the_plans_host_addresses_and_to_ipv6_literals() {
 }
 
 #[test]
-fn sse_arrivals_are_custom_samples_with_a_bounded_number_of_event_type_names() {
+fn websocket_proxy_connect_brackets_ipv6_literals() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut tcp = BufReader::new(tcp);
+        let mut line = String::new();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "CONNECT [::1]:80 HTTP/1.1\r\n");
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "Host: [::1]:80\r\n");
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "\r\n");
+        tcp.get_mut().write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /stream HTTP/1.1\r\n");
+        tcp.get_mut().write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let fixture = fixture_of(|dir, address| {
+        let code = r#"
+            const reply = await vu.wsConnect({socketId:"proxied",url:"ws://[::1]/stream",timeout:"2s"});
+            if (reply.status !== 403) throw Error("upgrade did not reach the tunnel");
+        "#;
+        let mut flow = bt_plan::json::script_flow(&bt_plan::json::flow_script(code));
+        flow["onError"] = serde_json::json!("continue");
+        let plan = serde_json::json!({
+            "version": 3,
+            "name": "Proxied IPv6 WebSocket",
+            "profiles": {"local": {"http": {
+                "baseUrl": format!("http://{address}"),
+                "proxy": {"url": format!("http://{proxy}")},
+            }}},
+            "flows": {"main": flow},
+            "tests": {"test": {"duration": "5s", "flows": [{"flow": "main", "loops": 1}]}},
+        });
+        bt_plan::from_json(&dir.join("plan.json"), &plan)
+    });
+    let summary = run(&fixture);
+    peer.join().unwrap();
+    assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
+}
+
+#[test]
+fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
     use bt_engine::metrics::Kind;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let peer = std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        let (mut tcp, _) = listener.accept().unwrap();
-        let mut head = [0; 1024];
-        let _ = tcp.read(&mut head).unwrap();
-        let mut body = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-        for n in 0..40 {
-            body.push_str(&format!("event: order-{n}\ndata: {n}\n\n"));
+        use std::io::{BufRead, BufReader, Write};
+        for connection in 0..6 {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&mut tcp);
+            loop {
+                let mut line = String::new();
+                assert!(request.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            for n in 0..40 {
+                body.push_str(&format!("event: order-{connection}-{n}\ndata: {n}\n\n"));
+            }
+            body.push_str("event: done\ndata: end\n\n");
+            tcp.write_all(body.as_bytes()).unwrap();
         }
-        body.push_str("event: done\ndata: end\n\n");
-        tcp.write_all(body.as_bytes()).unwrap();
-        // Hold the stream open until the flow closes it.
-        let _ = tcp.read(&mut head);
     });
     let code = r#"
         const socketId = "feed";
@@ -1947,13 +2007,29 @@ fn sse_arrivals_are_custom_samples_with_a_bounded_number_of_event_type_names() {
         if (!done.ok) throw Error("stream not read");
         await vu.sseClose({socketId});
     "#.replace("PORT", &port.to_string());
-    let s = run(&js(&code));
+    let fixture = flow_fixture(
+        &bt_plan::json::flow_script(&code),
+        serde_json::json!({"flow": "main", "loops": 2, "stages": [{"users": 3}]}),
+    );
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(2),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    let summary = bt_engine::run(Arc::new(bt_engine::compile(&fixture.loaded).unwrap()), &options).unwrap();
+    assert_clean(&summary);
     peer.join().unwrap();
-    assert_clean(&s);
-    // The arrivals are no requests: only connect, receive and close are.
-    assert_eq!(s.requests(), 3);
-    let arrivals: Vec<_> = s.entries.keys().filter(|(kind, name)| *kind == Kind::Custom && name.starts_with("Feed / ")).collect();
-    assert_eq!(arrivals.len(), 33, "{arrivals:?}");
-    assert_eq!(s.entries[&(Kind::Custom, "Feed / order-0".into())].count, 1);
-    assert_eq!(s.entries[&(Kind::Custom, "Feed / other".into())].count, 9);
+    assert_eq!(summary.requests(), 18);
+    let arrivals: Vec<_> = summary.entries.iter()
+        .filter(|((kind, name), _)| *kind == Kind::Custom && name.starts_with("Feed / "))
+        .collect();
+    assert_eq!(arrivals.len(), 33);
+    assert_eq!(arrivals.iter().map(|(_, stats)| stats.count).sum::<u64>(), 6 * 41);
+    assert_eq!(summary.entries[&(Kind::Custom, "Feed / other".into())].count, 6 * 41 - 32);
 }

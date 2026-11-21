@@ -3,7 +3,7 @@ use crate::http::Client;
 use crate::metrics::{Kind, Recorder, Sample};
 use bt_plan::{
     duration::Dur,
-    sse::{DEFAULT_EVENT_BYTES, Decoder, Event, is_event_stream},
+    sse::{DEFAULT_EVENT_BYTES, Decoder, Event, QUEUE_BYTES, QUEUE_EVENTS, is_event_stream},
 };
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -11,9 +11,10 @@ use http_body_util::BodyExt;
 use serde::Deserialize;
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     rc::Rc,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{sync::oneshot, task::JoinHandle};
@@ -123,12 +124,49 @@ impl Operation {
     }
 }
 
-/// What one receive queue keeps for a script that has fallen behind.
-const QUEUE_EVENTS: usize = 1024;
-const QUEUE_BYTES: usize = 2 * 1024 * 1024;
-/// Event types of one stream that get their own arrival sample name. A server that puts
-/// an identifier in the event type would otherwise add a result row per event.
+/// Default arrival series are shared by every connection with the same sampler name.
 const NAMED_EVENT_TYPES: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct ArrivalTypes(Mutex<HashMap<String, Arc<EventTypes>>>);
+
+impl ArrivalTypes {
+    fn for_sampler(&self, name: &str) -> Arc<EventTypes> {
+        let mut samplers = self.0.lock().unwrap();
+        if let Some(types) = samplers.get(name) {
+            return types.clone();
+        }
+        let types = Arc::new(EventTypes::default());
+        samplers.insert(name.to_owned(), types.clone());
+        types
+    }
+}
+
+#[derive(Default)]
+struct EventTypes {
+    admitted: Mutex<HashSet<String>>,
+    // Once full, all workers can look up the whitelist without taking the lock.
+    full: OnceLock<HashSet<String>>,
+}
+
+impl EventTypes {
+    fn admit(&self, name: &str) -> bool {
+        if let Some(full) = self.full.get() {
+            return full.contains(name);
+        }
+        let mut admitted = self.admitted.lock().unwrap();
+        if let Some(full) = self.full.get() {
+            return full.contains(name);
+        }
+        if !admitted.contains(name) {
+            admitted.insert(name.to_owned());
+            if admitted.len() == NAMED_EVENT_TYPES {
+                let _ = self.full.set(std::mem::take(&mut *admitted));
+            }
+        }
+        true
+    }
+}
 
 fn size(e: &Event) -> usize {
     e.data.len() + e.name.len() + e.id.len()
@@ -426,7 +464,9 @@ impl Sessions {
         let prefix = op.label().to_owned();
         let flow = flow.map(|(id, name)| (id.to_owned(), name.to_owned()));
         let inbox = stream.clone();
-        let mut types = std::collections::HashSet::new();
+        let types = (count && fixed.is_none())
+            .then(|| recorder.borrow().progress.sse_arrival_types.for_sampler(&prefix));
+        let mut known_types = HashSet::new();
         let mut decoder = Decoder::new(
             headers
                 .get("content-encoding")
@@ -439,8 +479,9 @@ impl Sessions {
                     let label = if let Some(fixed) = &fixed {
                         fixed.as_str()
                     } else {
-                        let known = types.contains(&event.name)
-                            || (types.len() < NAMED_EVENT_TYPES && types.insert(event.name.clone()));
+                        let known = known_types.contains(&event.name)
+                            || (types.as_ref().unwrap().admit(&event.name)
+                                && known_types.insert(event.name.clone()));
                         name = format!("{prefix} / {}", if known { event.name.as_str() } else { "other" });
                         &name
                     };

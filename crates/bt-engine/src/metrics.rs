@@ -170,6 +170,7 @@ pub struct Progress {
     pub users_started: AtomicU64,
     pub users_finished: AtomicU64,
     pub dropped_arrivals: AtomicU64,
+    pub(crate) sse_arrival_types: crate::sse::ArrivalTypes,
 }
 
 /// One worker thread's results.
