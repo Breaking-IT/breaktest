@@ -70,3 +70,12 @@ after for HTTPS over HTTP/1.1. These short trials showed no increase in receive 
 Both builds used the same 64 KiB pooled socket read buffer.
 
 [Per-run large-body measurements](results-large-body-m4-pro.json)
+
+`large_body.py` runs this workload against `bench_target --body 4194304`. It was written
+after these measurements and records CPU time only, without the hardware counters in the
+file above. Compare its before and after figures with each other: absolute CPU times from
+it need not match the recorded ones.
+
+```sh
+python3 benches/vu-capacity/large_body.py /tmp/bt-before /tmp/bt-after --out /tmp/large-body.json
+```

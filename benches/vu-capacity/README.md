@@ -2,7 +2,9 @@
 
 From the repository root, build the release client and run the benchmark on macOS or Linux.
 The runner uses Python 3, Node.js and OpenSSL. The loaded case needs at least six available
-file descriptors and local TCP ports per VU in each trial. Give the client and server enough
+file descriptors and local TCP ports per VU in each trial. The runner raises its soft
+descriptor limit as far as the system allows, up to 65,536, and stops with a message when the
+next count would not fit. Give the client and server enough
 host memory to finish a trial above 1 GB.
 
 ```sh
@@ -27,21 +29,30 @@ The thresholds are decimal 500,000,000 and 1,000,000,000 bytes.
 The runner increases the VU count to cross each budget, then bisects until the passing and
 over-budget counts differ by at most 5% of the passing count (or one VU). Counts are measured
 once per profile and reused across the two searches. The JSON retains peak bytes for each
-count. These brackets describe a single run on this machine. Allow headroom for run-to-run
+count. A trial that does not complete its workload is retried, up to three attempts, and
+listed under `excludedTrials`. After an interruption, `--resume` continues with the peaks
+already in `--out`. Use it only with the same client build. These brackets describe a single run on this machine. Allow headroom for run-to-run
 variation when picking a deployment limit.
 
 ## Measured capacity on Apple M4 Pro
 
-Release build from the working tree at `d2edfa0`, macOS 27.0.1, 14 logical CPUs,
-48 GiB RAM. The complete search used `--profiles idle loaded`.
-[Raw peaks and brackets](results-m4-pro.json).
+macOS 27.0.1, 14 logical CPUs, 48 GiB RAM. The idle rows and the rows marked "before" come
+from a release build of the working tree at `d2edfa0`, before the HTTP request future was
+made smaller. That search used `--profiles idle loaded`
+([raw peaks and brackets](results-m4-pro.json)). The current loaded rows come from the
+optimized build ([raw peaks](results-optimized-loaded-m4-pro.json),
+[details](LOADED-OPTIMIZATIONS.md)): the fit is the highest count within the budget in all
+three of its trials, shown with the highest of those peaks. The over-budget count is the
+lowest with a trial above the budget. Idle was not measured again.
 
 | Case | Budget | Highest measured fit | Peak RSS | Next measured over budget | Peak RSS |
 |---|---:|---:|---:|---:|---:|
 | Idle | 500 MB | 23,552 VUs | 488.5 MB | 24,576 VUs | 513.7 MB |
 | Idle | 1 GB | 52,224 VUs | 999.8 MB | 53,760 VUs | 1,026.3 MB |
-| Loaded | 500 MB | 1,792 VUs | 490.5 MB | 1,856 VUs | 503.5 MB |
-| Loaded | 1 GB | 4,060 VUs | 993.0 MB | 4,176 VUs | 1,037.2 MB |
+| Loaded | 500 MB | 2,675 VUs | 479.6 MB | 2,816 VUs | 502.4 MB |
+| Loaded | 1 GB | 5,664 VUs | 961.9 MB | 5,888 VUs | 1,004.9 MB |
+| Loaded, before | 500 MB | 1,792 VUs | 490.5 MB | 1,856 VUs | 503.5 MB |
+| Loaded, before | 1 GB | 4,060 VUs | 993.0 MB | 4,176 VUs | 1,037.2 MB |
 
 ## Gatling and k6 comparison
 
@@ -108,7 +119,8 @@ logging. The peer signals when all six HTTP/1.1 requests per VU are pending and 
 the profiler to release them. The runner collects RSS, `vmmap`, `heap`, and (in the second
 run) live allocation stacks. It verifies the socket count before release and every response
 and background completion afterward. Each output directory includes the exact generated
-`breaktest.config.ts` and CLI summary. Pass `--bt /path/to/bt` to compare builds.
+`breaktest.config.ts` and CLI summary. Pass `--bt /path/to/bt` to compare builds. The waits
+for the barrier and for the client to finish grow with `--users`.
 
 [Measured allocation breakdown and prototype results](WAITING-PROFILE.md).
 

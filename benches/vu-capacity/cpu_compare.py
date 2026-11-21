@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import urllib.request
 
-from run import HERE, measure, peer
+from run import HERE, descriptor_limit, measure, peer
 
 
 def child_cpu():
@@ -72,12 +72,11 @@ def main():
     args = parser.parse_args()
     if min(args.pairs, args.users) < 1:
         parser.error("--pairs and --users must be positive")
-    needed = args.users * 6 + 256 if "loaded" in args.profiles else 2048
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft != resource.RLIM_INFINITY and soft < needed:
-        if hard != resource.RLIM_INFINITY and hard < needed:
-            parser.error(f"this run needs a file descriptor limit of at least {needed}")
-        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+    # The HTTP/3 and retry profiles open up to 1,024 connections whatever --users is.
+    needed = max(args.users * 6 + 256 if "loaded" in args.profiles else 0,
+                 2048 if set(args.profiles) - {"loaded"} else 0)
+    if descriptor_limit(needed) < needed:
+        parser.error(f"this run needs a file descriptor limit of at least {needed}")
     binaries = [("before", args.before.resolve()), ("after", args.after.resolve())]
     rows = []
     with tempfile.TemporaryDirectory() as folder:

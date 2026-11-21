@@ -4,12 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
 import select
 import subprocess
 import tempfile
 
-from run import HERE
+from run import HERE, descriptor_limit
 
 
 def message(peer, timeout):
@@ -21,6 +20,10 @@ def message(peer, timeout):
 def capture(folder, certs, binary, users, logging):
     folder.mkdir()
     sockets = 6 * users
+    # One VU starts every 5 ms. Malloc stack logging slows the client several times over.
+    slow = 4 if logging else 1
+    reach_barrier = slow * max(120, 60 + 0.01 * users)
+    finish = slow * max(60, 30 + 0.01 * users)
     with subprocess.Popen(["node", HERE / "peer.mjs", certs / "cert", certs / "key",
                            str(sockets), "1", "profile"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as peer:
@@ -40,7 +43,7 @@ def capture(folder, certs, binary, users, logging):
                 stdout=output, stderr=subprocess.STDOUT, env=env
             ) as client:
                 try:
-                    barrier = message(peer, 120)
+                    barrier = message(peer, reach_barrier)
                     if barrier.get("waiting") != sockets:
                         raise RuntimeError(f"Unexpected barrier: {barrier}")
                     pid = str(client.pid)
@@ -55,7 +58,7 @@ def capture(folder, certs, binary, users, logging):
                                            timeout=180, check=True)
                     peer.stdin.write(b"release\n")
                     peer.stdin.flush()
-                    if client.wait(timeout=60):
+                    if client.wait(timeout=finish):
                         raise RuntimeError(f"Client failed; see {folder / 'client.log'}")
                 finally:
                     if client.poll() is None:
@@ -79,12 +82,9 @@ def main():
     args = parser.parse_args()
     if args.users < 1:
         parser.error("--users must be positive")
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     needed = args.users * 6 + 256
-    if soft != resource.RLIM_INFINITY and soft < needed:
-        if hard != resource.RLIM_INFINITY and hard < needed:
-            parser.error(f"trial needs a file descriptor limit of at least {needed}")
-        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+    if descriptor_limit(needed) < needed:
+        parser.error(f"trial needs a file descriptor limit of at least {needed}")
     folder = args.out.resolve()
     folder.mkdir(parents=True, exist_ok=False)
     binary = args.bt.resolve()

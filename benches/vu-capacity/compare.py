@@ -4,13 +4,12 @@ import json
 import os
 from pathlib import Path
 import platform
-import resource
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from run import HERE, search
+from run import HERE, descriptor_limit, earlier_peaks, loaded_users, reporter, search
 
 JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLevel=20",
        "-XX:MaxTrivialSize=12", "--add-opens=java.base/java.nio=ALL-UNNAMED",
@@ -60,12 +59,12 @@ def main():
     parser.add_argument("--profiles", nargs="+", choices=["loaded", "idle"], default=["loaded", "idle"])
     parser.add_argument("--gatling-classpath", type=Path, help="dependency:build-classpath output")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true",
+                        help="reuse the peaks already in --out, measured with the same client")
     args = parser.parse_args()
     tool = args.tool
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    target = 131072 if hard == resource.RLIM_INFINITY else min(hard, 131072)
-    if 0 <= soft < target:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    max_loaded = loaded_users(descriptor_limit(131072))
+    known = earlier_peaks(args.out) if args.resume else {}
     results = {"platform": platform.platform(), "logicalCPUs": os.cpu_count(), "tool": tool, "profiles": {}}
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -83,10 +82,9 @@ def main():
                             HERE / "Capacity.java"], check=True)
             shutil.copyfile(HERE.parent / "users-https/src/logback.xml", folder / "logback.xml")
         for profile in args.profiles:
-            def report(trials, brackets):
-                results["profiles"][profile] = {"peakBytes": trials, "budgets": brackets}
-                args.out.write_text(json.dumps(results, indent=2) + "\n")
-            search(tool, folder, profile, measure, report, origins_for=gatling_origins if tool == "gatling" else None)
+            search(tool, folder, profile, measure, reporter(results, profile, args.out),
+                   origins_for=gatling_origins if tool == "gatling" else None,
+                   known=known.get(profile), max_loaded=max_loaded)
 
 
 if __name__ == "__main__":
