@@ -6,7 +6,7 @@ export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[]; disabled?: "step" | "child"; canDropInside?: boolean };
 
 /** The containers of a TypeScript flow that steps can be added to. */
-const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background", "if"];
+const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background", "if", "wsMatch"];
 /** Whether steps can be added inside a node. */
 export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind) && node.canDropInside !== false && !node.disabled;
 /** Kinds that are no step of a flow: they stay where they are written. */
@@ -21,6 +21,8 @@ export function movable(node: TreeNode): boolean {
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
   if (source.path[0] !== "@ts" || target.path[0] !== "@ts" || !movable(source)) return false;
   if (source.path.every((s, i) => target.path[i] === s)) return false;
+  if (source.kind === "wsMatch") return placement !== "inside" && target.kind === "wsMatch";
+  if (target.kind === "wsMatch" && placement !== "inside") return false;
   return placement === "inside" ? tsContainer(target) : movable(target);
 }
 /** Whether steps can be added from a node: inside a container, or before or after a step. */

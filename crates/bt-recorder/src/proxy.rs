@@ -25,6 +25,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
 
 type Body = Full<Bytes>;
+type ProxyBody = http_body_util::combinators::UnsyncBoxBody<Bytes, hyper::Error>;
+fn full(bytes: Bytes) -> ProxyBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed_unsync()
+}
 
 /// What to record and how.
 #[derive(Debug, Clone)]
@@ -179,6 +183,9 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------------------------------------
 // Recording state
+
+mod websocket;
+mod sse;
 
 struct Shared {
     options: ProxyOptions,
@@ -354,12 +361,12 @@ async fn serve_plain(shared: Arc<Shared>, stream: TcpStream) {
     let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades().await;
 }
 
-fn text_response(status: StatusCode, text: impl Into<String>) -> Response<Body> {
-    Response::builder().status(status).header("content-type", "text/plain; charset=utf-8").body(Full::new(Bytes::from(text.into()))).expect("response")
+fn text_response(status: StatusCode, text: impl Into<String>) -> Response<ProxyBody> {
+    Response::builder().status(status).header("content-type", "text/plain; charset=utf-8").body(full(Bytes::from(text.into()))).expect("response")
 }
 
 /// `/__bt/...` on the proxy itself, or any path on `http://bt.recorder/`.
-fn control(shared: &Shared, path: &str, query: &str) -> Response<Body> {
+fn control(shared: &Shared, path: &str, query: &str) -> Response<ProxyBody> {
     let parameter = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| crate::correlate::url_decode(v)).unwrap_or_default();
     match path.trim_start_matches("/__bt").trim_matches('/') {
         "transaction" => {
@@ -372,26 +379,26 @@ fn control(shared: &Shared, path: &str, query: &str) -> Response<Body> {
             shared.stop.notify_one();
             text_response(StatusCode::OK, "recording stopped\n")
         }
-        "ca.pem" => Response::builder().header("content-type", "application/x-pem-file").header("content-disposition", "attachment; filename=\"breaktest-recorder-ca.pem\"").body(Full::new(Bytes::from(shared.authority.cert_pem.clone()))).expect("response"),
+        "ca.pem" => Response::builder().header("content-type", "application/x-pem-file").header("content-disposition", "attachment; filename=\"breaktest-recorder-ca.pem\"").body(full(Bytes::from(shared.authority.cert_pem.clone()))).expect("response"),
         "status" | "" => {
             let current = shared.transaction.lock().ok().and_then(|t| t.as_ref().map(|(_, n)| n.clone()));
             let requests = shared.entries.lock().map(|e| e.len()).unwrap_or(0);
-            Response::builder().header("content-type", "application/json").body(Full::new(Bytes::from(json!({"requests": requests, "transaction": current}).to_string()))).expect("response")
+            Response::builder().header("content-type", "application/json").body(full(Bytes::from(json!({"requests": requests, "transaction": current}).to_string()))).expect("response")
         }
         other => text_response(StatusCode::NOT_FOUND, format!("unknown recorder command `{other}`\n")),
     }
 }
 
 /// Handles one request. `tunnel` is the host and port of the `CONNECT` it came through.
-async fn handle(shared: Arc<Shared>, request: Request<Incoming>, tunnel: Option<(String, u16)>) -> Response<Body> {
+async fn handle(shared: Arc<Shared>, request: Request<Incoming>, tunnel: Option<(String, u16, bool)>) -> Response<ProxyBody> {
     if request.method() == Method::CONNECT {
         return connect(shared, request);
     }
     let uri = request.uri().clone();
     let (scheme, host, port) = match (&tunnel, uri.host()) {
-        (Some((host, port)), _) => ("https", host.clone(), *port),
+        (Some((host, port, secure)), _) => (if *secure {"https"} else {"http"}, host.clone(), *port),
         (None, Some(host)) => {
-            let https = uri.scheme_str() == Some("https");
+            let https = matches!(uri.scheme_str(),Some("https"|"wss"));
             (if https { "https" } else { "http" }, host.to_owned(), uri.port_u16().unwrap_or(if https { 443 } else { 80 }))
         }
         (None, None) => return control(&shared, uri.path(), uri.query().unwrap_or("")),
@@ -399,7 +406,10 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>, tunnel: Option<
     if host.eq_ignore_ascii_case("bt.recorder") {
         return control(&shared, uri.path(), uri.query().unwrap_or(""));
     }
-    match forward(&shared, request, scheme, &host, port).await {
+    let upgrading=request.headers().get("upgrade").is_some_and(|v|v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let result=if upgrading {websocket::upgrade(shared,request,scheme=="https",&host,port).await}
+        else {forward(&shared, request, scheme, &host, port).await};
+    match result {
         Ok(response) => response,
         Err(error) => text_response(StatusCode::BAD_GATEWAY, format!("bt record could not reach {scheme}://{host}:{port}: {error}\n")),
     }
@@ -407,7 +417,7 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>, tunnel: Option<
 
 /// `CONNECT host:port`: open the TLS tunnel with our own certificate, or pass it through for an
 /// excluded host.
-fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
+fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<ProxyBody> {
     let authority = request.uri().authority().map(|a| a.to_string()).unwrap_or_default();
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h.trim_matches(['[', ']']).to_owned(), p.parse().unwrap_or(443)),
@@ -423,17 +433,28 @@ fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
             }
             return;
         }
+        // Browsers and WebSocket clients also tunnel plain ws:// via CONNECT.
+        use tokio::io::AsyncBufReadExt;
+        let mut client=tokio::io::BufReader::new(client);
+        if client.fill_buf().await.is_ok_and(|b|b.starts_with(b"G")) {
+            let service=hyper::service::service_fn(move |request| {
+                let shared=shared.clone();let tunnel=Some((host.clone(),port,false));
+                async move {Ok::<_,std::convert::Infallible>(handle(shared,request,tunnel).await)}
+            });
+            let _=hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(client),service).with_upgrades().await;
+            return;
+        }
         let Ok(config) = shared.authority.server_config(&host) else { return };
         let Ok(tls) = tokio_rustls::TlsAcceptor::from(config).accept(client).await else { return };
-        let tunnel = Some((host.clone(), port));
+        let tunnel = Some((host.clone(), port,true));
         let service = hyper::service::service_fn(move |request| {
             let shared = shared.clone();
             let tunnel = tunnel.clone();
             async move { Ok::<_, std::convert::Infallible>(handle(shared, request, tunnel).await) }
         });
-        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(tls), service).await;
+        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls), service).await;
     });
-    Response::new(Full::new(Bytes::new()))
+    Response::new(full(Bytes::new()))
 }
 
 const HOP_BY_HOP: [&str; 9] = ["connection", "proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade"];
@@ -469,27 +490,46 @@ fn decoded(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-async fn forward(shared: &Shared, request: Request<Incoming>, scheme: &str, host: &str, port: u16) -> Result<Response<Body>, String> {
+async fn forward(shared: &Arc<Shared>, request: Request<Incoming>, scheme: &str, host: &str, port: u16) -> Result<Response<ProxyBody>, String> {
     let started_wall = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let started = Instant::now();
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
     let path = parts.uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_else(|| "/".into());
     let default_port = if scheme == "https" { 443 } else { 80 };
     let authority = if port == default_port { host.to_owned() } else { format!("{host}:{port}") };
     let url = format!("{scheme}://{authority}{path}");
-    let mut headers = parts.headers.clone();
-    strip_hop_by_hop(&mut headers);
+    strip_hop_by_hop(&mut parts.headers);
+    let headers = &parts.headers;
 
     let tcp = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
-    let (status, response_headers, response_body, version) = if scheme == "https" {
+    let upstream = if scheme == "https" {
         let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
         let tls = tokio_rustls::TlsConnector::from(shared.client.clone()).connect(name, tcp).await.map_err(|e| e.to_string())?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-        send(TokioIo::new(tls), h2, &parts.method, &url, &path, &authority, &headers, body.clone()).await?
+        send(TokioIo::new(tls), h2, &parts.method, &url, &path, &authority, headers, body.clone()).await?
     } else {
-        send(TokioIo::new(tcp), false, &parts.method, &url, &path, &authority, &headers, body.clone()).await?
+        send(TokioIo::new(tcp), false, &parts.method, &url, &path, &authority, headers, body.clone()).await?
     };
+    let (upstream, incoming) = upstream.into_parts();
+    let status = upstream.status;
+    let version = if upstream.version == http::Version::HTTP_2 {"h2"}else{"http/1.1"};
+    let response_headers = upstream.headers;
+    let content_type = response_headers.get("content-type").and_then(|v|v.to_str().ok()).unwrap_or("");
+    if status == StatusCode::OK && bt_plan::sse::is_event_stream(content_type) {
+        let stream = if recorded(&shared.options, host) {
+            let index = sse::record_open(shared, &parts, &url, host, &body, started_wall, started, version, &response_headers);
+            let encoding = response_headers.get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("");
+            sse::observe(incoming, shared.clone(), index, encoding)
+        } else {
+            incoming.boxed_unsync()
+        };
+        let mut response = Response::new(stream);
+        *response.headers_mut() = response_headers;
+        strip_hop_by_hop(response.headers_mut());
+        return Ok(response);
+    }
+    let response_body = incoming.collect().await.map_err(|e| e.to_string())?.to_bytes();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
 
     if recorded(&shared.options, host) {
@@ -500,7 +540,7 @@ async fn forward(shared: &Shared, request: Request<Incoming>, scheme: &str, host
             Some(Ok(text)) => json!({"size": response_body.len(), "mimeType": response_type, "text": text}),
             _ => json!({"size": response_body.len(), "mimeType": response_type, "text": base64(&response_body), "encoding": "base64"}),
         };
-        let mut request_json = json!({"method": parts.method.as_str(), "url": url, "httpVersion": format!("{:?}", parts.version), "headers": header_list(&headers), "queryString": [], "cookies": [], "headersSize": -1, "bodySize": body.len()});
+        let mut request_json = json!({"method": parts.method.as_str(), "url": url, "httpVersion": format!("{:?}", parts.version), "headers": header_list(headers), "queryString": [], "cookies": [], "headersSize": -1, "bodySize": body.len()});
         if !body.is_empty() {
             match std::str::from_utf8(&body) {
                 Ok(text) => request_json["postData"] = json!({"mimeType": request_type, "text": text}),
@@ -532,11 +572,11 @@ async fn forward(shared: &Shared, request: Request<Incoming>, scheme: &str, host
     if let Some(headers) = builder.headers_mut() {
         *headers = out_headers;
     }
-    builder.body(Full::new(response_body)).map_err(|e| e.to_string())
+    builder.body(full(response_body)).map_err(|e| e.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send<IO>(io: IO, h2: bool, method: &Method, url: &str, path: &str, authority: &str, headers: &http::HeaderMap, body: Bytes) -> Result<(StatusCode, http::HeaderMap, Bytes, &'static str), String>
+async fn send<IO>(io: IO, h2: bool, method: &Method, url: &str, path: &str, authority: &str, headers: &http::HeaderMap, body: Bytes) -> Result<Response<Incoming>, String>
 where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -558,10 +598,7 @@ where
         tokio::spawn(connection);
         sender.send_request(request).await.map_err(|e| e.to_string())?
     };
-    let status = response.status();
-    let (parts, body) = response.into_parts();
-    let bytes = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
-    Ok((status, parts.headers, bytes, if h2 { "h2" } else { "http/1.1" }))
+    Ok(response)
 }
 
 fn base64(bytes: &[u8]) -> String {

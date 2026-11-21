@@ -113,6 +113,20 @@ pub fn parses(code: &str, expression: bool) -> bool {
     parsed.diagnostics.is_empty()
 }
 
+/// A standalone expression using only the specified globals can be emitted directly
+/// into a flow without introducing a scope for legacy script bindings.
+pub fn standalone_expression(code: &str, globals: &[&str]) -> bool {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, code, SourceType::ts()).parse();
+    if !parsed.diagnostics.is_empty()
+        || !matches!(&parsed.program.body[..], [oxc_ast::ast::Statement::ExpressionStatement(_)]) {
+        return false;
+    }
+    let semantic = SemanticBuilder::new().build(&parsed.program);
+    semantic.semantic.scoping().root_unresolved_references().keys()
+        .all(|name| globals.contains(&name.as_str()))
+}
+
 #[derive(Default)]
 pub struct ModuleCache {
     root: PathBuf,
@@ -500,17 +514,17 @@ fn transpile(
         result.column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         return Err(result);
     }
-    let has_udp = source.contains("udpSend") || source.contains("udpReceive");
-    let original_semantic = SemanticBuilder::new().with_build_nodes(has_udp).build(&parsed.program);
+    let has_socket_calls = ["udpSend", "udpReceive", "wsSend", "wsReceive"].iter().any(|name| source.contains(name));
+    let original_semantic = SemanticBuilder::new().with_build_nodes(has_socket_calls).build(&parsed.program);
     let receivers =
         bindings::Bindings::discover(&parsed.program, original_semantic.semantic.scoping());
-    let udp_bodies = if has_udp { udp_body_uses(&original_semantic.semantic) } else { Default::default() };
+    let socket_bodies = if has_socket_calls { socket_body_uses(&original_semantic.semantic) } else { Default::default() };
     let mut scanner = Scan {
         constants: module_constants(&parsed.program),
         sites: vec![],
         receivers,
         discarded_calls: std::collections::HashSet::new(),
-        udp_bodies,
+        socket_bodies,
         source,
         module,
         edits: vec![],
@@ -717,17 +731,17 @@ fn module_constants(program: &oxc_ast::ast::Program) -> std::collections::HashSe
 /// The methods of a VU that send a request.
 const REQUEST_METHODS: [&str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "request"];
 
-fn udp_metadata_field(name: &str) -> bool {
+fn socket_metadata_field(name: &str) -> bool {
     matches!(name, "ok" | "status" | "size" | "duration" | "latency")
 }
 
 #[derive(Clone, Copy)]
-enum UdpBodyUse { Metadata, ReadOnce }
+enum SocketBodyUse { Metadata, ReadOnce }
 
-/// Classify local UDP results by following their references. Metadata needs no
+/// Classify local socket results by following their references. Metadata needs no
 /// body, and a single same-block byte read may consume it. Keep normal reads
 /// when the response escapes or a use might execute more than once.
-fn udp_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::HashMap<(u32, u32), UdpBodyUse> {
+fn socket_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::HashMap<(u32, u32), SocketBodyUse> {
     let mut uses = std::collections::HashMap::new();
     use oxc_ast::ast::{BindingPattern, Expression};
     let nodes = semantic.nodes();
@@ -747,7 +761,7 @@ fn udp_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::Has
         let Expression::StaticMemberExpression(method) = &call.callee else {
             continue;
         };
-        if !matches!(method.property.name.as_str(), "udpSend" | "udpReceive")
+        if !matches!(method.property.name.as_str(), "udpSend" | "udpReceive" | "wsSend" | "wsReceive")
         {
             continue;
         }
@@ -771,7 +785,7 @@ fn udp_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::Has
             let AstKind::StaticMemberExpression(field) = member.kind() else {
                 return false;
             };
-            if udp_metadata_field(field.property.name.as_str()) {
+            if socket_metadata_field(field.property.name.as_str()) {
                 return true;
             }
             if field.property.name != "bytes" || reads_bytes {
@@ -804,7 +818,7 @@ fn udp_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::Has
             true
         });
         if accounted_for {
-            let usage = if reads_bytes { UdpBodyUse::ReadOnce } else { UdpBodyUse::Metadata };
+            let usage = if reads_bytes { SocketBodyUse::ReadOnce } else { SocketBodyUse::Metadata };
             uses.insert((call.span.start, call.span.end), usage);
         }
     }
@@ -815,7 +829,7 @@ struct Scan<'s> {
     constants: std::collections::HashSet<String>,
     sites: Vec<String>,
     discarded_calls: std::collections::HashSet<(u32, u32)>,
-    udp_bodies: std::collections::HashMap<(u32, u32), UdpBodyUse>,
+    socket_bodies: std::collections::HashMap<(u32, u32), SocketBodyUse>,
     receivers: bindings::Bindings<'s>,
     source: &'s str,
     module: &'s str,
@@ -845,13 +859,13 @@ impl<'a> Visit<'a> for Scan<'_> {
             // A direct metadata read cannot expose the UDP body. Keep the regular
             // response object for its status/size, but skip retaining the datagram.
             AstKind::StaticMemberExpression(member)
-                if udp_metadata_field(member.property.name.as_str()) =>
+                if socket_metadata_field(member.property.name.as_str()) =>
             {
                 use oxc_ast::ast::Expression;
                 if let Expression::AwaitExpression(awaited) = member.object.get_inner_expression()
                     && let Expression::CallExpression(call) = awaited.argument.get_inner_expression()
                 {
-                    self.udp_bodies.insert((call.span.start, call.span.end), UdpBodyUse::Metadata);
+                    self.socket_bodies.insert((call.span.start, call.span.end), SocketBodyUse::Metadata);
                 }
             }
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => self.depth += 1,
@@ -918,21 +932,21 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 let oxc_ast::ast::Expression::StaticMemberExpression(callee) = &request.callee else { continue };
                                 if self.receivers.is_vu(&callee.object)
                                     && (REQUEST_METHODS.contains(&callee.property.name.as_str())
-                                        || matches!(callee.property.name.as_str(), "udpSend" | "udpReceive"))
+                                        || matches!(callee.property.name.as_str(), "udpSend" | "udpReceive" | "wsConnect" | "wsSend" | "wsReceive" | "wsClose" | "sseConnect" | "sseReceive" | "sseClose"))
                                 {
                                     self.insert(request.span.start as usize, "() => ".into());
                                 }
                             }
                         }
                     }
-                    if matches!(method, "udpSend" | "udpReceive") && self.receivers.is_vu(&member.object)
+                    if matches!(method, "udpSend" | "udpReceive" | "wsSend" | "wsReceive") && self.receivers.is_vu(&member.object)
                         && let [arg] = call.arguments.as_slice()
                         && arg.as_expression().is_some()
                     {
                         let key = (span.start, span.end);
-                        let usage = if self.discarded_calls.contains(&key) { Some(&UdpBodyUse::Metadata) } else { self.udp_bodies.get(&key) };
+                        let usage = if self.discarded_calls.contains(&key) { Some(&SocketBodyUse::Metadata) } else { self.socket_bodies.get(&key) };
                         if let Some(usage) = usage {
-                            let hint = match usage { UdpBodyUse::Metadata => "metadata", UdpBodyUse::ReadOnce => "readOnce" };
+                            let hint = match usage { SocketBodyUse::Metadata => "metadata", SocketBodyUse::ReadOnce => "readOnce" };
                             self.insert(arg.span().end as usize, format!(", \"{hint}\""));
                         }
                     }

@@ -1399,9 +1399,9 @@
     return queued(async () => {
       try {
         await editIn(target.file ?? "", target);
-        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
+        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && kind !== "wsMatch" && !tsContainer(target) ? "after" : placement);
         await showStep(added,target,added.kind);
-        message = `Added ${kind === "think" ? "pause" : kind}`;
+        message = `Added ${kind === "wsMatch" ? "WebSocket Match" : kind === "think" ? "pause" : kind}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }

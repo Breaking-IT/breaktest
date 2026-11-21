@@ -14,6 +14,10 @@ export type Recorded = {
   request: { method: string; url: string; httpVersion?: string; headers: string[]; body: RecordedBody | null };
   response: { status: number; statusText?: string; httpVersion?: string; headers: string[]; body: RecordedBody | null };
   timings?: Record<string, number>;
+  serverSentEvents?: {time:number;event:string;id:string;data:string}[];
+  serverSentEventsTruncated?: boolean;
+  webSocketMessages?: { type: string; opcode: number; time: number; data: string; _encoding?: string }[];
+  webSocketMessagesTruncated?: boolean;
 };
 /** How the store fits the plan: see `recorded::Status`. */
 export type RecordedStatus = { dir: string; stored: [string, number][]; orphaned: string[]; missing: string[]; shared: string[]; planErrors: boolean; uncertain?: string[] };
