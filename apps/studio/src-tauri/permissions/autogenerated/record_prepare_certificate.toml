@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-prepare-certificate"
+description = "Enables the record_prepare_certificate command without any pre-configured scope."
+commands.allow = ["record_prepare_certificate"]
+
+[[permission]]
+identifier = "deny-record-prepare-certificate"
+description = "Denies the record_prepare_certificate command without any pre-configured scope."
+commands.deny = ["record_prepare_certificate"]

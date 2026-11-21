@@ -74,6 +74,29 @@ fn via_proxy(proxy: std::net::SocketAddr, raw: &str) -> String {
 }
 
 #[test]
+fn reuses_valid_legacy_ca_and_replaces_unusable_pairs() {
+    let key = rcgen::KeyPair::generate().unwrap();
+    // (expired, mismatched, expires within the reuse margin)
+    for (expired, mismatched, expiring) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+        let expired = expired || expiring;
+        let dir = tempfile::tempdir().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        if expired { params.not_after = rcgen::date_time_ymd(2001, 1, 1); }
+        if expiring { params.not_after = time::OffsetDateTime::now_utc() + time::Duration::minutes(30); }
+        let cert = params.self_signed(&key).unwrap();
+        let key_pem = if mismatched { rcgen::KeyPair::generate().unwrap().serialize_pem() } else { key.serialize_pem() };
+        std::fs::write(dir.path().join("ca.pem"), cert.pem()).unwrap();
+        std::fs::write(dir.path().join("ca-key.pem"), key_pem).unwrap();
+        let authority = proxy::Authority::load_or_create(dir.path(), 365).unwrap();
+        let exported = std::fs::read(authority.cert_path()).unwrap();
+        assert_eq!(exported == cert.der().as_ref(), !expired && !mismatched);
+        let again = proxy::Authority::load_or_create(dir.path(), 1).unwrap();
+        assert_eq!(std::fs::read(again.cert_path()).unwrap(), exported);
+    }
+}
+
+#[test]
 fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let tls_port = runtime.block_on(tls_server());
@@ -83,9 +106,13 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     options.ca_dir = ca_dir.clone();
     options.insecure_upstream = true;
     options.exclude = vec!["ignored.invalid".into()];
+    let authority = proxy::Authority::load_or_create(&options.ca_dir, options.ca_days).unwrap();
+    let ca_path = authority.cert_path().to_owned();
+    drop(authority);
     let recording = proxy::start(options).unwrap();
     let address = recording.address;
-    assert!(ca_dir.join("ca.pem").is_file() && ca_dir.join("ca-key.pem").is_file());
+    assert_eq!(ca_path, recording.ca_path());
+    assert_eq!(ca_path.parent(), Some(ca_dir.as_path()));
 
     // A transaction marker, as Studio sends it.
     let marked = via_proxy(address, "GET /__bt/transaction?name=Open%20form HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
@@ -97,8 +124,10 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     assert!(saved.ends_with("saved"), "{saved}");
 
     // HTTPS through CONNECT, trusting the recorder's authority, in HTTP/2.
-    let ca_pem = std::fs::read_to_string(ca_dir.join("ca.pem")).unwrap();
-    let pem = ca_pem.clone();
+    let response = via_proxy(address, "GET http://bt.recorder/ca.pem HTTP/1.1\r\nHost: bt.recorder\r\nConnection: close\r\n\r\n");
+    let pem = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+    let der = std::fs::read(&ca_path).unwrap();
+    assert_eq!(pem_der(&pem), der);
     let body = runtime.block_on(async move {
         let mut tcp = tokio::net::TcpStream::connect(address).await.unwrap();
         tcp.write_all(format!("CONNECT localhost:{tls_port} HTTP/1.1\r\nHost: localhost:{tls_port}\r\n\r\n").as_bytes()).await.unwrap();
@@ -136,9 +165,12 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
 
-    // The authority is reused, not made again.
-    let again = proxy::Authority::load_or_create(&ca_dir).unwrap();
-    assert_eq!(again.cert_pem, ca_pem);
+    let mut next = proxy::ProxyOptions::new(0);
+    next.ca_dir = ca_dir;
+    let again = proxy::start(next).unwrap();
+    assert_eq!(again.ca_path(), ca_path);
+    assert_eq!(std::fs::read(again.ca_path()).unwrap(), der);
+    again.stop();
 }
 
 fn pem_der(pem: &str) -> Vec<u8> {

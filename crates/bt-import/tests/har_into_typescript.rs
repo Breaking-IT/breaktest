@@ -65,6 +65,37 @@ fn think() -> bt_recorder::har::Options {
 }
 
 #[test]
+fn unset_base_preserves_recorded_urls_without_a_flow_override() {
+    let dir = project("unset-base", STARTER);
+    let config = dir.join("breaktest.config.ts");
+    let har = dir.join("shop.har");
+    std::fs::write(&har, recording("https://shop.example")).unwrap();
+    let options = bt_recorder::har::Options { base_url: Some(String::new()), ..Default::default() };
+    let result = import(&har, &config, "checkout", options).unwrap();
+    let module = std::fs::read_to_string(result.path).unwrap();
+    assert!(module.contains("https://shop.example/api/home"), "{module}");
+    assert!(!module.contains("baseUrl"), "{module}");
+    resolved(&config);
+}
+
+#[test]
+fn selected_base_applies_to_the_imported_flow_in_an_existing_project() {
+    let dir = project("chosen-base", STARTER);
+    let config = dir.join("breaktest.config.ts");
+    let har = dir.join("shop.har");
+    let base = "https://shop.example:8443";
+    let source = "https://production.example";
+    std::fs::write(&har, recording(source)).unwrap();
+    let options = bt_recorder::har::Options { recorded_origin: Some(source.into()), base_url: Some(base.into()), ..Default::default() };
+    let result = import(&har, &config, "checkout", options).unwrap();
+    let module = std::fs::read_to_string(result.path).unwrap();
+    assert!(module.contains("baseUrl: \"https://shop.example:8443\""), "{module}");
+    assert!(module.contains("\"/api/home\""), "{module}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains("baseUrl: \"http://localhost\""));
+    resolved(&config);
+}
+
+#[test]
 fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     let dir = project("starter", STARTER);
     let config = dir.join("breaktest.config.ts");
