@@ -2,7 +2,7 @@
 //!
 //! A browser (or any client) set to use the proxy sends its traffic through it. Plain HTTP is
 //! forwarded as is; HTTPS (`CONNECT`) is opened with a certificate for the host signed by a
-//! local certificate authority, created on first use in `~/.bt/recorder-ca/`. Clients speak
+//! local certificate authority, kept in `~/.bt/recorder-ca/`. Clients speak
 //! HTTP/1.1 or HTTP/2 (ALPN), and the proxy speaks to the server in whatever it offers.
 //!
 //! Every exchange with an included host is kept, with its timing, as a HAR entry. Transaction
@@ -30,6 +30,8 @@ fn full(bytes: Bytes) -> ProxyBody {
     Full::new(bytes).map_err(|never| match never {}).boxed_unsync()
 }
 
+pub const DEFAULT_CA_DAYS: u16 = 365;
+
 /// What to record and how.
 #[derive(Debug, Clone)]
 pub struct ProxyOptions {
@@ -41,6 +43,8 @@ pub struct ProxyOptions {
     pub exclude: Vec<String>,
     /// Folder of the certificate authority.
     pub ca_dir: PathBuf,
+    /// Lifetime of a new recording authority, in days.
+    pub ca_days: u16,
     /// Accept any server certificate (self-signed test servers).
     pub insecure_upstream: bool,
     /// Stop on Ctrl+C instead of ending the process (the command line).
@@ -49,13 +53,13 @@ pub struct ProxyOptions {
 
 impl ProxyOptions {
     pub fn new(port: u16) -> ProxyOptions {
-        ProxyOptions { port, include: Vec::new(), exclude: Vec::new(), ca_dir: default_ca_dir(), insecure_upstream: false, stop_on_interrupt: false }
+        ProxyOptions { port, include: Vec::new(), exclude: Vec::new(), ca_dir: default_ca_dir(), ca_days: DEFAULT_CA_DAYS, insecure_upstream: false, stop_on_interrupt: false }
     }
 }
 
 /// `~/.bt/recorder-ca`.
 pub fn default_ca_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".bt").join("recorder-ca")
 }
 
@@ -78,19 +82,11 @@ pub fn recorded(options: &ProxyOptions, host: &str) -> bool {
 
 /// The local certificate authority: its certificate (to trust in the browser) and signing key.
 pub struct Authority {
-    pub cert_pem: String,
-    pub cert_path: PathBuf,
-    key: rcgen::KeyPair,
+    cert: Vec<u8>,
+    cert_path: PathBuf,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    expires: time::OffsetDateTime,
     leaves: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
-}
-
-fn ca_params() -> rcgen::CertificateParams {
-    let mut params = rcgen::CertificateParams::default();
-    params.distinguished_name.push(rcgen::DnType::CommonName, "BreakTest Recorder CA");
-    params.distinguished_name.push(rcgen::DnType::OrganizationName, "BreakTest");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign, rcgen::KeyUsagePurpose::CrlSign, rcgen::KeyUsagePurpose::DigitalSignature];
-    params
 }
 
 /// Days since 1970-01-01 to (year, month, day).
@@ -106,36 +102,117 @@ fn civil(days: i64) -> (i32, u8, u8) {
     ((yoe + era * 400 + i64::from(m <= 2)) as i32, m, d)
 }
 
-fn today_days() -> i64 {
-    (SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) / 86_400) as i64
+fn key_id(key: &rcgen::KeyPair) -> String {
+    rcgen::CertificateParams::default().key_identifier(key)[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn date(days: i64) -> time::OffsetDateTime {
-    let (y, m, d) = civil(days);
-    rcgen::date_time_ymd(y, m, d)
+fn public_path(dir: &Path, key: &rcgen::KeyPair) -> PathBuf {
+    dir.join(format!("breaktest-{}.cer", key_id(key)))
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("certificate directory")).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    Ok(())
 }
 
 impl Authority {
-    /// Loads the authority from `dir`, or creates it there on first use.
-    pub fn load_or_create(dir: &Path) -> Result<Authority, String> {
-        let cert_path = dir.join("ca.pem");
-        let key_path = dir.join("ca-key.pem");
-        if cert_path.is_file() && key_path.is_file() {
-            let cert_pem = std::fs::read_to_string(&cert_path).map_err(|e| format!("cannot read {}: {e}", cert_path.display()))?;
-            let key_pem = std::fs::read_to_string(&key_path).map_err(|e| format!("cannot read {}: {e}", key_path.display()))?;
-            let key = rcgen::KeyPair::from_pem(&key_pem).map_err(|e| format!("{}: {e}", key_path.display()))?;
-            return Ok(Authority { cert_pem, cert_path, key, leaves: Mutex::default() });
+    pub fn expired(&self) -> bool { self.expires <= time::OffsetDateTime::now_utc() }
+
+    pub fn cert_path(&self) -> &Path { &self.cert_path }
+
+    pub fn load_or_create(dir: &Path, days: u16) -> Result<Self, String> {
+        if !(1..=365).contains(&days) {
+            return Err("Recording certificate lifetime must be between 1 and 365 days".into());
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let private = dir.join(".breaktest-private");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&private) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
+            _ => {}
+        }
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(private.join("lock")).map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        let identity = private.join("authority.pem");
+        if let Some(bundle) = read_optional(&identity)? {
+            if let Ok(parts) = pem::parse_many(&bundle) {
+                let cert = parts.iter().find(|p| p.tag() == "CERTIFICATE");
+                let key = parts.iter().find(|p| p.tag() == "PRIVATE KEY");
+                if let (Some(cert), Some(key)) = (cert, key) {
+                    if let Some(authority) = Self::restore(dir, cert.contents(), pem::encode(key).as_bytes()) {
+                        authority.export()?;
+                        return Ok(authority);
+                    }
+                }
+            }
+        }
+        // Earlier versions used a PEM pair directly inside the certificate folder.
+        if let (Some(cert), Some(key)) = (read_optional(&dir.join("ca.pem"))?, read_optional(&dir.join("ca-key.pem"))?) {
+            if let Ok(cert) = pem::parse(cert) {
+                if let Some(authority) = Self::restore(dir, cert.contents(), &key) {
+                    authority.export()?;
+                    return Ok(authority);
+                }
+            }
+        }
+        Self::generate(dir, days, &identity)
+    }
+
+    fn restore(dir: &Path, der: &[u8], key_pem: &[u8]) -> Option<Self> {
+        use rcgen::PublicKeyData;
+        let (rest, cert) = x509_parser::parse_x509_certificate(der).ok()?;
+        let key = rcgen::KeyPair::from_pem(std::str::from_utf8(key_pem).ok()?).ok()?;
+        if !rest.is_empty() || !cert.validity().is_valid() || !cert.is_ca()
+            || cert.subject() != cert.issuer() || cert.verify_signature(None).is_err()
+            || cert.key_usage().ok()?.is_some_and(|usage| !usage.value.key_cert_sign())
+            || cert.public_key().raw != key.subject_public_key_info() {
+            return None;
+        }
+        let cert_path = public_path(dir, &key);
+        let expires = cert.validity().not_after.to_datetime();
+        let issuer = rcgen::Issuer::from_ca_cert_der(&der.into(), key).ok()?;
+        Some(Self { cert: der.to_vec(), cert_path, issuer, expires, leaves: Mutex::default() })
+    }
+
+    fn export(&self) -> Result<(), String> {
+        if std::fs::read(&self.cert_path).ok().as_ref() != Some(&self.cert) {
+            atomic_write(&self.cert_path, &self.cert)?;
+        }
+        Ok(())
+    }
+
+    fn generate(dir: &Path, days: u16, identity: &Path) -> Result<Self, String> {
         let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
-        let mut params = ca_params();
-        params.not_before = date(today_days() - 1);
-        params.not_after = date(today_days() + 3650);
+        let mut params = rcgen::CertificateParams::default();
+        let id = key_id(&key);
+        params.distinguished_name.push(rcgen::DnType::CommonName, format!("BreakTest Recorder {id}"));
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let now = time::OffsetDateTime::now_utc();
+        let expires = now + time::Duration::days(i64::from(days));
+        params.not_before = now - time::Duration::minutes(5);
+        params.not_after = expires;
         let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
-        let cert_pem = cert.pem();
-        write_private(&key_path, &key.serialize_pem())?;
-        std::fs::write(&cert_path, &cert_pem).map_err(|e| format!("cannot write {}: {e}", cert_path.display()))?;
-        Ok(Authority { cert_pem, cert_path, key, leaves: Mutex::default() })
+        let bundle = format!("{}{}", cert.pem(), key.serialize_pem());
+        atomic_write(identity, bundle.as_bytes())?;
+        let authority = Self { cert: cert.der().to_vec(), cert_path: public_path(dir, &key),
+            issuer: rcgen::Issuer::new(params, key), expires, leaves: Mutex::default() };
+        authority.export()?;
+        Ok(authority)
     }
 
     /// A TLS server configuration with a certificate for `host`, made once per host.
@@ -145,13 +222,13 @@ impl Authority {
         }
         let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).map_err(|e| e.to_string())?;
         params.distinguished_name.push(rcgen::DnType::CommonName, host);
+        params.use_authority_key_identifier_extension = true;
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyEncipherment];
-        params.not_before = date(today_days() - 1);
-        params.not_after = date(today_days() + 365);
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
+        params.not_after = self.expires;
         let leaf_key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
-        let issuer = rcgen::Issuer::new(ca_params(), &self.key);
-        let leaf = params.signed_by(&leaf_key, &issuer).map_err(|e| e.to_string())?;
+        let leaf = params.signed_by(&leaf_key, &self.issuer).map_err(|e| e.to_string())?;
         let chain = vec![leaf.der().clone()];
         let private = rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).map_err(|e| e.to_string())?;
         let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -167,20 +244,6 @@ impl Authority {
     }
 }
 
-fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        file.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Recording state
 
@@ -189,7 +252,7 @@ mod sse;
 
 struct Shared {
     options: ProxyOptions,
-    authority: Authority,
+    authority: Arc<Authority>,
     client: Arc<rustls::ClientConfig>,
     entries: Mutex<Vec<Value>>,
     /// Current transaction: id and name.
@@ -302,9 +365,21 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
 
 /// Starts the proxy on its own thread; returns once it listens.
 pub fn start(options: ProxyOptions) -> Result<Recording, String> {
-    let authority = Authority::load_or_create(&options.ca_dir)?;
-    let client = client_config(options.insecure_upstream)?;
+    start_with_authority(options, None)
+}
+
+/// Reuse the certificate opened during setup, including when retrying a failed bind.
+pub fn start_with_authority(options: ProxyOptions, prepared: Option<Arc<Authority>>) -> Result<Recording, String> {
     let port = options.port;
+    let std_listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot listen on port {port}: {e}"))?;
+    std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let address = std_listener.local_addr().map_err(|e| e.to_string())?;
+    let authority = match prepared {
+        Some(authority) if !authority.expired() => authority,
+        Some(_) => return Err("The prepared certificate expired. Reopen the certificate folder to prepare a new one.".into()),
+        None => Arc::new(Authority::load_or_create(&options.ca_dir, options.ca_days)?),
+    };
+    let client = client_config(options.insecure_upstream)?;
     let shared = Arc::new(Shared {
         options,
         authority,
@@ -315,9 +390,6 @@ pub fn start(options: ProxyOptions) -> Result<Recording, String> {
         stop: tokio::sync::Notify::new(),
         stopped: Default::default(),
     });
-    let std_listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot listen on port {port}: {e}"))?;
-    std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let address = std_listener.local_addr().map_err(|e| e.to_string())?;
     let inner = shared.clone();
     let thread = std::thread::Builder::new()
         .name("bt-record".into())
@@ -379,7 +451,8 @@ fn control(shared: &Shared, path: &str, query: &str) -> Response<ProxyBody> {
             shared.stop.notify_one();
             text_response(StatusCode::OK, "recording stopped\n")
         }
-        "ca.pem" => Response::builder().header("content-type", "application/x-pem-file").header("content-disposition", "attachment; filename=\"breaktest-recorder-ca.pem\"").body(full(Bytes::from(shared.authority.cert_pem.clone()))).expect("response"),
+        "ca.cer" => Response::builder().header("cache-control", "no-store").header("content-type", "application/x-x509-ca-cert").header("content-disposition", "attachment; filename=breaktest-recorder.cer").body(full(Bytes::copy_from_slice(&shared.authority.cert))).expect("response"),
+        "ca.pem" => Response::builder().header("cache-control", "no-store").header("content-type", "application/x-pem-file").header("content-disposition", "attachment; filename=\"breaktest-recorder-ca.pem\"").body(full(Bytes::from(pem::encode(&pem::Pem::new("CERTIFICATE", shared.authority.cert.clone()))))).expect("response"),
         "status" | "" => {
             let current = shared.transaction.lock().ok().and_then(|t| t.as_ref().map(|(_, n)| n.clone()));
             let requests = shared.entries.lock().map(|e| e.len()).unwrap_or(0);

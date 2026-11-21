@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
   import Dropdown from "./Dropdown.svelte";
-  let { outline, editor, results, chat, showChat = false }: { outline: Snippet; editor: Snippet; results: Snippet; chat?: Snippet; showChat?: boolean } = $props();
+  let { outline, editor, results, chat, showChat = false, flagCount, onFlags }: { outline: Snippet; editor: Snippet; results: Snippet; chat?: Snippet; showChat?: boolean; flagCount: number; onFlags: () => void } = $props();
   let chatWidth = $state(360);
   type Dock = "bottom" | "right" | "floating" | "hidden";
   let dock = $state<Dock>("bottom");
@@ -65,7 +65,11 @@
 
 <div class="workspace" bind:this={host} class:outlineRight style:--sidebar="{sidebar}px" style:--result-size="{resultSize}px">
   <aside class="outline">
-    <div class="title"><strong>Plan explorer</strong><button class="ghost" onclick={() => outlineRight = !outlineRight} title="Move explorer to the other side">⇄</button></div>
+    <div class="title">
+      <strong>Plan explorer</strong>
+      <button class="ghost" onclick={onFlags} aria-haspopup="dialog">⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
+      <button class="ghost" onclick={() => outlineRight = !outlineRight} title="Move explorer to the other side">⇄</button>
+    </div>
     <div class="tree">{@render outline()}</div>
   </aside>
   <button class="divider vertical" aria-label="Resize plan explorer" title="Drag to resize; arrow keys adjust width" onpointerdown={resizeSidebar} onkeydown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); sidebar = Math.max(200, Math.min(host.clientWidth * .45, sidebar + (e.key === "ArrowRight" ? 20 : -20))); } }}></button>

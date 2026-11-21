@@ -266,6 +266,8 @@ pub struct Analysis {
     pub requests: usize,
     /// Host names with their number of requests, sorted by domain and then by name.
     pub hosts: Vec<(String, usize)>,
+    /// HTTP origins in recording order, paired with their selectable hostname.
+    pub origins: Vec<(String, String)>,
     /// File names of uploads found in the recording.
     pub uploads: Vec<String>,
     /// Whether the recording carries the recorder's own transaction markers.
@@ -274,11 +276,20 @@ pub struct Analysis {
 
 pub fn analyze(har: &Har) -> Analysis {
     let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for entry in &har.entries {
+    let mut origins = Vec::new();
+    let mut seen = BTreeSet::new();
+    // Parsing sorts requests by timestamp for replay. Use HAR file order for the picker.
+    let mut entries: Vec<_> = har.entries.iter().collect();
+    entries.sort_unstable_by_key(|entry| entry.index);
+    for entry in entries {
+        let origin = http_origin(split_url(&entry.url).0);
+        if (origin.starts_with("https://") || origin.starts_with("http://")) && !origin.contains('@') && seen.insert(origin.clone()) {
+            origins.push((entry.host.clone(), origin.into_owned()));
+        }
         *counts.entry((base_domain(&entry.host), entry.host.clone())).or_default() += 1;
     }
     let uploads = har.entries.iter().flat_map(|e| e.post.iter()).flat_map(|p| p.params.iter()).filter_map(|p| p.file_name.clone()).filter(|n| !n.is_empty()).collect();
-    Analysis { requests: har.entries.len(), hosts: counts.into_iter().map(|((_, host), n)| (host, n)).collect(), uploads, explicit_transactions: har.entries.iter().any(|e| !e.transaction_id.trim().is_empty()) }
+    Analysis { requests: har.entries.len(), origins, hosts: counts.into_iter().map(|((_, host), n)| (host, n)).collect(), uploads, explicit_transactions: har.entries.iter().any(|e| !e.transaction_id.trim().is_empty()) }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -384,6 +395,10 @@ pub struct Options {
     pub name: String,
     /// Hosts to include; all when absent.
     pub hosts: Option<Vec<String>>,
+    /// Origin whose requests become relative to the replay base URL.
+    pub recorded_origin: Option<String>,
+    /// Replay base URL. An empty string keeps absolute recorded URLs; omission enables automatic selection.
+    pub base_url: Option<String>,
     /// Accept the recorded 4xx/5xx status of a request instead of failing on it.
     pub ignore_errors: bool,
     /// Add `-001`, `-002`… to request names.
@@ -398,8 +413,9 @@ pub struct Options {
     pub uploads: Uploads,
     /// Which correlations to apply: rules by default, generic candidates when asked.
     pub correlation: crate::correlate::Choice,
-    /// Keep the browser's `Sec-Fetch-*` request headers; when off they are dropped.
-    pub include_sec_fetch: bool,
+    /// Keep the browser's `Sec-*` request headers; when off they are dropped.
+    #[serde(alias = "includeSecFetch")]
+    pub include_sec_headers: bool,
     /// Give every request a readable `id` that names its recorded request and response.
     pub record_ids: bool,
     /// Request ids already in use where the import goes (the project or plan it is added to,
@@ -409,7 +425,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, think_variables: None, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true, used_ids: Default::default() }
+        Options { name: "Recorded".into(), hosts: None, recorded_origin: None, base_url: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, think_variables: None, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_headers: true, record_ids: true, used_ids: Default::default() }
     }
 }
 
@@ -499,7 +515,23 @@ fn redirect_target(entry: &Entry) -> Option<String> {
     }
 }
 
-fn stream_events(har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMap<usize, Value>, Vec<Entry>) {
+fn stream_replay_url(entry: &Entry, options: &Options) -> String {
+    let (Some(source), Some(target)) = (&options.recorded_origin, &options.base_url) else { return entry.url.clone() };
+    let (origin, path) = split_url(&entry.url);
+    if !target.is_empty() && http_origin(origin) == *source {
+        format!("{}{path}", target.trim_end_matches('/'))
+    } else {
+        entry.url.clone()
+    }
+}
+
+fn http_origin(origin: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(suffix) = origin.strip_prefix("wss://") { return format!("https://{suffix}").into(); }
+    if let Some(suffix) = origin.strip_prefix("ws://") { return format!("http://{suffix}").into(); }
+    origin.into()
+}
+
+fn stream_events(options: &Options, har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMap<usize, Value>, Vec<Entry>) {
     // Interleave recorded SSE arrivals and outgoing WebSocket messages with HTTP exchanges.
     let mut socket_steps = HashMap::new();
     let mut events = Vec::new();
@@ -510,7 +542,7 @@ fn stream_events(har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMa
         if let Some(messages) = &e.sse {
             sse_number += 1;
             let id = format!("sse-{sse_number}");
-            let mut connect = json!({"socketId":id, "url":e.url});
+            let mut connect = json!({"socketId":id, "url":stream_replay_url(e, options)});
             if e.method != "GET" {
                 connect["method"] = json!(e.method);
             }
@@ -607,10 +639,8 @@ fn stream_events(har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMa
                 headers.insert(k.clone(), json!(v));
             }
         }
-        let url = e
-            .url
-            .strip_prefix("https://")
-            .map_or_else(|| e.url.clone(), |rest| format!("wss://{rest}"));
+        let replay_url = stream_replay_url(e, options);
+        let url = replay_url.strip_prefix("https://").map_or_else(|| replay_url.clone(), |rest| format!("wss://{rest}"));
         let url = if let Some(rest) = url.strip_prefix("http://") {
             format!("ws://{rest}")
         } else {
@@ -924,7 +954,7 @@ fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::
 /// The correlations proposed for a recording with these options (hosts decide what is kept).
 pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, String> {
     let stripped;
-    let har = if options.include_sec_fetch { har } else { stripped = without_sec_fetch(har); &stripped };
+    let har = if options.include_sec_headers { har } else { stripped = without_sec_headers(har); &stripped };
     let rules = crate::correlate::load_rules(&options.correlation.rule_files)?;
     let (kept, _) = kept(har, options);
     Ok(crate::correlate::propose(&exchanges(&kept, &har.connection), &rules))
@@ -958,10 +988,10 @@ impl Correlated {
     }
 }
 
-/// The recording without `Sec-Fetch-*` request headers (any case).
-fn without_sec_fetch(har: &Har) -> Har {
+/// The recording without `Sec-*` request headers (any case).
+fn without_sec_headers(har: &Har) -> Har {
     let entries = har.entries.iter().cloned().map(|mut entry| {
-        entry.headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("sec-fetch-"));
+        entry.headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("sec-"));
         entry
     });
     Har { entries: entries.collect(), connection: har.connection.clone() }
@@ -1125,11 +1155,13 @@ fn page_name(url: &str) -> String {
 
 pub fn convert(har: &Har, options: &Options) -> Converted {
     let stripped;
-    let har = if options.include_sec_fetch { har } else { stripped = without_sec_fetch(har); &stripped };
+    let har = if options.include_sec_headers { har } else { stripped = without_sec_headers(har); &stripped };
     let (kept, mut notes) = kept(har, options);
     let connection = &har.connection;
     let mut correlated = Correlated { position: kept.iter().enumerate().map(|(p, e)| (e.index, p)).collect(), ..Default::default() };
-    if kept.iter().any(|e| e.response_body.is_some() || !e.response_headers.is_empty()) {
+    let choice = &options.correlation;
+    let check_correlations = !choice.no_rules || choice.generic || !choice.include.is_empty();
+    if check_correlations && kept.iter().any(|e| e.response_body.is_some() || !e.response_headers.is_empty()) {
         let rules = crate::correlate::load_rules(&options.correlation.rule_files).unwrap_or_else(|error| {
             notes.push(format!("custom correlation rules are not used: {error}"));
             crate::correlate::builtin_rules()
@@ -1147,7 +1179,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         }
     }
 
-    let (mut socket_steps, events) = stream_events(har, &kept, &mut notes);
+    let (mut socket_steps, events) = stream_events(options, har, &kept, &mut notes);
     let mut timeline=kept.clone();timeline.extend(events.iter());
     timeline.sort_by(|a,b|a.start_ms.total_cmp(&b.start_ms));
     // Transactions: the recorder's markers when present, otherwise a new one after an idle gap.
@@ -1177,12 +1209,15 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
 
     let (groups, chains) = header_sets(&kept, connection, &correlated);
 
-    // The origin most requests go to becomes the base URL; the others keep their full URL.
-    let mut origins: HashMap<&str, usize> = HashMap::new();
-    for entry in kept.iter().filter(|e|e.websocket.is_none() && e.sse.is_none()) {
-        *origins.entry(split_url(&entry.url).0).or_default() += 1;
-    }
-    let base = origins.iter().max_by_key(|(origin, count)| (**count, std::cmp::Reverse(**origin))).map(|(origin, _)| (*origin).to_owned()).unwrap_or_default();
+    // Imports without an explicit base keep the most frequently used HTTP origin.
+    let recorded_origin = options.recorded_origin.clone().or_else(|| options.base_url.clone()).unwrap_or_else(|| {
+        let mut origins: HashMap<&str, usize> = HashMap::new();
+        for entry in kept.iter().filter(|e| e.websocket.is_none() && e.sse.is_none()) {
+            *origins.entry(split_url(&entry.url).0).or_default() += 1;
+        }
+        origins.iter().max_by_key(|(origin, count)| (**count, std::cmp::Reverse(**origin)))
+            .map(|(origin, _)| (*origin).to_owned()).unwrap_or_default()
+    });
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     // The plan's order: the test and the profile first, the flow last.
@@ -1191,7 +1226,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     plan.insert("name".into(), literal(&options.name));
     plan.insert("tests".into(), json!({ "recorded": { "duration": "1h", "flows": [{ "flow": "recorded", "loops": 1 }] } }));
     let mut http = Map::new();
-    if !base.is_empty(){http.insert("baseUrl".into(), literal(&base));}
+    let base = options.base_url.as_deref().unwrap_or(&recorded_origin);
+    if !base.is_empty(){http.insert("baseUrl".into(), literal(base));}
     // Redirects are not followed unless asked: the recording holds each hop as a request.
     if connection.follow_redirects {
         http.insert("followRedirects".into(), Value::Bool(true));
@@ -1289,7 +1325,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                 }
                 let rec = options.record_ids.then(|| record_id(entry, &mut taken));
                 let sets: Vec<&(String, Vec<(String, String)>)> = chains.get(&entry.index).into_iter().flatten().map(|&set| &groups[set]).collect();
-                requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, &base, &sets, rec.as_deref(), &mut files, &mut notes) }));
+                requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, if base.is_empty() { "" } else { &recorded_origin }, &sets, rec.as_deref(), &mut files, &mut notes) }));
                 recorded.extend(rec.map(|id| (id, entry.index)));
             }
             for entry in &wave {
