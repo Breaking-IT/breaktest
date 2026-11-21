@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scatter"
+description = "Enables the scatter command without any pre-configured scope."
+commands.allow = ["scatter"]
+
+[[permission]]
+identifier = "deny-scatter"
+description = "Denies the scatter command without any pre-configured scope."
+commands.deny = ["scatter"]

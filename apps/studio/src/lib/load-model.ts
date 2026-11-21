@@ -424,3 +424,15 @@ export function stack(series: Series[]): { name: string; top: [number, number][]
     return band;
   });
 }
+
+/** Peak scheduled load in each unit. Runtime expressions have no static peak. */
+export function plannedPeaks(test: Json | undefined) {
+  if (!test || JSON.stringify(test).includes("${")) return [];
+  const {series} = loadSeries(test);
+  return (["closed", "open"] as const).flatMap(model => {
+    const entries = series.filter(entry => entry.model === model);
+    if (!entries.length) return [];
+    const top = stack(entries).at(-1)!.top;
+    return [{model, peak:top.reduce((max, [,value]) => Math.max(max, value), 0)}];
+  });
+}

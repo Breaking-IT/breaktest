@@ -12,6 +12,18 @@ impl Checker<'_> {
         for (id, test) in &plan.tests {
             let here = at(&[], &["tests", id]);
             let base = at(&here, &["flows"]);
+            for (i, rule) in test.thresholds.iter().enumerate() {
+                let path = at(&here, &["thresholds", &i.to_string()]);
+                if !rule.limit.is_finite() || rule.limit < 0.0 || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0) {
+                    self.error(0, &path, "invalid-threshold", "threshold limits must be finite and nonnegative; errorPct must be between 0 and 100");
+                }
+                if rule.aggregation == Some(ThresholdAggregation::Individual) && rule.name.is_some() {
+                    self.error(0, &path, "invalid-threshold", "individual aggregation applies to every name; omit name");
+                }
+                if rule.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+                    self.error(0, &path, "invalid-threshold", "omit name to select all samples or enter an exact name");
+                }
+            }
             if test.duration.0.is_zero() {
                 self.error(0, &at(&here, &["duration"]), "out-of-range", "`duration` must be more than 0s: it is when the test stops");
             }

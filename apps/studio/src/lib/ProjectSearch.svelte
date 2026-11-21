@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { onMount, untrack } from "svelte";
   import { replaceMatches, type Match, type Scope } from "./project-search";
   let {revision,read,jump,apply,close,main}:{revision:number;read:(dataFiles:boolean)=>Promise<Record<string,string>>;jump:(m:Match)=>Promise<void>;apply:(file:string,before:string,after:string)=>Promise<void>;close:()=>void;main:string}=$props();
@@ -45,7 +46,7 @@
   <header><strong>Project search</strong><button onclick={close} aria-label="Close project search">×</button></header>
   <label class="field">Find<input bind:this={queryInput} bind:value={term} placeholder="Find in project" aria-label="Find in project" onkeydown={(e)=>{if(["Enter","ArrowDown","ArrowUp"].includes(e.key)){e.preventDefault();void step(e.key==="ArrowUp"||e.shiftKey?-1:1);}}}/></label>
   <div><label><input type="checkbox" bind:checked={exact}/> Match case</label> <label><input type="checkbox" bind:checked={word}/> Whole word</label> <label><input type="checkbox" bind:checked={regex}/> Regex</label> <label><input type="checkbox" bind:checked={dataFiles}/> CSV / JSON</label></div>
-  <label class="field">Search in<select bind:value={scope} aria-label="Search scope">{#each Object.entries({all:"All text",urls:"In URLs",headers:"In header values",bodies:"In bodies",names:"In names"}) as [value,label]}<option {value}>{label}</option>{/each}</select></label>
+  <label class="field">Search in<Dropdown aria-label="Search scope" value={scope} onchange={v=>scope=v as Scope} options={Object.entries({all:"All text",urls:"In URLs",headers:"In header values",bodies:"In bodies",names:"In names"}).map(([value,label])=>({value,label}))} /></label>
   <label class="field">Replace with<input bind:value={replacement} aria-label="Replacement"/></label>
   <div><button disabled={busy||active<0} onclick={()=>replace("one")}>Replace one</button> <button disabled={busy||active<0} onclick={()=>replace("file")}>Replace in file ({matches.filter(m=>m.file===matches[active]?.file).length})</button> <button disabled={busy||active<0} onclick={()=>replace("all")}>Replace all ({matches.length})</button></div>
   {#if term}<small aria-live="polite">{busy ? "Searching…" : matches.length+" matches"}</small>{/if}

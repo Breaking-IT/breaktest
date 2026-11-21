@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setValue, addEntry, addStage, limitOf, loadSeries, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
+import { setValue, addEntry, addStage, limitOf, loadSeries, plannedPeaks, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
 
 // A test's form model (typescript-forms.ts), as the test screen edits it.
 const plan: any = { version: 3, name: 'Shop', tests: { load: { duration: '10m', flows: [{ flow: 'browse' }] } } };
@@ -213,4 +213,14 @@ test('an open entry ending on a rate of 0 ends where its last ramp ends, whateve
   assert.deepEqual(series[1].points, [[180, 0], [180, 2], [600, 2]]);
   // A last stage that ends at once on 0.
   assert.deepEqual(loadSeries({ duration: '10m', flows: [{ flow: 'a', model: 'open', stages: [{ rate: 1, ramp: '1m' }, { rate: 0, hold: '2m' }] }] }).series[0].points, [[0, 0], [0, 1], [60, 1], [60, 0]]);
+});
+
+test('planned peak combines concurrent entries in each unit and clips at the test duration', () => {
+  const flows = [
+    {flow:"browse", stages:[{users:100, ramp:"20s"}]},
+    {flow:"login", stages:[{users:10}]},
+    {flow:"checkout", model:"open", stages:[{rate:"60/min", rampTo:11, ramp:"10s"}]},
+  ];
+  assert.deepEqual(plannedPeaks({duration:"10s", flows}), [{model:"closed",peak:60},{model:"open",peak:11}]);
+  assert.deepEqual(plannedPeaks({flows:[{stages:[{users:"${peak}"}]}]}), []);
 });

@@ -101,7 +101,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let token = format!("source-one-{nanos:032x}{:08x},source-two-{nanos:032x}{:08x}", std::process::id(), std::process::id());
     let token = token.as_str();
     bt_writer_db::create_run(&url, &admin, run_id, token).unwrap();
-    let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), error_details: true, response_bodies: true, queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES };
+    let writer = bt_writer_db::Config { local: None, url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), error_details: true, response_bodies: true, queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES };
     let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");

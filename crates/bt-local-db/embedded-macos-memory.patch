@@ -1,0 +1,79 @@
+--- a/engine/memory.rs
++++ b/engine/memory.rs
+@@ -14,9 +14,11 @@
+         if let Some(limit)=configured.into_iter().chain(container).min() {return limit/100*95;}
+         // Use physical capacity rather than a fixed share reserved for this service.
+         // Host availability below provides backpressure when neighbours need RAM.
++        #[cfg(target_os="macos")]
++        let host=mac::physical_bytes().map(|n|n/1024);
+         #[cfg(windows)]
+         let host=crate::host_memory_bytes().map(|(total,_)|total/1024);
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os="macos")))]
+         let host=fs::read_to_string("/proc/meminfo").ok().and_then(|s|s.lines().find(|l|l.starts_with("MemTotal:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok()));
+         host.map_or(1024*MIB*95/100,|kib|kib*1024/100*95)
+     })
+@@ -55,11 +57,41 @@
+ }
+ #[cfg(windows)]
+ fn read_host_memory()->Option<(u64,u64)> {crate::host_memory_bytes().map(|(total,free)|(total/1024,free/1024))}
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os="macos")))]
+ fn read_host_memory()->Option<(u64,u64)> {
+     let info=fs::read_to_string("/proc/meminfo").ok()?;
+     let field=|key:&str|info.lines().find(|l|l.starts_with(key)).and_then(|l|l.split_whitespace().nth(1)).and_then(|v|v.parse::<u64>().ok());
+     Some((field("MemTotal:")?,field("MemAvailable:")?))
++}
++#[cfg(target_os="macos")]
++mod mac {
++    use super::OnceLock;
++    pub(super) fn physical_bytes() -> Option<u64> {
++        let mut total=0u64;
++        let mut len=size_of::<u64>();
++        let code=unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut len, std::ptr::null_mut(), 0) };
++        (code==0 && len==size_of::<u64>()).then_some(total)
++    }
++    pub(super) fn available_bytes() -> Option<u64> {
++        static HOST:OnceLock<libc::mach_port_t>=OnceLock::new();
++        let host=*HOST.get_or_init(||unsafe { libc::mach_host_self() });
++        let mut vm=std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
++        let mut count=libc::HOST_VM_INFO64_COUNT;
++        let code=unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64, vm.as_mut_ptr().cast(), &mut count) };
++        if code!=0 { return None; }
++        let vm=unsafe { vm.assume_init() };
++        let page=unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
++        (page>0).then(||(u64::from(vm.free_count)+u64::from(vm.inactive_count))*page as u64)
++    }
++}
++#[cfg(target_os="macos")]
++fn read_host_memory()->Option<(u64,u64)> {Some((mac::physical_bytes()?/1024,mac::available_bytes()?/1024))}
++#[cfg(target_os="macos")]
++fn rss()->u64 {
++    let mut info=std::mem::MaybeUninit::<libc::mach_task_basic_info>::zeroed();
++    let mut count=libc::MACH_TASK_BASIC_INFO_COUNT;
++    let code=unsafe {libc::task_info(libc::mach_task_self(),libc::MACH_TASK_BASIC_INFO,info.as_mut_ptr().cast(),&mut count)};
++    if code==0 {unsafe {info.assume_init().resident_size}} else {0}
+ }
+ fn host_admits(path:&str,memory:Option<(u64,u64)>)->bool {
+     let reserve=if path.ends_with("/query") || path.ends_with("/verify") {10}
+@@ -70,7 +102,7 @@
+ fn number(path:&str)->Option<u64>{fs::read_to_string(path).ok()?.trim().parse().ok()}
+ #[cfg(windows)]
+ fn rss()->u64 {crate::platform::windows::process_memory().WorkingSetSize as u64}
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os="macos")))]
+ fn rss()->u64 {
+     fs::read_to_string("/proc/self/status").ok().and_then(|s|s.lines().find(|l|l.starts_with("VmRSS:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok())).unwrap_or(0)*1024
+ }
+@@ -87,9 +119,9 @@
+     VALUE.store(value,Ordering::Relaxed);AT.store(now,Ordering::Relaxed);
+     value
+ }
+-#[cfg(windows)]
++#[cfg(any(windows,target_os="macos"))]
+ fn read_working()->u64 {rss()}
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os="macos")))]
+ fn read_working()->u64 {
+     let reclaimable=fs::read_to_string("/sys/fs/cgroup/memory.stat").ok().and_then(|s|s.lines().find(|l|l.starts_with("inactive_file ")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok())).unwrap_or(0);
+     rss().max(number("/sys/fs/cgroup/memory.current").unwrap_or(0).saturating_sub(reclaimable))

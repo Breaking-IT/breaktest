@@ -47,6 +47,7 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = Config {
+        local: None,
         url: format!("http://{}", listener.local_addr().unwrap()),
         run_id: "run".into(),
         token: "source".into(),
@@ -135,6 +136,7 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = Config {
+        local: None,
         url: format!("http://{}", listener.local_addr().unwrap()),
         run_id: "run".into(),
         token: "source".into(),

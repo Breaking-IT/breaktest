@@ -24,7 +24,7 @@ def main():
             cmd=['k6','run','--quiet','--no-usage-report','--config',str(HERE/'config.json'),str(HERE/'k6.js')]
             runenv=env|{'DURATION':f'{seconds}s','CYCLE_MS':str(cycle),'BASE_URL':base,'SUMMARY_FILE':str(out/f'{tag}-summary.json')}
         else:
-            cmd=[str(ROOT/'target/release/bt'),'run',str(out/'source-project'),'--test','one','--duration',f'{seconds}s','--param',f'PACING={cycle:.4f}ms','--insecure','--workers','1','--quiet','--events'];runenv=env
+            cmd=[str(ROOT/'target/release/bt'),'run',str(out/'source-project'),'--no-db','--test','one','--duration',f'{seconds}s','--param',f'PACING={cycle:.4f}ms','--insecure','--workers','1','--quiet','--events'];runenv=env
         with open(out/f'{tag}.stdout','w') as stdout,open(out/f'{tag}.stderr','w') as stderr:
             start=time.monotonic();p=subprocess.Popen(cmd,stdout=stdout,stderr=stderr,env=runenv,cwd=HERE)
             _,status,usage=os.wait4(p.pid,0);elapsed=time.monotonic()-start;p.returncode=os.waitstatus_to_exitcode(status)

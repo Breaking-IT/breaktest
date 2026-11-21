@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
@@ -293,10 +294,7 @@
               <label class:wide={field.type === "code"}>
                 <span>{labels[field.name] ?? field.name}</span>
                 {#if field.choices}
-                  <select value={field.value} onchange={e=>changeControl(field.name,e.currentTarget.value)}>
-                    {#if !field.value && !field.choices.includes("")}<option value="" disabled>Default ({choiceLabels[defaults[field.name]] ?? defaults[field.name] ?? "unset"})</option>{/if}
-                    {#each field.choices as choice}<option value={choice}>{field.type === "boolean" ? (choice === "" ? "Successful (default)" : choice === "true" ? "Successful" : "Failed") : choiceLabels[choice] ?? choice}</option>{/each}
-                  </select>
+                  <Dropdown aria-label={labels[field.name] ?? field.name} value={field.value} onchange={v=>changeControl(field.name,v)} placeholder={`Default (${choiceLabels[defaults[field.name]] ?? defaults[field.name] ?? "unset"})`} options={field.choices.map(choice=>({value:choice,label:field.type === "boolean" ? (choice === "" ? "Successful (default)" : choice === "true" ? "Successful" : "Failed") : choiceLabels[choice] ?? choice}))} />
                 {:else}
                   <input type={field.type === "number" ? "number" : "text"} step="any" value={field.value} placeholder={defaults[field.name] ?? ""} onchange={e=>changeControl(field.name,e.currentTarget.value)} />
                 {/if}
@@ -345,7 +343,7 @@
   .field-grid.rows { grid-template-columns: minmax(0, 1fr); }
   .field-grid label { display: grid; align-content: start; gap: 5px; min-width: 0; }
   .field-grid label span { font-size: 12px; }
-  .field-grid input, .field-grid select { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
+  .field-grid input, .field-grid :global(.dropdown) { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
   .field-grid .wide { grid-column: 1 / -1; }
   @container (max-width: 400px) { .field-grid { grid-template-columns: minmax(0, 1fr); } }
   .kind { text-transform: uppercase; font-size: 11px; color: var(--dim); }

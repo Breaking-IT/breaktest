@@ -126,15 +126,14 @@ and `target/debug/bt` was built last (release on a tie); `BT_BIN=/absolute/path/
 one. `pnpm dev` alone serves the interface in a browser with stand-in data, for interface
 work. The browser version (`bt studio`) does not launch local chat CLIs.
 
-Open **Engine log** in the validation window or load results dock to follow engine messages and
+Open **Engine log** in the validation window or Run view to follow engine messages and
 `logs.info`, `logs.warn`, and `logs.error` output. The Info, Warning, and Error filters switch independently. Each view retains
 the latest 500 lines for its run. Load results also show **Dropped arrivals**, the number of
 scheduled iterations skipped because an open workload reached `maxUsers`. JSON ticks and the
 final summary report this cumulative count as `droppedArrivals`.
 
-Studio shows the engine's path and PID during a run. **CSV results…** chooses a new results
-file for Validate or Run. **Stop** cancels active validation requests and skips the remaining
-steps, flushing completed results; load runs finish active iterations and flush both writers.
+Studio shows the engine's path and PID during a run. **Stop** cancels active validation requests and skips the remaining
+steps, flushing completed results; load runs finish active iterations and flush the database writer.
 The toolbar's **On error** selector overrides the flows' `onError` for one execution (CLI:
 `--on-error continue|stop|stopUser|stopTest`). Studio parses TypeScript without executing it;
 execution uses the same `bt` as the command line and CI. Source it cannot show as a form stays
@@ -181,6 +180,14 @@ download the same file from `http://bt.recorder/ca.cer`.
 HAR transactions come from the BreakTest HAR recorder's markers, or else from idle gaps;
 requests that overlapped in the recording run in `vu.parallel`.
 
+## Thresholds and CI
+
+Set per-test `thresholds` in TypeScript or in Studio’s test editor. For example,
+`{ scope: "request", metric: "errorPct", lt: 1 }` requires
+fewer than 1% failed requests. Studio can suggest a limit from a recent run of
+the same test. At the end of `bt run`, the summary shows each threshold and the
+command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
+
 ## Results
 
 ```bash
@@ -191,6 +198,46 @@ bt run my-test --test load --csv results.csv
 BT_DB_URL=http://localhost:8099 BT_DB_RUN_ID=RUN bt run my-test --test load --csv managed-results.csv
 ```
 
+On Windows, macOS, and Linux, a standalone load run uses the embedded Enterprise storage engine.
+Each load run gets a unique directory under the project's `results/`. Studio validation shows individual requests. CSV output is available from the CLI. To override the destination or run without local storage:
+
+```bash
+bt run my-test --test load --results-dir /tmp/load-results --run-name "Checkout baseline" --description "Warm cache"
+bt results --results-dir /tmp/load-results
+bt results my-test --run-id RUN_ID
+bt run my-test --test load --no-db
+```
+
+In Studio, **Design** opens the script editor. **Run** lets you choose a test, edit its run
+name and description, and start recording to BreakTest DB with live metrics. Return
+to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains up to 4,096 points for the selected series and coarsens older chart
+intervals. Open a stored run in **Results** to see the same dashboard with its saved time series, final statistics, and captured errors. Selecting a metric or zooming the table queries the sealed database for that series or time range.
+
+In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
+
+To share a run, select it in **Results**, open **Edit**, and choose **Export result…**.
+The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen. The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
+
+`results/index.json` holds the overview across runs. Each run's `run.json` holds its
+metadata alongside the portable Enterprise bundle in `data/`. A graceful stop drains
+the writers and seals completed samples. After an abrupt termination, Results marks the run as interrupted and allows deletion once the writer lock is free.
+Zooming a historical chart in Auto mode targets about 500 intervals. At five seconds or less, latency charts use observed timestamps and rate charts use 100 ms buckets. After clearing raw requests, the table uses overlapping one-second aggregates and leaves request percentiles blank.
+
+Final latency statistics use successful sample timings. The overall values use Enterprise's
+count-weighted per-series statistics. The catalog records peak VUs, counts, errors and peak
+passed requests and transactions per rolling minute.
+
+To move a run to Enterprise, pass `results/RUN_ID/data` to Enterprise's
+`breaktest-db/tools/publish_run.py` with the destination store root. Enterprise manages
+its own test registration and display metadata. To bring a sealed Enterprise run into RS,
+publish it under its original storage ID into the project's `results/` and open Results
+or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
+
+The production storage snapshot and its revision are in `crates/bt-local-db`. Refresh it
+with `python3 tools/sync-enterprise-db.py /path/to/breaktest`. The default sync reads the recorded Git revision and pinned source overlay. Use `--check` to verify the generated sources and manifest byte-for-byte. Pass `--revision COMMIT` to adopt a new committed upstream version. The sync exposes the
+in-process service entry point and reapplies the portability and checkpoint key-order patches. Review the generated diff and verify both directions with the
+Enterprise executable when updating. Studio uses the same sealed database on Windows, macOS, and Linux for raw scatter and exact time-range queries, including imported results.
+
 For a managed run, the launcher sets `BT_DB_URL`, `BT_DB_RUN_ID`, and `BT_DB_TOKEN`.
 Use the producer token assigned to this generator, or its comma-separated list of up to four
 distinct lane tokens. Pass credentials in the process environment to keep them out of command
@@ -200,8 +247,8 @@ and `BT_DB_RESPONSE_BODIES=true` to capture the first 64 KiB of a failed respons
 A failed request's row holds its request line, headers and body (first 64 KiB, text only); they are
 put together only when a request fails. With response bodies on, each response keeps at most its
 first 64 KiB on the wire, undecoded, until the request passes or fails.
-Set `BT_DB_ERROR_DETAILS=false` to omit the diagnostic rows and keep the failure counts. For a local
-run, set `BT_DB_URL` and `BREAKTEST_DB_ADMIN_TOKEN` and `bt` creates a run and prints its ID.
+Set `BT_DB_ERROR_DETAILS=false` to omit the diagnostic rows and keep the failure counts. For a standalone run against a remote
+service, set `BT_DB_URL` and `BREAKTEST_DB_ADMIN_TOKEN` and `bt` creates a run and prints its ID.
 
 The writer sends zstd-compressed PostgreSQL COPY batches over HTTP using `breaktest-db-v1`.
 It writes requests, transactions, error details, and VU counts. On Linux and macOS it also
@@ -210,7 +257,7 @@ acknowledges its numbered batches, advances a watermark, and acknowledges a fina
 Undelivered results queue in memory (1 GiB by default; `--db-queue-mb` or `BT_DB_QUEUE_MB` sets it in MiB). A full writer queue or failed delivery makes the command exit unsuccessfully. Shutdown progress
 is reported on stderr using the Enterprise generator’s `BREAKTEST_DB_SHUTDOWN` format.
 
-With BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
+With no thresholds configured and BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
 reports run totals and the writer status. Per-request and per-transaction statistics and
 percentiles are available in the database.
 

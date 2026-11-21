@@ -1,0 +1,531 @@
+--- a/engine/live/bundle.rs
++++ b/engine/live/bundle.rs
+@@ -127,9 +127,8 @@
+     f.write_all(&serde_json::to_vec(&marker).unwrap())
+         .and_then(|_| f.sync_all())
+         .map_err(|_| "503 publication sync")?;
+-    fs::rename(tmp, s.root.join(MARKER)).map_err(|_| "503 publication rename")?;
+-    File::open(&s.root)
+-        .and_then(|f| f.sync_all())
++    crate::platform::publish(tmp, s.root.join(MARKER)).map_err(|_| "503 publication rename")?;
++    crate::platform::sync_directory(&s.root)
+         .map_err(|_| "503 publication directory")?;
+     storage::checkpoints::cleanup(&s.root,s.generation);
+     Ok(marker)
+--- a/engine/live/mod.rs
++++ b/engine/live/mod.rs
+@@ -3,7 +3,10 @@
+ mod chart_changes;
+ use super::*;
+ use std::io::{BufRead, BufReader};
+-use std::net::{TcpListener, TcpStream};
++#[cfg(any(unix, test))]
++use std::net::TcpListener;
++use std::net::TcpStream;
++#[cfg(unix)]
+ use std::os::fd::AsRawFd;
+ use std::sync::{
+     Mutex,
+@@ -310,8 +313,8 @@
+         let tmp = self.root.join(format!("{CLEAN_SHUTDOWN}.tmp"));
+         let mut f = File::create(&tmp).map_err(|_| "503 clean shutdown staging")?;
+         f.write_all(&serde_json::to_vec(&marker).unwrap()).and_then(|_| f.sync_all()).map_err(|_| "503 clean shutdown sync")?;
+-        fs::rename(&tmp, self.root.join(CLEAN_SHUTDOWN)).map_err(|_| "503 clean shutdown publication")?;
+-        File::open(&self.root).and_then(|f| f.sync_all()).map_err(|_| "503 clean shutdown directory sync")?;
++        crate::platform::publish(&tmp, self.root.join(CLEAN_SHUTDOWN)).map_err(|_| "503 clean shutdown publication")?;
++        crate::platform::sync_directory(&self.root).map_err(|_| "503 clean shutdown directory sync")?;
+         Ok(())
+     }
+     /// True when this restore loaded exactly the checkpoint a clean shutdown
+@@ -321,7 +324,7 @@
+         let path = self.root.join(CLEAN_SHUTDOWN);
+         let Ok(bytes) = fs::read(&path) else { return Ok(false) };
+         fs::remove_file(&path).map_err(|_| "503 clean shutdown marker removal")?;
+-        File::open(&self.root).and_then(|f| f.sync_all()).map_err(|_| "503 clean shutdown directory sync")?;
++        crate::platform::sync_directory(&self.root).map_err(|_| "503 clean shutdown directory sync")?;
+         let marker: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+         Ok(marker["run_id"] == self.config["run_id"]
+             && marker["generation"] == json!(self.generation)
+@@ -373,6 +376,7 @@
+     fn fault(&mut self, point: &str) {
+         if self.fault.as_deref() == Some(point) {
+             fs::write(self.root.join("fault-hit"), point).unwrap();
++            #[cfg(unix)]
+             unsafe {
+                 libc::raise(libc::SIGSTOP);
+             }
+@@ -858,8 +862,7 @@
+                     .clone(),
+             );
+         }
+-        File::open(&self.root)
+-            .and_then(|f| f.sync_all())
++        crate::platform::sync_directory(&self.root)
+             .map_err(|e| e.to_string())?;
+         self.fault("after_sync");
+         let mut payload = json!({
+@@ -907,10 +910,9 @@
+         if self.root.join(&name).exists() {
+             return Err("503 checkpoint name collision".into());
+         }
+-        fs::rename(&tmp, self.root.join(&name)).map_err(|e| e.to_string())?;
++        crate::platform::publish(&tmp, self.root.join(&name)).map_err(|e| e.to_string())?;
+         self.fault("after_rename");
+-        File::open(&self.root)
+-            .and_then(|f| f.sync_all())
++        crate::platform::sync_directory(&self.root)
+             .map_err(|e| e.to_string())?;
+         let previous = self.previous_checkpoint;
+         self.previous_checkpoint = Some(self.generation);
+@@ -929,8 +931,7 @@
+                 }
+             }
+         }
+-        File::open(&self.root)
+-            .and_then(|f| f.sync_all())
++        crate::platform::sync_directory(&self.root)
+             .map_err(|e| e.to_string())?;
+         self.generation += 1;
+         self.checkpoint_seq = self.sources.iter().map(|s| s.seq).collect();
+@@ -1103,7 +1104,7 @@
+             {
+                 let q = root.join("quarantine");
+                 fs::create_dir_all(&q).map_err(|e| e.to_string())?;
+-                fs::rename(e.path(), q.join(format!("{}-{n}", s.inc)))
++                crate::platform::publish(e.path(), q.join(format!("{}-{n}", s.inc)))
+                     .map_err(|e| e.to_string())?;
+             }
+         }
+@@ -1656,6 +1657,7 @@
+ #[cfg(test)]
+ mod tests;
+ 
++#[cfg(unix)]
+ pub fn service(a: &[String]) {
+     service::main(a);
+ }
+--- a/engine/live/operations.rs
++++ b/engine/live/operations.rs
+@@ -14,12 +14,16 @@
+ /// Ingest refused because this run's unpublished backlog reached its bound.
+ pub(super) fn backlog_rejected() {BACKLOG.fetch_add(1,Ordering::Relaxed);}
+ extern "C" fn stop(_:libc::c_int) {STOP.store(true,Ordering::SeqCst);}
++#[cfg(unix)]
+ pub(super) fn install() {unsafe {libc::signal(libc::SIGTERM,stop as *const () as libc::sighandler_t);libc::signal(libc::SIGINT,stop as *const () as libc::sighandler_t);}}
+ pub(super) fn response(code:u16) {REQUESTS.fetch_add(1,Ordering::Relaxed);if code==429 {REJECTED.fetch_add(1,Ordering::Relaxed);}if code>=500 {FAILED.fetch_add(1,Ordering::Relaxed);}}
+ pub(super) fn accepted(bytes:usize,samples:usize,duplicate:bool) {
+     if duplicate {DUPLICATES.fetch_add(1,Ordering::Relaxed);}else {BATCHES.fetch_add(1,Ordering::Relaxed);BYTES.fetch_add(bytes as u64,Ordering::Relaxed);SAMPLES.fetch_add(samples as u64,Ordering::Relaxed);}
+ }
+ pub(super) fn counters()->Value {json!({"http_responses_total":REQUESTS.load(Ordering::Relaxed),"http_429_total":REJECTED.load(Ordering::Relaxed),"http_5xx_total":FAILED.load(Ordering::Relaxed),"accepted_batches_total":BATCHES.load(Ordering::Relaxed),"accepted_wire_bytes_total":BYTES.load(Ordering::Relaxed),"accepted_request_samples_total":SAMPLES.load(Ordering::Relaxed),"duplicate_batches_total":DUPLICATES.load(Ordering::Relaxed),"backlog_429_total":BACKLOG.load(Ordering::Relaxed),"active_requests":ACTIVE.load(Ordering::SeqCst)})}
++#[cfg(windows)]
++pub(super) use crate::platform::windows::disk;
++#[cfg(unix)]
+ pub(super) fn disk(root:&Path)->Value {
+     use std::os::unix::ffi::OsStrExt;
+     let Ok(path)=std::ffi::CString::new(root.as_os_str().as_bytes()) else {return Value::Null;};
+--- a/engine/live/optimize.rs
++++ b/engine/live/optimize.rs
+@@ -25,8 +25,8 @@
+     if let Some(stage) = &staging {
+         drop(state);
+         assert!(!dest.exists(), "destination appeared during compaction");
+-        fs::rename(&stage.0, dest).unwrap();
+-        File::open(parent).unwrap().sync_all().unwrap();
++        crate::platform::publish(&stage.0, dest).unwrap();
++        crate::platform::sync_directory(parent).unwrap();
+     }
+     let report=json!({"mode":a[3],"level":level,"source":source,"destination":dest,"optimization_seconds":optimize_seconds,"optimization_cpu_seconds":after["cpu_seconds"].as_f64().unwrap()-cpu["cpu_seconds"].as_f64().unwrap(),"verify_source_seconds":verify_source_seconds,"verify_result_seconds":verify.elapsed().as_secs_f64(),"peak_buffer_charge_bytes":peak_buffer,"usage":usage(),"files":fs::read_dir(dest).unwrap().count(),"bytes":fs::read_dir(dest).unwrap().flatten().map(|e|e.metadata().unwrap().len()).sum::<u64>(),"fingerprints":actual,"verified":true});
+     println!("{report}");
+--- a/engine/live/sealed_summary.rs
++++ b/engine/live/sealed_summary.rs
+@@ -37,8 +37,8 @@
+     let tmp=s.root.join(format!("{HARDWARE}.tmp"));
+     let mut f=File::create(&tmp).map_err(|_|"503 hardware staging")?;
+     f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|_|"503 hardware sync")?;
+-    fs::rename(tmp,s.root.join(HARDWARE)).map_err(|_|"503 hardware rename")?;
+-    File::open(&s.root).and_then(|f|f.sync_all()).map_err(|_|"503 hardware directory sync")?;
++    crate::platform::publish(tmp,s.root.join(HARDWARE)).map_err(|_|"503 hardware rename")?;
++    crate::platform::sync_directory(&s.root).map_err(|_|"503 hardware directory sync")?;
+     Ok(())
+ }
+ fn load(s:&State)->Result<Value> {
+@@ -188,7 +188,7 @@
+     if tmp.exists() {fs::remove_file(&tmp).map_err(|_|"503 stale summary staging")?;}
+     let mut file=File::options().create_new(true).write(true).open(&tmp).map_err(|_|"503 summary staging")?;
+     file.write_all(&compressed).and_then(|_|file.sync_all()).map_err(|_|"503 summary sync")?;
+-    fs::rename(tmp,s.root.join(NAME)).map_err(|_|"503 summary publication")?;
+-    File::open(&s.root).and_then(|f|f.sync_all()).map_err(|_|"503 summary directory sync")?;
++    crate::platform::publish(tmp,s.root.join(NAME)).map_err(|_|"503 summary publication")?;
++    crate::platform::sync_directory(&s.root).map_err(|_|"503 summary directory sync")?;
+     Ok(())
+ }
+--- a/engine/live/service.rs
++++ b/engine/live/service.rs
+@@ -2,7 +2,11 @@
+ //! immutable run/source binding; application operations require the admin token.
+ use super::*;
+ use std::sync::RwLock;
+-use std::os::unix::fs::{OpenOptionsExt,MetadataExt};
++#[cfg(windows)]
++use crate::platform::windows::directory_identity;
++#[cfg(unix)]
++use std::os::unix::fs::MetadataExt;
++#[cfg(unix)]
+ fn directory_identity(p:&Path)->Option<(u64,u64)> {fs::metadata(p).ok().map(|m|(m.dev(),m.ino()))}
+ struct Run {
+     directory: PathBuf,
+@@ -182,14 +186,13 @@
+         let config: Value =
+             serde_json::from_slice(&fs::read(root.join("config.json")).map_err(|_| "404 run")?)
+                 .map_err(|_| "503 run config")?;
+-        let lock = File::options()
++        let lock = crate::platform::private_options()
+             .write(true)
+             .create(true)
+             .truncate(false)
+-            .mode(0o600)
+             .open(root.join("data/writer.lock"))
+             .map_err(|e| e.to_string())?;
+-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
++        if lock.try_lock().is_err() {
+             return Err("409 run already owned".into());
+         }
+         let run = Arc::new(Run {
+@@ -231,7 +234,7 @@
+             let minimum=std::env::var("BT_MIN_FREE_BYTES").ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or(64*1024*1024);
+             let memory=crate::engine::memory::status();
+             let memory_ready=memory["working_bytes"].as_u64().unwrap_or(u64::MAX)<memory["admission_limit_bytes"].as_u64().unwrap_or(0);
+-            let ready=memory_ready && !operations::STOP.load(Ordering::SeqCst) && disk["available_bytes"].as_u64().is_some_and(|n|self.readonly || n>=minimum) && disk["available_inodes"].as_u64().is_some_and(|n|self.readonly || n>0);
++            let ready=memory_ready && !operations::STOP.load(Ordering::SeqCst) && disk["available_bytes"].as_u64().is_some_and(|n|self.readonly || n>=minimum) && disk["available_inodes"].as_u64().is_none_or(|n|self.readonly || n>0);
+             if path=="/ready" {return if ready {Ok(json!({"ready":true}))}else{Err("503 draining or insufficient memory/disk headroom; inspect /status".into())};}
+             let runs=self.runs.try_lock().map(|runs|runs.iter().map(|(id,r)| {
+                 let status=r.state.try_read().map(|s|operations::run(&s)).unwrap_or_else(|_|json!({"busy":true}));
+@@ -325,18 +328,16 @@
+             State::empty(&self.root, config.clone())?;
+             let root = self.root.join(&id);
+             // Cooperate with directory publishers; never race a handoff for this ID.
+-            let publication_lock = File::options().write(true).create(true).truncate(false)
+-                .mode(0o600).open(self.root.join(format!(".publish-{id}.lock")))
++            let publication_lock = crate::platform::private_options().write(true).create(true).truncate(false).open(self.root.join(format!(".publish-{id}.lock")))
+                 .map_err(|_| "503 publication lock")?;
+-            if unsafe { libc::flock(publication_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
++            if publication_lock.try_lock().is_err() {
+                 return Err("409 run publication in progress".into());
+             }
+             fs::create_dir(&root).map_err(|_| "409 run exists")?;
+             fs::create_dir(root.join("data")).map_err(|e| e.to_string())?;
+-            let mut f = File::options()
++            let mut f = crate::platform::private_options()
+                 .write(true)
+                 .create_new(true)
+-                .mode(0o600)
+                 .open(root.join("config.json"))
+                 .map_err(|e| e.to_string())?;
+             f.write_all(&serde_json::to_vec(&config).unwrap())
+@@ -509,10 +510,9 @@
+                 Value::Null => id.to_string(),
+                 t => t.as_str().filter(|t| valid_id(t)).ok_or("400 target_run_id")?.to_string(),
+             };
+-            let publication_lock = File::options().write(true).create(true).truncate(false)
+-                .mode(0o600).open(self.root.join(format!(".publish-{target}.lock")))
++            let publication_lock = crate::platform::private_options().write(true).create(true).truncate(false).open(self.root.join(format!(".publish-{target}.lock")))
+                 .map_err(|_| "503 publication lock")?;
+-            if unsafe { libc::flock(publication_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
++            if publication_lock.try_lock().is_err() {
+                 return Err("409 target publication is in progress".into());
+             }
+             let operation = v["operation_id"].as_str().filter(|id| valid_id(id));
+@@ -559,9 +559,9 @@
+                 state.halted = true;
+                 self.runs.lock().unwrap().remove(id);
+             } else {
+-                fs::rename(&staging.0, &root).map_err(|_| "500 could not publish the trimmed run")?;
+-            }
+-            File::open(&self.root).and_then(|f| f.sync_all()).map_err(|_| "503 storage directory sync")?;
++                crate::platform::publish(&staging.0, &root).map_err(|_| "500 could not publish the trimmed run")?;
++            }
++            crate::platform::sync_directory(&self.root).map_err(|_| "503 storage directory sync")?;
+             return Ok(result);
+         }
+         // Decode producer batches before the exclusive lock: queries and other
+@@ -694,7 +694,7 @@
+                     let removed=self.root.join(format!(".deleted-{id}-{}",now_inc()));
+                     // The run lock is held, so no writer interleaves. A failed
+                     // rename leaves the run intact and readable.
+-                    fs::rename(&root,&removed).map_err(|_|"503 remove run")?;
++                    crate::platform::publish(&root,&removed).map_err(|_|"503 remove run")?;
+                     // Admin-only discard: prevent queued writers from using the old
+                     // state. Publication has drained; remaining encoders own memory only.
+                     s.halted = true;
+@@ -719,7 +719,7 @@
+                     super::trim::exchange(&staging, &root)?;
+                     s.halted = true;
+                     self.runs.lock().unwrap().remove(id);
+-                    File::open(&self.root).and_then(|f| f.sync_all()).map_err(|_| "503 storage directory sync")?;
++                    crate::platform::sync_directory(&self.root).map_err(|_| "503 storage directory sync")?;
+                     let _ = fs::remove_dir_all(&staging);
+                     return Ok(json!({"cleared": streams, "bundle": marker}));
+                 }
+@@ -860,6 +860,7 @@
+ 
+ // Only a complete loopback health request may use the reserved worker. It
+ // still passes normal authentication. Ingestion cannot consume this worker.
++#[cfg(unix)]
+ fn local_health_ready(reader: &BufReader<TcpStream>, loopback: bool) -> bool {
+     if !loopback {return false;}
+     let mut bytes=[0u8;4096];
+@@ -891,6 +892,7 @@
+     }
+     auth.and_then(|v|v.strip_prefix("Bearer "))==Some(admin)
+ }
++#[cfg(unix)]
+ fn reserved_read_ready(reader: &BufReader<TcpStream>, admin: &str) -> bool {
+     let mut bytes=[0u8;8192];
+     let buffered=reader.buffer().len().min(bytes.len());
+@@ -901,6 +903,7 @@
+ 
+ // Idle sockets occupy neither a request slot nor a worker thread. A wake socket
+ // makes completed responses immediately eligible for reuse without a polling delay.
++#[cfg(unix)]
+ fn serve(listener:TcpListener, service:Arc<Service>, timeout:Duration)->Duration {
+     use std::os::unix::net::UnixStream;
+     let (mut wake_read,wake_write)=UnixStream::pair().unwrap();
+@@ -999,6 +1002,7 @@
+         }
+     }
+ }
++#[cfg(unix)]
+ pub(super) fn main(a: &[String]) {
+     assert_eq!(a.len(), 3, "serve ROOT ADDRESS");
+     let root = PathBuf::from(&a[1]);
+@@ -1060,6 +1064,7 @@
+     use super::*;
+     // Run alone: the production server's shutdown counters are process-global.
+     #[test]
++#[cfg(unix)]
+     #[ignore = "isolated TCP admission benchmark; run with --ignored --test-threads=1"]
+     fn query_admission_with_32_blocked_writers() {
+         let root=std::env::temp_dir().join(format!("bt-admission-{}",now_inc()));fs::create_dir(&root).unwrap();
+--- a/engine/live/trim.rs
++++ b/engine/live/trim.rs
+@@ -196,6 +196,11 @@
+ 
+ /// Atomically exchange two complete directories. Never fall back to a pair of
+ /// renames: a crash between them would hide the only published result.
++#[cfg(windows)]
++pub(super) fn exchange(staged: &Path, published: &Path) -> Result<()> {
++    crate::platform::windows::exchange(staged, published).map_err(|e| format!("Could not replace result on this volume: {e}"))
++}
++#[cfg(unix)]
+ pub(super) fn exchange(staged: &Path, published: &Path) -> Result<()> {
+     use std::os::unix::ffi::OsStrExt;
+     let a = std::ffi::CString::new(staged.as_os_str().as_bytes()).map_err(|_| "400 staging path")?;
+@@ -245,10 +250,10 @@
+     Ok(())
+ }
+ 
+-fn maintenance_lock(root: &Path, mode: libc::c_int) -> Result<File> {
+-    use std::os::fd::AsRawFd;
++fn maintenance_lock(root: &Path, exclusive: bool) -> Result<File> {
+     let file = File::options().write(true).create(true).truncate(false).open(root.join(".trim-maintenance.lock")).map_err(|_| "503 trim maintenance lock")?;
+-    if unsafe { libc::flock(file.as_raw_fd(), mode) } != 0 {
++    let locked = if exclusive { file.try_lock().is_ok() } else { file.lock_shared().is_ok() };
++    if !locked {
+         return Err("503 storage maintenance is cleaning up; retry".into());
+     }
+     Ok(file)
+@@ -257,13 +262,13 @@
+ /// Shared, so any number of them run at once; it only excludes crash cleanup,
+ /// which would otherwise remove a staging directory that is still in use.
+ pub(super) fn lease(root: &Path) -> Result<File> {
+-    maintenance_lock(root, libc::LOCK_SH)
++    maintenance_lock(root, false)
+ }
+ /// Crash leftovers: an interrupted trim, clear or delete leaves a staging copy
+ /// (`.trim-*`, `.clear-*`) or an unlinked old run (`.deleted-*`). None of them
+ /// is a live run, so all are removed once no staging operation is in flight.
+ pub(super) fn cleanup(root: &Path) -> Result<()> {
+-    let _lease = maintenance_lock(root, libc::LOCK_EX | libc::LOCK_NB)?;
++    let _lease = maintenance_lock(root, true)?;
+     for entry in fs::read_dir(root).map_err(|_| "503 trim cleanup")? {
+         let entry = entry.map_err(|_| "503 trim cleanup entry")?;
+         let name = entry.file_name();
+--- a/engine/memory.rs
++++ b/engine/memory.rs
+@@ -14,6 +14,9 @@
+         if let Some(limit)=configured.into_iter().chain(container).min() {return limit/100*95;}
+         // Use physical capacity rather than a fixed share reserved for this service.
+         // Host availability below provides backpressure when neighbours need RAM.
++        #[cfg(windows)]
++        let host=crate::host_memory_bytes().map(|(total,_)|total/1024);
++        #[cfg(unix)]
+         let host=fs::read_to_string("/proc/meminfo").ok().and_then(|s|s.lines().find(|l|l.starts_with("MemTotal:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok()));
+         host.map_or(1024*MIB*95/100,|kib|kib*1024/100*95)
+     })
+@@ -50,6 +53,9 @@
+     TOTAL.store(total,Ordering::Relaxed);AVAILABLE.store(available,Ordering::Relaxed);AT.store(now,Ordering::Relaxed);
+     value
+ }
++#[cfg(windows)]
++fn read_host_memory()->Option<(u64,u64)> {crate::host_memory_bytes().map(|(total,free)|(total/1024,free/1024))}
++#[cfg(unix)]
+ fn read_host_memory()->Option<(u64,u64)> {
+     let info=fs::read_to_string("/proc/meminfo").ok()?;
+     let field=|key:&str|info.lines().find(|l|l.starts_with(key)).and_then(|l|l.split_whitespace().nth(1)).and_then(|v|v.parse::<u64>().ok());
+@@ -62,6 +68,9 @@
+     memory.is_none_or(|(total,available)|available>=total/100*reserve)
+ }
+ fn number(path:&str)->Option<u64>{fs::read_to_string(path).ok()?.trim().parse().ok()}
++#[cfg(windows)]
++fn rss()->u64 {crate::platform::windows::process_memory().WorkingSetSize as u64}
++#[cfg(unix)]
+ fn rss()->u64 {
+     fs::read_to_string("/proc/self/status").ok().and_then(|s|s.lines().find(|l|l.starts_with("VmRSS:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok())).unwrap_or(0)*1024
+ }
+@@ -78,6 +87,9 @@
+     VALUE.store(value,Ordering::Relaxed);AT.store(now,Ordering::Relaxed);
+     value
+ }
++#[cfg(windows)]
++fn read_working()->u64 {rss()}
++#[cfg(unix)]
+ fn read_working()->u64 {
+     let reclaimable=fs::read_to_string("/sys/fs/cgroup/memory.stat").ok().and_then(|s|s.lines().find(|l|l.starts_with("inactive_file ")).and_then(|l|l.split_whitespace().nth(1)).and_then(|n|n.parse::<u64>().ok())).unwrap_or(0);
+     rss().max(number("/sys/fs/cgroup/memory.current").unwrap_or(0).saturating_sub(reclaimable))
+--- a/engine/mod.rs
++++ b/engine/mod.rs
+@@ -336,6 +336,7 @@
+ #[cfg(feature = "experiments")]
+ #[path = "../experiments/series.rs"]
+ pub(crate) mod experiment;
++#[cfg(unix)]
+ pub(crate) fn serve(args: &[String]) { live::service(args); }
+ pub(crate) fn probe() { live::service_probe(); }
+ pub(crate) fn inspect(path: &Path) -> Value { live::inspect_full(path) }
+--- a/engine/monitor_segments.rs
++++ b/engine/monitor_segments.rs
+@@ -105,7 +105,7 @@
+     serde_json::to_writer(&mut marker, &manifest).map_err(|e| e.to_string())?;
+     marker
+         .sync_all()
+-        .and_then(|_| File::open(root)?.sync_all())
++        .and_then(|_| crate::platform::sync_directory(root))
+         .map_err(|e| e.to_string())?;
+     Ok(())
+ }
+--- a/engine/monitor_trend.rs
++++ b/engine/monitor_trend.rs
+@@ -2,7 +2,6 @@
+ //! only needed for an unaligned first/last hour while that detail is retained.
+ use super::*;
+ use std::collections::BTreeSet;
+-use std::os::fd::AsRawFd;
+ const HOUR: i64 = 3_600_000_000;
+ const DAY: i64 = 24 * HOUR;
+ type Key = (String, String);
+@@ -112,7 +111,7 @@
+         .collect();
+     let tenant = root.join(".monitoring").join(cid);
+     let lock = File::open(tenant.join(".sweep.lock")).map_err(|_| "404 monitoring dataset")?;
+-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH) } != 0 {
++    if lock.lock_shared().is_err() {
+         return Err("503 monitoring lock".into());
+     }
+     let catalog: Value = serde_json::from_reader(
+--- a/engine/profile.rs
++++ b/engine/profile.rs
+@@ -6,6 +6,9 @@
+ fn enabled()->bool {*OnceLock::get_or_init(&ENABLED,||std::env::var("BT_STORAGE_PROFILE").as_deref()==Ok("1"))}
+ static ENABLED:OnceLock<bool>=OnceLock::new();
+ static STATS:OnceLock<Mutex<BTreeMap<&'static str,(u64,f64,f64)>>>=OnceLock::new();
++#[cfg(windows)]
++use crate::platform::windows::thread_cpu as cpu;
++#[cfg(unix)]
+ fn cpu()->f64 {let mut t=libc::timespec{tv_sec:0,tv_nsec:0};unsafe{libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID,&mut t)};t.tv_sec as f64+t.tv_nsec as f64/1e9}
+ pub(crate) struct Span(Option<(&'static str,Instant,f64)>);
+ pub(crate) fn span(name:&'static str)->Span {Span(enabled().then(||(name,Instant::now(),cpu())))}
+--- a/engine/storage/checkpoints.rs
++++ b/engine/storage/checkpoints.rs
+@@ -30,13 +30,13 @@
+     let mut offset=16+16*n;
+     for &len in &lengths {f.write_all(&offset.to_be_bytes()).unwrap();f.write_all(&len.to_be_bytes()).unwrap();offset+=len;}
+     for (i,len) in lengths.into_iter().enumerate(){assert_eq!(std::io::copy(&mut File::open(live::delta_path(root,i as u64)).unwrap(),&mut f).unwrap(),len);}
+-    f.sync_all().unwrap();fs::rename(tmp,root.join(NAME)).unwrap();File::open(root).unwrap().sync_all().unwrap();
++    f.sync_all().unwrap();crate::platform::publish(tmp,root.join(NAME)).unwrap();crate::platform::sync_directory(root).unwrap();
+ }
+ pub(crate) fn cleanup(root:&Path,n:u64) {
+     // Only called after the versioned bundle marker is committed. Interrupted
+     // cleanup leaves harmless extra files; the inventory names the sealed pack.
+     for i in 0..n {let p=live::delta_path(root,i);if p.exists(){fs::remove_file(p).unwrap();}}
+-    File::open(root).unwrap().sync_all().unwrap();
++    crate::platform::sync_directory(root).unwrap();
+ }
+ #[cfg(test)] mod tests {
+     use super::*;
+--- a/engine/storage/live.rs
++++ b/engine/storage/live.rs
+@@ -354,7 +354,7 @@
+                 .unwrap();
+             f.write_all(&bytes).unwrap();
+             f.sync_all().unwrap();
+-            File::open(&self.files.out).unwrap().sync_all().unwrap();
++            crate::platform::sync_directory(&self.files.out).unwrap();
+         }
+     }
+     pub fn raw(
+@@ -711,10 +711,10 @@
+             .unwrap();
+         f.write_all(&compressed).unwrap();
+         f.sync_all().unwrap();
+-        File::open(&self.files.out).unwrap().sync_all().unwrap();
++        crate::platform::sync_directory(&self.files.out).unwrap();
+         assert!(!dest.exists());
+-        fs::rename(tmp, dest).unwrap();
+-        File::open(&self.files.out).unwrap().sync_all().unwrap();
++        crate::platform::publish(tmp, dest).unwrap();
++        crate::platform::sync_directory(&self.files.out).unwrap();
+         self.next_delta += 1;
+         self.published_series = p.series_end;
+         self.published_labels.extend(p.label_ids);
+@@ -810,7 +810,7 @@
+             if n.ends_with(".tmp") || (n.ends_with(".breaktest-db") && !referenced.contains(&n)) {
+                 let q = self.files.out.join("quarantine");
+                 fs::create_dir_all(&q).unwrap();
+-                fs::rename(e.path(), q.join(n)).unwrap();
++                crate::platform::publish(e.path(), q.join(n)).unwrap();
+             }
+         }
+         state
+@@ -1516,7 +1516,7 @@
+         let mut f=LiveFiles::new(&root,10,usize::MAX);f.asynchronous=true;
+         f.raw(100,0,0,Some(7),Some(true));f.begin_checkpoint(json!({}));
+         // Real I/O failure: the destination disappears before publication.
+-        fs::rename(&root,&moved).unwrap();
++        crate::platform::publish(&root,&moved).unwrap();
+         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||f.finish_checkpoint(true))).is_err());
+         assert!(f.pending_checkpoint.is_none());f.wait_publication();
+         fs::remove_dir_all(moved).unwrap();
+--- a/main.rs
++++ b/main.rs
+@@ -140,6 +140,13 @@
+ }
+ #[cfg(feature = "experiments")]
+ include!("experiments/codecs.rs");
++#[path = "../platform.rs"]
++mod platform;
++#[cfg(windows)]
++pub use platform::windows::host_memory_bytes;
++#[cfg(windows)]
++use platform::windows::usage;
++#[cfg(unix)]
+ fn usage() -> Value {
+     let mut u = std::mem::MaybeUninit::<libc::rusage>::uninit();
+     assert_eq!(
+@@ -168,6 +175,7 @@
+ #[path = "experiments/codec_lab.rs"]
+ mod codec_experiment;
+ /// The public command line has no experiment-generation prefix.
++#[cfg(unix)]
+ fn main() {
+     let args: Vec<String> = std::env::args().collect();
+     match args.get(1).map(String::as_str) {

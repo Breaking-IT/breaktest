@@ -59,7 +59,8 @@ fn publish_live(recorder: &mut Recorder, live: &std::sync::mpsc::Sender<LiveWind
     }
 }
 
-enum Report {
+pub(crate) enum Report {
+    FirstUser { instant: Instant, at: std::time::SystemTime },
     FirstRequest,
     Finished,
 }
@@ -78,7 +79,7 @@ fn first_request_handover(
         }
         if let Some(live) = live {
             publish_live(recorder, &live);
-            let _ = report.send(Report::FirstRequest);
+            if !recorder.studio_details { let _ = report.send(Report::FirstRequest); }
         }
     }));
 }
@@ -91,18 +92,45 @@ struct Gate {
     notify: tokio::sync::Notify,
 }
 
+// Let the reporter collect the first full second across workers, even if their
+// regular handover timers start later. Raw points are only for the scatter stream.
+async fn stream_studio(recorder: Rc<RefCell<Recorder>>, live: std::sync::mpsc::Sender<LiveWindow>, mut scatter: Option<ScatterSubscription>) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut recorder = recorder.borrow_mut();
+        recorder.flush_studio_points();
+        if recorder.progress.first_user.get().is_some_and(|first| first.elapsed() < Duration::from_secs(1)) {
+            if recorder.window.as_ref().is_some_and(|w| !w.is_empty()) { publish_live(&mut recorder, &live); }
+        }
+        if let Some(subscription) = &mut scatter && subscription.has_changed().unwrap_or(false) {
+            recorder.scatter = subscription.borrow_and_update().clone();
+        }
+    }
+}
+
 pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
     run_selected(program, options, None, false)
 }
 
 pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>, parallel: bool) -> Result<Summary, String> {
+    run_controlled(program, options, flow, parallel, None)
+}
+
+/// Interactive Studio sends the selected scatter series on the existing control pipe.
+pub type ScatterSeries = (String, String, Option<String>);
+pub type ScatterSubscription = tokio::sync::watch::Receiver<Option<ScatterSeries>>;
+pub fn scatter_channel() -> (tokio::sync::watch::Sender<Option<ScatterSeries>>, ScatterSubscription) {
+    tokio::sync::watch::channel(None)
+}
+
+pub fn run_controlled(program: Arc<Program>, options: &Options, flow: Option<&str>, parallel: bool, scatter: Option<ScatterSubscription>) -> Result<Summary, String> {
     if let Some(id) = flow && !program.flows.contains_key(id) {
         return Err(format!("flow `{id}` does not exist"));
     }
     // Flow-only plans are useful while authoring. Validation needs no load model,
     // and must not mutate the plan or silently ignore an explicit test name.
     let validation_test = (options.validate && options.test.is_none()).then(|| Arc::new(LoadTest {
-        duration: Duration::ZERO, profile: None, metrics_precision: MetricsPrecision::default(), setup: Vec::new(), teardown: Vec::new(), sequence: false,
+        thresholds: Vec::new(), duration: Duration::ZERO, profile: None, metrics_precision: MetricsPrecision::default(), setup: Vec::new(), teardown: Vec::new(), sequence: false,
         workloads: program.flows.keys().filter(|id| flow.is_none_or(|f| f == id.as_str())).map(|flow| Workload {
             name: flow.clone(), flow: flow.clone(),
             shape: Shape::Closed { users: Vec::new(), loops: Some(1), user_duration: None, pacing: None },
@@ -199,7 +227,6 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         None => None,
     };
     let tls = Arc::new(Tls::new(versions, options.insecure, client_certificate)?);
-    let progress = Arc::new(Progress::default());
     let script_stop = Arc::new(AtomicBool::new(false));
 
     let mut started = Instant::now();
@@ -229,8 +256,9 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         MetricsPrecision::Microseconds => bt_writer_csv::Precision::Microseconds,
     };
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with_precision(path, stop.clone(), program.retry, csv_precision)).transpose()?;
-    // A database-only run leaves per-series history and percentiles to the store.
-    let retain_summary = writer.is_none() || options.events || csv.is_some();
+    let rules = if options.validate { &[][..] } else { &test.thresholds };
+    // Local CLI runs print a final per-series table even with --quiet.
+    let retain_summary = !rules.is_empty() || options.writer.as_ref().is_none_or(|w| w.local.is_some()) || options.events || csv.is_some();
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
@@ -240,8 +268,15 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let final_tick = events && !options.validate;
+    let capture_baseline = !options.validate && (final_tick || options.writer.as_ref().is_some_and(|w| w.local.is_some()));
+    let track_rpm = capture_baseline || rules.iter().any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
     let range_details = final_tick && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
+    let report = Arc::new(report);
+    let progress = Arc::new(Progress {
+        first_user_signal: if final_tick || users_to.is_some() { Arc::downgrade(&report) } else { Default::default() },
+        ..Progress::default()
+    });
     let reporter = if !print && users_to.is_none() && !events {
         None
     } else {
@@ -251,9 +286,19 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
             let mut ticks = 0u64;
             let report_users = |progress: &Progress| {
                 if let Some(sender) = &users_to {
+                    // Both clocks are read under the peak's lock, so rows leave in time order.
+                    let (peak, now) = {
+                        let mut pending = progress.pending_peak.lock().unwrap_or_else(|e| e.into_inner());
+                        (pending.take(), std::time::SystemTime::now())
+                    };
+                    let current = progress.users.load(Ordering::Relaxed) as i32;
+                    // A peak the regular row already shows needs no row of its own.
+                    if let Some((at, active, started, finished)) = peak.filter(|peak| peak.1 > current) {
+                        let _ = sender.send(bt_writer_db::Message::Users { at, active, started, finished });
+                    }
                     let message = bt_writer_db::Message::Users {
-                        at: std::time::SystemTime::now(),
-                        active: progress.users.load(Ordering::Relaxed) as i32,
+                        at: now,
+                        active: current,
                         started: progress.users_started.load(Ordering::Relaxed) as i32,
                         finished: progress.users_finished.load(Ordering::Relaxed) as i32,
                     };
@@ -284,6 +329,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                 let mut bins: std::collections::HashMap<_, _> =
                     interval.iter().map(|(key, stats)| (key.clone(), stats.latency_bins())).collect();
                 merge_series(&mut cumulative, interval);
+                let users = progress.users.load(Ordering::Relaxed);
                 if first_request && joined.is_empty() { return; }
                 errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
                 errors.truncate(20);
@@ -322,7 +368,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                         "finished": finished,
                         "recentErrors": errors,
                         "seconds": run_started.elapsed().as_secs_f64(),
-                        "users": progress.users.load(Ordering::Relaxed),
+                        "users": users,
                         "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
                         "requests": progress.requests.load(Ordering::Relaxed),
                         "errors": progress.errors.load(Ordering::Relaxed),
@@ -332,8 +378,26 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
             };
             let period = Duration::from_millis(200);
             let mut next_tick = Instant::now() + period;
+            let mut next_ui = (events && !range_details).then(|| Instant::now() + Duration::from_secs(1));
             loop {
-                match signals.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                let wake = next_ui.map_or(next_tick, |ui| ui.min(next_tick));
+                match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+                    Ok(Report::FirstUser { instant, at }) => {
+                        if let Some(db) = &users_to {
+                            let _ = db.send(bt_writer_db::Message::Users { at, active:1, started:1, finished:0 });
+                        }
+                        if final_tick {
+                            println!("{}", serde_json::json!({
+                                "type":"tick", "startup":range_details, "finished":false, "metricsPrecision":precision,
+                                "seconds":instant.duration_since(run_started).as_secs_f64(),
+                                "users":1, "requests":0, "errors":0, "rows":[], "droppedArrivals":0, "recentErrors":[],
+                            }));
+                        }
+                        if range_details {
+                            next_ui = Some(instant + Duration::from_secs(1));
+                        }
+                        continue;
+                    }
                     Ok(Report::FirstRequest) => {
                         report_tick(false, true);
                         continue;
@@ -341,14 +405,15 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     Ok(Report::Finished) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                next_tick = Instant::now() + period;
-                ticks += 1;
-                if ticks.is_multiple_of(5) {
-                    report_users(&progress);
-                    if events {
-                        report_tick(false, false);
-                    }
+                let now = Instant::now();
+                if let Some(ui) = next_ui && now >= ui {
+                    report_tick(false, false);
+                    next_ui = Some(now + Duration::from_secs(1));
                 }
+                if now < next_tick { continue; }
+                next_tick = now + period;
+                ticks += 1;
+                if ticks.is_multiple_of(5) { report_users(&progress); }
                 if print && ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
                     let seconds = run_started.elapsed().as_secs();
@@ -379,6 +444,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout, precision)));
         recorder.borrow_mut().retain_summary = retain_summary;
+        recorder.borrow_mut().track_rpm = track_rpm;
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
@@ -388,17 +454,28 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         });
         if !options.validate {
             let mut recorder = recorder.borrow_mut();
+            recorder.studio_details = range_details;
+            recorder.all_scatter = scatter.is_none();
             recorder.window = options.events.then(Default::default);
-            first_request_handover(&mut recorder, plans.len(), db, live_sender.clone(), report.clone());
+            first_request_handover(&mut recorder, plans.len(), db, live_sender.clone(), report.as_ref().clone());
         }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker { script_stop: script_stop.clone(), run_stop: crate::exec::RunStop::new(stop.clone()), program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None, alive: alive.clone() };
         let local = tokio::task::LocalSet::new();
+        if let Some(live) = live_sender.clone().filter(|_| range_details) {
+            local.spawn_local(stream_studio(recorder.clone(), live, scatter.clone()));
+        }
         local.block_on(&runtime, worker.lifecycle(&test.setup, false));
+        if let Some(live) = &live_sender { publish_live(&mut recorder.borrow_mut(), live); }
         Some((runtime, local, worker, recorder, plans.len()))
     };
     // Workload durations start after setup, rather than consuming the setup time.
     if lifecycle.is_some() { started = Instant::now(); }
+
+    if range_details {
+        let workload_start_ms = start_ms + started.duration_since(run_started).as_millis() as u64;
+        println!("{}", serde_json::json!({"type":"workloadStarted","startMs":workload_start_ms,"durationSeconds":test.duration.as_secs_f64()}));
+    }
 
     let handles: Vec<_> = plans
         .into_iter()
@@ -406,18 +483,21 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         .map(|(index, tasks)| {
             let csv_sink = csv.as_ref().map(|writer| writer.sender());
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::with_precision(config, timestamp_precision)));
+            let scatter = scatter.clone();
             let script_stop = script_stop.clone();
             let (events, live_to) = (options.events, live_sender.clone());
-            let report = report.clone();
+            let report = report.as_ref().clone();
             let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
             let (validate, next_user, gates, alive) = (options.validate, next_user.clone(), gates.clone(), alive.clone());
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
             std::thread::spawn(move || {
+                let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout, precision)));
                 recorder.borrow_mut().retain_summary = retain_summary;
+                recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().csv = csv_sink;
                 recorder.borrow_mut().retry = program.retry;
                 let sender = sink.map(|(sender, rows)| {
@@ -430,21 +510,16 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
-                    recorder.studio_details = !validate && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
+                    recorder.all_scatter = scatter.is_none();
+                    recorder.studio_details = range_details;
                     if !validate { recorder.window = Some(Default::default()); }
                 }
                 if !validate {
                     first_request_handover(&mut recorder.borrow_mut(), index, sender.clone(), live_to.clone(), report);
                 }
                 local.block_on(&runtime, async {
-                    let points = recorder.borrow().studio_details.then(|| {
-                        let recorder = recorder.clone();
-                        tokio::task::spawn_local(async move {
-                            loop {
-                                tokio::time::sleep(Duration::from_millis(40)).await;
-                                recorder.borrow_mut().flush_studio_points();
-                            }
-                        })
+                    let points = live_to.clone().filter(|_| range_details).map(|live| {
+                        tokio::task::spawn_local(stream_studio(recorder.clone(), live, scatter))
                     });
                     // For the live view: what this thread saw in the last second.
                     let live = live_to.clone().filter(|_| !validate).map(|live_to| {
@@ -519,6 +594,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                 drop(worker);
                 drop(local);
                 Rc::try_unwrap(recorder).ok().expect("recorder still in use").into_inner()
+
             })
         })
         .collect();
@@ -527,9 +603,12 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     drop(checked);
 
     let mut merged = Recorder::new(progress.clone(), false, precision);
+    let mut worker_failed = false;
     for handle in handles {
-        let recorder = handle.join().map_err(|_| "a worker thread failed".to_owned())?;
-        merged.merge(recorder);
+        match handle.join() {
+            Ok(recorder) => merged.merge(recorder),
+            Err(_) => worker_failed = true,
+        }
     }
     if let Some((runtime, local, worker, recorder, index)) = lifecycle {
         local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
@@ -552,12 +631,21 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     });
     let written = writer.map(|(writer, _)| writer.finish());
     let csv_written = csv.map(|writer| writer.finish());
+    if worker_failed { return Err("a worker thread failed".into()); }
     if let Some(entries) = live_entries {
         merge_series(&mut merged.entries, entries?);
     }
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
+    let incomplete = if stop.load(Ordering::Relaxed) || script_stop.load(Ordering::Relaxed) {
+        Some("run stopped early")
+    } else if merged.script_errors > 0 || matches!(written, Some(Err(_))) || matches!(csv_written, Some(Err(_))) {
+        Some("run or result collection failed")
+    } else { None };
+    let thresholds = crate::thresholds::evaluate(&entries, precision, rules, capture_baseline && incomplete.is_none(), incomplete);
     Ok(Summary {
+        thresholds,
         metrics_precision: precision,
+        max_users: progress.max_users.load(Ordering::Relaxed),
         written,
         csv_written,
         entries,
@@ -572,6 +660,15 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         time_to_first_byte: crate::startup::time_to_first_byte(),
         startup_phases: crate::startup::phases(),
     })
+}
+
+// Signal sibling workers immediately, even if the coordinator is still joining
+// an earlier thread that depends on work assigned to the failed one.
+struct CancelOnWorkerPanic(Arc<AtomicBool>);
+impl Drop for CancelOnWorkerPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() { self.0.store(true, Ordering::Release); }
+    }
 }
 
 struct Worker {
@@ -658,8 +755,7 @@ impl Worker {
             let user = crate::exec::Held::new(self.create_user(name, Some(OnError::StopTest), index));
             let flow = &self.program.flows[name];
             let progress = self.recorder.borrow().progress.clone();
-            progress.users.fetch_add(1, Ordering::Relaxed);
-            progress.users_started.fetch_add(1, Ordering::Relaxed);
+            progress.start_user();
             let setup = match user.profile_rows() {
                 Ok(()) => self.iteration(&user, &flow.setup).await,
                 ended => ended,
@@ -769,8 +865,7 @@ impl Worker {
             background.keep.set(!workload.new_user_each_iteration);
         }
         let progress = self.recorder.borrow().progress.clone();
-        progress.users.fetch_add(1, Ordering::Relaxed);
-        progress.users_started.fetch_add(1, Ordering::Relaxed);
+        progress.start_user();
         let flow = &self.program.flows[&workload.flow];
         // The profile's CSV files give their first row before the flow's setup, and the next
         // one at the start of every later iteration.
@@ -855,8 +950,7 @@ impl Worker {
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
                 let user = crate::exec::Held::new(worker.user(workload, index));
-                progress.users.fetch_add(1, Ordering::Relaxed);
-                progress.users_started.fetch_add(1, Ordering::Relaxed);
+                progress.start_user();
                 let flow = &worker.program.flows[&workload.flow];
                 let setup = match user.profile_rows() {
                     Ok(()) => user.iteration(&flow.setup).await,

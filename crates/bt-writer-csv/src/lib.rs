@@ -143,7 +143,7 @@ impl Writer {
                         {
                             Ok(bytes) => {
                                 output.write_all(&bytes)?;
-                                if stdout { output.flush()?; }
+                                if stdout || rows == 0 { output.flush()?; }
                                 rows += 1;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,

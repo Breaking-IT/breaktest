@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-transfer-result"
+description = "Enables the transfer_result command without any pre-configured scope."
+commands.allow = ["transfer_result"]
+
+[[permission]]
+identifier = "deny-transfer-result"
+description = "Denies the transfer_result command without any pre-configured scope."
+commands.deny = ["transfer_result"]

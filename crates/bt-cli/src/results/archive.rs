@@ -1,0 +1,240 @@
+//! A .btresult is a ZIP of a single sealed DB inventory plus Studio metadata.
+//! Read by inventory name and verify payloads before publishing a run.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::io::{self, Read};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+pub(super) const DASHBOARD: &str = "dashboard.json";
+const MAX_METADATA: u64 = 64 * 1024 * 1024;
+const VERSION: &str = "breaktest-result-v1";
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub(super) fn bundle_dir(root: &Path, id: &str) -> PathBuf {
+    let dir = root.join(id);
+    if dir.join("bundle.json").is_file() {
+        dir
+    } else {
+        dir.join("data")
+    }
+}
+
+fn portable_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !matches!(
+            base.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+}
+
+fn inventory<'a>(marker: &'a Value, id: &str) -> Result<Vec<(&'a str, u64, &'a str)>> {
+    if marker["run_id"] != id
+        || marker["sealed"] != true
+        || !matches!(
+            marker["format"].as_str(),
+            Some("breaktest-run-bundle-v1" | "breaktest-run-bundle-v2" | "breaktest-run-bundle-v3")
+        )
+    {
+        return Err("Invalid sealed result bundle".into());
+    }
+    let mut names = HashSet::new();
+    let mut entries = Vec::new();
+    for item in marker["files"]
+        .as_array()
+        .ok_or("Missing bundle inventory")?
+    {
+        let name = item["name"].as_str().ok_or("Missing file name")?;
+        if name.is_empty()
+            || !portable_name(name)
+            || name.starts_with('.')
+            || name.ends_with('.')
+            || name.len() > 255
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || name.eq_ignore_ascii_case("bundle.json")
+            || !names.insert(name.to_ascii_lowercase())
+        {
+            return Err("Invalid or repeated archive file name".into());
+        }
+        entries.push((
+            name,
+            item["bytes"].as_u64().ok_or("Missing file size")?,
+            item["sha256"].as_str().ok_or("Missing file checksum")?,
+        ));
+    }
+    if !names.contains("manifest.json") {
+        return Err("Missing DB manifest".into());
+    }
+    Ok(entries)
+}
+
+fn options(size: u64) -> SimpleFileOptions {
+    SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1))
+        .large_file(size >= u32::MAX as u64)
+}
+
+pub fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
+    let _lock = lock_file(&root.join(".edit.lock"))?;
+    let _view=edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    let record = edit::record(root, id)?;
+    let dir = bundle_dir(root, id);
+    if dir.is_symlink() {
+        return Err("Invalid bundle directory".into());
+    }
+    let marker = read(&dir.join("bundle.json"))?;
+    let mut archive = ZipWriter::new(output);
+    for (name, data) in [
+        ("result.json", json!({"format":VERSION,"run":record})),
+        ("data/bundle.json", marker.clone()),
+    ] {
+        archive.start_file(name, options(0)).map_err(err)?;
+        serde_json::to_writer(&mut archive, &data).map_err(err)?;
+    }
+    let dashboard = studio_dashboard(root, id)?;
+    archive
+        .start_file(DASHBOARD, options(dashboard.get().len() as u64))
+        .map_err(err)?;
+    archive.write_all(dashboard.get().as_bytes()).map_err(err)?;
+    for (name, size, _) in inventory(&marker, id)? {
+        let path = dir.join(name);
+        let meta = fs::symlink_metadata(&path).map_err(err)?;
+        if !meta.is_file() || meta.len() != size {
+            return Err(format!("Invalid bundle file {name}"));
+        }
+        archive
+            .start_file(format!("data/{name}"), options(size))
+            .map_err(err)?;
+        io::copy(&mut File::open(path).map_err(err)?, &mut archive).map_err(err)?;
+    }
+    archive.finish().map_err(err)?;
+    Ok(())
+}
+
+pub fn export_file(root: &Path, id: &str, out: &Path) -> Result<Value> {
+    if !out
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("btresult"))
+    {
+        return Err("Choose a file with the .btresult extension".into());
+    }
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    export(root, id, tmp.as_file_mut())?;
+    tmp.as_file().sync_all().map_err(err)?;
+    tmp.persist(out).map_err(err)?;
+    Ok(Value::Null)
+}
+
+fn metadata(zip: &mut ZipArchive<File>, name: &str) -> Result<Value> {
+    let mut input = zip
+        .by_name(name)
+        .map_err(|_| format!("Missing {name} in result archive"))?;
+    if input.size() > MAX_METADATA {
+        return Err(format!("Invalid {name} size"));
+    }
+    let mut bytes = Vec::new();
+    (&mut input)
+        .take(MAX_METADATA + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() as u64 != input.size() {
+        return Err(format!("Incomplete {name}"));
+    }
+    serde_json::from_slice(&bytes).map_err(err)
+}
+
+pub fn import(root: &Path, file: File) -> Result<Value> {
+    let mut zip = ZipArchive::new(file).map_err(|e| format!("Invalid result archive: {e}"))?;
+    let envelope = metadata(&mut zip, "result.json")?;
+    if envelope["format"] != VERSION {
+        return Err("Unsupported test result archive version".into());
+    }
+    let record = &envelope["run"];
+    let id = record["id"]
+        .as_str()
+        .filter(|id| valid_id(id) && portable_name(id))
+        .ok_or("Invalid run ID")?;
+    if !record["name"].is_string()
+        || !matches!(record["status"].as_str(), Some("finished" | "failed" | "stopped" | "incomplete"))
+        || !record["startedMs"].is_number()
+        || !record["totals"].is_object()
+    {
+        return Err("Missing saved run metadata".into());
+    }
+    let marker = metadata(&mut zip, "data/bundle.json")?;
+    let entries = inventory(&marker, id)?;
+    if zip.len() != entries.len() + 3 {
+        return Err("Unexpected files in result archive".into());
+    }
+    fs::create_dir_all(root).map_err(err)?;
+    let expanded = entries.iter().try_fold(0u64, |sum, (_,size,_)|sum.checked_add(*size)).ok_or("Invalid inventory size")?;
+    if expanded >= bt_local_db::Embedded::available_bytes(root)? { return Err("Insufficient disk space for the imported run".into()); }
+    let _edit = lock_file(&root.join(".edit.lock"))?;
+    let tmp = edit::staging_directory(root)?;
+    let staged = tmp.path().join(id);
+    let data = staged.join("data");
+    fs::create_dir_all(&data).map_err(err)?;
+    atomic_json(&data.join("bundle.json"), &marker)?;
+    for (name, size, hash) in entries {
+        let mut input = zip.by_name(&format!("data/{name}")).map_err(err)?;
+        if input.size() != size {
+            return Err(format!("Incorrect size for {name}"));
+        }
+        let mut out = File::create_new(data.join(name)).map_err(err)?;
+        let mut digest = Sha256::new();
+        let mut buf = [0; 64 * 1024];
+        let mut left = size;
+        loop {
+            let n = input.read(&mut buf).map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            left = left.checked_sub(n as u64).ok_or("Incorrect bundle size")?;
+            out.write_all(&buf[..n]).map_err(err)?;
+            digest.update(&buf[..n]);
+        }
+        if left != 0 || hex::encode(digest.finalize()) != hash {
+            return Err(format!("Checksum mismatch for {name}"));
+        }
+        out.sync_all().map_err(err)?;
+    }
+    // The portable dashboard remains in v1 archives for older viewers.
+    // This viewer queries the sealed DB directly on all supported platforms.
+    {
+        let input = zip.by_name(DASHBOARD).map_err(err)?;
+        let expected = input.size();
+        if io::copy(&mut input.take(expected.saturating_add(1)), &mut io::sink()).map_err(err)? != expected {
+            return Err("Incomplete dashboard".into());
+        }
+        bt_local_db::Embedded::validate_import(&data, id)?;
+        let db = bt_local_db::Embedded::open(tmp.path(), native::key()?, true)?;
+        db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
+    }
+    atomic_json(&staged.join("run.json"), record)?;
+    let _catalog = lock_catalog(root)?;
+    let dest = root.join(id);
+    if dest.exists() {
+        if edit::record(root, id)? == *record
+            && read(&bundle_dir(root, id).join("bundle.json"))? == marker
+        {
+            return Ok(record.clone());
+        }
+        return Err("A different version of this run already exists in these results".into());
+    }
+    edit::ids_to_repair(root, &[id.to_owned()])?;
+    fs::rename(staged, dest).map_err(err)?;
+    edit::recover_index(root)?;
+    Ok(record.clone())
+}
