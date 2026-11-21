@@ -1,7 +1,7 @@
 # VU capacity by memory budget
 
 From the repository root, build the release client and run the benchmark on macOS or Linux.
-The runner uses Python 3, Node.js and OpenSSL. The loaded case needs at least six available
+The runner uses Python 3.9 or later, Node.js and OpenSSL. The loaded case needs at least six available
 file descriptors and local TCP ports per VU in each trial. The runner raises its soft
 descriptor limit as far as the system allows, up to 65,536, and tests the largest feasible count before reporting a
 descriptor-limited lower bound (`overBudgetVUs: null`). Give the client and server enough
@@ -32,8 +32,9 @@ once per profile and reused across the two searches. The JSON retains peak bytes
 count. A trial that does not complete its workload is retried, up to three attempts, and
 listed under `excludedTrials`. After an interruption, `--resume` continues with the peaks
 already in `--out`, preserving other profiles and prior exclusions. Checkpoints are replaced
-atomically. Resume requires a matching engine name and, for BreakTest, a matching binary
-SHA-256. Start a new file for older BreakTest results without this identity. With a higher
+atomically. Resume requires the same host (platform and logical CPU count), a matching engine name and,
+for BreakTest, a matching binary SHA-256; for k6 and Gatling, a matching tool version. Start a
+new file for older results without this identity. With a higher
 descriptor limit, resume can extend an earlier lower bound. These brackets describe a single run on this machine. Allow headroom for run-to-run
 variation when picking a deployment limit.
 

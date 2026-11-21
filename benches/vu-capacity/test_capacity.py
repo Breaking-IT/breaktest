@@ -1,8 +1,10 @@
-"""Run with python3 -m unittest discover -s benches/vu-capacity."""
+"""Run with python3 -m unittest discover -s benches/vu-capacity (Python 3.9 or later)."""
 from contextlib import nullcontext, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import platform
 import sys
 import tempfile
 import unittest
@@ -17,13 +19,18 @@ class CapacityTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name) / "results.json"
-        self.enterContext(patch.object(run, "peer", return_value=nullcontext([])))
-        self.enterContext(redirect_stdout(io.StringIO()))
+        # `enterContext` needs Python 3.11; the system Python of macOS is older.
+        for manager in (patch.object(run, "peer", return_value=nullcontext([])),
+                        patch.object(compare, "tool_version", return_value="k6 v1"),
+                        redirect_stdout(io.StringIO())):
+            manager.__enter__()
+            self.addCleanup(manager.__exit__, None, None, None)
+        self.host = {"platform": platform.platform(), "logicalCPUs": os.cpu_count()}
 
     def test_resume_preserves_other_profiles_and_exclusions(self):
         old_failure = {"users": 32, "attempt": 1, "reason": "earlier timeout"}
         idle = {"peakBytes": {"32": 400}, "budgets": {}, "excludedTrials": []}
-        data = {"tool": "k6", "profiles": {"idle": idle, "loaded": {
+        data = {"tool": "k6", "toolVersion": "k6 v1", **self.host, "profiles": {"idle": idle, "loaded": {
             "peakBytes": {"32": 320}, "excludedTrials": [old_failure]}}}
         self.out.write_text(json.dumps(data))
         calls = []
@@ -124,6 +131,31 @@ class CapacityTests(unittest.TestCase):
                 for edge in result["budgets"].values():
                     self.assertEqual(edge, {"fitVUs": ceiling, "overBudgetVUs": None})
 
+
+    def test_resume_rejects_another_host_or_tool_version(self):
+        saved = {"tool": "k6", "toolVersion": "k6 v0", **self.host, "profiles": {}}
+        self.out.write_text(json.dumps(saved))
+        argv = ["compare.py", "--resume", "--tool", "k6", "--out", str(self.out), "--profiles", "idle"]
+        with (patch.object(sys, "argv", argv), patch.object(compare.subprocess, "run"),
+              self.assertRaisesRegex(SystemExit, "toolVersion")):
+            compare.main()
+        saved.update(toolVersion="k6 v1", logicalCPUs=self.host["logicalCPUs"] + 1)
+        self.out.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(SystemExit, "logicalCPUs"):
+            run.checkpoint(self.out, True, "k6")
+        self.assertEqual(json.loads(self.out.read_text()), saved)
+
+    def test_checkpoint_keeps_the_mode_of_the_file_it_replaces(self):
+        report = run.reporter({"profiles": {}}, "idle", self.out)
+        umask = os.umask(0o027)
+        try:
+            report({}, {}, [])
+        finally:
+            os.umask(umask)
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o640)
+        self.out.chmod(0o604)
+        report({}, {}, [])
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o604)
 
 if __name__ == "__main__":
     unittest.main()

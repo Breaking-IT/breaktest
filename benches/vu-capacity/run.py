@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import resource
+import stat
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,16 @@ def search(binary, folder, profile, measure_trial=measure, report=None, origins_
     return {"peakBytes": trials, "budgets": brackets, "excludedTrials": excluded}
 
 
+def identify(result, path, resumed, **identity):
+    """Record what produced a checkpoint. A resumed one must come from the same client and host:
+    peaks of another build, tool version or machine do not belong in one search."""
+    for key, value in identity.items():
+        if resumed and result.get(key) != value:
+            raise SystemExit(f"Cannot resume {path}: {key} differs or is missing. "
+                             "Use a new output for this client and host.")
+        result[key] = value
+
+
 def checkpoint(path, resume, tool, binary=None):
     identity = {"tool": tool}
     if binary is not None:
@@ -164,27 +175,30 @@ def checkpoint(path, resume, tool, binary=None):
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         identity["binarySha256"] = digest.hexdigest()
-    if resume and path.exists():
-        saved = json.loads(path.read_text())
-        for key, expected in identity.items():
-            if saved.get(key) != expected:
-                raise SystemExit(f"Cannot resume {path}: {key} differs or is missing. "
-                                 "Use a new output for this client.")
-        return saved
-    return {"platform": platform.platform(), "logicalCPUs": os.cpu_count(),
-            **identity, "profiles": {}}
+    resumed = resume and path.exists()
+    result = json.loads(path.read_text()) if resumed else {"profiles": {}}
+    identify(result, path, resumed, **identity, platform=platform.platform(), logicalCPUs=os.cpu_count())
+    return result
 
 
 def reporter(result, profile, out):
     def report(trials, brackets, excluded):
         result["profiles"].setdefault(profile, {}).update(
             peakBytes=trials, budgets=brackets, excludedTrials=excluded)
+        # A temporary file is private. Keep the mode of the file it replaces, or the umask's.
+        if out.exists():
+            mode = stat.S_IMODE(out.stat().st_mode)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
         fd, temporary = tempfile.mkstemp(dir=out.parent)
         path = Path(temporary)
         try:
             with os.fdopen(fd, "w") as stream:
                 json.dump(result, stream, indent=2)
                 stream.write("\n")
+            path.chmod(mode)
             path.replace(out)
         finally:
             path.unlink(missing_ok=True)

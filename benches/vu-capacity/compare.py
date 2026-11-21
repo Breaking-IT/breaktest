@@ -3,12 +3,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from run import HERE, checkpoint, descriptor_limit, loaded_users, reporter, search
+from run import HERE, checkpoint, descriptor_limit, identify, loaded_users, reporter, search
 
 JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLevel=20",
        "-XX:MaxTrivialSize=12", "--add-opens=java.base/java.nio=ALL-UNNAMED",
@@ -46,6 +47,15 @@ def measure(tool, folder, users, profile, urls=("https://127.0.0.1:0",)):
     return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
+def tool_version(tool, folder):
+    """The version of the measured client, so that a resume does not mix two of them."""
+    if tool == "k6":
+        return subprocess.run(["k6", "version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    jar = re.search(r"gatling-app-([^/\\:;]+)\.jar", (folder / "classpath").read_text())
+    java = subprocess.run(["java", "-version"], capture_output=True, text=True, check=True).stderr.splitlines()[0]
+    return f"gatling {jar[1] if jar else 'unknown'}, {java}"
+
+
 def gatling_origins(users):
     # Spread large trials over origin ports before ephemeral ports limit concurrency.
     users_per_origin = 2000 if users > 11000 else 6600
@@ -63,6 +73,7 @@ def main():
     args = parser.parse_args()
     tool = args.tool
     max_loaded = loaded_users(descriptor_limit(131072))
+    resumed = args.resume and args.out.exists()
     results = checkpoint(args.out, args.resume, tool)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -79,6 +90,7 @@ def main():
             subprocess.run(["javac", "-cp", classpath.read_text().strip(), "-d", folder,
                             HERE / "Capacity.java"], check=True)
             shutil.copyfile(HERE.parent / "users-https/src/logback.xml", folder / "logback.xml")
+        identify(results, args.out, resumed, toolVersion=tool_version(tool, folder))
         for profile in args.profiles:
             search(tool, folder, profile, measure, reporter(results, profile, args.out),
                    origins_for=gatling_origins if tool == "gatling" else None,
