@@ -1,5 +1,4 @@
 import { withTypeScript } from "./typescript-backend.ts";
-import { httpBackend } from "./http-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
@@ -164,7 +163,7 @@ export function decodeDashboard({series,ticks,...detail}: StoredDashboard): RunD
 
 export interface Backend {
   /** A data or value file (CSV, JSON, XML) the user picks to copy into the project: its name and
-   *  text. The browser reads it from the file picker, as `bt studio` reads only project files. */
+   *  text. The browser preview reads it from the file picker. */
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
@@ -589,7 +588,7 @@ function previewBackend(): Transport {
   };
 }
 
-export const backend: Promise<Backend> = (inTauri ? tauriBackend() : httpBackend().then((api): Transport => { if (api) isPreview = false; return api ?? previewBackend(); })).then(withTypeScript);
-export let isPreview = !inTauri;
+export const backend: Promise<Backend> = (inTauri ? tauriBackend() : Promise.resolve(previewBackend())).then(withTypeScript);
+export const isPreview = !inTauri;
 
 export const isDesktop = inTauri;

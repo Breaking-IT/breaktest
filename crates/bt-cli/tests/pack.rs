@@ -104,15 +104,11 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(*seen.lock().unwrap(), ["GET /acc/ann HTTP/1.1", "GET /acc/ann HTTP/1.1"]);
 
-    // Packing an archive, or a YAML plan, writes nothing and fails.
+    // Packing an archive writes nothing and fails.
     let before = std::fs::read(&archive).unwrap();
     let again = bt(&["pack".as_ref(), archive.as_os_str()]);
     assert!(!again.status.success());
     assert_eq!(std::fs::read(&archive).unwrap(), before);
-    std::fs::write(dir.join("plan.yaml"), format!("version: 3\nname: Shop\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\n")).unwrap();
-    let yaml = bt(&["pack".as_ref(), dir.join("plan.yaml").as_os_str()]);
-    assert!(!yaml.status.success() && String::from_utf8_lossy(&yaml.stderr).contains("YAML plans are no longer supported"), "{}", String::from_utf8_lossy(&yaml.stderr));
-    assert!(!dir.join("plan.btz").exists());
     // The JMX importer points at the right command.
     let imported = bt(&["import-jmx".as_ref(), archive.as_os_str(), "--dry-run".as_ref()]);
     assert!(!imported.status.success());

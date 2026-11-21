@@ -34,9 +34,6 @@ pub fn pack(
     if bt_plan::archive::is_archive(path) {
         return Err(bt_plan::pack::Refused { errors: vec![format!("{} is already an archive", path.display())], warnings: vec![] });
     }
-    if let Err(message) = bt_plan::load::refuse_legacy(path) {
-        return Err(bt_plan::pack::Refused { errors: vec![message], warnings: vec![] });
-    }
     if !bt_plan::typescript::is_typescript(path) {
         return Err(bt_plan::pack::Refused {
             errors: vec![format!("{} is not a TypeScript project ({})", path.display(), bt_plan::typescript::MANIFEST)],

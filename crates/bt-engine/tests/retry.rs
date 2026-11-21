@@ -77,7 +77,7 @@ fn fixture_with(flow: Value, loops: u64, users: u64) -> (PathBuf, bt_plan::Loade
     (dir, loaded, seen)
 }
 
-/// As the YAML plans these tests came from: one user, going on after a failed request
+/// One user, going on after a failed request
 /// (`onError: continue`).
 fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
     fixture_with(common::flow_on_error("continue", body), loops, 1)

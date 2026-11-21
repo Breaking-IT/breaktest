@@ -22,7 +22,6 @@ tempfile = "3"
 getrandom = "0.4"
 hex = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-url = "2"
 sha2 = "0.10"
 
 bt-local-db = { path = "../bt-local-db" }

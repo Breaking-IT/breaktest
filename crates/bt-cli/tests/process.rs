@@ -385,13 +385,13 @@ fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
     assert_eq!(validate(&[]), "missing-fallback");
     assert_eq!(validate(&["--params".as_ref(), file.as_os_str()]), "from-file-42");
     assert_eq!(validate(&["--params".as_ref(), file.as_os_str(), "--param".as_ref(), "label=override=a".as_ref()]), "override=a-42");
-    // A parameter or secret file in YAML is refused with what to write instead.
+    // A parameter or secret file that is not JSON is refused and says JSON is expected.
     let old = plan.with_file_name("parameters.yaml");
     std::fs::write(&old, "label: from-file\n").unwrap();
-    for flag in ["--params", "--secrets"] {
+    for (flag, said) in [("--params", "parameters are not valid JSON"), ("--secrets", "expected a JSON name/value mapping")] {
         let refused = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg(flag).arg(&old).output().unwrap();
         assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("YAML is no longer supported: write the name/value mapping as JSON"), "{flag}: {}", String::from_utf8_lossy(&refused.stderr));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(said), "{flag}: {}", String::from_utf8_lossy(&refused.stderr));
     }
     for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
@@ -1087,33 +1087,21 @@ fn a_project_checks_the_same_from_inside_its_folder() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A plan in the old text format, or a project folder of one, is refused by every command
-/// with what to use instead, and nothing is written.
+/// A folder with only a `breaktest.yaml` is not a project: every command says it needs a
+/// `breaktest.config.ts`, and nothing is written.
 #[test]
-fn every_command_refuses_a_yaml_plan() {
-    let dir = std::env::temp_dir().join(format!("bt-process-yaml-{}", std::process::id()));
+fn a_folder_without_a_typescript_config_is_not_a_project() {
+    let dir = std::env::temp_dir().join(format!("bt-process-no-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("flows")).unwrap();
-    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\ninclude: [flows/]\n").unwrap();
-    std::fs::write(dir.join("flows/main.yaml"), "steps:\n  - request: {name: Home, url: 'http://127.0.0.1:9/'}\n").unwrap();
-    std::fs::write(dir.join("shop.yaml"), "version: 3\nname: Shop\n").unwrap();
-    std::fs::write(dir.join("shop.har"), r#"{"log": {"entries": []}}"#).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("breaktest.yaml"), "name: P\n").unwrap();
     let before: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-    let refused = |args: &[&std::ffi::OsStr]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).output().unwrap();
+    for args in [vec!["check"], vec!["validate"], vec!["run", "--test", "load", "--quiet"], vec!["pack"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg(args[0]).arg(&dir).args(&args[1..]).output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(!output.status.success(), "{args:?}: {text}");
-        assert!(text.contains("YAML plans are no longer supported; this version runs TypeScript projects (breaktest.config.ts)"), "{args:?}: {text}");
-    };
-    for target in [dir.as_os_str(), dir.join("breaktest.yaml").as_os_str(), dir.join("shop.yaml").as_os_str()] {
-        refused(&["check".as_ref(), target]);
-        refused(&["validate".as_ref(), target]);
-        refused(&["run".as_ref(), target, "--test".as_ref(), "load".as_ref(), "--quiet".as_ref()]);
-        refused(&["pack".as_ref(), target]);
+        assert!(text.contains("breaktest.config.ts") && text.contains("not a"), "{args:?}: {text}");
     }
-    refused(&["import-har".as_ref(), dir.join("shop.har").as_os_str(), "--into".as_ref(), dir.as_os_str()]);
-    // Studio's browser transport refuses before it listens.
-    refused(&["studio".as_ref(), dir.as_os_str(), "--no-open".as_ref()]);
     let after: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(before.len(), after.len(), "nothing was written: {after:?}");
     std::fs::remove_dir_all(dir).unwrap();

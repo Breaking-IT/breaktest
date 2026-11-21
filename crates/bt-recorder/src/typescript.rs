@@ -1012,7 +1012,6 @@ impl Emitter<'_> {
                 let policy = match level { "user" => "stopUser", "test" => "stopTest", _ => "stop" };
                 self.mark(out, depth, Status::Todo, "endIfFailed", &format!("end the {level} here when something in this iteration failed: left out, since a TypeScript flow keeps no record of earlier failures. Set the flow's `onError: \"{policy}\"` to end the {level} at the first failure, or keep the responses (`const r = await vu.get(...)`) and call `vu.stop(\"{level}\")` here when one is not `ok`"))
             }
-            "include" => self.mark(out, depth, Status::Todo, "include", &format!("the steps of `{}` are not included: convert that file and call its steps here", value.as_str().unwrap_or_default())),
             other => self.mark(out, depth, Status::Todo, other, &format!("the step `{other}` has no TypeScript form: left out ({})", one_line(&value.to_string()).chars().take(200).collect::<String>())),
         }
         Ok(())
@@ -1369,7 +1368,7 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         return Ok(Emitted { source: out, manual, flow_names: names });
     }
     let mut project = root.as_object().cloned().unwrap();
-    for key in ["version", "flows", "shared", "include"] {
+    for key in ["version", "flows", "shared"] {
         project.remove(key);
     }
     // The name first, then the rest as the plan has it.

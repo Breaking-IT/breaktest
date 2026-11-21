@@ -2,7 +2,6 @@
 mod parameters;
 mod project;
 mod results;
-mod studio;
 
 use bt_plan::Severity;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -57,18 +56,6 @@ enum Command {
         /// The project folder.
         #[arg(default_value = ".")]
         directory: PathBuf,
-    },
-    /// Open Studio in a browser for a local project.
-    Studio {
-        /// The project folder or its breaktest.config.ts.
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        /// Local port; zero chooses an available port.
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        /// Print the address without opening the browser.
-        #[arg(long)]
-        no_open: bool,
     },
     /// Serve bounded project tools over MCP stdio (stdout is protocol only).
     Mcp {
@@ -546,10 +533,6 @@ fn main() -> ExitCode {
             Ok(status) => { println!("{status}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         },
-        Command::Studio { path, port, no_open } => match studio::serve(&path, port, !no_open) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
-        },
         Command::Mcp { root, plan, allow_load } => {
             match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, plan.as_deref(), exe, allow_load)) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -818,10 +801,6 @@ fn main() -> ExitCode {
                 };
             }
             if let Some(into) = into {
-                if let Err(message) = bt_plan::load::refuse_legacy(&into) {
-                    eprintln!("error: {message}");
-                    return ExitCode::FAILURE;
-                }
                 let manifest = bt_plan::load::resolve(&into);
                 let flow = flow.unwrap_or_else(|| {
                     let id: String = har.file_stem().unwrap_or_default().to_string_lossy().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' }).collect();
@@ -1034,7 +1013,6 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     let secrets = match parameters::load(target.secrets.as_deref(), &target.secret_values) {
         Ok(values) => values,
         // The file's own error could quote a secret; only the format is named.
-        Err(error) if error.contains("YAML is no longer supported") => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
         Err(_) => { eprintln!("cannot read runtime secrets; expected a JSON name/value mapping or NAME=VALUE override"); return ExitCode::FAILURE; }
     };
     for name in secrets.keys() {
@@ -1065,9 +1043,8 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let program = match bt_engine::compile_for(&loaded, &bt_engine::Target { test: target.test.as_deref(), profile: target.profile.as_deref(), validate }) {
         Ok(mut program) => {
-            program.params = match parameters::packed(&loaded).and_then(|mut packed| { packed.extend(inputs.clone()); packed.extend(secrets.iter().map(|(k,v)|(format!("__bt_secret_{k}"),v.clone()))); Ok(packed) }) {
-                Ok(values) => values, Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
-            };
+            program.params = inputs.clone();
+            program.params.extend(secrets.iter().map(|(k,v)|(format!("__bt_secret_{k}"),v.clone())));
             if let Some(policy) = &target.on_error {
                 use bt_engine::program::OnError;
                 let policy = match policy.as_str() { "continue" => OnError::Continue, "stop" => OnError::NextIteration, "stopUser" => OnError::StopUser, _ => OnError::StopTest };

@@ -14,7 +14,7 @@ pub enum Input {
     /// `body`, `headers` (response headers), `status`, `url` (after redirects) or
     /// `requestHeaders` (the request head as sent, cookies included).
     Named(InputName),
-    /// The value of a variable, for example `{variable: page}`.
+    /// The value of a variable, for example `{ variable: "page" }`.
     Variable(VariableInput),
 }
 
@@ -69,7 +69,7 @@ pub enum Compat {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Extract {
     /// The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or
-    /// `{variable: name}`.
+    /// `{ variable: "name" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Input>,
     /// Older spelling of `from` (`responseHeaders` is `from: headers`).

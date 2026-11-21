@@ -53,9 +53,6 @@ pub fn validate(loaded: &mut Loaded) {
     if plan.version != 3 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("the resolved plan data has version 3; found version {}. Plans are TypeScript projects now: pack the project again with this engine (see docs/TYPESCRIPT.md)", plan.version));
     }
-    if !plan.include.is_empty() {
-        c.error(0, &at(&[], &["include"]), "include", "`include` lists the files of a project in the old text format, which is no longer supported; a TypeScript project imports its modules");
-    }
     if plan.flows.is_empty() {
         c.error(0, &at(&[], &["flows"]), "no-flows", "a plan needs at least one flow");
     }

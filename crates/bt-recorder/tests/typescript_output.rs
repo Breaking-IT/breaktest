@@ -132,7 +132,7 @@ fn plans_with_scripts_keep_their_vars_through_a_shim_over_vu_vars() {
     let output = bt_recorder::typescript::emit(&source).unwrap();
     // The script's `vars` reads and writes `vu.vars`; the flow reads `vu.vars` as anywhere else.
     assert!(output.contains("const vars = { get: (key: string): any => vu.vars[key], set: put, put,"), "{output}");
-    // Nothing reaches for the engine's objects of YAML plan scripts, which flows do not have.
+    // Nothing reaches for engine globals, which flows do not have.
     assert!(!output.contains("globalThis"), "{output}");
     assert!(output.contains(r#"vars.set("seen", "1");"#), "{output}");
     assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf}`)"#), "{output}");

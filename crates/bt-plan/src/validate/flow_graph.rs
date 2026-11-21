@@ -1,4 +1,4 @@
-//! Resolve calls/includes together: reject cycles and loop control outside an enclosing loop.
+//! Resolve calls together: reject cycles and loop control outside an enclosing loop.
 use super::*;
 impl Checker<'_> {
     pub(super) fn flow_graph(&mut self) {
@@ -58,7 +58,7 @@ impl Checker<'_> {
                 file,
                 path,
                 "call-depth",
-                "call/include nesting exceeds 64 levels",
+                "call nesting exceeds 64 levels",
             );
             return;
         }
@@ -81,7 +81,7 @@ impl Checker<'_> {
                         file,
                         &here,
                         "call-cycle",
-                        format!("recursive call/include: {key}"),
+                        format!("recursive call: {key}"),
                     );
                     continue;
                 }

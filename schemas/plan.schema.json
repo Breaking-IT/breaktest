@@ -21,13 +21,6 @@
         "null"
       ]
     },
-    "include": {
-      "description": "Not supported: the list of files of a project in the old text format. A TypeScript\nproject imports its modules; a plan that sets this is refused.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
     "seed": {
       "description": "Optional reproducible per-user seed for native flow choices and random functions.",
       "type": [
@@ -264,7 +257,7 @@
           ]
         },
         "stages": {
-          "description": "The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:\n`{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its\nramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends\non 0 users or a rate of 0: then the entry is done. Closed model default: one user.",
+          "description": "The load over time. Closed: `{ users: 50, ramp: \"1m\", hold: \"5m\" }`. Open:\n`{ rate: 1, rampTo: 5, ramp: \"2m\" }`. A stage starts when the one before it finished its\nramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends\non 0 users or a rate of 0: then the entry is done. Closed model default: one user.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Stage"
@@ -291,7 +284,7 @@
           ]
         },
         "pacing": {
-          "description": "Closed model: time from the start of one iteration to the start of the next:\n`15s`, or `{min: 10s, max: 20s, distribution: random}`.",
+          "description": "Closed model: time from the start of one iteration to the start of the next:\n`\"15s\"`, or `{ min: \"10s\", max: \"20s\", distribution: \"random\" }`.",
           "anyOf": [
             {
               "$ref": "#/$defs/Pacing"
@@ -1042,7 +1035,7 @@
       ]
     },
     "Step": {
-      "description": "One thing a user does. Written as a single-key mapping, for example `- request: {...}`.",
+      "description": "One thing a user does. An object with a single key, for example `{ request: {...} }`.",
       "type": "object",
       "properties": {
         "enabled": {
@@ -1169,18 +1162,6 @@
           },
           "required": [
             "forEach"
-          ]
-        },
-        {
-          "description": "Insert the steps of another file, relative to this one.",
-          "type": "object",
-          "properties": {
-            "include": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "include"
           ]
         },
         {
@@ -1767,7 +1748,7 @@
       "type": "object",
       "properties": {
         "from": {
-          "description": "The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or\n`{variable: name}`.",
+          "description": "The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or\n`{ variable: \"name\" }`.",
           "anyOf": [
             {
               "$ref": "#/$defs/Input"
@@ -1910,7 +1891,7 @@
           "$ref": "#/$defs/InputName"
         },
         {
-          "description": "The value of a variable, for example `{variable: page}`.",
+          "description": "The value of a variable, for example `{ variable: \"page\" }`.",
           "$ref": "#/$defs/VariableInput"
         }
       ]
@@ -2027,7 +2008,7 @@
           ]
         },
         "notContains": {
-          "description": "Text that must not occur in the input. Same as `not: {contains: ...}`.",
+          "description": "Text that must not occur in the input. Same as `not: { contains: ... }`.",
           "type": [
             "string",
             "null"
@@ -2059,7 +2040,7 @@
           ]
         },
         "in": {
-          "description": "What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default),\n`headers`, `status`, `url`, `requestHeaders` or `{variable: name}`.",
+          "description": "What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default),\n`headers`, `status`, `url`, `requestHeaders` or `{ variable: \"name\" }`.",
           "anyOf": [
             {
               "$ref": "#/$defs/Input"
@@ -2112,7 +2093,7 @@
           "minimum": 0
         },
         "not": {
-          "description": "Checks that must all be false, for example `not: {status: 500}` or\n`not: {contains: Error}`. As JMeter's \"Not\": each key inside is negated.",
+          "description": "Checks that must all be false, for example `not: { status: 500 }` or\n`not: { contains: \"Error\" }`. As JMeter's \"Not\": each key inside is negated.",
           "anyOf": [
             {
               "$ref": "#/$defs/Assert"
@@ -2288,7 +2269,7 @@
       ]
     },
     "Think": {
-      "description": "A pause: a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`.",
+      "description": "A pause: a duration such as `\"2s\"`, or `{ random: { min: \"1s\", max: \"3s\" } }`.",
       "anyOf": [
         {
           "$ref": "#/$defs/Duration"
@@ -2598,7 +2579,7 @@
           "minimum": 0
         },
         "wait": {
-          "description": "Pause between attempts: a duration such as `500ms`, or `{min: 200ms, max: 2s}` for a\nrandom pause in that range. Default: no pause.",
+          "description": "Pause between attempts: a duration such as `\"500ms\"`, or `{ min: \"200ms\", max: \"2s\" }` for a\nrandom pause in that range. Default: no pause.",
           "anyOf": [
             {
               "$ref": "#/$defs/RetryWait"

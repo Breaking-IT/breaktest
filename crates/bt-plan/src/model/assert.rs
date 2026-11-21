@@ -16,7 +16,7 @@ pub struct Assert {
     /// Text that must occur in the input (`in`, the body by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contains: Option<String>,
-    /// Text that must not occur in the input. Same as `not: {contains: ...}`.
+    /// Text that must not occur in the input. Same as `not: { contains: ... }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_contains: Option<String>,
     /// Regular expression that must match somewhere in the input. Perl and Java syntax is accepted.
@@ -29,7 +29,7 @@ pub struct Assert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equals: Option<Scalar>,
     /// What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default),
-    /// `headers`, `status`, `url`, `requestHeaders` or `{variable: name}`.
+    /// `headers`, `status`, `url`, `requestHeaders` or `{ variable: "name" }`.
     #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
     /// Bytes received for the response: `{ min: 100, max: "2MB" }`.
@@ -44,8 +44,8 @@ pub struct Assert {
     /// Same as `size: {max: ...}`, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<u64>,
-    /// Checks that must all be false, for example `not: {status: 500}` or
-    /// `not: {contains: Error}`. As JMeter's "Not": each key inside is negated.
+    /// Checks that must all be false, for example `not: { status: 500 }` or
+    /// `not: { contains: "Error" }`. As JMeter's "Not": each key inside is negated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not: Option<Box<Assert>>,
 }

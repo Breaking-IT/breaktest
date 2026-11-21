@@ -3,7 +3,6 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn folder(name: &str) -> PathBuf {
@@ -72,15 +71,6 @@ fn data_that_is_not_a_plan_says_where() {
     assert!(good.plan.is_some() && !good.diagnostics.iter().any(|d| d.code == "schema" || d.code == "json-syntax"));
 }
 
-fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, bytes) in entries {
-        out.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-        out.write_all(bytes).unwrap();
-    }
-    out.finish().unwrap().into_inner()
-}
-
 #[test]
 fn a_packed_typescript_project_is_read_as_json() {
     let dir = folder("pack");
@@ -88,7 +78,7 @@ fn a_packed_typescript_project_is_read_as_json() {
     let metadata = json!({"schemaVersion": 1, "requiredSecretBindings": ["TOKEN"]}).to_string().into_bytes();
     let files = BTreeMap::from([("data/users.csv".to_owned(), b"name\nann\n".to_vec()), ("breaktest.project.json".to_owned(), metadata.clone())]);
     let archive = dir.join("shop.btz");
-    std::fs::write(&archive, bt_plan::archive::write(bt_plan::json::RESOLVED, &resolved, &files, None, "test").unwrap()).unwrap();
+    std::fs::write(&archive, bt_plan::archive::write(bt_plan::json::RESOLVED, &resolved, &files, "test").unwrap()).unwrap();
     let opened = bt_plan::archive::Archive::open(&archive).unwrap();
     assert_eq!(opened.manifest.format, bt_plan::archive::FORMAT);
     assert!(opened.manifest.files.contains_key("plan.json"));
@@ -98,30 +88,9 @@ fn a_packed_typescript_project_is_read_as_json() {
     assert_eq!(loaded.required_secrets, ["TOKEN"]);
     assert_eq!(loaded.files[0].path, bt_plan::load::normalise(&archive).join(bt_plan::json::RESOLVED));
 
-    // Packed before format 2: the same JSON, kept under `plan.yaml`.
-    let legacy = dir.join("legacy.btz");
-    let stored: [(&str, &[u8]); 3] = [("plan.yaml", &resolved), ("files/data/users.csv", b"name\nann\n"), ("files/breaktest.project.json", &metadata)];
-    let manifest = bt_plan::archive::Manifest {
-        format: bt_plan::archive::LEGACY_FORMAT,
-        entry: bt_plan::json::RESOLVED.into(),
-        engine: "old".into(),
-        params: None,
-        files: stored.iter().map(|(name, bytes)| (name.to_string(), bt_plan::archive::FileEntry { size: bytes.len() as u64, sha256: bt_plan::archive::sha256(bytes) })).collect(),
-        total_size: stored.iter().map(|(_, b)| b.len() as u64).sum(),
-        external: vec![],
-    };
-    let manifest = serde_json::to_vec(&manifest).unwrap();
-    let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &manifest)];
-    entries.extend(stored);
-    std::fs::write(&legacy, zip(&entries)).unwrap();
-    let loaded = bt_plan::check(&legacy);
-    assert_eq!(errors(&loaded), Vec::<String>::new());
-    assert_eq!(loaded.required_secrets, ["TOKEN"]);
-    assert_eq!(loaded.plan.unwrap().tests["smoke"].flows[0].loops, Some(1));
-
     // A resolved plan that is not JSON is an error of the archive's plan, not a YAML one.
     let broken = dir.join("broken.btz");
-    std::fs::write(&broken, bt_plan::archive::write(bt_plan::json::RESOLVED, b"version: 3\n", &BTreeMap::new(), None, "test").unwrap()).unwrap();
+    std::fs::write(&broken, bt_plan::archive::write(bt_plan::json::RESOLVED, b"version: 3\n", &BTreeMap::new(), "test").unwrap()).unwrap();
     let loaded = bt_plan::check(&broken);
     assert_eq!(loaded.diagnostics[0].code, "json-syntax", "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();

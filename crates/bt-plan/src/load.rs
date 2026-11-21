@@ -9,30 +9,9 @@ use std::path::{Component, Path, PathBuf};
 /// Unsaved editor text, by file path, read instead of the file on disk.
 pub type Buffers = HashMap<PathBuf, String>;
 
-/// What `bt` says about a plan in the format it no longer runs.
-pub const UNSUPPORTED: &str = "YAML plans are no longer supported; this version runs TypeScript projects (breaktest.config.ts)";
-
-/// The manifest of a project folder in the format `bt` no longer runs; only recognised to
-/// refuse it with [`UNSUPPORTED`].
-const LEGACY_MANIFEST: &str = "breaktest.yaml";
-
 /// The manifest of a project folder, or the path itself when it is a file.
 pub fn resolve(path: &Path) -> PathBuf {
     if path.is_dir() { path.join(crate::typescript::MANIFEST) } else { path.to_path_buf() }
-}
-
-/// Whether `path` is a plan file in the old text format, or a project folder of one: `bt`
-/// refuses it with [`UNSUPPORTED`].
-pub fn is_legacy(path: &Path) -> bool {
-    if path.is_dir() {
-        return !path.join(crate::typescript::MANIFEST).is_file() && path.join(LEGACY_MANIFEST).is_file();
-    }
-    path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml"))
-}
-
-/// `Err` with [`UNSUPPORTED`] (naming `path`) when `path` is a plan in the old text format.
-pub fn refuse_legacy(path: &Path) -> Result<(), String> {
-    if is_legacy(path) { Err(format!("{}: {UNSUPPORTED}", path.display())) } else { Ok(()) }
 }
 
 pub struct FileInfo {
@@ -197,20 +176,20 @@ fn removed(key: &str) -> Option<String> {
 fn friendly(message: &str) -> String {
     let mut text = message.replace("unknown field ", "unknown key ").replace("unknown variant ", "unknown step or value ").replace("missing field ", "missing key ");
     for (needle, help) in [
-        ("untagged enum Body", "a body is text, or one of `json:`, `form:`, `file:`, `multipart:`"),
-        ("untagged enum Think", "a pause is a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`"),
+        ("untagged enum Body", "a body is text, or an object with one of the keys `json`, `form`, `file`, `multipart`"),
+        ("untagged enum Think", r#"a pause is a duration such as "2s", or { random: { min: "1s", max: "3s" } }"#),
         ("untagged enum StatusCheck", "`status` is a code such as 200, or a list of codes"),
         ("untagged enum Scalar", "expected text, a number or true/false"),
-        ("untagged enum ForEachItems", "`in` is a list of values or a `${variable}`"),
-        ("untagged enum Pacing", "pacing is a duration such as `15s`, or `{min: 10s, max: 20s, distribution: random}`"),
-        ("untagged enum Rate", "a rate is a number of new users per second, or text with a unit such as `6/min`"),
+        ("untagged enum ForEachItems", r#"`in` is an array of values or a string such as "${variable}""#),
+        ("untagged enum Pacing", r#"pacing is a duration such as "15s", or { min: "10s", max: "20s", distribution: "random" }"#),
+        ("untagged enum Rate", r#"a rate is a number of new users per second, or text with a unit such as "6/min""#),
     ] {
         if text.contains(needle) {
             text = help.to_owned();
         }
     }
     if text.contains("expected map with a single key") {
-        text = "a step is written as one key, for example `- request: {...}`; this entry has none or several".to_owned();
+        text = "a step is an object with exactly one key, for example `{ request: {...} }`; this entry has none or several".to_owned();
     }
     text
 }
@@ -275,9 +254,6 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
 /// Loads a TypeScript project (its folder or its `breaktest.config.ts`) or a packed project;
 /// files in `buffers` are read from there instead of disk. Not yet checked.
 pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
-    if is_legacy(path) {
-        return Loaded::failed(path, "unsupported-format", format!("{}: {UNSUPPORTED}", path.display()));
-    }
     if path.is_dir() && !path.join(crate::typescript::MANIFEST).is_file() && !buffers.contains_key(&normalise(&path.join(crate::typescript::MANIFEST))) {
         return Loaded::failed(path, "not-a-project", format!("{} is not a project folder: it has no {}", path.display(), crate::typescript::MANIFEST));
     }
@@ -300,9 +276,6 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     // A packed TypeScript project holds its resolved plan as JSON.
     if entry.file_name().and_then(|s| s.to_str()) == Some(crate::json::RESOLVED) {
         return crate::json::load_resolved(&entry);
-    }
-    if crate::archive::of(&entry).is_some() {
-        return Loaded::failed(&entry, "unsupported-format", format!("{}: {UNSUPPORTED}; pack the TypeScript project instead", entry.parent().unwrap_or(&entry).display()));
     }
     let what = format!("{} is not a TypeScript project ({}) or a packed project (.btz)", path.display(), crate::typescript::MANIFEST);
     Loaded::failed(&path, "not-a-project", what)

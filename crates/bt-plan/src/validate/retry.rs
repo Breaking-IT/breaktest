@@ -26,7 +26,7 @@ impl Checker<'_> {
     }
 
     /// `endIfFailed` reacts to the failures of the user's own flow; a background has its own
-    /// `onError` for that. Followed through calls and includes.
+    /// `onError` for that. Followed through calls.
     pub(super) fn end_if_failed_graph(&mut self) {
         let plan = self.plan;
         for (id, flow) in &plan.flows {
@@ -71,7 +71,7 @@ impl Checker<'_> {
     }
 
     /// Warns for every `endIfFailed` of a flow with `onError: stop`, written in the flow or
-    /// reached through a `call` or `include` (the warning is then on that step).
+    /// reached through a `call` (the warning is then on that step).
     fn end_if_failed_unreached(&mut self, steps: &[Step], path: &[String], flow: &str) {
         for (i, step) in steps.iter().enumerate() {
             let here = at(path, &[&i.to_string(), step.kind()]);
@@ -98,8 +98,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether these steps hold an `endIfFailed` outside a background, also through calls
-    /// and includes.
+    /// Whether these steps hold an `endIfFailed` outside a background, also through calls.
     fn reaches_end_if_failed(&self, file: usize, steps: &[Step], stack: &mut Vec<String>) -> bool {
         steps.iter().any(|step| match step {
             Step::EndIfFailed(_) => true,

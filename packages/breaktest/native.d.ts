@@ -7,8 +7,6 @@ declare module "breaktest/native" {
         "name": string;
         /** Optional project description. */
         "description"?: string | null;
-        /** Not supported: the list of files of a project in the old text format. A TypeScript project imports its modules; a plan that sets this is refused. */
-        "include"?: ReadonlyArray<string>;
         /** Optional reproducible per-user seed for native flow choices and random functions. */
         "seed"?: number | null;
         /** Tests: how many users run which flows, and how. `bt run --test` picks one. */
@@ -68,13 +66,13 @@ declare module "breaktest/native" {
         "name"?: string | null;
         /** `closed` (default) or `open`. */
         "model"?: (WorkloadModel) | (null);
-        /** The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open: `{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends on 0 users or a rate of 0: then the entry is done. Closed model default: one user. */
+        /** The load over time. Closed: `{ users: 50, ramp: "1m", hold: "5m" }`. Open: `{ rate: 1, rampTo: 5, ramp: "2m" }`. A stage starts when the one before it finished its ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends on 0 users or a rate of 0: then the entry is done. Closed model default: one user. */
         "stages"?: ReadonlyArray<Stage>;
         /** Closed model: a user leaves after this many iterations. Default: no limit. */
         "loops"?: number | null;
         /** Closed model: a user starts no new iteration once it has run this long, counted from its own start. Default: no limit. */
         "duration"?: (Duration) | (null);
-        /** Closed model: time from the start of one iteration to the start of the next: `15s`, or `{min: 10s, max: 20s, distribution: random}`. */
+        /** Closed model: time from the start of one iteration to the start of the next: `"15s"`, or `{ min: "10s", max: "20s", distribution: "random" }`. */
         "pacing"?: (Pacing) | (null);
         /** Open model: `even` spacing (default) or `random` arrivals. */
         "arrivals"?: (Arrivals) | (null);
@@ -265,8 +263,6 @@ declare module "breaktest/native" {
     }) | ({
         "forEach": ForEach
     }) | ({
-        "include": string
-    }) | ({
         "think": Think
     }) | ({
         "csv": Csv
@@ -407,7 +403,7 @@ declare module "breaktest/native" {
         "inline"?: string | null
     };
     export type Extract = {
-        /** The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or `{variable: name}`. */
+        /** The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or `{ variable: "name" }`. */
         "from"?: (Input) | (null);
         /** Older spelling of `from` (`responseHeaders` is `from: headers`). */
         "source"?: (ExtractInput) | (null);
@@ -463,7 +459,7 @@ declare module "breaktest/native" {
         "header"?: (HeaderCheck) | (null);
         /** Text that must occur in the input (`in`, the body by default). */
         "contains"?: string | null;
-        /** Text that must not occur in the input. Same as `not: {contains: ...}`. */
+        /** Text that must not occur in the input. Same as `not: { contains: ... }`. */
         "notContains"?: string | null;
         /** Regular expression that must match somewhere in the input. Perl and Java syntax is accepted. */
         "regex"?: string | null;
@@ -471,7 +467,7 @@ declare module "breaktest/native" {
         "jsonpath"?: string | null;
         /** With `jsonpath`, the value selected; without, the whole input. */
         "equals"?: (Scalar) | (null);
-        /** What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default), `headers`, `status`, `url`, `requestHeaders` or `{variable: name}`. */
+        /** What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default), `headers`, `status`, `url`, `requestHeaders` or `{ variable: "name" }`. */
         "in"?: (Input) | (null);
         /** Bytes received for the response: `{ min: 100, max: "2MB" }`. */
         "size"?: (SizeCheck) | (null);
@@ -481,7 +477,7 @@ declare module "breaktest/native" {
         "maxDuration"?: (Duration) | (null);
         /** Same as `size: {max: ...}`, in bytes. */
         "maxSize"?: number | null;
-        /** Checks that must all be false, for example `not: {status: 500}` or `not: {contains: Error}`. As JMeter's "Not": each key inside is negated. */
+        /** Checks that must all be false, for example `not: { status: 500 }` or `not: { contains: "Error" }`. As JMeter's "Not": each key inside is negated. */
         "not"?: (Assert) | (null)
     };
     export type StatusCheck = (StatusCode) | (ReadonlyArray<StatusCode>);
@@ -569,7 +565,7 @@ declare module "breaktest/native" {
     export type Retry = {
         /** Attempts after the first: `times: 3` runs the steps at most four times. */
         "times": number;
-        /** Pause between attempts: a duration such as `500ms`, or `{min: 200ms, max: 2s}` for a random pause in that range. Default: no pause. */
+        /** Pause between attempts: a duration such as `"500ms"`, or `{ min: "200ms", max: "2s" }` for a random pause in that range. Default: no pause. */
         "wait"?: (RetryWait) | (null);
         /** Multiply the pause by this after each attempt: with `wait: 1s` and `backoff: 2` the pauses are 1s, 2s, 4s. At least 1. Default 1. */
         "backoff"?: number | null;

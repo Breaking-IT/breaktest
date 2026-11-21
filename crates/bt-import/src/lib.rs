@@ -50,7 +50,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join("breaktest.config.ts"), emitted.source).map_err(|e| e.to_string())?;
     for (relative, bytes) in &imported.files {
-        // A script's stand-in for a YAML plan: the TypeScript says what is left to translate.
+        // A script's stand-in: the TypeScript says what is left to translate.
         if hints.scripts.contains_key(relative) {
             continue;
         }

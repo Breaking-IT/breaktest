@@ -64,9 +64,6 @@
           }
         },
         {
-          "include": "missing.yaml"
-        },
-        {
           "csv": {
             "file": "nowhere.csv",
             "delimiter": ";;"

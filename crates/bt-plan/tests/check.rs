@@ -42,9 +42,8 @@ fn broken_plan_reports_every_problem_with_its_place() {
         ("out-of-range", "flows.main.steps[0].request.assert[1].status"),
         ("request-target", "flows.main.steps[1].request"),
         ("out-of-range", "flows.main.steps[2].think.random"),
-        ("include", "flows.main.steps[3].include"),
-        ("missing-file", "flows.main.steps[4].csv.file"),
-        ("template", "flows.main.steps[5].set.greeting"),
+        ("missing-file", "flows.main.steps[3].csv.file"),
+        ("template", "flows.main.steps[4].set.greeting"),
         ("out-of-range", "tests.one.duration"),
         ("unknown-profile", "tests.one.profile"),
         ("unknown-flow", "tests.one.flows[0].flow"),
@@ -57,14 +56,6 @@ fn broken_plan_reports_every_problem_with_its_place() {
         assert!(found.iter().any(|(c, p)| *c == code && p == path), "missing {code} at {path}: {found:?}");
     }
     assert!(check("broken.json").has_errors());
-}
-
-#[test]
-fn an_include_step_is_refused() {
-    let loaded = check("broken.json");
-    let include = loaded.diagnostics.iter().find(|d| d.code == "include").unwrap();
-    assert_eq!(include.severity, Severity::Error);
-    assert!(include.message.contains("no longer supported"), "{}", include.message);
 }
 
 #[test]

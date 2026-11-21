@@ -61,7 +61,7 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
 }
 
 /// The plan of the one flow `main` running `source` (a `"use flow"` module), given as data
-/// and loaded without YAML: the plan a TypeScript flow becomes. Test `test` runs `workload` (its
+/// and loaded as data: the plan a TypeScript flow becomes. Test `test` runs `workload` (its
 /// entry of `flows`). The flow goes on after a failed step, as the checks in its scripts expect.
 fn flow_fixture(source: &str, workload: serde_json::Value) -> Fixture {
     fixture_of(|dir, address| {

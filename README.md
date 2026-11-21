@@ -8,7 +8,7 @@ works on a project beside you.
 The command is `bt`. BreakTest is the platform; this is its engine and Studio.
 
 A test is a **TypeScript project**: a folder with `breaktest.config.ts`. That is the only
-format; there are no YAML plans. The engine strips the TypeScript itself, so Node is not
+format. The engine strips the TypeScript itself, so Node is not
 needed to run a project (only for the optional `--typecheck`).
 
 ## Quick start
@@ -66,7 +66,6 @@ bt check my-test                        # syntax, imports, references, files, va
 bt validate my-test                     # every flow once, one user, each request shown
 bt validate my-test --test smoke        # the flows of one test
 bt run my-test --test load              # the load test
-bt studio my-test                       # Studio in the browser
 ```
 
 The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference is the
@@ -89,15 +88,11 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a project; type a name and Enter to start a transaction |
 | `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--params file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
-| `bt studio <project>` | Serves Studio for a local project in the browser |
 | `bt init-types [dir]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
 | `bt schema` | JSON Schema of the data a project's configuration resolves to |
 
-`<project>` is the folder, its `breaktest.config.ts`, or a `.btz` archive. An old project
-folder that only has a `breaktest.yaml`, or a `.yaml` file, is refused with an error: YAML
-plans were removed on 2026-11-17 and there is no converter. Import the recording or JMX again,
-or write the flows in TypeScript.
+`<project>` is the folder, its `breaktest.config.ts`, or a `.btz` archive.
 
 Common options of `validate` and `run`: `--param NAME=VALUE` and `--params file.json` (read
 by `env()` in the configuration), `--secret NAME=VALUE` and `--secrets file.json` (read by
@@ -114,7 +109,6 @@ curl and JMX; the recording proxy with transaction markers; and the **Chat** wit
 coding agent.
 
 ```bash
-bt studio my-test                       # in the browser
 cd apps/studio && pnpm install && pnpm tauri dev    # the desktop app (needs Node and pnpm)
 ```
 
@@ -124,7 +118,7 @@ loads the interface from the dev server and shows a blank window without it). St
 (`cargo build --release -p bt-cli`). In development it uses whichever of `target/release/bt`
 and `target/debug/bt` was built last (release on a tie); `BT_BIN=/absolute/path/to/bt` chooses
 one. `pnpm dev` alone serves the interface in a browser with stand-in data, for interface
-work. The browser version (`bt studio`) does not launch local chat CLIs.
+work; it does not launch local chat CLIs.
 
 Open **Engine log** in the validation window or Run view to follow engine messages and
 `logs.info`, `logs.warn`, and `logs.error` output. The Info, Warning, and Error filters switch independently. Each view retains

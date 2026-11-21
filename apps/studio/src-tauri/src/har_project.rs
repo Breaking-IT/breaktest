@@ -1,6 +1,5 @@
 //! A HAR recording added to the open TypeScript project as a new flow, `flows/<id>.ts`. The
-//! import itself is `bt_import::har_project`,
-//! which the browser transport (`bt studio`) and `bt import-har --into` use too.
+//! import itself is `bt_import::har_project`, which `bt import-har --into` uses too.
 
 pub use bt_import::har_project::ProjectImported;
 

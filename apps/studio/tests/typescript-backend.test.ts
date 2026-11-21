@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withTypeScript, YAML_UNSUPPORTED } from "../src/lib/typescript-backend.ts";
-import type { FileEntry, Transport } from "../src/lib/backend.ts";
+import { withTypeScript } from "../src/lib/typescript-backend.ts";
+import type { Transport } from "../src/lib/backend.ts";
 
 test("static multi-file outline expands imported helpers with distinct caller identities", async()=>{
   const files:Record<string,string>={
@@ -18,19 +18,16 @@ test("static multi-file outline expands imported helpers with distinct caller id
   assert.equal(flow.children[0].children[0].file,'home.ts');
 });
 
-test("a project opens by its breaktest.config.ts or a .ts file; a YAML plan gets a clear message", async () => {
+test("a project opens by its breaktest.config.ts or a .ts file; anything else says it is not a TypeScript project", async () => {
   const config = `import { defineProject } from "breaktest";\nimport { a } from "./flows/a";\nexport default defineProject({ name: "Shop", tests: { load: { duration: "1m", flows: [{ flow: a, loops: 1 }] } } });\n`;
   const files: Record<string, string> = {
     "/p/breaktest.config.ts": config,
     "/p/flows/a.ts": `import { flow } from "breaktest";\nexport const a = flow({ name: "A" }, async (vu) => { await vu.get("/a"); });\n`,
     "/y/breaktest.yaml": "version: 3\nname: Old\n",
   };
-  const entry = (name: string): FileEntry => ({ name, path: name, dir: false, size: 1, children: [] });
-  const listings: Record<string, FileEntry[]> = { "/y": [entry("breaktest.yaml")], "/empty": [entry("notes.txt")] };
   const read: string[] = [];
   const api = withTypeScript({
     readFile: async (path: string) => { read.push(path); if (!(path in files)) throw new Error(`missing ${path}`); return files[path]; },
-    listFiles: async (dir: string) => { if (!(dir in listings)) throw new Error(`no folder ${dir}`); return listings[dir]; },
   } as unknown as Transport);
   // A folder opens as its breaktest.config.ts, with a trailing separator too.
   for (const folder of ["/p", "/p/"]) {
@@ -43,14 +40,11 @@ test("a project opens by its breaktest.config.ts or a .ts file; a YAML plan gets
   }
   // A .ts file is opened as it is.
   assert.equal((await api.open("/p/flows/a.ts")).path, "/p/flows/a.ts");
-  // YAML: a plan file, or a folder that only has a breaktest.yaml.
-  await assert.rejects(api.open("/y/breaktest.yaml"), { message: YAML_UNSUPPORTED });
-  await assert.rejects(api.open("/y/plan.yml"), { message: YAML_UNSUPPORTED });
-  await assert.rejects(api.open("/y"), { message: YAML_UNSUPPORTED });
-  await assert.rejects(api.check("/y/breaktest.yaml", {}), { message: YAML_UNSUPPORTED });
-  assert.ok(!read.includes("/y/breaktest.yaml"), "a YAML plan is not read");
-  assert.match(YAML_UNSUPPORTED, /^YAML plans are no longer supported; open a TypeScript project \(breaktest\.config\.ts\)$/);
-  // Neither a project nor a YAML plan.
+  // A file that is not TypeScript, or a folder without a breaktest.config.ts.
+  await assert.rejects(api.open("/y/breaktest.yaml"), /not a TypeScript project/);
+  await assert.rejects(api.open("/y"), /not a TypeScript project/);
+  await assert.rejects(api.check("/y/breaktest.yaml", {}), /not a TypeScript file/);
+  assert.ok(!read.includes("/y/breaktest.yaml"), "a non-TypeScript file is not read");
   await assert.rejects(api.open("/empty"), /not a TypeScript project/);
   await assert.rejects(api.open("/nowhere"), /not a TypeScript project/);
 });

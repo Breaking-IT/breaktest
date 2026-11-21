@@ -169,9 +169,9 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_of_the_old_format_names_no_recording() {
+    fn a_file_that_is_not_a_typescript_project_names_no_recording() {
         let (dir, _) = store("old");
-        let old = dir.join("shop.yaml");
+        let old = dir.join("notes.txt");
         std::fs::write(&old, "version: 3\n").unwrap();
         let status = recorded_status(old.to_string_lossy().into_owned(), HashMap::new());
         assert!(status.plan_errors);

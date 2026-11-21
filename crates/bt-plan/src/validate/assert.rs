@@ -10,7 +10,7 @@ impl Checker<'_> {
     fn assert_inner(&mut self, file: usize, here: &[String], a: &Assert, negated: bool) {
         let any = a.status.is_some() || a.header.is_some() || a.contains.is_some() || a.not_contains.is_some() || a.regex.is_some() || a.jsonpath.is_some() || a.equals.is_some() || a.size.is_some() || a.duration.is_some() || a.max_duration.is_some() || a.max_size.is_some() || a.not.is_some();
         if !any {
-            let message = if negated { "`not` needs a check to negate, for example `not: {contains: Error}`" } else { "this check tests nothing; give for example `status: 200`" };
+            let message = if negated { "`not` needs a check to negate, for example `not: { contains: \"Error\" }`" } else { "this check tests nothing; give for example `status: 200`" };
             self.error(file, here, "empty-assert", message);
         }
         if let Some(status) = &a.status {
@@ -91,7 +91,7 @@ impl Checker<'_> {
         }
         if let Some(duration) = &a.duration {
             if duration.max.is_none() {
-                self.error(file, &at(here, &["duration"]), "empty-assert", "`duration` needs `max`, for example `duration: {max: 2s}`");
+                self.error(file, &at(here, &["duration"]), "empty-assert", "`duration` needs `max`, for example `duration: { max: \"2s\" }`");
             }
             if a.max_duration.is_some() {
                 self.error(file, &at(here, &["maxDuration"]), "assert-duration", "give `duration` or the older `maxDuration`, not both");
