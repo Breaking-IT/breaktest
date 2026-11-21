@@ -1,6 +1,7 @@
 """Find measured VU counts within two client peak-RSS budgets on macOS or Linux."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,7 @@ def descriptor_limit(wanted):
 
 def loaded_users(descriptors):
     """The loaded VUs a client can hold: six sockets each, beside its own files."""
-    return (descriptors - 256) // 6
+    return max(0, (descriptors - 256) // 6)
 
 
 @contextmanager
@@ -80,11 +81,12 @@ def measure(binary, folder, users, profile, urls=("https://127.0.0.1:0",)):
 
 def search(binary, folder, profile, measure_trial=measure, report=None, origins_for=None,
            known=None, max_loaded=None):
-    """`known` holds peaks of an earlier, interrupted search of the same client to reuse.
-    `max_loaded` is the largest loaded VU count the file descriptor limit allows."""
-    trials = dict(known or {})
-    brackets = {}
-    excluded = []
+    """Continue a profile checkpoint, reusing successful probes and prior failure history."""
+    known = known or {}
+    trials = {int(n): rss for n, rss in known.get("peakBytes", {}).items()}
+    brackets = {int(b): edge for b, edge in known.get("budgets", {}).items()}
+    excluded = list(known.get("excludedTrials", []))
+    ceiling = max_loaded if profile == "loaded" else None
 
     def trial(users):
         if profile == "idle":
@@ -94,9 +96,6 @@ def search(binary, folder, profile, measure_trial=measure, report=None, origins_
 
     def probe(users):
         if users not in trials:
-            if profile == "loaded" and max_loaded is not None and users > max_loaded:
-                raise SystemExit(f"{users} loaded VUs need more file descriptors than this shell allows "
-                                 f"({max_loaded} VUs fit). Raise the limit to search further.")
             for attempt in range(1, ATTEMPTS + 1):
                 try:
                     peak = trial(users)
@@ -115,43 +114,76 @@ def search(binary, folder, profile, measure_trial=measure, report=None, origins_
             print(f"{profile} {users} VUs: {peak / 1e6:.1f} MB", flush=True)
         return trials[users]
 
-    high = 32
     for budget in BUDGETS:
-        while probe(high) <= budget:
-            # Avoid doubling the peer's live socket count near a memory threshold.
-            if trials[high] > 0.8 * budget:
-                divisor = 10 if profile == "loaded" and high >= 10000 else 4
-                high += max(1, high // divisor)
-            else:
-                high *= 2
+        if brackets.get(budget, {}).get("overBudgetVUs") is not None:
+            continue
         low = max((n for n, rss in trials.items() if rss <= budget), default=0)
-        high = min(n for n, rss in trials.items() if n > low and rss > budget)
-        while high - low > max(1, low // 20):
+        high = min((n for n, rss in trials.items() if n > low and rss > budget), default=None)
+        while high is None and (ceiling is None or low < ceiling):
+            step = low
+            if low and trials[low] > 0.8 * budget:
+                divisor = 10 if profile == "loaded" and low >= 10000 else 4
+                step = max(1, low // divisor)
+            candidate = low + step if low else 32
+            if ceiling is not None:
+                candidate = min(candidate, ceiling)
+            if probe(candidate) > budget:
+                high = candidate
+            else:
+                low = candidate
+        while high is not None and high - low > max(1, low // 20):
             middle = (low + high) // 2
+            if ceiling is not None:
+                middle = min(middle, ceiling)
+                if middle <= low:
+                    break
             if probe(middle) <= budget:
                 low = middle
             else:
                 high = middle
         brackets[budget] = {"fitVUs": low, "overBudgetVUs": high}
+        if high is None:
+            print(f"{profile} at {budget / 1e6:g} MB: at least {low} VUs fit "
+                  f"(file descriptor ceiling: {ceiling} VUs)", flush=True)
+        else:
+            print(f"{profile} at {budget / 1e6:g} MB: {low} fit, {high} exceeded", flush=True)
         if report:
             report(trials, brackets, excluded)
-        print(f"{profile} at {budget / 1e6:g} MB: {low} fit, {high} exceeded", flush=True)
     return {"peakBytes": trials, "budgets": brackets, "excludedTrials": excluded}
 
 
-def earlier_peaks(path):
-    """Peaks per profile from the output of an interrupted search, for `--resume`."""
-    if not path.exists():
-        return {}
-    profiles = json.loads(path.read_text()).get("profiles", {})
-    return {name: {int(users): peak for users, peak in data["peakBytes"].items()}
-            for name, data in profiles.items()}
+def checkpoint(path, resume, tool, binary=None):
+    identity = {"tool": tool}
+    if binary is not None:
+        digest = hashlib.sha256()
+        with binary.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        identity["binarySha256"] = digest.hexdigest()
+    if resume and path.exists():
+        saved = json.loads(path.read_text())
+        for key, expected in identity.items():
+            if saved.get(key) != expected:
+                raise SystemExit(f"Cannot resume {path}: {key} differs or is missing. "
+                                 "Use a new output for this client.")
+        return saved
+    return {"platform": platform.platform(), "logicalCPUs": os.cpu_count(),
+            **identity, "profiles": {}}
 
 
 def reporter(result, profile, out):
     def report(trials, brackets, excluded):
-        result["profiles"][profile] = {"peakBytes": trials, "budgets": brackets, "excludedTrials": excluded}
-        out.write_text(json.dumps(result, indent=2) + "\n")
+        result["profiles"].setdefault(profile, {}).update(
+            peakBytes=trials, budgets=brackets, excludedTrials=excluded)
+        fd, temporary = tempfile.mkstemp(dir=out.parent)
+        path = Path(temporary)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(result, stream, indent=2)
+                stream.write("\n")
+            path.replace(out)
+        finally:
+            path.unlink(missing_ok=True)
     return report
 
 
@@ -164,8 +196,7 @@ def main():
                         help="reuse the peaks already in --out, measured with the same client")
     args = parser.parse_args()
     max_loaded = loaded_users(descriptor_limit(65536))
-    known = earlier_peaks(args.out) if args.resume else {}
-    result = {"platform": platform.platform(), "logicalCPUs": os.cpu_count(), "profiles": {}}
+    result = checkpoint(args.out, args.resume, "breaktest", args.bt.resolve())
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
@@ -174,7 +205,7 @@ def main():
         for profile in args.profiles:
             search(args.bt.resolve(), folder, profile, report=reporter(result, profile, args.out),
                    origins_for=lambda users: (users + 2047) // 2048,
-                   known=known.get(profile), max_loaded=max_loaded)
+                   known=result["profiles"].get(profile), max_loaded=max_loaded)
 
 
 if __name__ == "__main__":

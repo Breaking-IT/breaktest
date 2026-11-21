@@ -3,13 +3,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from run import HERE, descriptor_limit, earlier_peaks, loaded_users, reporter, search
+from run import HERE, checkpoint, descriptor_limit, loaded_users, reporter, search
 
 JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLevel=20",
        "-XX:MaxTrivialSize=12", "--add-opens=java.base/java.nio=ALL-UNNAMED",
@@ -64,8 +63,7 @@ def main():
     args = parser.parse_args()
     tool = args.tool
     max_loaded = loaded_users(descriptor_limit(131072))
-    known = earlier_peaks(args.out) if args.resume else {}
-    results = {"platform": platform.platform(), "logicalCPUs": os.cpu_count(), "tool": tool, "profiles": {}}
+    results = checkpoint(args.out, args.resume, tool)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -84,7 +82,7 @@ def main():
         for profile in args.profiles:
             search(tool, folder, profile, measure, reporter(results, profile, args.out),
                    origins_for=gatling_origins if tool == "gatling" else None,
-                   known=known.get(profile), max_loaded=max_loaded)
+                   known=results["profiles"].get(profile), max_loaded=max_loaded)
 
 
 if __name__ == "__main__":
