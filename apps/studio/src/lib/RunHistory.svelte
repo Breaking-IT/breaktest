@@ -3,6 +3,7 @@
   import { formatDuration } from "./load-model";
   import EditRun from "./EditRun.svelte";
   import Dropdown from "./Dropdown.svelte";
+  import ResultStatus from "./ResultStatus.svelte";
   import Results from "./Results.svelte";
   import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
   let {api, plan, tests, revision}: {api:Backend; plan:string; tests:string[]; revision:number} = $props();
@@ -172,10 +173,11 @@
         {#if chosen.length}<button onclick={()=>edit(chosen,true)}>Delete selected ({chosen.length})…</button>{/if}
         {#if notice}<span role="status">{notice}</span>{/if}
       </div>
-      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th><input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/></th><th>Run</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th><th aria-label="Actions"></th></tr></thead>
+      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th><input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/></th><th>Run</th><th>Status</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th><th aria-label="Actions"></th></tr></thead>
         <tbody>{#each filtered as run (run.id)}<tr>
           <td><input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/></td>
           <th><button class="name" onclick={()=>openRun(run)}>{run.name}</button>{#if run.description}<small>{run.description}</small>{/if}</th>
+          <td><ResultStatus status={run.status} rules={run.thresholds} name={run.name} /></td>
           <td>{date(run.startedMs)}</td><td>{runTime(run)}</td><td>{number(run.maxVus)}</td><td>{number(run.totals?.requests.count)}</td><td>{number(run.totals?.requests.errors)}</td><td>{number(run.totals?.requests.avg)}</td><td>{number(run.totals?.requests.p95)}</td><td><button aria-label={"Edit "+run.name} disabled={!editable(run)} onclick={()=>edit([run],run.status==="interrupted")}>{run.status==="interrupted" ? "Delete interrupted run…" : "Edit…"}</button></td>
         </tr>{/each}</tbody></table></div>
       {:else if testFilter}<p>No stored runs for {testFilter}.</p>

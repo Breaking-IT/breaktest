@@ -144,7 +144,7 @@ export type HistoryEdit =
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
   | {action:"delete"; ids:string[]};
-export type RunRecord = {id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";

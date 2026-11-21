@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { metricLabels } from "./thresholds";
+  import ResultStatus from "./ResultStatus.svelte";
   import Dropdown from "./Dropdown.svelte";
   import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
@@ -353,6 +353,7 @@
     {@render historyHeading?.()}
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
+      {#if summary?.thresholds?.length}<ResultStatus rules={summary.thresholds} name={runName} showLabel />{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if !history}<RunLog lines={logs} />{/if}
       <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedGraphs?.width ?? graphs.autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
@@ -456,16 +457,6 @@
         </div>
       </div>
 
-      {#if summary?.thresholds?.length}
-        <table class="metrics-table">
-          <caption>{history ? "End-of-run thresholds" : "Thresholds"} · {summary.thresholds.every(rule => rule.passed) ? "Passed" : "Failed"}</caption>
-          <thead><tr><th>Scope</th><th>Metric</th><th>Required</th><th>Observed</th><th>Result</th></tr></thead>
-          <tbody>{#each summary.thresholds as rule}<tr>
-            <td>{rule.scope} · {rule.name ?? "All names"}</td><td>{metricLabels[rule.metric]}</td>
-            <td>{rule.condition ?? "<="} {rule.limit}</td><td>{rule.observed ?? "No samples"}</td><td>{rule.passed ? "Pass" : "Fail"}{rule.reason ? " · " + rule.reason : ""}</td>
-          </tr>{/each}</tbody>
-        </table>
-      {/if}
       <div class="charts">
         {#if chartError}<p class="bad">{chartError}</p>{/if}
         {#each graphs.charts as chart (chart.title)}
