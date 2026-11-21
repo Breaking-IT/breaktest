@@ -308,7 +308,7 @@
               {:else}
                 {#key tab}
                   <div class="response-heading"><h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>{#if detail.kind === 'request' && detail.rec && api && plan}<button class="compare" onclick={() => (compareSide = tab === 'request' ? 'request' : 'response')} title={`The ${tab} beside the recorded ${tab}`}>Compare</button>{/if}</div>
-                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
+                  <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
                 {/key}
               {/if}
             {/key}

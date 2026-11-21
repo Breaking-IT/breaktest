@@ -793,6 +793,9 @@ impl Emitter<'_> {
                 }
             }
             "script" => match value.get("inline").and_then(Value::as_str) {
+                Some(code) if code.starts_with("await vu.") && bt_plan::typescript::standalone_expression(code, &["vu", "Uint8Array"]) => {
+                    line(out, depth, code);
+                }
                 Some(code) if bt_plan::typescript::parses(&format!("{VARS}\n{code}"), false) => {
                     line(out, depth, "{");
                     line(out, depth + 1, VARS);

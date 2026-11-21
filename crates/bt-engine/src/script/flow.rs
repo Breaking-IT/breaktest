@@ -14,6 +14,8 @@ pub struct CustomMetricFields {
     pub received_bytes: u32,
 }
 
+pub enum SocketOperation { Udp(crate::udp::Operation), Ws(crate::websocket::Operation), Sse(crate::sse::Operation) }
+
 pub enum Op {
     Send {
         resolver: Resolver,
@@ -33,7 +35,8 @@ pub enum Op {
         /// With the full options of a mode 2 site: the names of its changing options.
         keys: Vec<String>,
     },
-    Udp { resolver: Resolver, operation: crate::udp::Operation, tx: i32, retry: i32 },
+    Socket { resolver: Resolver, operation: SocketOperation, tx: i32, retry: i32 },
+    WebSocketMatch { resolver: Resolver, socket_id: String, generation: u64, handler: usize },
     Background {
         resolver: Resolver,
         options: serde_json::Value,
@@ -349,6 +352,75 @@ pub(super) fn drain_callback(
         }
     }
 }
+pub(super) fn sse_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "SSE requires an active flow");
+    };
+    let mut op: crate::sse::Operation = match serde_json::from_str(&host::arg(scope, &args, 0)) {
+        Ok(op) => op,
+        Err(e) => return host::throw_type(scope, &format!("invalid SSE options: {e}")),
+    };
+    let body = args.get(1);
+    if !body.is_undefined() {
+        if !body.is_string() && !body.is_array_buffer() && !body.is_array_buffer_view() {
+            return host::throw_type(scope, "SSE request body must be text or bytes");
+        }
+        op.body = Some(host::bytes_arg(scope, body).into());
+    }
+    let tx = index_arg(&args, 2);
+    let retry = index_arg(&args, 3);
+    if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
+        ops.ops.borrow_mut().push(Op::Socket {
+            resolver,
+            operation: SocketOperation::Sse(op),
+            tx,
+            retry,
+        });
+    }
+}
+
+pub(super) fn ws_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "WebSocket requires an active flow");
+    };
+    let mut op: crate::websocket::Operation = match serde_json::from_str(&host::arg(scope, &args, 0)) {
+        Ok(op) => op,
+        Err(e) => return host::throw_type(scope, &format!("invalid WebSocket options: {e}")),
+    };
+    op.discard = args.get(4).is_true();
+    op.read_once = args.get(5).is_true();
+    let payload = args.get(1);
+    if !payload.is_undefined() {
+        op.binary = !payload.is_string();
+        if op.binary && !payload.is_array_buffer() && !payload.is_array_buffer_view() {
+            return host::throw_type(scope, "WebSocket payload must be text or bytes");
+        }
+        op.payload = host::bytes_arg(scope, payload).into();
+    }
+    let tx = index_arg(&args, 2);
+    let retry = index_arg(&args, 3);
+    if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
+        ops.ops.borrow_mut().push(Op::Socket {
+            resolver,
+            operation: SocketOperation::Ws(op),
+            tx,
+            retry,
+        });
+    }
+}
+
+pub(super) fn ws_match_callback(
+    scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue,
+) {
+    let Some(ops) = ops(scope) else { return host::throw(scope, "WebSocket Match requires an active flow") };
+    let socket_id = host::arg(scope, &args, 0);
+    let generation = args.get(1).integer_value(scope).unwrap_or(0) as u64;
+    let handler = args.get(2).uint32_value(scope).unwrap_or(u32::MAX) as usize;
+    if let Some(resolver) = promise(scope, &mut rv, ops, -1, -1) {
+        ops.ops.borrow_mut().push(Op::WebSocketMatch { resolver, socket_id, generation, handler });
+    }
+}
+
 pub(super) fn udp_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -371,7 +443,7 @@ pub(super) fn udp_callback(
     let tx = index_arg(&args, 3);
     let retry = index_arg(&args, 4);
     if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
-        ops.ops.borrow_mut().push(Op::Udp { resolver, operation, tx, retry });
+        ops.ops.borrow_mut().push(Op::Socket { resolver, operation: SocketOperation::Udp(operation), tx, retry });
     }
 }
 pub(super) fn send_callback(

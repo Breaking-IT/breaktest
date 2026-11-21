@@ -15,6 +15,8 @@ pub mod settings;
 pub mod startup;
 pub mod thresholds;
 mod udp;
+mod websocket;
+mod sse;
 pub mod xpath;
 
 pub use metrics::Summary;

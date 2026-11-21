@@ -924,6 +924,50 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
 
 
 #[test]
+fn websocket_validation_captures_a_rejection_body_sent_after_the_headers() {
+    let (plan, _) = fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nX-Reason: token\r\nConnection: close\r\n\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(75));
+        socket.write_all(b"4\r\nbad \r\n6\r\ntoken!\r\n0\r\n\r\n").unwrap();
+    });
+    write_module(&plan, &format!(
+        r#"import {{ flow }} from "breaktest";
+export default flow({{ name: "main", onError: "continue" }}, async vu => {{
+    const reply = await vu.wsConnect({{ socketId: "test", url: "ws://{address}/upgrade", timeout: "3s" }});
+    if (reply.ok || reply.status !== 401 || reply.header("X-Reason") !== "token" || reply.text() !== "bad token!") {{
+        throw Error("missing handshake rejection data");
+    }}
+    vu.sample("Read rejected handshake", 0);
+}});"#
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate").arg(&plan).arg("--events").output().unwrap();
+    peer.join().unwrap();
+    let events = events(output.stdout);
+    let sample = events.iter().find(|e| e["name"] == "WS Connect" && e["type"] == "sample").unwrap();
+    assert_eq!(sample["status"], 401);
+    assert!(sample["requestHeaders"].as_str().unwrap().starts_with("GET /upgrade HTTP/1.1"));
+    assert!(sample["responseHeaders"].as_str().unwrap().contains("x-reason: token"));
+    assert_eq!(sample["responseBody"], "bad token!");
+    assert_eq!(sample["received"], 10);
+    assert!(events.iter().any(|e| e["type"] == "sample" && e["name"] == "Read rejected handshake"), "{events:?}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn validation_events_carry_the_request_as_sent() {
     let (plan, _) = fixture();
     write_flow(&plan, "  await vu.transaction('Visit', async () => {\n    await vu.post('/submit', { name: 'Home', headers: { 'X-Sent': 'hello' }, body: 'a=1&b=2' });\n    await vu.post('/bin', { name: 'Bin', body: { file: 'bin.dat' } });\n  });");
