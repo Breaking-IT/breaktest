@@ -774,7 +774,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     assert!(status.success());
     let plan = std::fs::read_to_string(dir.join("plan.ts")).unwrap();
     assert!(plan.contains("vu.transaction(\"Open form\"") && plan.contains("vu.transaction(\"Save\"") && plan.contains("vu.vars.spring_csrf_token"), "{plan}");
-    assert!(dir.join("plan.har").is_file() && dir.join("ca/ca.pem").is_file());
+    assert!(dir.join("plan.har").is_file() && std::fs::read_dir(dir.join("ca")).unwrap().flatten().any(|entry| entry.path().extension().is_some_and(|ext| ext == "cer")));
     // The recorded plan replays: the token is taken from the form each time.
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.ts")).output().unwrap();
     assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));

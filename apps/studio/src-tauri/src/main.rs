@@ -10,6 +10,7 @@
 mod agents;
 mod engine;
 mod record;
+mod recorder_settings;
 mod bridge;
 mod har_project;
 mod recorded;
@@ -137,7 +138,7 @@ fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> 
 }
 
 /// The correlations proposed for a HAR recording with these options, for review.
-#[tauri::command]
+#[tauri::command(async)]
 fn har_correlations(path: String, options: bt_recorder::har::Options) -> Result<Vec<bt_recorder::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     bt_recorder::har::proposals(&bt_recorder::har::parse(&json)?, &options)
@@ -312,13 +313,17 @@ fn open_recorder_store(store: String) -> Result<(), String> {
     let stores: std::collections::HashMap<String, String> =
         serde_json::from_str(include_str!("../../src/lib/recorder-stores.json")).map_err(|e| e.to_string())?;
     let url = stores.get(&store).ok_or("Unknown recorder store")?;
+    open_external(std::ffi::OsStr::new(url))
+}
+
+fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
     #[cfg(target_os = "windows")]
     let mut command = { let mut c = Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = Command::new("xdg-open");
-    let mut child = command.arg(url).spawn().map_err(|e| e.to_string())?;
+    let mut child = command.arg(target).spawn().map_err(|e| e.to_string())?;
     std::thread::spawn(move || { let _ = child.wait(); });
     Ok(())
 }
@@ -372,7 +377,7 @@ fn main() {
             Ok(())
         })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, create_project, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, create_project, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, recorder_settings::recorder_settings_load, recorder_settings::recorder_settings_save, record::record_prepare_certificate, record::record_start, record::record_open_certificate, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
