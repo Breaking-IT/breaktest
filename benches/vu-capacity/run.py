@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from xml.parsers.expat import ExpatError
 
 HERE = Path(__file__).resolve().parent
 BUDGETS = (500_000_000, 1_000_000_000)
@@ -164,13 +165,18 @@ def host_id():
     try:
         if sys.platform == "darwin":
             data = subprocess.check_output(["/usr/sbin/ioreg", "-arc", "IOPlatformExpertDevice"])
-            raw = plistlib.loads(data)[0]["IOPlatformUUID"]
+            devices = plistlib.loads(data)
+            if not isinstance(devices, list) or not devices or not isinstance(devices[0], dict):
+                return None
+            raw = devices[0].get("IOPlatformUUID")
+            if not isinstance(raw, str):
+                return None
         else:
             raw = Path("/etc/machine-id").read_text().strip()
         machine = uuid.UUID(raw)
         if machine.int:
             return hashlib.sha256(b"breaktest/vu-capacity/host:" + machine.bytes).hexdigest()
-    except (OSError, ValueError, IndexError, KeyError, plistlib.InvalidFileException,
+    except (OSError, ValueError, IndexError, KeyError, ExpatError, plistlib.InvalidFileException,
             subprocess.CalledProcessError):
         pass
     return None

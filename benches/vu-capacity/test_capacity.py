@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,34 @@ from unittest.mock import patch
 
 import compare
 import run
+
+
+class MacHostIdTests(unittest.TestCase):
+    def test_missing_identity_allows_fresh_checkpoint_but_rejects_resume(self):
+        samples = {
+            "truncated XML": b'<?xml version="1.0"?><plist><array>',
+            "wrong root": plistlib.dumps("unexpected"),
+            "wrong UUID type": plistlib.dumps([{"IOPlatformUUID": 42}]),
+        }
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "darwin"),
+              patch.object(platform, "platform", return_value="macOS")):
+            out = Path(tmp) / "results.json"
+            for name, data in samples.items():
+                with self.subTest(name=name), patch.object(run.subprocess, "check_output", return_value=data):
+                    fresh = run.checkpoint(out, False, "k6")
+                    self.assertIsNone(fresh["hostId"])
+                    run.reporter(fresh, "loaded", out)({2: 1024}, {}, [])
+                    saved = out.read_bytes()
+                    with self.assertRaisesRegex(SystemExit, "hostId"):
+                        run.checkpoint(out, True, "k6")
+                    self.assertEqual(out.read_bytes(), saved)
+
+    def test_valid_mac_identity_is_stable(self):
+        data = plistlib.dumps([{"IOPlatformUUID": "00112233-4455-6677-8899-aabbccddeeff"}])
+        with patch.object(sys, "platform", "darwin"), patch.object(run.subprocess, "check_output", return_value=data):
+            digest = run.host_id()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertEqual(run.host_id(), digest)
 
 
 class CapacityTests(unittest.TestCase):
