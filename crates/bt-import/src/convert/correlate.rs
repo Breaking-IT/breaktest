@@ -3,9 +3,9 @@
 //! A value a rule finds in a response gets an `extract` on that request, and later requests
 //! that send it use the variable. Generic candidates are not applied here.
 
+use crate::correlate::{self, Context, Exchange};
 use crate::jmx::Recorded;
 use crate::report::Report;
-use bt_recorder::correlate::{self, Context, Exchange};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 

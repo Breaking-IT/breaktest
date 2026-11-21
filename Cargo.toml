@@ -10,6 +10,7 @@ members = [
     "crates/bt-writer-csv",
     "crates/bt-recorder",
     "crates/bt-import",
+    "crates/bt-codegen",
     "apps/studio/src-tauri",
 ]
 
@@ -23,6 +24,7 @@ repository = "https://github.com/Breaking-IT/breaktest-rs"
 [workspace.dependencies]
 # Internal crates.
 bt-agent = { path = "crates/bt-agent" }
+bt-codegen = { path = "crates/bt-codegen" }
 bt-engine = { path = "crates/bt-engine" }
 bt-import = { path = "crates/bt-import" }
 bt-plan = { path = "crates/bt-plan" }

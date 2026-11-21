@@ -135,14 +135,13 @@ fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
 
 #[test]
 fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
-    let options = bt_recorder::har::Options {
-        delay: bt_recorder::har::Delay::None,
+    let options = bt_import::har::Options {
+        delay: bt_import::har::Delay::None,
         name: "recording".into(),
         ..Default::default()
     };
-    let convert = |har: &str| {
-        bt_recorder::har::convert(&bt_recorder::har::parse(har).unwrap(), &options).plan
-    };
+    let convert =
+        |har: &str| bt_import::har::convert(&bt_import::har::parse(har).unwrap(), &options).plan;
     let new_plan = convert(&recording(&|t| t.to_owned()));
     // Importing with a type that is not JSON gives the text bodies of before; the real type is named again.
     let old_plan: serde_json::Value = serde_json::from_str(
@@ -180,8 +179,8 @@ fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
         "{new_plan:#}"
     );
     let (new_ts, old_ts) = (
-        bt_recorder::typescript::emit(&new_plan).unwrap(),
-        bt_recorder::typescript::emit(&old_plan).unwrap(),
+        bt_codegen::emit(&new_plan).unwrap(),
+        bt_codegen::emit(&old_plan).unwrap(),
     );
     assert!(
         new_ts.matches("json: ").count() == 4 && !old_ts.contains("json: "),

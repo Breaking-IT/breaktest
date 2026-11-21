@@ -467,13 +467,13 @@ impl Server {
     }
 
     /// The recording `id` from the store of recordings beside the open plan.
-    fn recording(&self, id: &str) -> Result<bt_recorder::recorded::Recording> {
+    fn recording(&self, id: &str) -> Result<bt_import::recorded::Recording> {
         let plan = self
             .plan
             .as_ref()
             .ok_or("Open the plan first (plan_open)")?;
-        let dir = bt_recorder::recorded::dir_for(plan);
-        bt_recorder::recorded::load(&dir, id).map_err(|e| format!("{e}. Recordings are written when a HAR is imported with record ids; this plan's store is {}", self.relative(&dir)))
+        let dir = bt_import::recorded::dir_for(plan);
+        bt_import::recorded::load(&dir, id).map_err(|e| format!("{e}. Recordings are written when a HAR is imported with record ids; this plan's store is {}", self.relative(&dir)))
     }
     fn correlations(&self) -> Result<Value> {
         let run = self.run.as_ref().ok_or("Validate first")?;
@@ -503,10 +503,10 @@ impl Server {
             }
         }
         // Rule matches first: they come with the extractor to add.
-        let exchanges: Vec<bt_recorder::correlate::Exchange> = events
+        let exchanges: Vec<bt_import::correlate::Exchange> = events
             .iter()
             .map(|e| {
-                use bt_recorder::correlate::Context;
+                use bt_import::correlate::Context;
                 let sent = ["url", "requestBody", "requestHeaders"]
                     .iter()
                     .filter_map(|k| e[*k].as_str())
@@ -519,7 +519,7 @@ impl Server {
                     .filter_map(|l| l.split_once(':'))
                     .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
                     .collect();
-                bt_recorder::correlate::Exchange {
+                bt_import::correlate::Exchange {
                     request: sent,
                     response_headers: headers,
                     response_body: e["responseBody"].as_str().map(str::to_owned),
@@ -527,7 +527,7 @@ impl Server {
                 }
             })
             .collect();
-        let rules: Vec<Value> = bt_recorder::correlate::propose(&exchanges, &bt_recorder::correlate::builtin_rules())
+        let rules: Vec<Value> = bt_import::correlate::propose(&exchanges, &bt_import::correlate::builtin_rules())
             .into_iter()
             .filter(|p| !p.generic)
             .take(100)

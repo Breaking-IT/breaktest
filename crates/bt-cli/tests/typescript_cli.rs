@@ -217,7 +217,7 @@ fn emitted_legacy_after_fails_same_native_request() {
         }}]}},
         "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
     });
-    let source = bt_recorder::typescript::emit(&plan).unwrap();
+    let source = bt_codegen::emit(&plan).unwrap();
     f.write("breaktest.config.ts", &source);
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(!output.status.success());
@@ -249,14 +249,14 @@ fn curl_and_supported_k6_output_execute() {
         "import-curl",
         &format!("curl {}/cart", f.base),
         "--out",
-        "curl.ts",
+        "curl",
     ]);
     assert!(
         curl.status.success(),
         "{}",
         String::from_utf8_lossy(&curl.stderr)
     );
-    let result = f.bt(&["--format", "json", "validate", "curl.ts"]);
+    let result = f.bt(&["--format", "json", "validate", "curl"]);
     assert!(
         result.status.success(),
         "{}",
@@ -297,10 +297,7 @@ fn emitted_variables_and_inline_scripts_preserve_native_values() {
         ]}},
         "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
     });
-    f.write(
-        "breaktest.config.ts",
-        &bt_recorder::typescript::emit(&plan).unwrap(),
-    );
+    f.write("breaktest.config.ts", &bt_codegen::emit(&plan).unwrap());
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(
         output.status.success(),
@@ -1092,7 +1089,7 @@ fn har_header_and_rule_flags_and_recorder_delay_flags() {
     let f = Fixture::new();
     f.write(
         "sample.har",
-        include_str!("../../bt-recorder/tests/fixtures/header-sets/recording.har"),
+        include_str!("../../bt-import/tests/fixtures/header-sets/recording.har"),
     );
     f.write("correlation-rules.json", "invalid json");
     let bad = f.bt(&["import-har", "sample.har", "--correlations"]);
@@ -1101,13 +1098,13 @@ fn har_header_and_rule_flags_and_recorder_delay_flags() {
         "import-har",
         "sample.har",
         "--out",
-        "ok.ts",
+        "ok",
         "--no-user-rules",
         "--no-sec-fetch",
     ]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
-        !std::fs::read_to_string(f.dir.join("ok.ts"))
+        !std::fs::read_to_string(f.dir.join("ok/flows/sample.ts"))
             .unwrap()
             .to_lowercase()
             .contains("sec-fetch-")

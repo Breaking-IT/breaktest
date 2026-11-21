@@ -84,9 +84,9 @@ fn resolved(config: &Path) -> bt_plan::Loaded {
     loaded
 }
 
-fn think() -> bt_recorder::har::Options {
-    bt_recorder::har::Options {
-        delay: bt_recorder::har::Delay::Random {
+fn think() -> bt_import::har::Options {
+    bt_import::har::Options {
+        delay: bt_import::har::Delay::Random {
             min_ms: 5000,
             max_ms: 25000,
         },
@@ -101,7 +101,7 @@ fn unset_base_preserves_recorded_urls_without_a_flow_override() {
     let config = dir.join("breaktest.config.ts");
     let har = dir.join("shop.har");
     std::fs::write(&har, recording("https://shop.example")).unwrap();
-    let options = bt_recorder::har::Options {
+    let options = bt_import::har::Options {
         base_url: Some(String::new()),
         ..Default::default()
     };
@@ -120,7 +120,7 @@ fn selected_base_applies_to_the_imported_flow_in_an_existing_project() {
     let base = "https://shop.example:8443";
     let source = "https://production.example";
     std::fs::write(&har, recording(source)).unwrap();
-    let options = bt_recorder::har::Options {
+    let options = bt_import::har::Options {
         recorded_origin: Some(source.into()),
         base_url: Some(base.into()),
         ..Default::default()
@@ -223,7 +223,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
         .unwrap()
         .recording_uses()
         .ids;
-    let status = bt_recorder::recorded::status(&store, &used);
+    let status = bt_import::recorded::status(&store, &used);
     assert_eq!(status.stored.len(), 2);
     assert!(
         status.missing.is_empty() && status.orphaned.is_empty() && status.shared.is_empty(),
@@ -256,7 +256,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
         .recording_uses()
         .ids;
     assert_eq!(used.len(), 4);
-    let status = bt_recorder::recorded::status(&store, &used);
+    let status = bt_import::recorded::status(&store, &used);
     assert!(
         status.stored.len() == 4
             && status.missing.is_empty()

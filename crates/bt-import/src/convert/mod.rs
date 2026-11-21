@@ -31,7 +31,7 @@ pub struct Imported {
     pub report: Report,
     /// What was left out outside the flows (disabled thread groups, disabled configuration of
     /// the whole plan): for the top of the project file and the report.
-    pub comments: Vec<bt_recorder::typescript::Manual>,
+    pub comments: Vec<bt_codegen::Manual>,
 }
 
 /// HTTP Request Defaults, as far as they are set.
@@ -105,7 +105,7 @@ pub(crate) struct Converter<'a> {
     /// Defaults the extractor just converted puts back after the request.
     pub restore: Vec<(String, Value)>,
     /// What was left out outside the flows; see [`Imported::comments`].
-    pub comments: Vec<bt_recorder::typescript::Manual>,
+    pub comments: Vec<bt_codegen::Manual>,
 }
 
 pub(crate) fn slug(text: &str) -> String {
@@ -232,10 +232,10 @@ impl<'a> Converter<'a> {
     pub fn left_out(&mut self, element: &Element) {
         self.report.disabled(&element.class);
         let path = format!("{} / {}", self.here(), element.name);
-        self.comments.push(bt_recorder::typescript::Manual {
+        self.comments.push(bt_codegen::Manual {
             path,
             element: element.class.clone(),
-            status: bt_recorder::typescript::Status::LeftOut,
+            status: bt_codegen::Status::LeftOut,
             reason: format!("{} \"{}\", disabled", element.class, element.name),
         });
     }

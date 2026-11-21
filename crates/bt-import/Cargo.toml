@@ -7,14 +7,16 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+bt-codegen.workspace = true
 bt-plan.workspace = true
-bt-recorder.workspace = true
 encoding_rs.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json_path.workspace = true
 sha2.workspace = true
+url.workspace = true
 zip = { workspace = true, features = ["deflate"] }
 
 oxc_allocator.workspace = true
@@ -24,6 +26,7 @@ oxc_parser.workspace = true
 oxc_span.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 zip = { workspace = true, features = ["deflate"] }
 
 [lints]

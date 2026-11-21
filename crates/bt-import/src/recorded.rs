@@ -17,8 +17,7 @@ pub const BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Where the recordings of a plan are: `recorded/` in a project folder (one with a
 /// `breaktest.config.ts`), `<name>.recorded/` beside a single plan file (`shop.ts` has
-/// `shop.recorded/`). A project that already has the store `breaktest.config.recorded/` of
-/// earlier versions keeps using it.
+/// `shop.recorded/`).
 pub fn dir_for(plan: &Path) -> PathBuf {
     let plan = bt_plan::load::resolve(plan);
     let folder = plan.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -26,12 +25,7 @@ pub fn dir_for(plan: &Path) -> PathBuf {
         .file_name()
         .is_some_and(|name| name == bt_plan::typescript::MANIFEST);
     if typescript {
-        let earlier = folder.join("breaktest.config.recorded");
-        return if earlier.is_dir() && !folder.join("recorded").exists() {
-            earlier
-        } else {
-            folder.join("recorded")
-        };
+        return folder.join("recorded");
     }
     let stem = plan
         .file_stem()
@@ -382,65 +376,6 @@ pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// What [`add`] wrote, so a caller whose next step fails can take it back.
-#[derive(Debug, Default)]
-pub struct Added {
-    dir: PathBuf,
-    files: Vec<PathBuf>,
-    made_dir: bool,
-}
-
-impl Added {
-    /// Removes the files that were added, and the store folder when the add made it and it is
-    /// empty again. Nothing that was there before is touched.
-    pub fn undo(self) {
-        for file in self.files.iter().rev() {
-            let _ = std::fs::remove_file(file);
-        }
-        if self.made_dir {
-            let _ = std::fs::remove_dir(&self.dir);
-        }
-    }
-}
-
-/// Adds new recordings to the store folder `dir`, creating it. Refuses, before writing
-/// anything, when a file it would write is already there: an import never replaces a
-/// recording. When a write fails, what was written so far is removed again.
-pub fn add(dir: &Path, recordings: &[Recording]) -> Result<Added, String> {
-    let mut added = Added {
-        dir: dir.to_path_buf(),
-        ..Default::default()
-    };
-    if recordings.is_empty() {
-        return Ok(added);
-    }
-    let files = files(recordings)?;
-    for recording in recordings {
-        for name in
-            std::iter::once(format!("{}.json", recording.id)).chain(side_files(&recording.id))
-        {
-            let target = dir.join(&name);
-            if target.exists() {
-                return Err(format!(
-                    "{} already exists; the import would overwrite it",
-                    target.display()
-                ));
-            }
-        }
-    }
-    added.made_dir = !dir.exists();
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    for (name, bytes) in &files {
-        let target = dir.join(name);
-        if let Err(error) = write_file(&target, bytes) {
-            added.undo();
-            return Err(error);
-        }
-        added.files.push(target);
-    }
-    Ok(added)
 }
 
 /// Every id the store folder `dir` has a file for, a recording or not: ids a new recording must

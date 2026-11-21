@@ -2,7 +2,7 @@
 //! runs, or left out, with a `TODO(bt import)` or `REVIEW(bt import)` comment where it stood and
 //! an entry in the report. Every result checks clean.
 
-use bt_recorder::typescript::Status;
+use bt_codegen::Status;
 use std::path::{Path, PathBuf};
 
 fn fixture(name: &str) -> PathBuf {
@@ -259,7 +259,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
             {"call": "a"},
         ]}},
     });
-    let emitted = bt_recorder::typescript::emit_project(&plan, &Default::default()).unwrap();
+    let emitted = bt_codegen::emit_project(&plan, &Default::default()).unwrap();
     let source = &emitted.source;
     let dir = std::env::temp_dir().join(format!("bt-import-todo-{}-steps", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

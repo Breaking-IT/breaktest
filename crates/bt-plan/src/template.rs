@@ -61,6 +61,12 @@ fn closing(text: &str) -> Option<usize> {
     None
 }
 
+/// `text` as a quoted function argument, as [`parse`] reads it back: single quotes, with `\\`
+/// and `'` escaped.
+pub fn quote_argument(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 /// Splits the text between a function's brackets at top-level commas.
 fn arguments(text: &str) -> Result<Vec<Vec<Segment>>, String> {
     if text.trim().is_empty() {

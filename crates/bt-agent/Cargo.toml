@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 bt-engine.workspace = true
-bt-recorder.workspace = true
+bt-import.workspace = true
 bt-plan.workspace = true
 serde_json.workspace = true
 

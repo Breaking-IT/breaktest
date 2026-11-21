@@ -1,4 +1,4 @@
-use bt_recorder::har::{self, Delay, Options, Uploads};
+use bt_import::har::{self, Delay, Options, Uploads};
 use serde_json::{Map, Value, json};
 
 fn entry(
@@ -137,7 +137,7 @@ fn a_recording_becomes_a_valid_plan() {
         "{plan:#}"
     );
     let text = plan.to_string();
-    let emitted = bt_recorder::typescript::emit(plan).unwrap();
+    let emitted = bt_codegen::emit(plan).unwrap();
     assert_eq!(emitted.matches("await vu.wsClose(").count(), 1);
     assert!(emitted.rfind("await vu.wsClose(").unwrap() > emitted.rfind("await vu.post(").unwrap());
 
@@ -321,7 +321,7 @@ fn a_recording_becomes_a_valid_plan() {
     // the ids in use are read from the plan and handed to the conversion.
     let project_dir = tempfile::tempdir().unwrap();
     let config = project_dir.path().join("breaktest.config.ts");
-    std::fs::write(&config, bt_recorder::typescript::emit(plan).unwrap()).unwrap();
+    std::fs::write(&config, bt_codegen::emit(plan).unwrap()).unwrap();
     let uses = bt_plan::typescript::prepare(&config)
         .unwrap()
         .recording_uses();
@@ -1147,7 +1147,7 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
         entry("1970-01-01T00:00:01.015Z", 11.0, "GET", "https://shop.example.com/status", 200, json!({})),
     ]}});
     let converted = har::convert(&har::parse(&root.to_string()).unwrap(), &Options::default());
-    let recordings = bt_recorder::recorded::from_har(&root, &converted.recorded, "proxy");
+    let recordings = bt_import::recorded::from_har(&root, &converted.recorded, "proxy");
     assert_eq!(recordings.len(), 2);
     assert_eq!(
         serde_json::to_value(&recordings[0].web_socket_messages).unwrap(),
@@ -1160,7 +1160,7 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
             .iter()
             .any(|note| note.contains("incomplete"))
     );
-    let source = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let source = bt_codegen::emit(&converted.plan).unwrap();
     let actions: Vec<_> = source
         .lines()
         .filter_map(|line| line.trim().strip_prefix("await vu."))
@@ -1205,7 +1205,7 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
             ..Options::default()
         },
     );
-    let source = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let source = bt_codegen::emit(&converted.plan).unwrap();
     assert_eq!(
         source.matches("await vu.sleep(\"30ms\");").count(),
         1,

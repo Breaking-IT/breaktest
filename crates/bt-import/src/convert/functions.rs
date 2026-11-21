@@ -22,13 +22,13 @@ fn literal(s: &str) -> String {
     }
     out
 }
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-}
 fn call(name: &str, args: &[String]) -> String {
     format!(
         "${{{name}({})}}",
-        args.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", ")
+        args.iter()
+            .map(|s| template::quote_argument(s))
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 fn mapped(name: &str, args: Vec<String>) -> Option<String> {

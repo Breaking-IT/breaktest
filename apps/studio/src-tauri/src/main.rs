@@ -44,7 +44,7 @@ fn read_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn create_project(parent: PathBuf, name: String) -> Result<PathBuf, String> {
-    bt_plan::starter_project::create(&parent, &name)
+    bt_codegen::starter::create(&parent, &name)
 }
 
 /// A file or folder beside the plan, for the explorer's file tree.
@@ -158,61 +158,87 @@ fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(),
 
 /// What a HAR recording contains: requests per host, uploads, recorder markers.
 #[tauri::command]
-fn har_analyze(path: String) -> Result<bt_recorder::har::Analysis, String> {
+fn har_analyze(path: String) -> Result<bt_import::har::Analysis, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    Ok(bt_recorder::har::analyze(&bt_recorder::har::parse(&json)?))
+    Ok(bt_import::har::analyze(&bt_import::har::parse(&json)?))
 }
 
 #[derive(Serialize)]
 struct Imported {
+    /// The new project's `breaktest.config.ts`.
     path: String,
     requests: usize,
     transactions: usize,
     notes: Vec<String>,
 }
 
-/// Converts a HAR recording into a TypeScript project file (and its upload files) at `out`,
-/// a `.ts` file.
+/// A recording imported into a new project in `folder` as the flow `flow`.
+fn create_project_from(
+    source: bt_import::har_project::Source,
+    folder: &Path,
+    flow: &str,
+) -> Result<Imported, String> {
+    let imported = bt_import::har_project::create(source, folder, flow)?;
+    Ok(Imported {
+        path: folder
+            .join(bt_plan::typescript::MANIFEST)
+            .to_string_lossy()
+            .into_owned(),
+        requests: imported.requests,
+        transactions: imported.transactions,
+        notes: imported.notes,
+    })
+}
+
+/// Converts a HAR recording into a new TypeScript project at `out` (its folder or its
+/// `breaktest.config.ts`): the configuration and the flow `flows/<id>.ts`, as an import into an
+/// open project lays it out.
 #[tauri::command]
 fn har_import(
     path: String,
     out: String,
-    options: bt_recorder::har::Options,
+    options: bt_import::har::Options,
 ) -> Result<Imported, String> {
-    let converted = bt_recorder::har::import(Path::new(&path), Path::new(&out), &options)?;
-    Ok(Imported {
-        path: out,
-        requests: converted.requests,
-        transactions: converted.transactions,
-        notes: converted.notes,
-    })
+    let folder = bt_import::har_project::project_folder(Path::new(&out))?;
+    let path = Path::new(&path);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let flow = bt_import::har_project::flow_id_from(&stem);
+    create_project_from(
+        bt_import::har_project::Source::Har { path, options },
+        &folder,
+        &flow,
+    )
 }
 
 /// The correlations proposed for a HAR recording with these options, for review.
 #[tauri::command(async)]
 fn har_correlations(
     path: String,
-    options: bt_recorder::har::Options,
-) -> Result<Vec<bt_recorder::correlate::Proposal>, String> {
+    options: bt_import::har::Options,
+) -> Result<Vec<bt_import::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    bt_recorder::har::proposals(&bt_recorder::har::parse(&json)?, &options)
+    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options)
 }
 
-/// Converts pasted curl commands into a TypeScript project file (and any files it uploads) at
-/// `out`, a `.ts` file.
-/// Files the command names with `@file` are read relative to the plan's folder.
+/// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its
+/// `breaktest.config.ts`), laid out as a HAR import. Files the command names with `@file` are
+/// read relative to the project's folder.
 #[tauri::command]
 fn curl_import(text: String, out: String, name: String) -> Result<Imported, String> {
-    let out_path = Path::new(&out);
-    let dir = out_path.parent().unwrap_or(Path::new("."));
-    let converted = bt_recorder::curl::convert(&text, dir, &name)?;
-    bt_recorder::har::write(out_path, &converted)?;
-    Ok(Imported {
-        path: out,
-        requests: converted.requests,
-        transactions: converted.transactions,
-        notes: converted.notes,
-    })
+    let folder = bt_import::har_project::project_folder(Path::new(&out))?;
+    let flow = bt_import::har_project::flow_id_from(&name);
+    create_project_from(
+        bt_import::har_project::Source::Curl {
+            text: &text,
+            dir: &folder,
+            name: &name,
+        },
+        &folder,
+        &flow,
+    )
 }
 
 #[derive(Serialize)]
@@ -946,7 +972,7 @@ mod typescript_import_tests {
         // store is then refused, but every recording is still found.)
         let used = project.recording_uses().ids;
         assert_eq!(used.len(), requests, "{used:?}");
-        let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
+        let status = bt_import::recorded::status(&bt_import::recorded::dir_for(config), &used);
         assert_eq!(status.stored.len(), requests);
         assert!(
             status.missing.is_empty() && status.orphaned.is_empty(),
@@ -955,95 +981,98 @@ mod typescript_import_tests {
         // A project is found by its folder too.
         if config.ends_with("breaktest.config.ts") {
             assert_eq!(
-                bt_recorder::recorded::dir_for(config.parent().unwrap()),
-                bt_recorder::recorded::dir_for(config)
+                bt_import::recorded::dir_for(config.parent().unwrap()),
+                bt_import::recorded::dir_for(config)
             );
         }
     }
 
     #[test]
-    fn a_har_import_to_a_ts_path_makes_a_typescript_project_with_its_recordings() {
+    fn a_har_import_makes_a_project_with_a_flow_module_and_its_recordings() {
         let dir = scratch("har");
         let source = har(&dir);
-        // A single file: its recordings are in `<name>.recorded`.
-        let single = dir.join("shop.ts");
-        let imported = har_import(
-            source.clone(),
-            single.to_string_lossy().into(),
-            Default::default(),
-        )
-        .unwrap();
-        assert_eq!(imported.requests, 2);
-        assert!(
-            std::fs::read_to_string(&single)
-                .unwrap()
-                .contains("defineProject")
-        );
-        assert_eq!(
-            bt_recorder::recorded::dir_for(&single),
-            dir.join("shop.recorded")
-        );
-        accepted(&single, 2);
-        // A new project folder, which the import creates: its recordings are in `recorded/`.
+        // A new project folder, which the import creates: the flow is `flows/shop.ts`, its
+        // recordings are in `recorded/`.
         let config = dir.join("project/breaktest.config.ts");
-        har_import(
+        let imported = har_import(
             source.clone(),
             config.to_string_lossy().into(),
             Default::default(),
         )
         .unwrap();
+        assert_eq!(imported.requests, 2);
+        assert_eq!(imported.path, config.to_string_lossy());
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            text.contains("import { shop } from \"./flows/shop\";") && text.contains("flow: shop,"),
+            "{text}"
+        );
+        assert!(dir.join("project/flows/shop.ts").is_file());
         assert_eq!(
-            bt_recorder::recorded::dir_for(&config),
+            bt_import::recorded::dir_for(&config),
             dir.join("project/recorded")
         );
         accepted(&config, 2);
         assert_eq!(bt_plan::load::resolve(&dir.join("project")), config);
-        // Another output file is refused before anything is written, recordings included.
+        // The folder itself works too; a folder with a project is refused, nothing written.
+        let other = dir.join("other");
+        har_import(
+            source.clone(),
+            other.to_string_lossy().into(),
+            Default::default(),
+        )
+        .unwrap();
+        accepted(&other.join("breaktest.config.ts"), 2);
         let stored = || {
-            std::fs::read_dir(dir.join("shop.recorded"))
+            std::fs::read_dir(dir.join("project/recorded"))
                 .unwrap()
                 .count()
         };
         let before = stored();
-        let other = dir.join("shop.json");
-        let error = har_import(source, other.to_string_lossy().into(), Default::default())
-            .err()
-            .unwrap();
-        assert!(error.contains("bt writes TypeScript projects"), "{error}");
-        assert!(!other.exists());
+        let error = har_import(
+            source.clone(),
+            config.to_string_lossy().into(),
+            Default::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("already a project"), "{error}");
         assert_eq!(stored(), before);
+        // A file that is not a project's configuration is refused.
+        let error = har_import(
+            source,
+            dir.join("shop.json").to_string_lossy().into(),
+            Default::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("an import makes a project"), "{error}");
+        assert!(!dir.join("shop.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_curl_import_to_a_ts_path_makes_a_typescript_file() {
+    fn a_curl_import_makes_a_project_laid_out_as_a_har_import() {
         let dir = scratch("curl");
-        let out = dir.join("api.ts");
+        let config = dir.join("api/breaktest.config.ts");
         let imported = curl_import(
             "curl 'https://api.example.com/items?x=1' -H 'accept: application/json'".into(),
-            out.to_string_lossy().into(),
+            config.to_string_lossy().into(),
             "api".into(),
         )
         .unwrap();
         assert_eq!(imported.requests, 1);
-        let text = std::fs::read_to_string(&out).unwrap();
+        let module = std::fs::read_to_string(dir.join("api/flows/api.ts")).unwrap();
         assert!(
-            text.contains("defineProject")
-                && text.contains("\"/items\"")
-                && text.contains("x: \"1\""),
+            module.contains("\"/items\"") && module.contains("x: \"1\""),
+            "{module}"
+        );
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            text.contains("defineProject") && text.contains("flow: api,"),
             "{text}"
         );
-        assert!(bt_plan::typescript::prepare(&out).is_ok());
-        let other = dir.join("api.json");
-        let error = curl_import(
-            "curl https://api.example.com/".into(),
-            other.to_string_lossy().into(),
-            "api".into(),
-        )
-        .err()
-        .unwrap();
-        assert!(error.contains("bt writes TypeScript projects"), "{error}");
-        assert!(!other.exists());
+        assert!(bt_plan::typescript::prepare(&config).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

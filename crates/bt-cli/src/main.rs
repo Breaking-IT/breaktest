@@ -5,7 +5,7 @@ mod results;
 
 use bt_plan::Severity;
 use clap::{Parser, Subcommand, ValueEnum};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -159,20 +159,20 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Create a TypeScript project from a HAR recording (browser network tab or a HAR recorder).
+    /// Create a TypeScript project from a HAR recording (browser network tab or a HAR recorder):
+    /// breaktest.config.ts and the flow flows/<id>.ts.
     ImportHar {
         /// The .har file.
         har: PathBuf,
-        /// Where to write the project file (.ts). Default: next to the HAR file, with the same name.
-        #[arg(long)]
+        /// The new project's folder. Default: a new folder beside the HAR file, `<name>-plan`.
+        #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
         /// Add the recording to this project as a new flow instead of making a new project: the
         /// TypeScript project folder or its breaktest.config.ts.
         #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
         into: Option<PathBuf>,
-        /// With --into: the id of the new flow (flows/<id>.ts). Default: from
-        /// the HAR file's name.
-        #[arg(long, value_name = "ID", requires = "into")]
+        /// The id of the flow (flows/<id>.ts). Default: from the HAR file's name.
+        #[arg(long, value_name = "ID")]
         flow: Option<String>,
         /// Only show what the recording contains (requests per host), as JSON.
         #[arg(long)]
@@ -197,7 +197,7 @@ enum Command {
         /// Omit Sec-* request headers (Sec-WebSocket-* handshake headers stay).
         #[arg(long, alias = "no-sec-fetch")]
         no_sec_headers: bool,
-        /// Uploaded files: save them next to the project file, only refer to them, or keep the recorded body.
+        /// Uploaded files: save them in the project (files/<flow>/), only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
         /// Only list the proposed correlations, as JSON, and write nothing.
@@ -222,7 +222,8 @@ enum Command {
         #[arg(long = "include")]
         include: Vec<String>,
     },
-    /// Create a TypeScript project from curl commands, as browsers copy them ("Copy as cURL").
+    /// Create a TypeScript project from curl commands, as browsers copy them ("Copy as cURL"):
+    /// breaktest.config.ts and the flow flows/<id>.ts.
     ImportCurl {
         /// The command, quoted as one argument: `bt import-curl 'curl -H … https://…'`.
         /// Several commands may be given, one per line. Omit it to use `--file`.
@@ -230,10 +231,17 @@ enum Command {
         /// Read the commands from this file; `-` reads standard input.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Where to write the project file (.ts). Default: print it.
-        #[arg(long)]
+        /// The new project's folder. Default: a new folder `<name>-plan` here.
+        #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
-        /// Name of the project (`name` in defineProject).
+        /// Add the requests to this project as a new flow instead of making a new project: the
+        /// TypeScript project folder or its breaktest.config.ts.
+        #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
+        into: Option<PathBuf>,
+        /// The id of the flow (flows/<id>.ts). Default: from the name.
+        #[arg(long, value_name = "ID")]
+        flow: Option<String>,
+        /// Name of the project (`name` in defineProject) and the flow.
         #[arg(long, default_value = "curl")]
         name: String,
     },
@@ -247,10 +255,17 @@ enum Command {
         /// Port to listen on, on 127.0.0.1.
         #[arg(long, default_value_t = 8888)]
         port: u16,
-        /// Where to write the project file (.ts).
-        #[arg(long, default_value = "breaktest.config.ts")]
+        /// The new project's folder; it must not have a project yet.
+        #[arg(long, value_name = "DIR", default_value = ".")]
         out: PathBuf,
-        /// Also keep the recording as HAR here. Default: beside the project file, with `.har`.
+        /// Add the recording to this project as a new flow instead of making a new project: the
+        /// TypeScript project folder or its breaktest.config.ts.
+        #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
+        into: Option<PathBuf>,
+        /// The id of the flow (flows/<id>.ts). Default: from the name.
+        #[arg(long, value_name = "ID")]
+        flow: Option<String>,
+        /// Also keep the recording as HAR here. Default: `<flow>.har` in the project folder.
         #[arg(long)]
         har: Option<PathBuf>,
         /// Name of the project (`name` in defineProject).
@@ -465,12 +480,12 @@ impl PauseArgs {
         default_spread: u32,
     ) -> Result<
         (
-            bt_recorder::har::Delay,
-            Option<bt_recorder::har::ThinkVariables>,
+            bt_import::har::Delay,
+            Option<bt_import::har::ThinkVariables>,
         ),
         String,
     > {
-        use bt_recorder::har as recorder;
+        use bt_import::har as recorder;
         let Self {
             delay,
             spread,
@@ -507,6 +522,95 @@ impl PauseArgs {
     }
 }
 
+/// Where a recording goes: a new project in a folder, or an open project as a new flow.
+enum RecordingTarget {
+    New(PathBuf),
+    Into(PathBuf),
+}
+
+impl RecordingTarget {
+    /// The target of `--out` or `--into`; refused before anything is converted or recorded.
+    fn of(out: PathBuf, into: Option<PathBuf>) -> Result<RecordingTarget, String> {
+        match into {
+            Some(into) => {
+                let manifest = bt_plan::load::resolve(&into);
+                if bt_plan::typescript::is_typescript(&manifest) && manifest.is_file() {
+                    Ok(RecordingTarget::Into(manifest))
+                } else {
+                    Err(format!(
+                        "{} is not a TypeScript project (a folder with {})",
+                        into.display(),
+                        bt_plan::typescript::MANIFEST
+                    ))
+                }
+            }
+            None => {
+                let out = bt_import::har_project::project_folder(&out)?;
+                if out.join(bt_plan::typescript::MANIFEST).exists() {
+                    return Err(format!(
+                        "{} is already a project; add the recording to it with --into {}",
+                        out.display(),
+                        out.display()
+                    ));
+                }
+                Ok(RecordingTarget::New(out))
+            }
+        }
+    }
+
+    /// The project's folder.
+    fn folder(&self) -> &Path {
+        match self {
+            RecordingTarget::New(folder) => folder,
+            RecordingTarget::Into(manifest) => manifest.parent().unwrap_or(Path::new(".")),
+        }
+    }
+
+    /// Imports `source` as the flow `flow` and reports it.
+    fn import(
+        &self,
+        format: Format,
+        source: bt_import::har_project::Source,
+        flow: &str,
+    ) -> ExitCode {
+        use bt_import::har_project;
+        let result = match self {
+            RecordingTarget::New(folder) => har_project::create(source, folder, flow),
+            RecordingTarget::Into(manifest) => har_project::add(source, manifest, flow),
+        };
+        let manifest = self.folder().join(bt_plan::typescript::MANIFEST);
+        match result {
+            Ok(imported) => {
+                if matches!(format, Format::Json) {
+                    let mut json = serde_json::to_value(&imported).expect("json");
+                    json["project"] = serde_json::json!(manifest);
+                    println!("{json}");
+                } else {
+                    for note in &imported.notes {
+                        eprintln!("note: {note}");
+                    }
+                    let verb = match self {
+                        RecordingTarget::New(_) => "in the new project",
+                        RecordingTarget::Into(_) => "added to",
+                    };
+                    eprintln!(
+                        "{}: {} request(s) in {} transaction(s), {verb} {}",
+                        imported.path,
+                        imported.requests,
+                        imported.transactions,
+                        manifest.display()
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 fn correlation_files(project: &std::path::Path, skip: bool, extra: Vec<PathBuf>) -> Vec<PathBuf> {
     let root = if project.is_dir() {
         project
@@ -516,7 +620,7 @@ fn correlation_files(project: &std::path::Path, skip: bool, extra: Vec<PathBuf>)
     let mut files = if skip {
         Vec::new()
     } else {
-        bt_recorder::correlate::default_rule_files(root)
+        bt_import::correlate::default_rule_files(root)
     };
     files.extend(extra);
     files
@@ -833,6 +937,8 @@ fn main() -> ExitCode {
         Command::Record {
             port,
             out,
+            into,
+            flow,
             har,
             name,
             hosts,
@@ -846,12 +952,9 @@ fn main() -> ExitCode {
             no_user_rules,
             pause,
         } => {
-            use bt_recorder::{har as recorder, proxy};
+            use bt_import::har as recorder;
+            use bt_recorder::proxy;
             // Refused before anything is recorded.
-            if let Err(message) = recorder::typescript_file(&out) {
-                eprintln!("error: {message}");
-                return ExitCode::FAILURE;
-            }
             let (delay, think_variables) = match pause.resolve(0) {
                 Ok(v) => v,
                 Err(e) => {
@@ -859,7 +962,15 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let rule_files = correlation_files(&out, no_user_rules, rule_files);
+            let target = match RecordingTarget::of(out, into) {
+                Ok(target) => target,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let flow = flow.unwrap_or_else(|| bt_import::har_project::flow_id_from(&name));
+            let rule_files = correlation_files(target.folder(), no_user_rules, rule_files);
             let mut options = proxy::ProxyOptions::new(port);
             options.include = hosts;
             options.exclude = exclude;
@@ -927,8 +1038,13 @@ fn main() -> ExitCode {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             };
             let text = recording.stop();
-            let har_path = har.unwrap_or_else(|| out.with_extension("har"));
-            if let Err(e) = std::fs::write(&har_path, &text) {
+            let har_path = har.unwrap_or_else(|| target.folder().join(format!("{flow}.har")));
+            let written = har_path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&har_path, &text));
+            if let Err(e) = written {
                 eprintln!("error: cannot write {}: {e}", har_path.display());
                 return ExitCode::FAILURE;
             }
@@ -936,7 +1052,7 @@ fn main() -> ExitCode {
                 name,
                 delay,
                 think_variables,
-                correlation: bt_recorder::correlate::Choice {
+                correlation: bt_import::correlate::Choice {
                     no_rules: no_correlate,
                     generic: correlate_generic,
                     rule_files,
@@ -944,30 +1060,20 @@ fn main() -> ExitCode {
                 },
                 ..Default::default()
             };
-            match recorder::import(&har_path, &out, &options) {
-                Ok(converted) => {
-                    for note in &converted.notes {
-                        eprintln!("note: {note}");
-                    }
-                    eprintln!(
-                        "{}: {} request(s) in {} transaction(s); recording kept in {}",
-                        out.display(),
-                        converted.requests,
-                        converted.transactions,
-                        har_path.display()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    ExitCode::FAILURE
-                }
-            }
+            let source = bt_import::har_project::Source::Har {
+                path: &har_path,
+                options,
+            };
+            let code = target.import(format, source, &flow);
+            eprintln!("recording kept in {}", har_path.display());
+            code
         }
         Command::ImportCurl {
             command,
             file,
             out,
+            into,
+            flow,
             name,
         } => {
             let text = match (&file, command) {
@@ -998,43 +1104,28 @@ fn main() -> ExitCode {
                 .filter(|f| f.as_os_str() != "-")
                 .and_then(|f| f.parent().map(std::path::Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from("."));
-            let converted = text.and_then(|text| bt_recorder::curl::convert(&text, &dir, &name));
-            match converted {
-                Ok(converted) => {
-                    let written = match &out {
-                        Some(out) => bt_recorder::har::write(out, &converted),
-                        None => bt_recorder::typescript::emit(&converted.plan)
-                            .map(|source| print!("{source}")),
-                    };
-                    if let Err(message) = written {
-                        eprintln!("error: {message}");
-                        return ExitCode::FAILURE;
-                    }
-                    if matches!(format, Format::Json) && out.is_some() {
-                        println!(
-                            "{}",
-                            serde_json::json!({"path":out,"requests":converted.requests,"files":converted.files.len(),"notes":converted.notes})
-                        );
-                    } else {
-                        for note in &converted.notes {
-                            eprintln!("note: {note}");
-                        }
-                        if let Some(out) = &out {
-                            eprintln!(
-                                "{}: {} request(s), {} file(s) saved",
-                                out.display(),
-                                converted.requests,
-                                converted.files.len()
-                            );
-                        }
-                    }
-                    ExitCode::SUCCESS
-                }
+            let text = match text {
+                Ok(text) => text,
                 Err(message) => {
                     eprintln!("error: {message}");
-                    ExitCode::FAILURE
+                    return ExitCode::FAILURE;
                 }
-            }
+            };
+            let out = out.unwrap_or_else(|| bt_import::free_folder(Path::new("."), &name));
+            let target = match RecordingTarget::of(out, into) {
+                Ok(target) => target,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let flow = flow.unwrap_or_else(|| bt_import::har_project::flow_id_from(&name));
+            let source = bt_import::har_project::Source::Curl {
+                text: &text,
+                dir: &dir,
+                name: &name,
+            };
+            target.import(format, source, &flow)
         }
         Command::ImportHar {
             har,
@@ -1058,7 +1149,7 @@ fn main() -> ExitCode {
             skip,
             include,
         } => {
-            use bt_recorder::har as recorder;
+            use bt_import::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har)
                     .map_err(|e| format!("cannot read {}: {e}", har.display()))
@@ -1079,7 +1170,7 @@ fn main() -> ExitCode {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "recorded".into());
-            let out = out.unwrap_or_else(|| har.with_extension("ts"));
+            let out = out.unwrap_or_else(|| bt_import::folder_beside(&har));
             let (delay, think_variables) = match pause.resolve(50) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1087,10 +1178,16 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let project = into.as_deref().unwrap_or(&out);
-            let rule_files = correlation_files(project, no_user_rules, rule_files);
+            let target = match RecordingTarget::of(out, into) {
+                Ok(target) => target,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let rule_files = correlation_files(target.folder(), no_user_rules, rule_files);
             let options = recorder::Options {
-                name: name.unwrap_or(stem),
+                name: name.unwrap_or_else(|| stem.clone()),
                 hosts: if hosts.is_empty() { None } else { Some(hosts) },
                 ignore_errors: !keep_errors,
                 add_index,
@@ -1103,7 +1200,7 @@ fn main() -> ExitCode {
                     UploadMode::Reference => recorder::Uploads::ReferenceOnly,
                     UploadMode::Body => recorder::Uploads::RecordedBody,
                 },
-                correlation: bt_recorder::correlate::Choice {
+                correlation: bt_import::correlate::Choice {
                     no_rules: no_correlate,
                     generic: correlate_generic,
                     skip,
@@ -1136,77 +1233,12 @@ fn main() -> ExitCode {
                     }
                 };
             }
-            if let Some(into) = into {
-                let manifest = bt_plan::load::resolve(&into);
-                let flow = flow.unwrap_or_else(|| {
-                    let id: String = har
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '_' {
-                                c
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect();
-                    Some(id.trim_matches('-').to_owned())
-                        .filter(|id| !id.is_empty())
-                        .unwrap_or_else(|| "recorded".into())
-                });
-                return match bt_import::har_project::import(&har, &manifest, &flow, options) {
-                    Ok(imported) => {
-                        if matches!(format, Format::Json) {
-                            println!("{}", serde_json::to_string(&imported).expect("json"));
-                        } else {
-                            for note in &imported.notes {
-                                eprintln!("note: {note}");
-                            }
-                            eprintln!(
-                                "{}: {} request(s) in {} transaction(s), added to {}",
-                                imported.path,
-                                imported.requests,
-                                imported.transactions,
-                                manifest.display()
-                            );
-                        }
-                        ExitCode::SUCCESS
-                    }
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        ExitCode::FAILURE
-                    }
-                };
-            }
-            match recorder::import(&har, &out, &options) {
-                Ok(converted) => {
-                    if matches!(format, Format::Json) {
-                        println!(
-                            "{}",
-                            serde_json::json!({"path":out,"requests":converted.requests,"transactions":converted.transactions,"files":converted.files.len(),"notes":converted.notes})
-                        );
-                    } else {
-                        for note in &converted.notes {
-                            eprintln!("note: {note}");
-                        }
-                        eprintln!(
-                            "{}: {} request(s) in {} transaction(s), {} file(s) saved",
-                            out.display(),
-                            converted.requests,
-                            converted.transactions,
-                            converted.files.len()
-                        );
-                    }
-                    ExitCode::SUCCESS
-                }
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    ExitCode::FAILURE
-                }
-            }
+            let flow = flow.unwrap_or_else(|| bt_import::har_project::flow_id_from(&stem));
+            let source = bt_import::har_project::Source::Har {
+                path: &har,
+                options,
+            };
+            target.import(format, source, &flow)
         }
         Command::Pack {
             plan,

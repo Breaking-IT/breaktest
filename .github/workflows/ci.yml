@@ -75,7 +75,7 @@ jobs:
       # bt-local-db is vendored and kept in sync with upstream by patch files, so it is not formatted here.
       - name: rustfmt
         run: |
-          for crate in bt-plan bt-cli bt-agent bt-engine bt-writer-db bt-writer-csv bt-recorder bt-import bt-studio; do
+          for crate in bt-plan bt-cli bt-agent bt-engine bt-writer-db bt-writer-csv bt-codegen bt-recorder bt-import bt-studio; do
             cargo fmt --check -p "$crate"
           done
       - name: clippy

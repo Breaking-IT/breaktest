@@ -5,7 +5,7 @@ project) gives every request a readable `id` (`api-csrf`) and keeps what was rec
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
 
-Code: `crates/bt-recorder/src/recorded.rs`.
+Code: `crates/bt-import/src/recorded.rs`.
 
 ## Where
 
@@ -14,8 +14,8 @@ Code: `crates/bt-recorder/src/recorded.rs`.
 | Project folder (`breaktest.config.ts`) | `recorded/` in the project folder |
 | Single project file `shop.ts` | `shop.recorded/` beside it |
 
-A project folder that already has the store `breaktest.config.recorded/` of earlier versions keeps
-using it. A single file gets a folder named after the file, not a shared `recorded/`: two files
+Imports always make or extend a project folder, so they write to `recorded/`; a single file's
+store is for plans written by hand. A single file gets a folder named after the file, not a shared `recorded/`: two files
 in one folder each number their ids on their own, so a shared folder would mix them up.
 The API of the id is in [TYPESCRIPT.md](TYPESCRIPT.md#requests).
 

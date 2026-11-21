@@ -1,4 +1,4 @@
-use bt_recorder::curl;
+use bt_import::curl;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 

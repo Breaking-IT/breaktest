@@ -1,7 +1,7 @@
 //! The store of recordings as Studio uses it: showing what was recorded for a request, and
 //! keeping the store in step with the project (see `docs/RECORDED-STORE.md`).
 
-use bt_recorder::recorded::{self, Body};
+use bt_import::recorded::{self, Body};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

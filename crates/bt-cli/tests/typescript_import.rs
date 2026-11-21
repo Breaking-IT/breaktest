@@ -42,24 +42,51 @@ fn har_curl_and_jmx_imports_make_projects_that_check_passes() {
         &["import-har", "shop.har", "--out", "har/breaktest.config.ts"],
     ));
     assert!(
-        dir.join("har/recorded").is_dir(),
-        "the recordings are in the project's recorded/"
+        dir.join("har/recorded").is_dir() && dir.join("har/flows/shop.ts").is_file(),
+        "the flow is a module, the recordings are in the project's recorded/"
     );
     ok(&bt(&dir, &["check", "har"]));
+    // Without --out: a new folder beside the HAR file, laid out the same way.
     ok(&bt(&dir, &["import-har", "shop.har"]));
-    assert!(dir.join("shop.ts").is_file() && dir.join("shop.recorded").is_dir());
-    ok(&bt(&dir, &["check", "shop.ts"]));
+    assert!(
+        dir.join("shop-plan/flows/shop.ts").is_file() && dir.join("shop-plan/recorded").is_dir()
+    );
+    ok(&bt(&dir, &["check", "shop-plan"]));
+    // A plan file is not a project folder.
+    assert!(
+        !bt(&dir, &["import-har", "shop.har", "--out", "shop.ts"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("shop.ts").exists());
 
     ok(&bt(
         &dir,
         &[
             "import-curl",
             "--out",
-            "api.ts",
+            "api",
+            "--name",
+            "api",
             "curl https://api.example.com/items -H 'accept: application/json'",
         ],
     ));
-    ok(&bt(&dir, &["check", "api.ts"]));
+    assert!(dir.join("api/flows/api.ts").is_file());
+    ok(&bt(&dir, &["check", "api"]));
+    // And into that project as another flow.
+    ok(&bt(
+        &dir,
+        &[
+            "import-curl",
+            "--into",
+            "api",
+            "--flow",
+            "more",
+            "curl https://api.example.com/more",
+        ],
+    ));
+    assert!(dir.join("api/flows/more.ts").is_file());
+    ok(&bt(&dir, &["check", "api"]));
 
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-import/tests/fixtures");
     std::fs::copy(fixtures.join("extractors.jmx"), dir.join("shop.jmx")).unwrap();

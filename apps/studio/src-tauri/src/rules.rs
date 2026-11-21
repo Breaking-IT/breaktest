@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-use bt_recorder::correlate::{project_file, user_file};
+use bt_import::correlate::{project_file, user_file};
 
 #[derive(Serialize)]
 pub struct RuleFile {
@@ -53,7 +53,7 @@ fn read(path: PathBuf) -> Result<RuleFile, String> {
 #[tauri::command]
 pub fn rules_load(project: Option<String>) -> Result<RuleSet, String> {
     let builtin =
-        serde_json::from_str(bt_recorder::correlate::BUILTIN_RULES).map_err(|e| e.to_string())?;
+        serde_json::from_str(bt_import::correlate::BUILTIN_RULES).map_err(|e| e.to_string())?;
     Ok(RuleSet {
         builtin,
         user: read(user_file())?,
@@ -89,7 +89,7 @@ fn strip_enabled(data: &mut Value) {
 fn validate(data: &Value) -> Result<(), String> {
     let mut all = data.clone();
     strip_enabled(&mut all);
-    bt_recorder::correlate::parse_rules(&all.to_string()).map(|_| ())
+    bt_import::correlate::parse_rules(&all.to_string()).map(|_| ())
 }
 
 /// Writes the user's (`scope` = `user`) or the project's rule file, after checking it.
@@ -118,10 +118,10 @@ pub fn rules_test(rule: Value, sample: String) -> Result<Vec<String>, String> {
     if let Some(map) = rule.as_object_mut() {
         map.remove("enabled");
     }
-    let parsed = bt_recorder::correlate::parse_rules(&json!({ "rules": [rule] }).to_string())?;
+    let parsed = bt_import::correlate::parse_rules(&json!({ "rules": [rule] }).to_string())?;
     Ok(parsed
         .first()
-        .map(|r| bt_recorder::correlate::sample_values(r, &sample))
+        .map(|r| bt_import::correlate::sample_values(r, &sample))
         .unwrap_or_default())
 }
 

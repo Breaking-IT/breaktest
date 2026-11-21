@@ -7,14 +7,10 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-futures-util.workspace = true
-yawc.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true, features = ["preserve_order"] }
 bt-plan.workspace = true
-regex.workspace = true
-serde_json_path.workspace = true
-# The recording proxy.
+futures-util.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+yawc.workspace = true
 brotli.workspace = true
 bytes.workspace = true
 flate2.workspace = true
@@ -31,8 +27,12 @@ time = "0.3"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 webpki-roots.workspace = true
-
 tempfile.workspace = true
+
+[dev-dependencies]
+# The proxy's recordings go through the HAR import in the tests, as they do in `bt record`.
+bt-codegen.workspace = true
+bt-import.workspace = true
 
 [lints]
 workspace = true

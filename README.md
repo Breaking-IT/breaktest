@@ -82,11 +82,11 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing and `maxRate` never apply |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
-| `bt import-har <file.har>` | Creates a TypeScript project from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
-| `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL") |
+| `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
+| `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
-| `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a project; type a name and Enter to start a transaction |
+| `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
 | `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--params file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
 | `bt init-types [dir]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
@@ -146,7 +146,10 @@ entry without overwriting existing ones. Validation is bounded; load runs need `
 
 ## Recording and importing
 
-`bt import-har recording.har --out shop.ts --host shop.example.com` writes a project; every
+`bt import-har recording.har --out shop --host shop.example.com` writes the project folder `shop/`:
+`breaktest.config.ts` with the recording's profile and a test, and the flow `flows/recording.ts`.
+Every import of a recording (HAR, curl, `bt record`, Studio) has this layout, and `--into <project>`
+adds the flow to an existing project the same way. Every
 request gets an `id` and its recording is kept in `recorded/<id>.json` for comparison
 ([the store](docs/RECORDED-STORE.md)). Pauses between transactions follow the recording
 (`--delay as-recorded`) or are fixed, random or gaussian; with `--think-variables` they refer
@@ -160,8 +163,8 @@ rule files. A curl command, or a recording made through the proxy, becomes a pro
 way:
 
 ```bash
-bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json"' --out cart.ts
-bt record --port 8888 --out breaktest.config.ts --host .shop.example.com
+bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json"' --out cart
+bt record --port 8888 --out shop --host .shop.example.com
 ```
 
 The proxy reuses a valid recorder CA and its matching signing key from the configured folder. In desktop Studio, select **Proxy Record** and choose
@@ -313,8 +316,9 @@ crates/bt-plan           project loader: TypeScript parsing and checks, resolved
 crates/bt-engine         the load engine: compiler, HTTP client, flow runtime, runner, results
 crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
 crates/bt-writer-csv     streaming CSV request and transaction results
-crates/bt-import         JMX to project conversion (bt import-jmx)
-crates/bt-recorder       HAR import, curl import, recording proxy, correlation, the store of recordings
+crates/bt-codegen        TypeScript output: the plan emitter, editing breaktest.config.ts, the starter project
+crates/bt-import         every conversion: HAR, curl, correlation, the store of recordings, JMX, k6
+crates/bt-recorder       the recording proxy and its certificate authority (bt record)
 crates/bt-agent          agent server (MCP) and guide for the chat and `bt mcp`
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface

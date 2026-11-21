@@ -1,6 +1,6 @@
 //! HAR, curl and JMX imports make TypeScript projects that bt-plan accepts, with the
 //! recordings they use all present (formerly checked through Studio's browser server).
-use bt_recorder::recorded;
+use bt_import::recorded;
 use serde_json::json;
 use std::path::Path;
 
@@ -38,17 +38,20 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     let har_path = root.join("shop.har");
     std::fs::write(&har_path, har.to_string()).unwrap();
 
-    // A HAR into a new project.
-    std::fs::create_dir_all(root.join("har")).unwrap();
+    // A HAR into a new project: the configuration and the flow module `flows/shop.ts`.
     let har_config = root.join("har/breaktest.config.ts");
-    let converted = bt_recorder::har::import(&har_path, &har_config, &Default::default()).unwrap();
-    assert_eq!(converted.requests, 2);
+    let source = bt_import::har_project::Source::Har {
+        path: &har_path,
+        options: Default::default(),
+    };
+    let created = bt_import::har_project::create(source, &root.join("har"), "shop").unwrap();
+    assert_eq!(created.requests, 2);
     assert_eq!(accepted(&har_config), 2);
     assert!(root.join("har/recorded").is_dir());
     // The import spreads its header set into `headers`; that hides no id, so an orphan is
     // found and removed.
     assert!(
-        std::fs::read_to_string(&har_config)
+        std::fs::read_to_string(root.join("har/flows/shop.ts"))
             .unwrap()
             .contains("headers: { ...browserHeaders")
     );
@@ -68,10 +71,13 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     accepted(&har_config);
 
     // A curl command.
-    let curl =
-        bt_recorder::curl::convert("curl https://api.example.com/items", &root, "api").unwrap();
-    bt_recorder::har::write(&root.join("curl.ts"), &curl).unwrap();
-    accepted(&root.join("curl.ts"));
+    let source = bt_import::har_project::Source::Curl {
+        text: "curl https://api.example.com/items",
+        dir: &root,
+        name: "api",
+    };
+    bt_import::har_project::create(source, &root.join("curl"), "api").unwrap();
+    accepted(&root.join("curl/breaktest.config.ts"));
 
     // A JMeter plan beside its source.
     let jmx = root.join("shop.jmx");

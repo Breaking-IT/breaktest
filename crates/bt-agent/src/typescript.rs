@@ -247,7 +247,7 @@ impl Server {
             "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":shown,
             "bytes":text.len(),"lines":lines,
             "studio":doc == Doc::Live,"unsavedInStudio":doc != Doc::Disk,
-            "recordings":self.relative(&bt_recorder::recorded::dir_for(&path)),
+            "recordings":self.relative(&bt_import::recorded::dir_for(&path)),
             "note":"Read and edit the project's .ts files directly with your file tools; validate runs the files as saved on disk. Call guide for the API declarations.",
         });
         if shown.is_null() {
