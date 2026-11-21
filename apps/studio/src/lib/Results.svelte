@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { metricLabels } from "./thresholds";
   import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
   // live picture of a load run (in the dock).
@@ -329,6 +330,16 @@
         <div class="tile"><span class="dim">{running ? "Running" : "Finished"}</span><b>{(summary?.seconds ?? last?.seconds ?? 0).toFixed(0)} s</b></div>
       </div>
 
+      {#if summary?.thresholds?.length}
+        <table class="metrics-table">
+          <caption>Thresholds · {summary.thresholds.every(rule => rule.passed) ? "Passed" : "Failed"}</caption>
+          <thead><tr><th>Scope</th><th>Metric</th><th>Required</th><th>Observed</th><th>Result</th></tr></thead>
+          <tbody>{#each summary.thresholds as rule}<tr>
+            <td>{rule.scope} · {rule.name ?? "All names"}</td><td>{metricLabels[rule.metric]}</td>
+            <td>{rule.condition ?? "<="} {rule.limit}</td><td>{rule.observed ?? "No samples"}</td><td>{rule.passed ? "Pass" : "Fail"}{rule.reason ? " · " + rule.reason : ""}</td>
+          </tr>{/each}</tbody>
+        </table>
+      {/if}
       <div class="charts">
         {#each graphs.charts as chart, i (chart.title)}
           {@const localZoom = zooms[chart.title]}

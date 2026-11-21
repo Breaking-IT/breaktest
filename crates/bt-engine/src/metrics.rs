@@ -115,17 +115,21 @@ impl Stats {
             .collect()
     }
 
-    fn new(precision: MetricsPrecision) -> Stats {
+    pub(crate) fn new(precision: MetricsPrecision) -> Stats {
         Stats { times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
     }
 
-    fn merge(&mut self, other: Stats) {
+    pub(crate) fn merge_timings(&mut self, other: &Stats) {
         self.total_ticks += other.total_ticks;
         self.count += other.count;
         self.errors += other.errors;
+        self.times.add(&other.times).expect("compatible run histograms");
+    }
+
+    fn merge(&mut self, other: Stats) {
+        self.merge_timings(&other);
         self.sent += other.sent;
         self.received += other.received;
-        let _ = self.times.add(&other.times);
         for (reason, count) in other.reasons {
             *self.reasons.entry(reason).or_insert(0) += count;
         }
@@ -512,8 +516,9 @@ impl Recorder {
 
 /// The merged results of a run.
 pub struct Summary {
+    pub thresholds: crate::thresholds::ThresholdReport,
     pub metrics_precision: MetricsPrecision,
-    /// Per-series statistics. Empty when the database is the only metrics destination.
+    /// Per-series statistics. Database-only runs retain these when thresholds are configured.
     pub entries: IndexMap<(Kind, String), Stats>,
     pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
@@ -551,6 +556,8 @@ impl Summary {
             "interrupted": self.interrupted,
             "droppedArrivals": self.dropped_arrivals,
             "rows": rows,
+            "thresholds": self.thresholds.results,
+            "thresholdBaseline": self.thresholds.baseline,
             "startupMs": self.time_to_first_byte.map(|d| d.as_secs_f64() * 1000.0),
             "csv": match &self.csv_written {
                 Some(Ok(rows)) => serde_json::json!({ "rows": rows }),
@@ -626,6 +633,13 @@ impl fmt::Display for Summary {
                     stats.count as f64 / seconds
                 )?;
             }
+        }
+        for result in &self.thresholds.results {
+            let rule = &result.rule;
+            let measured = result.reason.map(str::to_owned).or_else(|| result.observed.map(|v| v.to_string())).unwrap_or_default();
+            writeln!(f, "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                if result.passed { "PASS" } else { "FAIL" }, rule.scope, rule.name.as_deref().unwrap_or("(all)"),
+                rule.metric, measured, rule.condition, rule.limit)?;
         }
         let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
         for ((kind, _), stats) in &self.entries {
@@ -721,7 +735,7 @@ mod timing_tests {
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
+        let summary = Summary { thresholds: Default::default(), metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

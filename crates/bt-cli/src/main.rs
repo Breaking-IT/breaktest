@@ -1008,7 +1008,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 print!("{summary}");
             }
             let unwritten = matches!(summary.written, Some(Err(_))) || matches!(summary.csv_written, Some(Err(_)));
-            if (validate && summary.errors() > 0) || summary.script_errors > 0 || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if summary.thresholds.results.iter().any(|rule| !rule.passed) || (validate && summary.errors() > 0) || summary.script_errors > 0 || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         Err(message) => {
             eprintln!("error: {message}");

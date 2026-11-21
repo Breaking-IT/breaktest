@@ -530,3 +530,42 @@ leaves them out unless `--include 'recorded/*'`.
   [`native.d.ts`](../packages/breaktest/native.d.ts): every option and its type.
 - [`examples/`](../examples): a purchase flow, a shop with CSV and shared transactions, multipart
   uploads, and the 97-request BenchMark Rust reference flow.
+
+## End-of-run thresholds
+
+Set thresholds on individual tests in `breaktest.config.ts`. For example, these
+rules require checkout p95 at or below 500 ms and fewer than 1% failed requests:
+
+```ts
+tests: {
+  load: {
+    duration: "10m",
+    flows: [{ flow: checkout }],
+    thresholds: [
+      { scope: "transaction", name: "Checkout", metric: "p95Ms", limit: 500 },
+      { scope: "request", metric: "errorPct", condition: "<", limit: 1 },
+    ],
+  },
+}
+```
+
+Use `request` or `transaction`. Omitting `name` pools all completed samples
+of that kind, including samples from setup and teardown. An exact name pools
+that name across flows and parents. Percentiles use the merged histogram in the
+test's configured precision. Response-time metrics (milliseconds) are `minMs`,
+`avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
+Use `failedCount` for a count or `errorPct` for failed samples divided by all
+matching samples times 100. Supported comparisons are `<=` (default), `<`,
+`>=`, `>`, `==` and `!=`.
+
+`bt run` exits with code 1 when any threshold fails, including a rule with no
+matching samples or a stopped run. Existing engine, script and output failures
+still fail the command. `bt validate` skips load thresholds. The final text
+summary and the `--events` JSON summary report the limit, observation and verdict.
+
+In Studio, select the test and open **Thresholds → Suggest from a recent run**.
+Choose one of the last three completed Studio runs of this project and test,
+a sample group and a metric. Review the observed value and adjust the headroom
+(default 25%) before adding a rule. A zero-error baseline suggests zero errors.
+History is stored locally in Studio. Save the edited project to use the same
+thresholds in CI.

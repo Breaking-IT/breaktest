@@ -6,6 +6,9 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoadTest {
+    /// End-of-run criteria for completed requests or transactions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thresholds: Vec<Threshold>,
     /// The hard stop of the run: users still busy then stop where they are. The run ends
     /// earlier when every user has finished.
     pub duration: Dur,
@@ -29,6 +32,50 @@ pub struct LoadTest {
     pub teardown: Vec<String>,
     /// The flows to run, each with its own load model.
     pub flows: Vec<Workload>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Threshold {
+    pub scope: ThresholdScope,
+    /// Optional exact sample name. Omit to pool all samples of this scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub metric: ThresholdMetric,
+    #[serde(default)]
+    pub condition: ThresholdCondition,
+    pub limit: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ThresholdScope { Request, Transaction }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ThresholdMetric {
+    MinMs, AvgMs, P50Ms, P75Ms, P90Ms, P95Ms, P99Ms, MaxMs, FailedCount, ErrorPct,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+pub enum ThresholdCondition {
+    #[default]
+    #[serde(rename = "<=")] AtMost,
+    #[serde(rename = "<")] Less,
+    #[serde(rename = ">=")] AtLeast,
+    #[serde(rename = ">")] Greater,
+    #[serde(rename = "==")] Equal,
+    #[serde(rename = "!=")] Unequal,
+}
+
+impl std::fmt::Display for ThresholdCondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ThresholdCondition::*;
+        f.write_str(match self {
+            AtMost => "<=", Less => "<", AtLeast => ">=", Greater => ">",
+            Equal => "==", Unequal => "!=",
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

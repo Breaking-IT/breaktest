@@ -13,6 +13,7 @@ pub mod runner;
 pub mod script;
 pub mod settings;
 pub mod startup;
+pub mod thresholds;
 mod udp;
 pub mod xpath;
 

@@ -27,6 +27,8 @@ declare module "breaktest/native" {
     }
     };
     export type LoadTest = {
+        /** End-of-run criteria for completed requests or transactions. */
+        "thresholds"?: ReadonlyArray<Threshold>;
         /** The hard stop of the run: users still busy then stop where they are. The run ends earlier when every user has finished. */
         "duration": Duration;
         /** Profile every flow of this test runs with. Defaults to the default profile. */
@@ -42,6 +44,17 @@ declare module "breaktest/native" {
         /** The flows to run, each with its own load model. */
         "flows": ReadonlyArray<Workload>
     };
+    export type Threshold = {
+        "scope": ThresholdScope;
+        /** Optional exact sample name. Omit to pool all samples of this scope. */
+        "name"?: string | null;
+        "metric": ThresholdMetric;
+        "condition"?: ThresholdCondition;
+        "limit": number
+    };
+    export type ThresholdScope = "request" | "transaction";
+    export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct";
+    export type ThresholdCondition = "<=" | "<" | ">=" | ">" | "==" | "!=";
     export type Duration = string;
     export type MetricsPrecision = "milliseconds" | "microseconds";
     export type Order = "together" | "sequence";
