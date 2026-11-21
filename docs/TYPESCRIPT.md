@@ -640,10 +640,12 @@ matching samples or a stopped run. Existing engine, script and output failures
 still fail the command. `bt validate` skips load thresholds. The final text
 summary and the `--events` JSON summary report the limit, observation and verdict.
 
-In Studio, select the test and open **Thresholds → Suggest from a recent run**.
-Choose a recent saved run from the project (CLI or Studio),
-a sample group and a metric. Review the observed value and adjust the headroom
-(default 25%) before adding a rule. A zero-error baseline suggests zero errors.
+In Studio, select the test and open **Thresholds → Open threshold grid**.
+Choose a saved CLI or Studio run and adjust the headroom (default 25%).
+Each row targets a named request or transaction, All Combined, or All Individual.
+Click a grey limit to accept it, or enter a custom limit. **Apply thresholds**
+adds the selected cells together, updating an existing rule with the same target,
+metric and comparison. A zero-error baseline suggests zero errors.
 The helper lists the latest three eligible runs of the selected test first,
 then up to three from other tests. For All Individual it uses the worst member
 (maximum for upper limits, minimum for peak RPM). Older result bundles offer
