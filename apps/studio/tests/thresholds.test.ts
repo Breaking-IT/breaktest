@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { failedOnlyThresholds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
-import type { RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
+import { failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
   const detail = {
@@ -30,4 +30,17 @@ test("a run that only failed thresholds is not reported as an engine failure", (
   assert.equal(failedOnlyThresholds({ ...summary, csv: { error: "disk full" } }, 1, true), false);
   assert.equal(failedOnlyThresholds({ ...summary, thresholds: [{ ...failed, passed: true }] } as Summary, 1, true), false);
   assert.equal(failedOnlyThresholds(summary, 0, true), false);
+});
+
+test("a completed run with a missing threshold target can suggest limits for the samples it recorded", async () => {
+  const measured = { scope: "request", name: "Login", count: 2, values: { peakRpm: 2 } };
+  const api = {
+    history: async () => ["no matching samples", "run stopped early"].map(reason => ({
+      id: reason, test: "load", status: "failed", thresholds: [{ passed: false, reason }],
+    })),
+    runDetail: async () => ({ summary: { thresholdBaseline: [measured] } }),
+  } as unknown as Backend;
+  const runs = await savedThresholdRuns(api, ".", "load");
+  assert.deepEqual(runs.map(r => r.id), ["no matching samples"]);
+  assert.deepEqual(runs[0].observations, [measured]);
 });

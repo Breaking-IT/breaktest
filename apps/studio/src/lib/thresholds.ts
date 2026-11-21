@@ -110,7 +110,7 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
 
 export async function savedThresholdRuns(api: Backend, project: string, test: string): Promise<RecentRun[]> {
   const records = (await api.history(project)).filter(r => r.status === "finished" ||
-    (r.status === "failed" && !r.error && !r.scriptErrors && r.thresholds?.some(t => !t.passed && !t.reason)));
+    (r.status === "failed" && !r.error && !r.scriptErrors && r.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples"))));
   const chosen = [...records.filter(r => r.test === test).slice(0, 3), ...records.filter(r => r.test !== test).slice(0, 3)];
   const runs: RecentRun[] = [];
   let lastError;
