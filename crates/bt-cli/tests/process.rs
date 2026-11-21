@@ -1420,3 +1420,25 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     assert_eq!(results(&[]),json!([]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn default_local_results_never_block_a_run_but_requested_storage_does() {
+    let (plan, _) = fixture();
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    edit_config(&plan, "duration: '30s'", "duration: '5s', thresholds: [{ scope: 'request', metric: 'errorPct', lte: 0 }]");
+    // A file where the results directory belongs: the store cannot open, like a read-only checkout.
+    std::fs::write(plan.with_file_name("results"), "not a directory").unwrap();
+    let run = |extra: &[&str]| Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run").arg(&plan).args(["--test", "load"]).args(extra).output().unwrap();
+    let plain = run(&[]);
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain.status.success(), "{stderr}");
+    assert!(stderr.contains("running without local results"), "{stderr}");
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("Threshold PASS"));
+    for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
+        let required = run(extra);
+        assert_eq!(required.status.code(), Some(1), "{extra:?}");
+        assert!(!String::from_utf8_lossy(&required.stderr).contains("running without local results"));
+    }
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}

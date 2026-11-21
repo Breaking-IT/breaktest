@@ -196,7 +196,7 @@
     });
   }
   let ticks = $state.raw<Tick[]>([]);
-  import { savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { failedOnlyThresholds, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
   let baselineKey = "";
   let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
   function runsFor(key: string): RecentRun[] {
@@ -2004,7 +2004,10 @@
     });
     api.onLog(appendRunLog);
     api.onExit((code) => {
-      appendRunLog(forceStopping ? "[info] Test force stopped" : code === 0 ? "[info] Engine finished" : `[error] Engine ended (exit ${code ?? "unknown"})`);
+      const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
+      appendRunLog(forceStopping ? "[info] Test force stopped" : code === 0 ? "[info] Engine finished"
+        : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
+        : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
       // The finished run stays on screen; "New run" returns to the form.
@@ -2146,7 +2149,7 @@
             <label>Run name<input placeholder={selectedRunTest} bind:value={runTitle} /></label>
             <label>Description<textarea rows="3" bind:value={description}></textarea></label>
             {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
-            {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
+            {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
             <button class="primary" disabled={running || !selectedRunTest}>Start test</button>
           </form>
         {/if}

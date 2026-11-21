@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
-import type { RunDetail, RunRecord } from "../src/lib/backend.ts";
+import { failedOnlyThresholds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import type { RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
   const detail = {
@@ -19,4 +19,15 @@ test("older results retain per-name observations without guessing pooled percent
   assert.equal(slow.values.p95Ms, 80);
   assert.equal(individual.values.p95Ms, 80);
   assert.equal(individual.values.peakRpm, 1);
+});
+
+test("a run that only failed thresholds is not reported as an engine failure", () => {
+  const failed = { passed: false, observed: 900, scope: "request", metric: "p95Ms", condition: "<=", limit: 500 };
+  const summary = { type: "summary", thresholds: [failed], scriptErrors: 0 } as unknown as Summary;
+  assert.equal(failedOnlyThresholds(summary, 1, true), true);
+  assert.equal(failedOnlyThresholds(summary, 1, false), false, "unsaved results are a real failure");
+  assert.equal(failedOnlyThresholds({ ...summary, scriptErrors: 2 }, 1, true), false);
+  assert.equal(failedOnlyThresholds({ ...summary, csv: { error: "disk full" } }, 1, true), false);
+  assert.equal(failedOnlyThresholds({ ...summary, thresholds: [{ ...failed, passed: true }] } as Summary, 1, true), false);
+  assert.equal(failedOnlyThresholds(summary, 0, true), false);
 });

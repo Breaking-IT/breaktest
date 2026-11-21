@@ -1,5 +1,5 @@
 /// <reference path="../../../../packages/breaktest/index.d.ts" />
-import type { Backend, OutlineNode, RunRecord, RunDetail, RunStats } from "./backend.ts";
+import type { Backend, OutlineNode, RunRecord, RunDetail, RunStats, Summary } from "./backend.ts";
 import type { TypeScriptNode } from "./typescript-plan.ts";
 import { isStreamKind } from "./stream-steps.ts";
 import type { Threshold as SourceRule } from "breaktest";
@@ -137,4 +137,11 @@ export function suggestionSamples(rows: Observation[], scope: Rule["scope"]): Ob
     }
   }
   return [...combined, {scope, name: null, individual: true, count: members.length, values}, ...members];
+}
+
+/** `bt run` exits 1 when a threshold fails. Tell that apart from an engine or result failure:
+ * the run was saved, nothing else went wrong, and at least one verdict failed. */
+export function failedOnlyThresholds(summary: Summary | null, exitCode: number | null | undefined, saved: boolean): boolean {
+  return exitCode === 1 && saved && !!summary && !summary.scriptErrors && !summary.written?.error && !summary.csv?.error
+    && !!summary.thresholds?.some(rule => !rule.passed);
 }

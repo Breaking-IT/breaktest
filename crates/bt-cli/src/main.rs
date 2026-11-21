@@ -955,7 +955,7 @@ fn handle_console_stop(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> s
 }
 
 /// Works out where to write, creating the run when an admin token was given.
-fn writer(store: Store, project: &std::path::Path, test: Option<&str>) -> Result<(Option<bt_writer_db::Config>, Option<results::Run>), String> {
+fn writer(store: Store, project: &std::path::Path, test: Option<&str>, events: bool) -> Result<(Option<bt_writer_db::Config>, Option<results::Run>), String> {
     if store.url.is_none() && (store.run_id.is_some() || store.token.is_some()) {
         return Err("a DB run ID or producer token requires --db-url or BT_DB_URL".into());
     }
@@ -973,10 +973,19 @@ fn writer(store: Store, project: &std::path::Path, test: Option<&str>) -> Result
     };
     let Some(url) = store.url else {
         let Some(test) = test else { return Ok((None, None)); };
+        // Storage the user asked for, or that Studio reads back (--events), must work. The
+        // implicit default must not stop a run, for example from a read-only CI checkout.
+        let required = events || store.results_dir.is_some() || store.run_name.is_some() || !store.description.is_empty();
         let root = store.results_dir.unwrap_or_else(|| results::directory(project));
         let name = store.run_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(test);
-        let run = results::Run::start(root, test, name, &store.description, &mut config)?;
-        return Ok((Some(config), Some(run)));
+        return match results::Run::start(root.clone(), test, name, &store.description, &mut config) {
+            Ok(run) => Ok((Some(config), Some(run))),
+            Err(error) if !required => {
+                eprintln!("warning: running without local results: cannot open {}: {error}. Pass --no-db to skip local storage.", root.display());
+                Ok((None, None))
+            }
+            Err(error) => Err(error),
+        };
     };
     let (run_id, token) = match (store.run_id, store.token, store.admin_token) {
         (Some(run_id), Some(token), _) => (run_id, token),
@@ -1081,7 +1090,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             return ExitCode::FAILURE;
         }
     };
-    let (writer, local_run) = match store.map(|store| writer(store, plan, target.test.as_deref())).transpose() {
+    let (writer, local_run) = match store.map(|store| writer(store, plan, target.test.as_deref(), target.events)).transpose() {
         Ok(writer) => writer.unwrap_or_default(),
         Err(message) => {
             eprintln!("error: {message}");
