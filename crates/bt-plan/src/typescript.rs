@@ -5,6 +5,7 @@
 use crate::{
     Diagnostic, Severity,
     load::{Buffers, FileInfo, Loaded},
+    ts_syntax::quote as q,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -94,9 +95,6 @@ fn diagnostic(path: &Path, code: &'static str, message: impl Into<String>) -> Di
         column: 0,
         path: String::new(),
     }
-}
-fn q(value: &str) -> String {
-    serde_json::to_string(value).unwrap()
 }
 fn hash(bytes: &[u8]) -> String {
     crate::archive::sha256(bytes)
@@ -2250,10 +2248,7 @@ pub fn vars_declaration<'s>(sources: impl IntoIterator<Item = (&'s str, &'s str)
         if details.len() > SHOWN_SOURCES {
             shown.push_str(&format!("; and {} more", details.len() - SHOWN_SOURCES));
         }
-        format!(
-            "        /** {shown} */\n        {}: {ty};\n",
-            serde_json::to_string(name).unwrap()
-        )
+        format!("        /** {shown} */\n        {}: {ty};\n", q(name))
     };
     let (mut known, mut lists) = (String::new(), String::new());
     for (name, (all, text, details)) in &kinds {

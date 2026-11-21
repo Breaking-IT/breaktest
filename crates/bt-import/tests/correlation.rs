@@ -1,4 +1,4 @@
-use bt_recorder::{correlate, har};
+use bt_import::{correlate, har};
 use serde_json::{Map, Value, json};
 
 fn entry(
@@ -44,7 +44,7 @@ fn recording() -> String {
 }
 
 fn correlate_encode(text: &str) -> String {
-    bt_recorder::curl::form_encode(text)
+    bt_import::curl::form_encode(text)
 }
 
 fn check(plan: &Value) -> Vec<String> {

@@ -1135,11 +1135,12 @@ fn import_curl_sends_what_the_command_sends() {
     });
     let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.ts");
+    let _ = std::fs::remove_dir_all(dir.join("plan"));
+    let plan = dir.join("plan");
     let command = format!(
         "curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'"
     );
-    // bt writes TypeScript projects only.
+    // An import makes a project folder, never a plan file.
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .args(["import-curl", &command, "--out"])
         .arg(dir.join("plan.yaml"))
@@ -1147,7 +1148,7 @@ fn import_curl_sends_what_the_command_sends() {
         .unwrap();
     assert!(
         !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("bt writes TypeScript projects"),
+            && String::from_utf8_lossy(&output.stderr).contains("an import makes a project"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1276,19 +1277,22 @@ fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
             .output()
             .unwrap()
     };
-    let correlated = import("correlated.ts", &[]);
+    let _ = std::fs::remove_dir_all(dir.join("correlated"));
+    let _ = std::fs::remove_dir_all(dir.join("recorded"));
+    let flow = dir.join("correlated/flows/recording.ts");
+    let correlated = import("correlated", &[]);
     assert!(
         correlated.status.success(),
         "{}\n{}",
         String::from_utf8_lossy(&correlated.stdout),
-        std::fs::read_to_string(dir.join("correlated.ts")).unwrap()
+        std::fs::read_to_string(&flow).unwrap()
     );
     assert!(
-        std::fs::read_to_string(dir.join("correlated.ts"))
+        std::fs::read_to_string(&flow)
             .unwrap()
             .contains("vu.vars.spring_csrf_token")
     );
-    let recorded = import("recorded.ts", &["--no-correlate"]);
+    let recorded = import("recorded", &["--no-correlate"]);
     assert!(
         !recorded.status.success(),
         "the recorded token is refused: {}",
@@ -1314,7 +1318,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .args(["record", "--port", "0", "--name", "Shop", "--out"])
-        .arg(dir.join("plan.ts"))
+        .arg(dir.join("plan"))
         .arg("--ca-dir")
         .arg(dir.join("ca"))
         .stdin(Stdio::piped())
@@ -1363,7 +1367,8 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     writeln!(stdin, "stop").unwrap();
     let status = child.wait().unwrap();
     assert!(status.success());
-    let plan = std::fs::read_to_string(dir.join("plan.ts")).unwrap();
+    // A project: the flow `flows/shop.ts`, named after the recording.
+    let plan = std::fs::read_to_string(dir.join("plan/flows/shop.ts")).unwrap();
     assert!(
         plan.contains("vu.transaction(\"Open form\"")
             && plan.contains("vu.transaction(\"Save\"")
@@ -1371,7 +1376,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
         "{plan}"
     );
     assert!(
-        dir.join("plan.har").is_file()
+        dir.join("plan/shop.har").is_file()
             && std::fs::read_dir(dir.join("ca"))
                 .unwrap()
                 .flatten()
@@ -1380,7 +1385,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     // The recorded plan replays: the token is taken from the form each time.
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate")
-        .arg(dir.join("plan.ts"))
+        .arg(dir.join("plan"))
         .output()
         .unwrap();
     assert!(
@@ -1390,7 +1395,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     );
     // What was recorded is kept beside the plan, and a validation run for the Studio names
     // the recording of each request.
-    let store = dir.join("plan.recorded");
+    let store = dir.join("plan/recorded");
     let stored: Vec<String> = std::fs::read_dir(&store)
         .unwrap()
         .flatten()
@@ -1400,7 +1405,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     assert_eq!(stored.len(), 2, "{stored:?}");
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate")
-        .arg(dir.join("plan.ts"))
+        .arg(dir.join("plan"))
         .arg("--events")
         .output()
         .unwrap();
@@ -1590,8 +1595,15 @@ fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
 fn imported_think_time_variables_drive_the_pause_under_think_time() {
     let (plan, _) = fixture();
     let har = two_transaction_har(&plan);
-    let out = plan.with_file_name("imported.ts");
+    // A new project each time: its configuration has the variables, its flow uses them.
+    let out = plan.with_file_name("imported");
+    let config = out.join("breaktest.config.ts");
+    let read = || {
+        std::fs::read_to_string(&config).unwrap()
+            + &std::fs::read_to_string(out.join("flows/recording.ts")).unwrap()
+    };
     let import = |extra: &[&str]| {
+        let _ = std::fs::remove_dir_all(&out);
         let output = Command::new(env!("CARGO_BIN_EXE_bt"))
             .arg("import-har")
             .arg(&har)
@@ -1634,7 +1646,7 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
         ok && stderr.contains("`thinkMin` (1s) and `thinkMax` (1s)"),
         "{stderr}"
     );
-    let ts = std::fs::read_to_string(&out).unwrap();
+    let ts = read();
     assert!(
         ts.contains(r#"variables: { thinkMin: "1s", thinkMax: "1s" }"#)
             && ts.contains("vu.vars.thinkMin"),
@@ -1652,8 +1664,10 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
     );
     // Changing the profile's variables changes the pause, the flow stays as it is.
     std::fs::write(
-        &out,
-        ts.replace(r#"thinkMin: "1s""#, r#"thinkMin: "3s""#)
+        &config,
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .replace(r#"thinkMin: "1s""#, r#"thinkMin: "3s""#)
             .replace(r#"thinkMax: "1s""#, r#"thinkMax: "3s""#),
     )
     .unwrap();
@@ -1676,7 +1690,7 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
         "longest",
     ]);
     assert!(ok, "{stderr}");
-    let ts = std::fs::read_to_string(&out).unwrap();
+    let ts = read();
     assert!(
         ts.contains(r#"shortest: "2s""#)
             && ts.contains("vu.vars.longest")
@@ -1697,7 +1711,7 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
         "wait",
     ]);
     assert!(ok, "{stderr}");
-    let ts = std::fs::read_to_string(&out).unwrap();
+    let ts = read();
     assert!(
         ts.contains(r#"wait: "1500ms""#) && ts.contains("vu.vars.wait"),
         "{ts}"
@@ -1707,7 +1721,8 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
         fixed >= Duration::from_millis(1450) && fixed < Duration::from_secs(5),
         "{fixed:?}"
     );
-    std::fs::write(&out, ts.replace(r#"wait: "1500ms""#, r#"wait: "2s""#)).unwrap();
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace(r#"wait: "1500ms""#, r#"wait: "2s""#)).unwrap();
     assert!(validate(&["--think-time"]) >= Duration::from_millis(1950));
     // Refusals: a bad name, a range the wrong way round, a mode without a range.
     let (ok, stderr) = import(&["--delay", "random", "--think-min-var", "2fast"]);

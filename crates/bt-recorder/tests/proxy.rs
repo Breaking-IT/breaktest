@@ -1,7 +1,8 @@
 //! The recording proxy against local servers: plain HTTP/1.1, and HTTPS opened with the
 //! recorder's certificate authority and spoken in HTTP/2.
 
-use bt_recorder::{har, proxy};
+use bt_import::har;
+use bt_recorder::proxy;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -419,12 +420,12 @@ fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
     assert_eq!(events[1]["event"], "message");
     assert_eq!(events[1]["id"], "7");
     let converted = har::convert(&har::parse(&text).unwrap(), &har::Options::default());
-    let ts = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let ts = bt_codegen::emit(&converted.plan).unwrap();
     assert!(ts.contains("vu.sseConnect(") && ts.contains("vu.sseClose("));
     assert!(ts.contains("new Uint8Array([255,0])"), "{ts}");
     assert_eq!(ts.matches("vu.sseReceive(").count(), 2);
     assert_eq!(
-        bt_recorder::recorded::from_har(&root, &converted.recorded, "proxy")[0]
+        bt_import::recorded::from_har(&root, &converted.recorded, "proxy")[0]
             .server_sent_events
             .len(),
         2

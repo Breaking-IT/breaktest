@@ -6,8 +6,8 @@ import type { Recorded, RecordedStatus, Variable } from "./recorded.ts";
 import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
-import { projectFlowFile } from "./app-menu.ts";
-import { newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
+import { flowIdFor, projectFlowFile } from "./app-menu.ts";
+import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -179,6 +179,8 @@ export interface Backend {
    *  files are left out of the archive and read from beside it when it runs. */
   exportPack(plan: string, out: string, includeData: boolean): Promise<PackExported>;
   harAnalyze(path: string): Promise<HarAnalysis>;
+  /** Converts a HAR recording into a new project at `out` (its `breaktest.config.ts`): the
+   *  configuration and the flow module `flows/<id>.ts`; returns the configuration's path. */
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
   /** Proposed correlations of a HAR recording, for the wizard's review step. */
   harCorrelations(path: string, options: HarOptions): Promise<CorrelationProposal[]>;
@@ -208,7 +210,7 @@ export interface Backend {
   /** Stops the recording and writes it as a HAR file; returns its path. */
   recordStop(): Promise<string>;
   recordCancel(): Promise<void>;
-  /** Converts pasted curl commands into a plan at `out`. */
+  /** Converts pasted curl commands into a new project at `out`, laid out as `harImport`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   configurationCheck?(plan:string,buffers:Record<string,string>):Promise<Diagnostic[]>;
   initialPath(): Promise<string | null>;
@@ -447,8 +449,17 @@ function previewBackend(): Transport {
     const used = [...files].filter(([path]) => /\.ts$/.test(path)).flatMap(([path, text]) => requestIds(buffers[path] ?? text));
     return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : id === "c7d2" ? 1204 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
   };
-  /** An import writes a project at `out`: here a new, empty one, unless something is there. */
-  const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newSingleFileProject(name)); return out; };
+  /** An import writes a project at `out` (its `breaktest.config.ts`) with the flow module
+   *  `flows/<id>.ts`, as the desktop app does; here a stand-in, unless something is there. */
+  const standIn = (out: string, name = "Recording") => {
+    if (!files.has(out)) {
+      const id = flowIdFor(name);
+      const project = importedProject(name, id);
+      files.set(out, project.config);
+      files.set(`${out.replace(/[^/]*$/, "")}${projectFlowFile(id)}`, project.flow);
+    }
+    return out;
+  };
   return {
     editResult: async () => { throw new Error("Open a project to edit saved runs"); },
     resultLibrary: async () => PREVIEW,
@@ -500,7 +511,7 @@ function previewBackend(): Transport {
     pickSavePack: async (suggested) => suggested,
     exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),
     harAnalyze: async () => ({ origins: ["shop.example.com", "api.example.com", "cdn.example.net"].map((host): [string, string] => [host, `https://${host}`]), requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
-    harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
+    harImport: async (path, out, options) => ({ path: standIn(out, path.replace(/^.*[\\/]/, "").replace(/\.har$/i, "")), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [
       { id: "aspnet-viewstate@3:1", rule: "aspnet-viewstate", group: "ASP.NET", name: "ASP.NET ViewState", variable: "aspnet_viewstate", value: "/wEPDwUKMTY3NzE5MjIzOWRk", source: 3, sourceLabel: "GET /login.aspx", targets: [4], targetLabels: ["POST /login.aspx"], generic: false, enabled: true, extract: { regex: "(?i)<input…" } },
       { id: "oauth-access-token@7:1", rule: "oauth-access-token", group: "OAuth", name: "OAuth access token", variable: "oauth_access_token", value: "eyJhbGciOiJIUzI1NiJ9.e30.sig", source: 7, sourceLabel: "POST /oauth/token", targets: [8, 9, 12], targetLabels: ["GET /api/cart", "GET /api/orders", "POST /api/orders"], generic: false, enabled: true, extract: { jsonpath: "$.access_token" } },

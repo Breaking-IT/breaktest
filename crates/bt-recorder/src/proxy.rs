@@ -597,11 +597,9 @@ fn text_response(status: StatusCode, text: impl Into<String>) -> Response<ProxyB
 /// `/__bt/...` on the proxy itself, or any path on `http://bt.recorder/`.
 fn control(shared: &Shared, path: &str, query: &str) -> Response<ProxyBody> {
     let parameter = |name: &str| {
-        query
-            .split('&')
-            .filter_map(|p| p.split_once('='))
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| crate::percent::decode_form(v))
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
             .unwrap_or_default()
     };
     match path.trim_start_matches("/__bt").trim_matches('/') {
@@ -1123,9 +1121,7 @@ mod tests {
     fn times_and_base64_are_written_as_har_expects() {
         assert_eq!(iso_time(1_794_470_400_123), "2026-11-12T08:00:00.123Z");
         assert_eq!(base64(b"hello"), "aGVsbG8=");
-        assert_eq!(
-            crate::har::base64_decode(&base64(&[0, 255, 7, 8])).unwrap(),
-            vec![0, 255, 7, 8]
-        );
+        assert_eq!(base64(&[0, 255, 7, 8]), "AP8HCA==");
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
     }
 }

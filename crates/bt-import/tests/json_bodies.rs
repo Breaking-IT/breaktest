@@ -1,5 +1,5 @@
 //! A recorded JSON request body is written as `json:` when sending it gives the recorded bytes.
-use bt_recorder::{har, typescript};
+use bt_import::har;
 use serde_json::{Value, json};
 
 fn entry(
@@ -91,14 +91,14 @@ fn a_plain_json_body_is_a_json_object_in_both_formats() {
             || request.get("useHeaders").is_some(),
         "the recorded header stays: {plan:#}"
     );
-    let ts = typescript::emit(&plan).unwrap();
+    let ts = bt_codegen::emit(&plan).unwrap();
     assert!(ts.contains(r#"json: { shippingMethod: "standard", items: [{ productId: 1, quantity: 1 }], gift: false, note: null, price: 12.5 },"#), "{ts}");
     assert!(!ts.contains("body:"), "{ts}");
 }
 
 #[test]
 fn key_order_is_kept() {
-    let ts = typescript::emit(&single(
+    let ts = bt_codegen::emit(&single(
         "application/json",
         r#"{"b":1,"a":2,"c":{"z":1,"y":2}}"#,
     ))
@@ -132,7 +132,7 @@ fn a_correlated_value_becomes_a_variable_or_a_template_inside_the_object() {
         "${oauth_access_token}",
         "{plan:#}"
     );
-    let ts = typescript::emit(&plan).unwrap();
+    let ts = bt_codegen::emit(&plan).unwrap();
     assert!(ts.contains("token: vu.vars.oauth_access_token,"), "{ts}");
     assert!(
         ts.contains("note: `Bearer ${vu.vars.oauth_access_token}!`"),

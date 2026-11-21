@@ -1,0 +1,14 @@
+//! Writing TypeScript projects: the emitter that prints a plan as a project ([`emit`]), the
+//! editing of an existing `breaktest.config.ts` ([`config`]), and the starter project
+//! ([`starter`]). The importers in `bt-import` convert recordings and test plans into plans as
+//! data; this crate is where they become TypeScript. The small syntax helpers (quoting,
+//! identifiers) are `bt_plan::ts_syntax`, which the declaration files of `bt-plan` use too.
+
+pub mod config;
+pub mod emit;
+pub mod starter;
+
+pub use emit::{
+    Emitted, Hints, Manual, ScriptHint, Status, emit, emit_project, flow_module, identifier,
+    project_config,
+};

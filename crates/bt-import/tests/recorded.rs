@@ -1,9 +1,15 @@
 //! The store of recordings: what a HAR import keeps of each request, by request `id`.
 
-use bt_recorder::har::{self, Options};
-use bt_recorder::recorded::{self, Body};
+use bt_import::har::Options;
+use bt_import::har_project::{self, ProjectImported, Source};
+use bt_import::recorded::{self, Body};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+/// The HAR file `har` imported into a new project in `folder` as the flow `shop`.
+fn create(har: &Path, folder: &Path, options: Options) -> Result<ProjectImported, String> {
+    har_project::create(Source::Har { path: har, options }, folder, "shop")
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bt-recorded-{name}-{}", std::process::id()));
@@ -37,7 +43,7 @@ fn recording() -> serde_json::Value {
 }
 
 #[test]
-fn a_typescript_project_has_recorded_beside_its_config_and_keeps_an_earlier_store() {
+fn a_typescript_project_has_recorded_beside_its_config() {
     let dir = scratch("ts-where");
     assert_eq!(
         recorded::dir_for(&dir.join("shop.ts")),
@@ -49,13 +55,8 @@ fn a_typescript_project_has_recorded_beside_its_config_and_keeps_an_earlier_stor
         dir.join("recorded")
     );
     assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
-    // The store of earlier versions, `breaktest.config.recorded/`, is still the one in use.
+    // The store of earlier versions, `breaktest.config.recorded/`, is not read any more.
     std::fs::create_dir_all(dir.join("breaktest.config.recorded")).unwrap();
-    assert_eq!(
-        recorded::dir_for(&dir),
-        dir.join("breaktest.config.recorded")
-    );
-    std::fs::create_dir_all(dir.join("recorded")).unwrap();
     assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -67,7 +68,7 @@ fn a_har_import_into_a_typescript_project_stores_a_recording_for_every_request()
     std::fs::write(&har_file, recording().to_string()).unwrap();
     // The folder does not exist yet: the import makes it.
     let out = dir.join("project/breaktest.config.ts");
-    let converted = har::import(&har_file, &out, &Options::default()).unwrap();
+    let converted = create(&har_file, &dir.join("project"), Options::default()).unwrap();
     assert_eq!(converted.requests, 4);
     assert!(
         std::fs::read_to_string(&out)
@@ -87,10 +88,6 @@ fn a_har_import_into_a_typescript_project_stores_a_recording_for_every_request()
         status.orphaned.is_empty() && status.missing.is_empty(),
         "{status:?}"
     );
-    // A single `.ts` file keeps its store beside it.
-    let single = dir.join("shop.ts");
-    har::import(&har_file, &single, &Options::default()).unwrap();
-    assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -348,59 +345,44 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     let dir = scratch("import");
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
-    let out = dir.join("shop.ts");
-    let converted = har::import(&har_file, &out, &Options::default()).unwrap();
+    let out = dir.join("shop/breaktest.config.ts");
+    let converted = create(&har_file, &dir.join("shop"), Options::default()).unwrap();
     assert_eq!(converted.requests, 4);
     let ids = rec_ids(&out);
     assert_eq!(ids.len(), 4);
     let store = recorded::dir_for(&out);
-    assert_eq!(store, dir.join("shop.recorded"));
+    assert_eq!(store, dir.join("shop/recorded"));
     let status = recorded::status(&store, &ids);
     assert_eq!(status.stored.len(), 4);
     assert!(
         status.orphaned.is_empty() && status.missing.is_empty() && status.shared.is_empty(),
         "{status:?}"
     );
-    // Each id names the exchange its request was made from.
-    for (id, index) in &converted.recorded {
+    // Each id names the exchange its request was made from, in order.
+    let entries = recording()["log"]["entries"].clone();
+    for (id, entry) in ids.iter().zip(entries.as_array().unwrap()) {
         let read = recorded::load(&store, id).unwrap();
-        assert_eq!(
-            read.request.url,
-            recording()["log"]["entries"][*index]["request"]["url"]
-                .as_str()
-                .unwrap()
-        );
+        assert_eq!(read.request.url, entry["request"]["url"].as_str().unwrap());
         assert_eq!(read.source, "shop.har");
     }
-    let login = recorded::load(&store, &converted.recorded[0].0).unwrap();
+    let login = recorded::load(&store, &ids[0]).unwrap();
     assert_eq!(
         login.response.body.unwrap().text.as_deref(),
         Some("{\"token\":\"abc\"}\n")
     );
 
     // Without request ids there is nothing to keep, and no folder.
-    let bare = dir.join("bare.ts");
-    har::import(
+    let bare = dir.join("bare");
+    create(
         &har_file,
         &bare,
-        &Options {
+        Options {
             record_ids: false,
             ..Default::default()
         },
     )
     .unwrap();
-    assert!(!dir.join("bare.recorded").exists());
-
-    // Into a project folder's configuration the store is `recorded/`.
-    let project = dir.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    har::import(
-        &har_file,
-        &project.join("breaktest.config.ts"),
-        &Options::default(),
-    )
-    .unwrap();
-    assert_eq!(recorded::stored(&project.join("recorded")).len(), 4);
+    assert!(bare.join("breaktest.config.ts").is_file() && !bare.join("recorded").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -424,48 +406,31 @@ fn an_import_never_replaces_a_recording_already_in_the_store() {
     let dir = scratch("again");
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
-    let out = dir.join("shop.ts");
-    let first = har::import(&har_file, &out, &Options::default()).unwrap();
+    let project = dir.join("project");
+    let out = project.join("breaktest.config.ts");
+    create(&har_file, &project, Options::default()).unwrap();
+    let firsts = rec_ids(&out);
     let store = recorded::dir_for(&out);
     let before = listing(&store);
-    // The plan no longer names them (replaced, or a flow that does not load): the same
+    // The project no longer names them (removed, or a flow that does not load): the same
     // recording imported again still gets ids of its own.
-    std::fs::write(&out, "// replaced\n").unwrap();
-    let second = har::import(&har_file, &out, &Options::default()).unwrap();
-    let firsts: Vec<&String> = first.recorded.iter().map(|(id, _)| id).collect();
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_dir_all(project.join("flows")).unwrap();
+    // A user's own file with a recording's name is not replaced either.
+    std::fs::write(store.join("mine.json"), "{\"mine\": true}").unwrap();
+    create(&har_file, &project, Options::default()).unwrap();
+    let seconds = rec_ids(&out);
     assert!(
-        second.recorded.iter().all(|(id, _)| !firsts.contains(&id)),
-        "{:?} / {:?}",
-        first.recorded,
-        second.recorded
+        seconds
+            .iter()
+            .all(|id| !firsts.contains(id) && id != "mine"),
+        "{firsts:?} / {seconds:?}"
     );
     assert_eq!(recorded::stored(&store).len(), 8);
     let after = listing(&store);
     for file in &before {
         assert!(after.contains(file), "{} was changed", file.0);
     }
-    // Writing a file that is there already is refused, before anything is written.
-    let made = recorded::from_har(
-        &recording(),
-        &[("new1".into(), 0), (second.recorded[0].0.clone(), 1)],
-        "other.har",
-    );
-    assert!(
-        recorded::add(&store, &made)
-            .unwrap_err()
-            .contains("already exists")
-    );
-    assert!(!store.join("new1.json").exists());
-    assert_eq!(listing(&store), after);
-    // A user's own file with a recording's name is not replaced either.
-    std::fs::write(store.join("mine.json"), "{\"mine\": true}").unwrap();
-    assert!(
-        recorded::add(
-            &store,
-            &recorded::from_har(&recording(), &[("mine".into(), 0)], "x.har")
-        )
-        .is_err()
-    );
     assert_eq!(
         std::fs::read_to_string(store.join("mine.json")).unwrap(),
         "{\"mine\": true}"
@@ -478,22 +443,24 @@ fn a_failed_import_leaves_no_recordings_behind() {
     let dir = scratch("failed");
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
-    // The plan cannot be written: a folder is in the way.
-    let out = dir.join("shop.ts");
-    std::fs::create_dir_all(&out).unwrap();
-    assert!(har::import(&har_file, &out, &Options::default()).is_err());
+    // The flow module cannot be written: a file is in the way of `flows/`.
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("flows"), "mine").unwrap();
+    assert!(create(&har_file, &project, Options::default()).is_err());
     assert!(
-        !dir.join("shop.recorded").exists(),
+        !project.join("recorded").exists() && !project.join("breaktest.config.ts").exists(),
         "the store it made is gone"
     );
     // Into a store that was there: what it had stays, what the import added goes.
-    let other = dir.join("other.ts");
-    har::import(&har_file, &other, &Options::default()).unwrap();
+    let other = dir.join("other");
+    create(&har_file, &other, Options::default()).unwrap();
     let store = recorded::dir_for(&other);
     let before = listing(&store);
-    std::fs::remove_file(&other).unwrap();
-    std::fs::create_dir_all(&other).unwrap();
-    assert!(har::import(&har_file, &other, &Options::default()).is_err());
+    std::fs::remove_file(other.join("breaktest.config.ts")).unwrap();
+    std::fs::remove_dir_all(other.join("flows")).unwrap();
+    std::fs::write(other.join("flows"), "mine").unwrap();
+    assert!(create(&har_file, &other, Options::default()).is_err());
     assert_eq!(listing(&store), before);
     std::fs::remove_dir_all(dir).unwrap();
 }

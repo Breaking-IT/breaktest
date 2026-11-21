@@ -383,7 +383,7 @@ exit 101"#,
 #[cfg(unix)]
 #[test]
 fn recorded_compare_finds_the_first_divergence_and_what_differs() {
-    use bt_recorder::recorded::{self, Body, Recording};
+    use bt_import::recorded::{self, Body, Recording};
     let f = Fixture::new();
     ts_project(&f);
     f.write("flows/shop.ts", "import { flow } from \"breaktest\";\n\nexport default flow({ name: \"Shop\" }, async (vu) => {\n    await vu.get(\"https://example.invalid/login\", { id: \"ga1\" });\n    await vu.get(\"https://example.invalid/callback\", { id: \"gb2\" });\n});\n");

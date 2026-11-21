@@ -2,8 +2,8 @@
 //! and what the importer wrote before this design sent (`fixtures/header-sets/old.json`, the
 //! plan the importer of before made from `recording.har` with `--delay random --min-ms 1
 //! --max-ms 2 --think-variables`, as data).
+use bt_import::har::{self, Delay, Options};
 use bt_plan::model::{Plan, Request, Step};
-use bt_recorder::har::{self, Delay, Options};
 use std::collections::BTreeMap;
 
 const TOKEN: &str = "fixture-csrf-token-0001";
@@ -176,6 +176,6 @@ fn a_correlated_value_is_never_frozen_into_a_shared_set() {
         .collect();
     assert_eq!(sending, ["fetch", "${sap_csrf_token}", "${sap_csrf_token}"]);
     // In TypeScript the request reads it from `vu.vars`, beside the set it spreads.
-    let ts = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let ts = bt_codegen::emit(&converted.plan).unwrap();
     assert!(ts.contains(r#"headers: { ...fromProduct1, ...apiPostHeaders, "x-csrf-token": vu.vars.sap_csrf_token },"#), "{ts}");
 }

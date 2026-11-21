@@ -1,4 +1,4 @@
-//! TypeScript output shared by the recorder, HAR, curl and JMX producers.
+//! TypeScript output shared by the HAR, curl and JMX importers.
 //!
 //! The output is written the way a person would write it: one option per line when a request
 //! does not fit on one, shared header sets once as constants, shared transactions as
@@ -11,6 +11,7 @@
 //! script sampler fails as a transaction named after it), or left out, with a `TODO(bt import)`
 //! or `REVIEW(bt import)` comment at its place and a [`Manual`] entry for the import report.
 use bt_plan::template::Segment;
+use bt_plan::ts_syntax::{is_identifier, property, quote};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
@@ -84,6 +85,10 @@ impl Code {
         {
             return flat;
         }
+        self.broken(depth)
+    }
+    /// Printed at `depth` levels of indentation with one item or member per line.
+    fn broken(&self, depth: usize) -> String {
         let inner = INDENT.repeat(depth + 1);
         let close = INDENT.repeat(depth);
         match self {
@@ -126,23 +131,6 @@ impl Code {
     }
 }
 
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-fn property(key: &str) -> String {
-    if is_identifier(key) {
-        key.to_owned()
-    } else {
-        quote(key)
-    }
-}
-fn quote(s: &str) -> String {
-    serde_json::to_string(s).unwrap()
-}
 const RESERVED: &[&str] = &[
     "break",
     "case",
@@ -1861,6 +1849,27 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         manual,
         flow_names: names,
     })
+}
+
+/// The configuration of a new project for `plan`: `defineProject` with the plan's name,
+/// profiles and other settings, one per line, and no tests (`tests: {}`), for an import to add
+/// its flows and tests to. The plan's flows and shared parts are not written.
+pub fn project_config(plan: &Value) -> Result<String, String> {
+    let root = serde_json::to_value(bt_plan::json::decode(plan)?).map_err(|e| e.to_string())?;
+    let mut project = root.as_object().cloned().ok_or("Plan is not an object")?;
+    for key in ["version", "flows", "shared", "tests"] {
+        project.remove(key);
+    }
+    let mut ordered = Map::new();
+    if let Some(name) = project.remove("name") {
+        ordered.insert("name".into(), name);
+    }
+    ordered.extend(project);
+    ordered.insert("tests".into(), Value::Object(Map::new()));
+    Ok(format!(
+        "import {{ defineProject }} from \"breaktest\";\n\nexport default defineProject({});\n",
+        config(&Value::Object(ordered), &BTreeMap::new()).broken(0)
+    ))
 }
 
 /// Configuration as data; a `flow:` field names the flow's constant.

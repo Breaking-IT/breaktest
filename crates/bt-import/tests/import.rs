@@ -899,7 +899,7 @@ fn imported_dummy_records_the_configured_measurement_without_sleeping() {
         None,
         "Offline",
     );
-    let source = bt_recorder::typescript::emit_project(&imported.plan, &Default::default())
+    let source = bt_codegen::emit_project(&imported.plan, &Default::default())
         .unwrap()
         .source;
     assert!(

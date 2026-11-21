@@ -57,7 +57,6 @@ pub fn schema() -> serde_json::Value {
 pub mod condition;
 
 pub mod editor_support;
-pub mod starter_project;
 
 /// Database-owned entries directly inside a project's results directory.
 pub fn stored_result_entry(root: &std::path::Path, path: &std::path::Path) -> bool {
@@ -69,4 +68,5 @@ pub fn stored_result_entry(root: &std::path::Path, path: &std::path::Path) -> bo
             || path.join("data/bundle.json").is_file()
             || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file()))
 }
+pub mod ts_syntax;
 pub mod typescript;

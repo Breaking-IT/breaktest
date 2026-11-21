@@ -72,7 +72,7 @@ pub struct Report {
     pub correlations: Vec<String>,
     /// Places in the TypeScript that do not say what the JMX said, each marked there with a
     /// `TODO(bt import)` or `REVIEW(bt import)` comment: to translate, approximated, left out.
-    pub manual: Vec<bt_recorder::typescript::Manual>,
+    pub manual: Vec<bt_codegen::Manual>,
 }
 
 impl Report {
@@ -129,7 +129,7 @@ impl Report {
         } + &if self.manual.is_empty() {
             String::new()
         } else {
-            use bt_recorder::typescript::Status;
+            use bt_codegen::Status;
             let count = |status: Status| self.manual.iter().filter(|m| m.status == status).count();
             format!(
                 "; in the TypeScript: {} TODO, {} approximated, {} left out (search for \"(bt import)\")",

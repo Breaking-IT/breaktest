@@ -545,8 +545,8 @@ fn path_and_query(url: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// A recording for the agent: request and response, bodies in windows.
-pub fn recording(r: &bt_recorder::recorded::Recording, max: usize, offset: usize) -> Value {
-    let body = |b: &Option<bt_recorder::recorded::Body>| match b {
+pub fn recording(r: &bt_import::recorded::Recording, max: usize, offset: usize) -> Value {
+    let body = |b: &Option<bt_import::recorded::Body>| match b {
         None => Value::Null,
         Some(b) => match b.as_text() {
             Some(t) => {
@@ -662,7 +662,7 @@ fn header_diff(recorded: &[(String, String)], run: &[(String, String)]) -> Value
 }
 
 /// A run's request against its recording: method, path, query, status, headers, bodies.
-pub fn compare(index: usize, event: &Value, r: &bt_recorder::recorded::Recording) -> Value {
+pub fn compare(index: usize, event: &Value, r: &bt_import::recorded::Recording) -> Value {
     let run_status = event["status"].as_u64();
     let (rp, rq) = path_and_query(&r.request.url);
     let (up, uq) = path_and_query(event["url"].as_str().unwrap_or(""));
@@ -699,7 +699,7 @@ pub fn compare(index: usize, event: &Value, r: &bt_recorder::recorded::Recording
         .unwrap_or_default();
     let rec_req_headers = header_pairs(r.request.headers.iter().map(String::as_str));
     let rec_resp_headers = header_pairs(r.response.headers.iter().map(String::as_str));
-    let body = |b: &Option<bt_recorder::recorded::Body>| {
+    let body = |b: &Option<bt_import::recorded::Body>| {
         b.as_ref().and_then(|b| b.as_text().map(str::to_owned))
     };
     let run_method = method(event);
@@ -733,7 +733,7 @@ pub fn compare(index: usize, event: &Value, r: &bt_recorder::recorded::Recording
 /// the first is usually where a missing correlation starts.
 pub fn divergences(
     events: &[Value],
-    load: impl Fn(&str) -> Option<bt_recorder::recorded::Recording>,
+    load: impl Fn(&str) -> Option<bt_import::recorded::Recording>,
     limit: usize,
 ) -> Value {
     let mut out = Vec::new();
@@ -875,12 +875,12 @@ fn snippet(text: &str, at: usize, len: usize) -> String {
 pub fn stale_values(
     index: usize,
     events: &[Value],
-    load: &dyn Fn(&str) -> Option<bt_recorder::recorded::Recording>,
+    load: &dyn Fn(&str) -> Option<bt_import::recorded::Recording>,
 ) -> Vec<Value> {
     let Some(event) = events.get(index) else {
         return Vec::new();
     };
-    let earlier: Vec<(usize, &Value, bt_recorder::recorded::Recording)> = events[..index]
+    let earlier: Vec<(usize, &Value, bt_import::recorded::Recording)> = events[..index]
         .iter()
         .enumerate()
         .filter(|(_, e)| is_request(e))

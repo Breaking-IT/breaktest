@@ -1,7 +1,9 @@
 //! Merge the generated JMX flows, profiles and workloads into a TypeScript project.
 
-use super::{Config, Object, inner, key, write_all};
+use super::write_all;
 use crate::Report;
+use bt_codegen::config::{Config, Edits, Member, Object, inner};
+use bt_plan::ts_syntax::property;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,12 +36,11 @@ fn relocate_files(value: &mut Value, namespace: &str) {
     }
 }
 
-fn append_members(target: &Object, additions: &Object) -> (usize, String) {
+fn append_members(target: &Object, additions: &[Member]) -> (usize, String) {
     let indent = target.indent.as_deref().unwrap_or("        ");
     let members = additions
-        .members
         .iter()
-        .map(|(name, value, _)| format!("{}: {value}", key(name)))
+        .map(|m| format!("{}: {}", property(&m.key), m.value))
         .collect::<Vec<_>>();
     target.add(&members.join(&format!(",\n{indent}")))
 }
@@ -125,8 +126,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let mut names = BTreeMap::new();
     let mut renamed = Map::new();
     for (index, (id, mut flow)) in flows.into_iter().enumerate() {
-        let name =
-            bt_recorder::typescript::identifier(&format!("{namespace}-flow-{}", index + 1), &taken);
+        let name = bt_codegen::identifier(&format!("{namespace}-flow-{}", index + 1), &taken);
         taken.insert(name.clone());
         if flow.get("name").is_none() {
             flow["name"] = id.clone().into();
@@ -180,20 +180,29 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         script.file = relative;
     }
     let hints = crate::hints(&imported);
-    let emitted = bt_recorder::typescript::emit_project(&imported.plan, &hints)?;
+    let emitted = bt_codegen::emit_project(&imported.plan, &hints)?;
     imported.report.manual = emitted.manual;
     let generated = Config::read(&emitted.source)?;
     let generated_tests = generated.tests?;
     let mut generated_profiles = generated
         .profiles?
-        .ok_or("the import did not generate a profile")?;
+        .ok_or("the import did not generate a profile")?
+        .members;
     if profiles
         .as_ref()
         .is_none_or(|profiles| profiles.members.is_empty())
     {
-        generated_profiles
-            .members
-            .insert(0, ("local".into(), "{ default: true }".into(), 0));
+        generated_profiles.insert(
+            0,
+            Member {
+                key: "local".into(),
+                value: "{ default: true }".into(),
+                value_start: 0,
+                start: 0,
+                end: 0,
+                comma: None,
+            },
+        );
     }
     let module = emitted
         .source
@@ -206,51 +215,31 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     if exports.iter().any(|name| target.names.contains(name)) {
         return Err("the generated flow names conflict with this project's bindings".into());
     }
-    let import = format!(
+    let mut edits = Edits::default();
+    edits.insert(target.add_import(&format!(
         "import {{ {} }} from \"./flows/{namespace}\";",
         exports.join(", ")
-    );
-    let mut edits = vec![
-        match target.imports_end {
-            Some(end) => (end, format!("\n{import}")),
-            None => (0, format!("{import}\n")),
-        },
-        append_members(tests, &generated_tests),
-    ];
-    let mut replace_default = None;
+    )));
+    edits.insert(append_members(tests, &generated_tests.members));
     if let Some(profiles) = profiles {
-        edits.push(append_members(profiles, &generated_profiles));
+        edits.insert(append_members(profiles, &generated_profiles));
         // Adding a second profile must preserve the previously implicit default.
-        if let [(_, value, start)] = profiles.members.as_slice() {
-            let implicit = inner(value, "the existing profile")?;
-            if implicit.value("default") != Some("true") {
-                if let Some(current) = implicit.value("default") {
-                    let at = start + implicit.start("default") - 1;
-                    replace_default = Some((at..at + current.len(), "true".to_owned()));
-                } else {
-                    let (at, insertion) = implicit.add("default: true");
-                    edits.push((start + at - 1, insertion));
-                }
+        if let [only] = profiles.members.as_slice() {
+            let implicit = inner(&only.value, "the existing profile")?.shifted(only.value_start);
+            match (implicit.value("default"), implicit.value_start("default")) {
+                (Some("true"), _) => {}
+                (Some(current), Some(at)) => edits.replace(at..at + current.len(), "true"),
+                _ => edits.insert(implicit.add("default: true")),
             }
         }
     } else {
         let entries = generated_profiles
-            .members
             .iter()
-            .map(|(name, value, _)| format!("{}: {value}", key(name)))
+            .map(|m| format!("{}: {}", property(&m.key), m.value))
             .collect::<Vec<_>>();
-        edits.push(fields.add(&format!("profiles: {{ {} }}", entries.join(", "))));
+        edits.insert(fields.add(&format!("profiles: {{ {} }}", entries.join(", "))));
     }
-    let mut edits: Vec<_> = edits
-        .into_iter()
-        .map(|(at, value)| (at..at, value))
-        .chain(replace_default)
-        .collect();
-    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-    let mut updated = original.clone();
-    for (range, text) in edits {
-        updated.replace_range(range, &text);
-    }
+    let updated = edits.apply(&original)?;
 
     let report_path = root.join(format!("imports/{namespace}/import-report.json"));
     let staged_config = root.join(format!(".{namespace}-manifest.tmp"));

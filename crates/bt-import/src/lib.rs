@@ -1,13 +1,22 @@
-//! Converts a JMeter or BreakTest JMX into a BreakTest TypeScript project.
+//! Every conversion into a BreakTest TypeScript project: HAR recordings ([`har`]) and curl
+//! commands ([`curl`]), with the correlation of dynamic values ([`correlate`]) and the store of
+//! what was recorded for each request ([`recorded`]); JMeter and BreakTest JMX plans
+//! ([`jmx`], [`registry`], [`convert`]); and k6 scripts ([`k6`]).
 //!
-//! `jmx` reads the file into a tree; `registry` says what each element is; `convert` builds
-//! the plan as data and `bt_recorder::typescript` prints it as a TypeScript project. Nothing
-//! is dropped silently: an element that is not converted is listed in the [`Report`].
+//! The converters build the plan as data; `bt_codegen` prints it as TypeScript. A recording
+//! (HAR or curl) always becomes a flow module `flows/<id>.ts` of a project, a new one or an open
+//! one, see [`har_project`]. Nothing is dropped silently: what is not converted is listed in a
+//! note or in the JMX [`Report`].
 
 pub mod convert;
+pub mod correlate;
+pub mod curl;
+pub mod har;
 pub mod har_project;
 pub mod jmx;
 pub mod k6;
+pub(crate) mod percent;
+pub mod recorded;
 pub mod registry;
 pub mod report;
 
@@ -24,10 +33,15 @@ pub fn folder_beside(source: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "imported".into());
-    let dir = source.parent().unwrap_or(Path::new("."));
-    std::iter::once(format!("{stem}-plan"))
-        .chain((2..).map(|n| format!("{stem}-plan-{n}")))
-        .map(|name| dir.join(name))
+    free_folder(source.parent().unwrap_or(Path::new(".")), &stem)
+}
+
+/// A new folder in `dir` for the plan `name`: `<name>-plan`, or `<name>-plan-2`, … when that
+/// exists.
+pub fn free_folder(dir: &Path, name: &str) -> PathBuf {
+    std::iter::once(format!("{name}-plan"))
+        .chain((2..).map(|n| format!("{name}-plan-{n}")))
+        .map(|folder| dir.join(folder))
         .find(|path| !path.exists())
         .expect("a free folder name")
 }
@@ -50,7 +64,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
     }
     let mut imported = read_jmx(source)?;
     let hints = hints(&imported);
-    let emitted = bt_recorder::typescript::emit_project(&imported.plan, &hints)?;
+    let emitted = bt_codegen::emit_project(&imported.plan, &hints)?;
     imported.report.manual = emitted.manual;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join("breaktest.config.ts"), emitted.source).map_err(|e| e.to_string())?;
@@ -92,7 +106,7 @@ fn read_jmx(source: &Path) -> Result<Imported, String> {
 
 /// What the TypeScript printer needs to know beyond the plan: where each script came from, and
 /// what was left out outside the flows.
-pub fn hints(imported: &Imported) -> bt_recorder::typescript::Hints {
+pub fn hints(imported: &Imported) -> bt_codegen::Hints {
     let scripts = imported
         .report
         .scripts
@@ -103,7 +117,7 @@ pub fn hints(imported: &Imported) -> bt_recorder::typescript::Hints {
                 .rsplit_once('.')
                 .map(|(stem, _)| stem.trim_end_matches(".jmeter"))
                 .unwrap_or(&script.file);
-            let hint = bt_recorder::typescript::ScriptHint {
+            let hint = bt_codegen::ScriptHint {
                 original: script.file.clone(),
                 language: script.language.clone(),
                 lines: script.lines,
@@ -113,7 +127,7 @@ pub fn hints(imported: &Imported) -> bt_recorder::typescript::Hints {
             (format!("{stem}.js"), hint)
         })
         .collect();
-    bt_recorder::typescript::Hints {
+    bt_codegen::Hints {
         scripts,
         comments: imported.comments.clone(),
     }

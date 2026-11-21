@@ -200,7 +200,7 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
         if !r.enabled {
             continue;
         }
-        if !is_identifier(&r.variable_name) {
+        if !is_variable(&r.variable_name) {
             return Err(format!(
                 "rule `{}`: `{}` is not a variable name",
                 r.id, r.variable_name
@@ -309,10 +309,9 @@ pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, String> {
     Ok(rules)
 }
 
-fn is_identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.starts_with(|c: char| c.is_ascii_digit())
+/// A rule's variable: an identifier without `$`, so it reads the same in a template.
+fn is_variable(name: &str) -> bool {
+    bt_plan::ts_syntax::is_identifier(name) && !name.contains('$')
 }
 
 /// How a request field holds its text in the importer's output.

@@ -71,8 +71,8 @@ fn orphaned_recordings(project: &bt_plan::typescript::Project) -> Vec<bt_plan::D
     if !uses.certain() {
         return vec![];
     }
-    let dir = bt_recorder::recorded::dir_for(&project.root.join(&project.entry));
-    let status = bt_recorder::recorded::status(&dir, &uses.ids);
+    let dir = bt_import::recorded::dir_for(&project.root.join(&project.entry));
+    let status = bt_import::recorded::status(&dir, &uses.ids);
     status
         .orphaned
         .iter()

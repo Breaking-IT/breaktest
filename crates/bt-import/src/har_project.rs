@@ -1,15 +1,34 @@
-//! A HAR recording added to an open TypeScript project: the flow becomes the module
-//! `flows/<id>.ts` (its header sets and shared functions are its own, so no name can clash);
-//! `breaktest.config.ts` imports it and runs it in a new test named after it, so it is part of
-//! the plan and Validate runs it. Upload files go to `files/<id>/`, and what was recorded for
-//! each request goes to `recorded/`, by the request's `id`. See [`typescript`].
-//! The import works on the converted plan as data, so it follows whatever the recorder makes.
+//! A recording, a HAR file or curl commands, as a flow of a TypeScript project: the flow becomes
+//! the module `flows/<id>.ts` (its header sets and shared functions are its own, so no name can
+//! clash); `breaktest.config.ts` imports it and runs it in a new test named after it, so it is
+//! part of the plan and Validate runs it. Upload files go to `files/<id>/`, and what was
+//! recorded for each request goes to `recorded/`, by the request's `id`. See [`typescript`].
+//!
+//! Every recording import has this layout: [`add`] puts the flow in an open project, [`create`]
+//! makes a new project for it (the configuration with the recording's profile, then the same
+//! steps as [`add`]). The import works on the converted plan as data, so it follows whatever
+//! the converters make.
 
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod typescript;
 pub use typescript::jmx::import_typescript_into;
+
+/// What is imported.
+pub enum Source<'a> {
+    /// A HAR file, converted with these options.
+    Har {
+        path: &'a Path,
+        options: crate::har::Options,
+    },
+    /// curl commands; files they name with `@file` are read relative to `dir`.
+    Curl {
+        text: &'a str,
+        dir: &'a Path,
+        name: &'a str,
+    },
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct ProjectImported {
@@ -154,35 +173,53 @@ pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, String> {
     }
 }
 
-/// A HAR recording read and converted for a project, with what the project's requests use.
+/// A recording read and converted for a project, with what the project's requests use.
 struct Recording {
+    /// The HAR, for the store of recordings; null for curl commands, which record nothing.
     har: Value,
-    converted: bt_recorder::har::Converted,
+    converted: crate::har::Converted,
     /// The converted plan.
     plan: Value,
     /// The recorded flow.
     body: Value,
     notes: Vec<String>,
-    /// The HAR file's name.
+    /// The HAR file's name, which the store's recordings name as their source.
     source: String,
+    /// What the flow module says it was imported from.
+    origin: String,
 }
 
-/// Reads and converts a HAR recording with request ids that differ from `used` and from every
+/// Reads and converts a recording with request ids that differ from `used` and from every
 /// recording in `store`.
 fn record(
-    path: &Path,
+    source: Source,
     store: &Path,
     used: impl IntoIterator<Item = String>,
-    mut options: bt_recorder::har::Options,
 ) -> Result<Recording, String> {
-    bt_recorder::har::check_think_variables(&options)?;
-    let json = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    options.used_ids.extend(used);
-    options.used_ids.extend(bt_recorder::recorded::taken(store));
-    let har = bt_recorder::har::root(&json)?;
-    drop(json);
-    let converted = bt_recorder::har::convert(&bt_recorder::har::from_root(&har)?, &options);
+    let (har, converted, source, origin) = match source {
+        Source::Har { path, mut options } => {
+            crate::har::check_think_variables(&options)?;
+            let json = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            options.used_ids.extend(used);
+            options.used_ids.extend(crate::recorded::taken(store));
+            let har = crate::har::root(&json)?;
+            drop(json);
+            let converted = crate::har::convert(&crate::har::from_root(&har)?, &options);
+            let source = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let origin = format!("the HAR recording {source}");
+            (har, converted, source, origin)
+        }
+        Source::Curl { text, dir, name } => (
+            Value::Null,
+            crate::curl::convert(text, dir, name)?,
+            "curl".to_owned(),
+            "curl commands".to_owned(),
+        ),
+    };
     let plan = converted.plan.clone();
     let flows = plan["flows"]
         .as_object()
@@ -193,10 +230,6 @@ fn record(
         .ok_or("the converted recording has no flow")?;
     let body = body.clone();
     let notes = converted.notes.clone();
-    let source = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
     Ok(Recording {
         har,
         converted,
@@ -204,6 +237,7 @@ fn record(
         body,
         notes,
         source,
+        origin,
     })
 }
 
@@ -276,7 +310,7 @@ impl Recording {
     /// What was recorded, by request id: the ids are new to the project and its store, and
     /// `write_all` refuses to replace a file, so no recording is replaced.
     fn recordings(&self, store: &Path, writes: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
-        for (name, bytes) in bt_recorder::recorded::files(&bt_recorder::recorded::from_har(
+        for (name, bytes) in crate::recorded::files(&crate::recorded::from_har(
             &self.har,
             &self.converted.recorded,
             &self.source,
@@ -293,26 +327,105 @@ pub fn import(
     path: &Path,
     manifest: &Path,
     flow: &str,
-    options: bt_recorder::har::Options,
+    options: crate::har::Options,
 ) -> Result<ProjectImported, String> {
-    let flow = flow.trim().to_owned();
-    if !valid_id(&flow) {
+    add(Source::Har { path, options }, manifest, flow)
+}
+
+/// Converts a recording and adds it to the TypeScript project whose configuration
+/// (`breaktest.config.ts`) is `manifest` as the flow `flow`.
+pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImported, String> {
+    let flow = flow_id(flow)?;
+    if !bt_plan::typescript::is_typescript(manifest) {
         return Err(format!(
-            "`{flow}` cannot be a flow id: use letters, digits, - and _"
+            "{} is not the {} of a TypeScript project",
+            manifest.display(),
+            bt_plan::typescript::MANIFEST
         ));
     }
-    if bt_plan::typescript::is_typescript(manifest) {
-        let mut imported = typescript::import(path, manifest, &flow, options)?;
-        if let Err(error) = bt_plan::editor_support::enable_for_plan(manifest) {
-            imported.notes.push(format!("Editor support: {error}"));
-        }
-        return Ok(imported);
+    let mut imported = typescript::import(source, manifest, &flow, false)?;
+    editor_support(manifest, &mut imported);
+    Ok(imported)
+}
+
+/// Converts a recording into a new TypeScript project in `folder` (made when it does not exist)
+/// with the flow `flow`: `breaktest.config.ts` with the recording's name and profile and a test
+/// that runs the flow, laid out as [`add`] adds a flow. Returns the flow module; the
+/// configuration is `folder/breaktest.config.ts`. A folder that already has a project is
+/// refused: add the recording to it instead.
+pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImported, String> {
+    let flow = flow_id(flow)?;
+    let manifest = folder.join(bt_plan::typescript::MANIFEST);
+    if manifest.exists() {
+        return Err(format!(
+            "{} is already a project; add the recording to it instead",
+            folder.display()
+        ));
     }
-    Err(format!(
-        "{} is not the {} of a TypeScript project",
-        manifest.display(),
-        bt_plan::typescript::MANIFEST
-    ))
+    let mut imported = typescript::import(source, &manifest, &flow, true)?;
+    editor_support(&manifest, &mut imported);
+    Ok(imported)
+}
+
+/// The folder of a new project given as `out`: the folder, or its `breaktest.config.ts`. A plan
+/// file's name (`shop.ts`, `plan.yaml`) is refused: an import makes a project folder.
+pub fn project_folder(out: &Path) -> Result<PathBuf, String> {
+    if out
+        .file_name()
+        .is_some_and(|n| n == bt_plan::typescript::MANIFEST)
+    {
+        return Ok(out.parent().unwrap_or(Path::new(".")).to_path_buf());
+    }
+    let file = out.extension().is_some_and(|x| {
+        [
+            "ts", "mts", "js", "mjs", "json", "yaml", "yml", "har", "jmx",
+        ]
+        .contains(&x.to_string_lossy().as_ref())
+    });
+    if out.is_file() || (file && !out.is_dir()) {
+        return Err(format!(
+            "an import makes a project: give its folder or its {}, not {}",
+            bt_plan::typescript::MANIFEST,
+            out.display()
+        ));
+    }
+    Ok(out.to_path_buf())
+}
+
+fn flow_id(flow: &str) -> Result<String, String> {
+    let flow = flow.trim().to_owned();
+    if valid_id(&flow) {
+        Ok(flow)
+    } else {
+        Err(format!(
+            "`{flow}` cannot be a flow id: use letters, digits, - and _"
+        ))
+    }
+}
+
+/// A flow id made of a name (a HAR file's stem, a project's name): `My Shop` is `my-shop`;
+/// `recorded` when nothing is left.
+pub fn flow_id_from(name: &str) -> String {
+    let id: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    Some(id.trim_matches('-').to_owned())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "recorded".into())
+}
+
+fn editor_support(manifest: &Path, imported: &mut ProjectImported) {
+    if let Err(error) = bt_plan::editor_support::enable_for_plan(manifest) {
+        imported.notes.push(format!("Editor support: {error}"));
+    }
 }
 
 #[cfg(test)]
@@ -325,7 +438,7 @@ mod tests {
         path: String,
         manifest: String,
         flow: String,
-        options: bt_recorder::har::Options,
+        options: crate::har::Options,
     ) -> Result<ProjectImported, String> {
         import(Path::new(&path), Path::new(&manifest), &flow, options)
     }

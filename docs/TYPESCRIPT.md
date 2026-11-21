@@ -582,7 +582,8 @@ transaction, like `login` above.
 `bt import-har`, `bt record` and Studio's import give each request an `id` and keep the request as the browser sent it and the
 response it got in `recorded/<id>.json`. Studio and the agent tools use these to compare a
 validation run with the recording (`recorded_compare`): the engine itself never reads
-them. A single-file project `shop.ts` keeps its recordings in `shop.recorded/`. The format and
+them. Every such import makes or extends a project folder (the flow is `flows/<id>.ts`); a
+single-file plan `shop.ts` written by hand keeps its recordings in `shop.recorded/`. The format and
 the rules for keeping the store in step are in [RECORDED-STORE.md](RECORDED-STORE.md). Recordings
 hold what was really sent, cookies and tokens included: look before committing them. `bt pack`
 leaves them out unless `--include 'recorded/*'`.

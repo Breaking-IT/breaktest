@@ -1,5 +1,5 @@
 //! What the requests of an imported recording send on the wire is the same for the importer's
-//! output of before (`bt-recorder/tests/fixtures/header-sets/old.ts`, with flat
+//! output of before (`bt-import/tests/fixtures/header-sets/old.ts`, with flat
 //! `recordedHeadersN` sets, the `vu.state` shim and `vu.vars.x ?? ""`) and of now (layered sets,
 //! `vu.vars.x`), and for the TypeScript written today from the old output's plan data
 //! (`old.json`). All three run on the engine against a local server that records every
@@ -68,7 +68,7 @@ fn server() -> (String, Seen) {
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../bt-recorder/tests/fixtures/header-sets")
+            .join("../bt-import/tests/fixtures/header-sets")
             .join(name),
     )
     .unwrap()
@@ -104,8 +104,8 @@ fn old_and_new_import_output_send_the_same_headers() {
     let (address, seen) = server();
     let dir: PathBuf = std::env::temp_dir().join(format!("bt-header-sets-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let options = bt_recorder::har::Options {
-        delay: bt_recorder::har::Delay::Random {
+    let options = bt_import::har::Options {
+        delay: bt_import::har::Delay::Random {
             min_ms: 1,
             max_ms: 2,
         },
@@ -113,12 +113,12 @@ fn old_and_new_import_output_send_the_same_headers() {
         name: "recording".into(),
         ..Default::default()
     };
-    let new_plan = bt_recorder::har::convert(
-        &bt_recorder::har::parse(&fixture("recording.har")).unwrap(),
+    let new_plan = bt_import::har::convert(
+        &bt_import::har::parse(&fixture("recording.har")).unwrap(),
         &options,
     )
     .plan;
-    let new_ts = bt_recorder::typescript::emit(&new_plan).unwrap();
+    let new_ts = bt_codegen::emit(&new_plan).unwrap();
     assert!(
         new_ts.contains("...apiHeaders") && !new_ts.contains("vu.state") && !old_shim(&new_ts),
         "{new_ts}"
@@ -129,7 +129,7 @@ fn old_and_new_import_output_send_the_same_headers() {
     );
     // The old output's plan data, written as TypeScript today.
     let old_json: serde_json::Value = serde_json::from_str(&fixture("old.json")).unwrap();
-    let old_emitted = bt_recorder::typescript::emit(&old_json).unwrap();
+    let old_emitted = bt_codegen::emit(&old_json).unwrap();
     // The old project runs last: what the others send is compared first.
     let mut reference = None;
     for (file, text) in [

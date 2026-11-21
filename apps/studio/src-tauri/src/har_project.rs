@@ -10,7 +10,7 @@ pub fn har_import_project(
     path: String,
     manifest: String,
     flow: String,
-    options: bt_recorder::har::Options,
+    options: bt_import::har::Options,
 ) -> Result<ProjectImported, String> {
     bt_import::har_project::import(
         std::path::Path::new(&path),

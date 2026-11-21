@@ -354,8 +354,8 @@ name = "bt-agent"
 version = "0.0.0"
 dependencies = [
  "bt-engine",
+ "bt-import",
  "bt-plan",
- "bt-recorder",
  "serde_json",
 ]
 
@@ -364,6 +364,7 @@ name = "bt-cli"
 version = "0.0.0"
 dependencies = [
  "bt-agent",
+ "bt-codegen",
  "bt-engine",
  "bt-import",
  "bt-local-db",
@@ -382,6 +383,22 @@ dependencies = [
  "windows-sys 0.61.2",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "bt-codegen"
+version = "0.0.0"
+dependencies = [
+ "bt-plan",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -442,8 +459,8 @@ dependencies = [
 name = "bt-import"
 version = "0.0.0"
 dependencies = [
+ "bt-codegen",
  "bt-plan",
- "bt-recorder",
  "encoding_rs",
  "oxc_allocator",
  "oxc_ast",
@@ -454,7 +471,10 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "serde_json_path",
  "sha2",
+ "tempfile",
+ "url",
  "zip",
 ]
 
@@ -510,6 +530,8 @@ name = "bt-recorder"
 version = "0.0.0"
 dependencies = [
  "brotli",
+ "bt-codegen",
+ "bt-import",
  "bt-plan",
  "bytes",
  "flate2",
@@ -520,11 +542,8 @@ dependencies = [
  "hyper-util",
  "pem",
  "rcgen",
- "regex",
  "rustls",
- "serde",
  "serde_json",
- "serde_json_path",
  "tempfile",
  "time",
  "tokio",
@@ -540,6 +559,7 @@ name = "bt-studio"
 version = "0.0.0"
 dependencies = [
  "bt-agent",
+ "bt-codegen",
  "bt-import",
  "bt-plan",
  "bt-recorder",
