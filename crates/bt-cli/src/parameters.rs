@@ -5,9 +5,6 @@ use std::{
 pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     if let Some(file) = file {
-        if file.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml")) {
-            return Err(format!("{} is a YAML file; YAML is no longer supported: write the name/value mapping as JSON", file.display()));
-        }
         let text = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read parameters {}: {e}", file.display()))?;
         result = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -20,14 +17,6 @@ pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String,
         result.insert(k.into(), v.into());
     }
     Ok(result)
-}
-
-/// The parameter file packed in the archive a plan was loaded from (`bt pack --params`).
-pub fn packed(loaded: &bt_plan::load::Loaded) -> Result<HashMap<String, String>, String> {
-    let Some(archive) = loaded.files.first().and_then(|f| bt_plan::archive::of(&f.path)) else { return Ok(HashMap::new()) };
-    let Some(name) = &archive.manifest.params else { return Ok(HashMap::new()) };
-    let bytes = archive.get(name).ok_or_else(|| format!("the archive has no parameter file {name}"))?;
-    parse(&String::from_utf8_lossy(bytes)).map_err(|e| format!("{name} in the archive: {e}"))
 }
 
 fn parse(text: &str) -> Result<HashMap<String, String>, String> {

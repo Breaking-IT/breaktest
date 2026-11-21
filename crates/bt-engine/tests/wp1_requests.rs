@@ -81,8 +81,7 @@ await vu.transaction('parent',async()=>{
 if(ran) await vu.get('/',{name:'after-hook'});"#;
     let result=run(&plan(&s.url,json!({}),body));assert_eq!(result.requests(),2,"{result}");assert_eq!(result.entries[&(Kind::Transaction,"parent".into())].errors,1);assert!(!result.entries.contains_key(&(Kind::Request,"hidden".into())));
     assert!(result.entries.contains_key(&(Kind::Request,"after-hook".into())),"{result}");
-    // An unreported failure is not published, but it still fails its transaction (in YAML
-    // plans it did not).
+    // An unreported failure is not published, but it still fails its transaction.
     let result=run(&plan(&s.url,json!({}),"await vu.transaction('ignored',async()=>{await vu.get('/',{report:'never',check:{contains:'missing'}});});"));
     assert_eq!(result.requests(),0);assert_eq!(result.entries[&(Kind::Transaction,"ignored".into())].errors,1);
 }
@@ -181,7 +180,7 @@ await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},au
     let mut plan=plan(&s.url,json!({}),&body);
     plan["profiles"]["local"]["variables"]=json!({"host":"alias.test"});
     let result=run(&plan);assert_eq!(result.errors(),0,"{result}");let heads=s.heads.lock().unwrap();assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M="));// The two call sites hold equal fixed hosts, but each gets its own connection route, so
-    // they no longer share a connection as the YAML plan's two requests did (one).
+    // they no longer share a connection after all (one connection).
     assert!(s.connections.load(Ordering::Relaxed)<=2);
 }
 #[test]

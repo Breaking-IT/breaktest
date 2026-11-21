@@ -20,7 +20,7 @@ active CLI process group; **New chat** starts a separate conversation.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
 - Open a TypeScript project (a folder with `breaktest.config.ts`, or a single `.ts` project
-  file). A YAML plan is refused; there are no YAML plans any more.
+  file).
 - **The agent edits the project's files itself.** TypeScript is code, so the agent reads,
   searches and edits `breaktest.config.ts`, `flows/*.ts`, shared modules and data files with
   its own file tools; the BreakTest MCP server has no edit tools for it. Studio saves every
@@ -47,7 +47,7 @@ active CLI process group; **New chat** starts a separate conversation.
   after restarting Studio. Interrupted replies appear as stopped; they are not
   automatically rerun. The CLI's own session history must still be available.
   **New chat** resets that provider's active transcript and session for this project.
-- Browser preview (`bt studio` in a browser) shows the panel but cannot launch local CLIs.
+- Browser preview (`pnpm dev` in a browser) shows the panel but cannot launch local CLIs.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
   There is no approval popup for individual edits; the files are ordinary files, so use

@@ -231,7 +231,6 @@ pub fn import(path: &Path, manifest: &Path, flow: &str, options: bt_recorder::ha
         }
         return Ok(imported);
     }
-    bt_plan::load::refuse_legacy(manifest)?;
     Err(format!("{} is not the {} of a TypeScript project", manifest.display(), bt_plan::typescript::MANIFEST))
 }
 
@@ -292,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn a_yaml_project_is_refused_and_left_alone() {
+    fn a_folder_without_a_typescript_project_is_refused_and_left_alone() {
         let dir = std::env::temp_dir().join(format!("bt-import-har-yaml-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -301,7 +300,7 @@ mod tests {
         let har = dir.join("shop.har");
         std::fs::write(&har, recording("http://localhost")).unwrap();
         let error = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), Default::default()).unwrap_err();
-        assert!(error.ends_with(bt_plan::load::UNSUPPORTED), "{error}");
+        assert!(error.contains("is not the breaktest.config.ts"), "{error}");
         let error = har_import_project(har.to_string_lossy().into(), dir.join("plan.json").to_string_lossy().into(), "recorded".into(), Default::default()).unwrap_err();
         assert!(error.contains("is not the breaktest.config.ts"), "{error}");
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();

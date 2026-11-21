@@ -312,7 +312,6 @@ impl Checker<'_> {
                     }
                     self.steps(file, &at(&here, &["steps"]), &each.steps);
                 }
-                Step::Include(_) => self.error(file, &here, "include", "`include` reads a plan file of the old format, which is no longer supported; write the steps in the flow, or use a shared transaction"),
                 Step::Think(think) => self.think(file, &here, think),
                 Step::Counter(c) => self.counter(file, &here, c),
                 Step::Random(r) => self.random(file, &here, r),

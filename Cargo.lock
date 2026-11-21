@@ -468,7 +468,6 @@ dependencies = [
  "sha2",
  "signal-hook-registry",
  "tempfile",
- "url",
  "windows-sys 0.61.2",
  "zip",
  "zstd",

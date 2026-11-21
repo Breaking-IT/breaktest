@@ -127,8 +127,11 @@ impl Server {
     /// before `plan_open`.
     pub fn for_plan(mut self, plan: &Path) -> Result<Self> {
         let given = self.resolve(&plan.to_string_lossy(), false)?;
-        bt_plan::load::refuse_legacy(&given)?;
-        let path = self.resolve(&bt_plan::load::resolve(&given).to_string_lossy(), false)?;
+        let manifest = bt_plan::load::resolve(&given);
+        if !manifest.exists() {
+            return Err(format!("{} is not a TypeScript project ({})", given.display(), bt_plan::typescript::MANIFEST));
+        }
+        let path = self.resolve(&manifest.to_string_lossy(), false)?;
         if !bt_plan::typescript::is_typescript(&path) {
             return Err(format!("{} is not a TypeScript project ({})", path.display(), bt_plan::typescript::MANIFEST));
         }
@@ -265,8 +268,11 @@ impl Server {
             "plan_open" => {
                 // A project opens at its folder or its breaktest.config.ts.
                 let given = self.resolve(string(args, "path")?, false)?;
-                bt_plan::load::refuse_legacy(&given)?;
-                let path = self.resolve(&bt_plan::load::resolve(&given).to_string_lossy(), false)?;
+                let manifest = bt_plan::load::resolve(&given);
+                if !manifest.exists() {
+                    return Err(format!("{} is not a TypeScript project: open a folder with {}, or that file", self.relative(&given), bt_plan::typescript::MANIFEST));
+                }
+                let path = self.resolve(&manifest.to_string_lossy(), false)?;
                 if !bt_plan::typescript::is_typescript(&path) {
                     return Err(format!("{} is not a TypeScript project: open a folder with {}, or that file", self.relative(&path), bt_plan::typescript::MANIFEST));
                 }

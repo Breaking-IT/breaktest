@@ -566,7 +566,6 @@ pub fn agent_send(
     if prompt.trim().is_empty() || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
     }
-    bt_plan::load::refuse_legacy(Path::new(&path))?;
     if !bt_plan::typescript::is_typescript(Path::new(&path)) {
         return Err(format!("{path} is not a TypeScript project ({})", bt_plan::typescript::MANIFEST));
     }

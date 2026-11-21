@@ -10,7 +10,7 @@ use super::*;
 pub struct Retry {
     /// Attempts after the first: `times: 3` runs the steps at most four times.
     pub times: u32,
-    /// Pause between attempts: a duration such as `500ms`, or `{min: 200ms, max: 2s}` for a
+    /// Pause between attempts: a duration such as `"500ms"`, or `{ min: "200ms", max: "2s" }` for a
     /// random pause in that range. Default: no pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<RetryWait>,

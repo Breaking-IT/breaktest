@@ -102,7 +102,7 @@ fn protocol_parse_errors_invalid_params_unknown_tools_recover() {
     assert_eq!(replies[4]["result"], json!({}));
 }
 #[test]
-fn tool_failures_are_mcp_results_and_a_yaml_plan_is_refused() {
+fn tool_failures_are_mcp_results_and_a_folder_without_a_project_is_not_opened() {
     let f = Fixture::new();
     ts_project(&f);
     f.write("plan.yaml", "version: 3\nname: Test\nflows: {}\n");
@@ -118,12 +118,12 @@ fn tool_failures_are_mcp_results_and_a_yaml_plan_is_refused() {
     assert_eq!(responses[1]["result"]["isError"], false);
     assert_eq!(responses[2]["result"]["isError"], true);
     let error = responses[2]["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(error.contains(bt_plan::load::UNSUPPORTED), "{error}");
+    assert!(error.contains("is not a TypeScript project"), "{error}");
     assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), "version: 3\nname: Test\nflows: {}\n");
-    // A folder of the old format, and the server started for one, are refused the same way.
+    // A folder without a breaktest.config.ts, and the server started for one, are refused the same way.
     let old = Fixture::new();
     old.write("breaktest.yaml", "version: 3\nname: Old\n");
-    assert!(old.server().call("plan_open", &json!({"path":"."})).unwrap_err().contains("YAML plans are no longer supported"));
+    assert!(old.server().call("plan_open", &json!({"path":"."})).unwrap_err().contains("is not a TypeScript project"));
     assert!(old.server().for_plan(&old.path.join("breaktest.yaml")).is_err());
 }
 #[test]

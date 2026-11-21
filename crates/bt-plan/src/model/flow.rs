@@ -83,7 +83,7 @@ pub enum ForEachItems {
     List(Vec<Scalar>),
 }
 
-/// A pause: a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`.
+/// A pause: a duration such as `"2s"`, or `{ random: { min: "1s", max: "3s" } }`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Think {

@@ -60,7 +60,7 @@ fn run(p: &bt_plan::Loaded) -> Summary {
 
 #[test]
 fn test_and_user_lifecycle_survive_stop_test() {
-    // The user's setup leaves its mark in `vu.state`, the way the YAML flow's `set` did.
+    // The user's setup leaves its mark in `vu.state`.
     let main = common::module(
         r#"async function main(vu) {
     await vu.get('/body');

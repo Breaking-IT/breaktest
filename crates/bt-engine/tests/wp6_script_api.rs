@@ -52,7 +52,7 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
 }
 
 /// A plan of `flows` and test `test` over a new server; `profile` holds more of the profile
-/// than the base URL, for example `{"scripts": {"timeout": "1s"}}`.
+/// than the base URL, for example `{"cookies": false}`.
 fn fixture(flows: &[(&str, Value)], test: Value, profile: Value) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
@@ -349,8 +349,7 @@ fn shared_values_cross_users_and_threads() {
 
 #[test]
 fn stop_ends_the_iteration_the_user_or_the_test() {
-    // `vu.stop`: the request after it is not sent, and the flow's teardown runs. (The `stop`
-    // global of the YAML scripts is not a flow API: see the report.)
+    // `vu.stop`: the request after it is not sent, and the flow's teardown runs. 
     for (action, expected) in [("iteration", 3), ("user", 1), ("test", 1)] {
         let main = common::module(&format!(
             r#"async function main(vu) {{
@@ -376,15 +375,6 @@ main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};
     );
     assert_clean(&run(&f));
     assert_eq!(paths(&f).len(), 2);
-}
-
-#[test]
-fn old_profile_time_limit_does_not_interrupt_flow_code() {
-    let main = common::flow("const until = Date.now() + 75; while (Date.now() < until) {} await vu.get('/done');");
-    let f = fixture(&[("main", main)], json!({"duration":"2s","flows":[{"flow":"main","loops":1}]}), json!({"scripts":{"timeout":"1ms"}}));
-    let summary = run(&f);
-    assert_eq!(summary.script_errors, 0);
-    assert!(paths(&f).contains(&"/done".to_owned()));
 }
 
 #[test]

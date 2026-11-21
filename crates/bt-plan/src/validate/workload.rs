@@ -58,7 +58,7 @@ impl Checker<'_> {
                 self.workload(&here, w, test.duration.0);
                 // In a sequence the next entry waits for this one, so this one has to end.
                 if test.order == Some(Order::Sequence) && i + 1 < test.flows.len() && !ends_on_its_own(w) {
-                    let how = if w.is_open() { "end its `stages` on a rate of 0, for example with a last stage `{rate: 0}`" } else { "give it `loops`, a `duration`, or a last stage with `users: 0`" };
+                    let how = if w.is_open() { "end its `stages` on a rate of 0, for example with a last stage `{ rate: 0 }`" } else { "give it `loops`, a `duration`, or a last stage with `users: 0`" };
                     self.error(0, &here, "sequence-never-ends", format!("with `order: sequence` the next flow starts when this one has finished, and `{name}` only ends when the test stops; {how}"));
                 }
             }
@@ -96,7 +96,7 @@ impl Checker<'_> {
                 self.error(0, &at(here, &["maxUsers"]), "out-of-range", "`maxUsers` must be at least 1: with 0 every arrival is dropped; leave it out for no limit");
             }
             if w.stages.is_empty() {
-                self.error(0, here, "stages", "an open flow needs `stages`, for example `stages: [{rate: 2, ramp: 5m}]` for two new users a second");
+                self.error(0, here, "stages", "an open flow needs `stages`, for example `stages: [{ rate: 2, ramp: \"5m\" }]` for two new users a second");
                 return;
             }
             let (mut rate, mut arrivals, mut broken) = (0.0f64, 0.0f64, false);
@@ -163,7 +163,7 @@ impl Checker<'_> {
                 }
                 if stage.users.is_none() && stage.rate.is_none() && stage.ramp_to.is_none() {
                     broken = true;
-                    self.error(0, &here, "stages", "a stage needs `users`: the number of users to reach, for example `{users: 10, ramp: 1m}`");
+                    self.error(0, &here, "stages", "a stage needs `users`: the number of users to reach, for example `{ users: 10, ramp: \"1m\" }`");
                 }
             }
             if !broken && !w.stages.is_empty() && w.stages.iter().all(|s| s.users == Some(0)) {

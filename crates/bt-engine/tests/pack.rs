@@ -1,7 +1,6 @@
 //! WP16: pack a TypeScript project into an archive (`.btz`), then check and run it from the
 //! archive alone. An archive of a plan in the old text format no longer loads.
 use bt_engine::Options;
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -312,19 +311,4 @@ fn project_folder_packs_and_runs_from_the_archive() {
     assert_eq!(summary.script_errors, 0, "{summary}");
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.contains("GET /home/ann") && r.to_ascii_lowercase().contains("x-shared: yes")), "{seen:?}");
-}
-
-/// An archive of a YAML plan (as the removed packer of that format wrote) opens, but does not load.
-#[test]
-fn a_yaml_archive_fails_to_load() {
-    let dir = folder("yaml");
-    let yaml = b"version: 3\nname: Old\nflows:\n  main:\n    steps:\n      - request: {name: R, url: 'http://127.0.0.1:9/'}\n";
-    let files = BTreeMap::from([("data/users.csv".to_owned(), b"name\nann\n".to_vec())]);
-    let bytes = bt_plan::archive::write("breaktest.yaml", yaml, &files, None, "test").unwrap();
-    let archive = dir.join("old.btz");
-    std::fs::write(&archive, bytes).unwrap();
-    let loaded = bt_plan::check(&archive);
-    assert!(loaded.has_errors());
-    assert!(loaded.diagnostics.iter().any(|d| d.code == "unsupported-format" && d.message.contains("YAML plans are no longer supported")), "{:?}", loaded.diagnostics);
-    let _ = std::fs::remove_dir_all(dir);
 }

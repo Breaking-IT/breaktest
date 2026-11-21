@@ -119,8 +119,8 @@ pub struct Workload {
     /// `closed` (default) or `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WorkloadModel>,
-    /// The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:
-    /// `{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its
+    /// The load over time. Closed: `{ users: 50, ramp: "1m", hold: "5m" }`. Open:
+    /// `{ rate: 1, rampTo: 5, ramp: "2m" }`. A stage starts when the one before it finished its
     /// ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends
     /// on 0 users or a rate of 0: then the entry is done. Closed model default: one user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,7 +133,7 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Dur>,
     /// Closed model: time from the start of one iteration to the start of the next:
-    /// `15s`, or `{min: 10s, max: 20s, distribution: random}`.
+    /// `"15s"`, or `{ min: "10s", max: "20s", distribution: "random" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pacing: Option<Pacing>,
     /// Open model: `even` spacing (default) or `random` arrivals.

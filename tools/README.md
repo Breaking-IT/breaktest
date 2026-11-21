@@ -12,13 +12,6 @@ itself is `bt import-jmx`.
 - `jmx-translations/` contains synthetic Groovy examples for reading JSON and HTML from a previous
   response. Use them to practice porting JMeter script hooks to TypeScript.
 
-Removed on 2026-11-17 with the YAML plans, which they only made sense for:
-`convert_breaktest_jmx.py` (a reviewed-subset converter of a private JMX fixture that wrote `plan.yaml`;
-`bt import-jmx` converts JMX files to TypeScript projects), `replay_converted_jmx.py` (replayed the
-recorded responses against a converted `plan.yaml`), and `optimize_header_groups.py` with its test
-(compacted YAML header sets; the recorder and the TypeScript emitter write header sets as constants).
-They are in git history.
-
 ## Lean Cargo worktrees
 
 On macOS or Linux with Git, Cargo, Python 3 and `sccache` installed, run

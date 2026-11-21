@@ -8,7 +8,7 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 `bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
 passes `bt check`.
 
-There is no YAML format; plans from before 2026-11-17 are not read. Import a recording, curl
+Import a recording, curl
 commands or a JMeter plan (`bt import-har`, `import-curl`, `import-jmx`, `import-k6`) or write
 the flows by hand.
 

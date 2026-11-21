@@ -1470,7 +1470,6 @@ impl Project {
             "breaktest.resolved.json",
             &plan,
             &files,
-            None,
             env!("CARGO_PKG_VERSION"),
             external.clone(),
         )?;

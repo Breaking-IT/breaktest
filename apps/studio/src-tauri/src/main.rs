@@ -619,10 +619,10 @@ mod typescript_import_tests {
         // Another output file is refused before anything is written, recordings included.
         let stored = || std::fs::read_dir(dir.join("shop.recorded")).unwrap().count();
         let before = stored();
-        let yaml = dir.join("shop.yaml");
-        let error = har_import(source, yaml.to_string_lossy().into(), Default::default()).err().unwrap();
+        let other = dir.join("shop.json");
+        let error = har_import(source, other.to_string_lossy().into(), Default::default()).err().unwrap();
         assert!(error.contains("bt writes TypeScript projects"), "{error}");
-        assert!(!yaml.exists());
+        assert!(!other.exists());
         assert_eq!(stored(), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -636,10 +636,10 @@ mod typescript_import_tests {
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("defineProject") && text.contains("\"/items\"") && text.contains("x: \"1\""), "{text}");
         assert!(bt_plan::typescript::prepare(&out).is_ok());
-        let yaml = dir.join("api.yaml");
-        let error = curl_import("curl https://api.example.com/".into(), yaml.to_string_lossy().into(), "api".into()).err().unwrap();
+        let other = dir.join("api.json");
+        let error = curl_import("curl https://api.example.com/".into(), other.to_string_lossy().into(), "api".into()).err().unwrap();
         assert!(error.contains("bt writes TypeScript projects"), "{error}");
-        assert!(!yaml.exists());
+        assert!(!other.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -42,10 +42,6 @@ pub struct Plan {
     /// Optional project description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Not supported: the list of files of a project in the old text format. A TypeScript
-    /// project imports its modules; a plan that sets this is refused.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include: Vec<String>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -82,16 +78,6 @@ impl Shared {
     }
 }
 
-/// Settings for every script of the run.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScriptDefaults {
-    /// Longest one script call may run (default 5s). A script that runs longer is stopped
-    /// and counted as a failed step; the user carries on as the flow's `onError` says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<Dur>,
-}
-
 fn yes() -> bool {
     true
 }
@@ -117,10 +103,6 @@ pub struct Profile {
     /// Give every user a cookie jar. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookies: Option<bool>,
-    /// Accepted when reading older projects.
-    #[schemars(skip)]
-    #[serde(default, skip_serializing)]
-    pub scripts: ScriptDefaults,
     /// Variables of this environment. They are set after the values of `files` and win
     /// from them.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -305,7 +287,7 @@ pub struct Fragment {
     pub steps: Vec<Step>,
 }
 
-/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
+/// One thing a user does. An object with a single key, for example `{ request: {...} }`.
 #[derive(Debug, Clone)]
 pub enum Step {
     /// Retained in the plan and editor, but omitted from execution.
@@ -330,8 +312,6 @@ pub enum Step {
     If(If),
     /// Run steps once per value.
     ForEach(ForEach),
-    /// Insert the steps of another file, relative to this one.
-    Include(String),
     /// Wait.
     Think(Think),
     /// Read the next row of a CSV file into variables.
@@ -355,7 +335,7 @@ pub enum Step {
     Throttle(Throttle),
 }
 
-/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
+/// One thing a user does. An object with a single key, for example `{ request: {...} }`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum StepBody {
@@ -379,8 +359,6 @@ enum StepBody {
     If(If),
     /// Run steps once per value.
     ForEach(ForEach),
-    /// Insert the steps of another file, relative to this one.
-    Include(String),
     /// Wait.
     Think(Think),
     /// Read the next row of a CSV file into variables.
@@ -441,7 +419,6 @@ impl<'de> Deserialize<'de> for Step {
                         "while" => Step::While(map.next_value()?),
                         "if" => Step::If(map.next_value()?),
                         "forEach" => Step::ForEach(map.next_value()?),
-                        "include" => Step::Include(map.next_value()?),
                         "think" => Step::Think(map.next_value()?),
                         "counter" => Step::Counter(map.next_value()?),
                         "random" => Step::Random(map.next_value()?),
@@ -458,7 +435,7 @@ impl<'de> Deserialize<'de> for Step {
                         "recordSample" => Step::RecordSample(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
                         "throttle" => Step::Throttle(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "background", "retry", "endIfFailed", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script", "throttle"])),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "background", "retry", "endIfFailed", "repeat", "while", "if", "forEach", "think", "csv", "counter", "random", "set", "script", "throttle"])),
                     });
                 }
                 let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
@@ -482,7 +459,6 @@ impl Serialize for Step {
             Step::While(value) => StepBody::While(value.clone()),
             Step::If(value) => StepBody::If(value.clone()),
             Step::ForEach(value) => StepBody::ForEach(value.clone()),
-            Step::Include(value) => StepBody::Include(value.clone()),
             Step::Think(value) => StepBody::Think(value.clone()),
             Step::Counter(value) => StepBody::Counter(value.clone()),
             Step::Random(value) => StepBody::Random(value.clone()),
@@ -525,7 +501,6 @@ impl Step {
             Step::While(_) => "while",
             Step::If(_) => "if",
             Step::ForEach(_) => "forEach",
-            Step::Include(_) => "include",
             Step::Think(_) => "think",
             Step::Counter(_) => "counter",
             Step::Random(_) => "random",
