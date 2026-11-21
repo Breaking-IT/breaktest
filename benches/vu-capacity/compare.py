@@ -3,12 +3,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from run import HERE, checkpoint, descriptor_limit, loaded_users, reporter, search
+from run import HERE, checkpoint, descriptor_limit, identify, loaded_users, reporter, search
 
 JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLevel=20",
        "-XX:MaxTrivialSize=12", "--add-opens=java.base/java.nio=ALL-UNNAMED",
@@ -17,10 +18,14 @@ JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLe
        "--enable-native-access=ALL-UNNAMED", "-Dgatling.http.requestTimeout=90000"]
 
 
+def client_environment():
+    return {k: v for k, v in os.environ.items() if not k.startswith(
+        ("K6_", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))}
+
+
 def measure(tool, folder, users, profile, urls=("https://127.0.0.1:0",)):
     url = ",".join(urls)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(
-        ("K6_", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))}
+    env = client_environment()
     result = folder / "summary.json"
     result.unlink(missing_ok=True)
     if tool == "k6":
@@ -46,6 +51,24 @@ def measure(tool, folder, users, profile, urls=("https://127.0.0.1:0",)):
     return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
+def tool_version(tool, folder):
+    """The version of the measured client, so that a resume does not mix two of them."""
+    env = client_environment()
+    if tool == "k6":
+        version = subprocess.run(["k6", "version"], env=env, capture_output=True, text=True, check=True)
+        return version.stdout.splitlines()[0]
+    entries = (folder / "classpath").read_text().strip().split(os.pathsep)
+    jars = [m[1] for entry in entries
+            if (m := re.fullmatch(r"gatling-app-([0-9][^/]*)\.jar", Path(entry).name))]
+    if len(jars) != 1:
+        return None
+    java = subprocess.run(["java", "-version"], env=env, capture_output=True, text=True, check=True)
+    for line in java.stderr.splitlines():
+        if re.match(r'^(?:openjdk|java) version "[^"]+"', line):
+            return f"gatling {jars[0]}, {line}"
+    return None
+
+
 def gatling_origins(users):
     # Spread large trials over origin ports before ephemeral ports limit concurrency.
     users_per_origin = 2000 if users > 11000 else 6600
@@ -63,6 +86,7 @@ def main():
     args = parser.parse_args()
     tool = args.tool
     max_loaded = loaded_users(descriptor_limit(131072))
+    resumed = args.resume and args.out.exists()
     results = checkpoint(args.out, args.resume, tool)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -79,6 +103,7 @@ def main():
             subprocess.run(["javac", "-cp", classpath.read_text().strip(), "-d", folder,
                             HERE / "Capacity.java"], check=True)
             shutil.copyfile(HERE.parent / "users-https/src/logback.xml", folder / "logback.xml")
+        identify(results, args.out, resumed, toolVersion=tool_version(tool, folder))
         for profile in args.profiles:
             search(tool, folder, profile, measure, reporter(results, profile, args.out),
                    origins_for=gatling_origins if tool == "gatling" else None,
