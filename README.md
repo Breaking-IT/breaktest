@@ -339,8 +339,6 @@ cargo test
 
 - [TypeScript guide](docs/TYPESCRIPT.md), [execution contract](docs/typescript/EXECUTION-CONTRACT.md)
 - [Agent chat](docs/AGENT-CHAT.md), [the store of recordings](docs/RECORDED-STORE.md)
-- [TypeScript implementation status](docs/typescript/IMPLEMENTATION.md) and the
-  [plan and decisions](docs/PLAN-TYPESCRIPT.md), including the 2026-11-17 removal of YAML plans
 - Benchmarks: the harnesses and their results live on the `benchmarks` branch
-- The work-package documents (`docs/PLAN.md`, `docs/WP*-RESULTS.md`, ...) record how the engine
-  was built while it still had YAML plans; each says so at the top.
+- The plans, work-package results and reviews that recorded how the engine was built are in
+  the git history (removed on 2026-11-21)

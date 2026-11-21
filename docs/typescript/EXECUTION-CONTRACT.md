@@ -2,8 +2,9 @@
 
 Status: Phase-0 design contract, 2026-11-16. This defines intended behaviour, not implemented
 runtime support. On conflicts, this contract supersedes older proposal sketches; the coordinator
-records review decisions and acceptance in GATE-0-REVIEW.md. It accompanies [the proposal](../PLAN-TYPESCRIPT.md),
-[API declarations](api.d.ts), and [type fixtures](examples/contract.ts). Inspected baseline
+recorded review decisions and acceptance in GATE-0-REVIEW.md (now in the git history), as are
+the proposal, the Phase 0 API declarations and type fixtures; the current declarations are
+[`packages/breaktest/index.d.ts`](../../packages/breaktest/index.d.ts). Inspected baseline
 HEAD: `4c9f32169172bb390be95b28a23ffe213fe3a1a1`; the working tree also contains unrelated
 benchmark changes. The declaration file covers the initial slice plus lifecycle interfaces;
 its configuration types intentionally cover the example subset, not every existing option.

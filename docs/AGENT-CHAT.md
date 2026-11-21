@@ -130,7 +130,7 @@ report is historical: the live-buffer editing it describes was replaced by direc
 of TypeScript projects, and YAML was removed on 2026-11-17). Both edited the plan, updated the
 visible outline, validated, read the actual response body and counts, and repeated the
 workflow after resuming the same session.
-See [the end-to-end report](AGENT-CHAT-E2E.md). The test exposed and fixed a Codex
+The end-to-end report is in the git history. The test exposed and fixed a Codex
 MCP approval configuration omission; a regression test covers initial and resumed
 launches. The current workflow (direct file editing of a TypeScript project) has not been
 rerun end to end with the real CLIs.

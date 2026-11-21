@@ -6,8 +6,7 @@ itself is `bt import-jmx`.
 - `jmx_survey.py [directory]` counts which JMeter elements, functions and settings a directory of
   JMX files (plain or BreakTest ZIP) uses. It prints counts only: no file names or contents.
 - `corpus.py DIRECTORY [--out FILE]` runs `bt import-jmx` and `bt check` over a directory of JMX
-  files and prints the import scoreboard (counts only, so it can be committed). See
-  `docs/corpus-scoreboard.md` for an old result. Build `bt` first
+  files and prints the import scoreboard (counts only, so it can be committed). Build `bt` first
   (`cargo build --release -p bt-cli`); `--bt` names another binary.
 - `jmx-translations/` contains synthetic Groovy examples for reading JSON and HTML from a previous
   response. Use them to practice porting JMeter script hooks to TypeScript.
