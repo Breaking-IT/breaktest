@@ -140,6 +140,17 @@
         "scope": {
           "$ref": "#/$defs/ThresholdScope"
         },
+        "aggregation": {
+          "description": "Pool all names (default), or evaluate each observed name separately.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThresholdAggregation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "description": "Optional exact sample name. Omit to pool all samples of this scope.",
           "type": [
@@ -171,6 +182,13 @@
       "enum": [
         "request",
         "transaction"
+      ]
+    },
+    "ThresholdAggregation": {
+      "type": "string",
+      "enum": [
+        "combined",
+        "individual"
       ]
     },
     "ThresholdMetric": {

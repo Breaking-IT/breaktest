@@ -78,6 +78,13 @@ fn lock_catalog(root: &Path) -> Result<File> {
     Ok(lock)
 }
 
+fn catalog_entry(mut record: Value) -> Value {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("thresholdBaseline");
+    }
+    record
+}
+
 fn persist(root: &Path, entry: &Value, write_metadata: bool) -> Result<()> {
     let id = entry["id"].as_str().ok_or("missing run ID")?;
     let _lock = lock_catalog(root)?;
@@ -91,7 +98,7 @@ fn persist(root: &Path, entry: &Value, write_metadata: bool) -> Result<()> {
         return Ok(());
     }
     list.retain(|row| row["id"] != id);
-    list.push(entry.clone());
+    list.push(catalog_entry(entry.clone()));
     list.sort_by_key(|row| std::cmp::Reverse(row["startedMs"].as_i64()));
     atomic_json(&root.join("index.json"), &list)
 }
@@ -247,6 +254,9 @@ mod native {
                 self.entry["seconds"] = json!(summary.elapsed.as_secs_f64());
                 self.entry["maxVus"] = json!(summary.max_users);
                 self.entry["scriptErrors"] = json!(summary.script_errors);
+                if !summary.thresholds.baseline.is_empty() {
+                    self.entry["thresholdBaseline"] = json!(summary.thresholds.baseline);
+                }
                 if !summary.thresholds.results.is_empty() {
                     self.entry["thresholds"] = json!(summary.thresholds.results);
                 }
@@ -581,9 +591,9 @@ pub fn history(root: &Path, selected: Option<&str>) -> Result<Value> {
             }
             Ok(row)
         })();
-        list.push(record.unwrap_or_else(
+        list.push(catalog_entry(record.unwrap_or_else(
             |error| json!({"id":id,"name":id,"status":"unreadable","error":error}),
-        ));
+        )));
     }
     list.sort_by_key(|row| std::cmp::Reverse(row["startedMs"].as_i64()));
     Ok(json!(list))

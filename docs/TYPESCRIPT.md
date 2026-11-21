@@ -617,8 +617,12 @@ tests: {
 ```
 
 Use `request` or `transaction`. Omitting `name` pools all completed samples
-of that kind, including samples from setup and teardown. An exact name pools
-that name across flows and parents. Percentiles use the merged histogram in the
+of that kind (**All Combined**), including samples from setup and teardown. An exact name pools
+that name across flows and parents. For **All Individual**, omit the name and
+set `aggregation: "individual"`. Each observed name gets its own measurement
+and verdict, and any failed member fails the test. For example,
+`{ scope: "request", aggregation: "individual", metric: "errorPct", lt: 1 }`
+checks each named request independently. Percentiles use the merged histogram in the
 test's configured precision. Response-time metrics (milliseconds) are `minMs`,
 `avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
 Use `failedCount` for a count or `errorPct` for failed samples divided by all
@@ -637,8 +641,11 @@ still fail the command. `bt validate` skips load thresholds. The final text
 summary and the `--events` JSON summary report the limit, observation and verdict.
 
 In Studio, select the test and open **Thresholds → Suggest from a recent run**.
-Choose one of the last three completed Studio runs of this project and test,
+Choose a recent saved run from the project (CLI or Studio),
 a sample group and a metric. Review the observed value and adjust the headroom
 (default 25%) before adding a rule. A zero-error baseline suggests zero errors.
-History is stored locally in Studio. Save the edited project to use the same
+The helper lists the latest three eligible runs of the selected test first,
+then up to three from other tests. For All Individual it uses the worst member
+(maximum for upper limits, minimum for peak RPM). Older result bundles offer
+only measurements recoverable from their stored statistics. Save the edited project to use the same
 thresholds in CI.

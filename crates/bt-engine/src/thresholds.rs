@@ -1,7 +1,8 @@
 //! End-of-run rules use pooled histograms so each sample has equal weight.
 use crate::metrics::{Kind, Stats};
 use bt_plan::model::{
-    MetricsPrecision, Threshold, ThresholdCondition, ThresholdMetric, ThresholdScope,
+    MetricsPrecision, Threshold, ThresholdAggregation, ThresholdCondition, ThresholdMetric,
+    ThresholdScope,
 };
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -89,7 +90,12 @@ pub(crate) fn evaluate(
         if !include_baseline && !rules.iter().any(|rule| rule.scope == scope) {
             continue;
         }
-        let pool = include_baseline || rules.iter().any(|r| r.scope == scope && r.name.is_none());
+        let pool = include_baseline
+            || rules.iter().any(|r| {
+                r.scope == scope
+                    && r.name.is_none()
+                    && r.aggregation != Some(ThresholdAggregation::Individual)
+            });
         let mut total = Stats::new(precision);
         for ((_, name), stats) in entries.iter().filter(|((k, _), _)| *k == kind) {
             if pool {
@@ -105,30 +111,56 @@ pub(crate) fn evaluate(
             report.baseline.push(baseline(scope, None, &total));
         }
         for rule in rules.iter().filter(|r| r.scope == scope) {
-            let stats = match &rule.name {
-                Some(name) => entries.get(&(kind, name.clone())),
-                None => Some(&total),
-            };
-            let observed = stats
-                .filter(|s| s.count > 0)
-                .map(|s| measure(s, rule.metric));
-            let reason = incomplete.or_else(|| observed.is_none().then_some("no matching samples"));
-            let passed = reason.is_none()
-                && observed.is_some_and(|value| match rule.condition {
-                    ThresholdCondition::AtMost => value <= rule.limit,
-                    ThresholdCondition::Less => value < rule.limit,
-                    ThresholdCondition::AtLeast => value >= rule.limit,
-                    ThresholdCondition::Greater => value > rule.limit,
-                    ThresholdCondition::Equal => value == rule.limit,
-                    ThresholdCondition::Unequal => value != rule.limit,
-                });
-            report.results.push(ThresholdResult {
-                rule: rule.clone(),
-                observed,
-                passed,
-                reason,
-            });
+            if rule.aggregation == Some(ThresholdAggregation::Individual) {
+                let mut matches = entries.iter().filter(|((k, _), _)| *k == kind).peekable();
+                if matches.peek().is_none() {
+                    report
+                        .results
+                        .push(evaluate_one(rule.clone(), None, incomplete));
+                }
+                for ((_, name), stats) in matches {
+                    let mut member = rule.clone();
+                    member.name = Some(name.clone());
+                    report
+                        .results
+                        .push(evaluate_one(member, Some(stats), incomplete));
+                }
+            } else {
+                let stats = match &rule.name {
+                    Some(name) => entries.get(&(kind, name.clone())),
+                    None => Some(&total),
+                };
+                report
+                    .results
+                    .push(evaluate_one(rule.clone(), stats, incomplete));
+            }
         }
     }
     report
+}
+
+fn evaluate_one(
+    rule: Threshold,
+    stats: Option<&Stats>,
+    incomplete: Option<&'static str>,
+) -> ThresholdResult {
+    let observed = stats
+        .filter(|s| s.count > 0)
+        .map(|s| measure(s, rule.metric));
+    let reason = incomplete.or_else(|| observed.is_none().then_some("no matching samples"));
+    let passed = reason.is_none()
+        && observed.is_some_and(|value| match rule.condition {
+            ThresholdCondition::AtMost => value <= rule.limit,
+            ThresholdCondition::Less => value < rule.limit,
+            ThresholdCondition::AtLeast => value >= rule.limit,
+            ThresholdCondition::Greater => value > rule.limit,
+            ThresholdCondition::Equal => value == rule.limit,
+            ThresholdCondition::Unequal => value != rule.limit,
+        });
+    ThresholdResult {
+        rule,
+        observed,
+        passed,
+        reason,
+    }
 }

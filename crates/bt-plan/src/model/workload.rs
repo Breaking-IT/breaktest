@@ -38,6 +38,9 @@ pub struct LoadTest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Threshold {
     pub scope: ThresholdScope,
+    /// Pool all names (default), or evaluate each observed name separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregation: Option<ThresholdAggregation>,
     /// Optional exact sample name. Omit to pool all samples of this scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -50,6 +53,10 @@ pub struct Threshold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ThresholdScope { Request, Transaction }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ThresholdAggregation { Combined, Individual }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

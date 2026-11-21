@@ -46,6 +46,8 @@ declare module "breaktest/native" {
     };
     export type Threshold = {
         "scope": ThresholdScope;
+        /** Pool all names (default), or evaluate each observed name separately. */
+        "aggregation"?: (ThresholdAggregation) | (null);
         /** Optional exact sample name. Omit to pool all samples of this scope. */
         "name"?: string | null;
         "metric": ThresholdMetric;
@@ -53,6 +55,7 @@ declare module "breaktest/native" {
         "limit": number
     };
     export type ThresholdScope = "request" | "transaction";
+    export type ThresholdAggregation = "combined" | "individual";
     export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct" | "peakRpm";
     export type ThresholdCondition = "<=" | "<" | ">=" | ">" | "==" | "!=";
     export type Duration = string;
