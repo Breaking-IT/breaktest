@@ -6,16 +6,31 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-#[derive(Default, Clone, PartialEq, Eq)]
+/// Connections per host when nothing else is set.
+pub const DEFAULT_MAX_CONNECTIONS_PER_HOST: usize = 6;
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpSettings {
     pub keep_alive: bool,
-    /// Present only for plans with concurrent requests or an explicit limit.
-    pub max_connections_per_host: Option<usize>,
+    /// Connections kept open per origin; requests beyond it wait for a free one.
+    pub max_connections_per_host: usize,
     /// Local address to send from.
     pub source: Option<IpAddr>,
     pub proxy: Option<ProxySetting>,
     /// Host names with a fixed address instead of a DNS lookup.
     pub hosts: HashMap<String, IpAddr>,
+}
+
+impl Default for HttpSettings {
+    fn default() -> Self {
+        HttpSettings {
+            keep_alive: false,
+            max_connections_per_host: DEFAULT_MAX_CONNECTIONS_PER_HOST,
+            source: None,
+            proxy: None,
+            hosts: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

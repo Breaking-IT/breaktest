@@ -871,10 +871,6 @@ impl Emitter<'_> {
             .remove("url")
             .or_else(|| req.remove("path"))
             .ok_or("Request has no URL/path")?;
-        // The deprecated `rec` is written as `id`.
-        if let Some(rec) = req.remove("rec") {
-            req.entry("id").or_insert(rec);
-        }
         // Options in the order they are read: what it is, what it sends, what it expects.
         let mut options: Vec<(Option<String>, Code)> = Vec::new();
         for key in ["name", "id", "query"] {

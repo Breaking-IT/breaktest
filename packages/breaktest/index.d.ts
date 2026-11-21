@@ -117,8 +117,6 @@ declare module "breaktest" {
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
         id?: string;
-        /** @deprecated The old name of `id`; still read. When both are given, `id` wins. */
-        rec?: string;
         /** Append query parameters. An undefined value fails the request. */
         query?: Readonly<Record<string, string>>;
         /** Choose which request samples to record. Defaults to "always". */

@@ -117,6 +117,7 @@ fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{file}: {:?}", loaded.diagnostics);
     let options = bt_engine::Options {
+        run_details: false,
         test: Some("recorded".into()),
         workers: Some(1),
         insecure: false,

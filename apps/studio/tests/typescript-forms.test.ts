@@ -11,7 +11,7 @@ export default flow({ name: "Recorded" }, async (vu) => {
         // the login page
         const page = await vu.get("/login", {
             name: "Login page",
-            rec: "r1",
+            id: "r1",
             headers: { ...common, accept: "text/html" },
             extract: { csrf: { css: "input[name=csrf]" } },
             check: { status: 200 },
@@ -37,7 +37,7 @@ function edit(text: string, label: string, change: (fields: any) => void): strin
 
 test("a request written as data is read as plan fields", () => {
   const { data, model } = step(source, "Login page");
-  assert.deepEqual(data.request, { path: "/login", name: "Login page", rec: "r1", useHeaders: ["common"], headers: { accept: "text/html" }, extract: { csrf: { css: "input[name=csrf]" } }, assert: [{ status: 200 }] });
+  assert.deepEqual(data.request, { path: "/login", name: "Login page", id: "r1", useHeaders: ["common"], headers: { accept: "text/html" }, extract: { csrf: { css: "input[name=csrf]" } }, assert: [{ status: 200 }] });
   assert.match(model.notes.join(" "), /after the response/);
   const post = step(source, "POST /session/${page.extracted.csrf}").data.request;
   assert.deepEqual(post, { method: "POST", path: "/session/${page.extracted.csrf}", body: { json: { user: "${vu.state.user}", remember: true, tries: "${tries}" } }, query: { t: "${token}" } });
@@ -51,8 +51,8 @@ test("a form edit changes only that option and keeps comments, code and layout",
   const header = edit(source, "Login page", (r) => { r.headers.accept = "*/*"; r.headers["x-trace"] = "${vu.id}-1"; });
   assert.ok(header.includes('headers: { ...common, "accept": "*/*", "x-trace": `${vu.id}-1` }'), header);
   assert.ok(header.includes("// the login page") && header.includes('sample.fail("no csrf")'));
-  const removed = edit(source, "Login page", (r) => { delete r.rec; delete r.assert; });
-  assert.ok(!removed.includes("rec:") && !removed.includes("check:") && removed.includes("after(response, sample)"));
+  const removed = edit(source, "Login page", (r) => { delete r.id; delete r.assert; });
+  assert.ok(!removed.includes("id:") && !removed.includes("check:") && removed.includes("after(response, sample)"));
   assert.equal(typescriptOutline(removed).diagnostics.length, 0);
   const added = edit(source, "Login page", (r) => { r.timeout = "5s"; });
   assert.match(added, /check: \{ status: 200 \},\n {12}timeout: "5s",\n {12}after\(response/);
@@ -156,8 +156,8 @@ const flowWith = (...steps: string[]) => `import { flow } from "breaktest";\nexp
 
 test("a new option goes where the recorder writes it, before the first option that comes later", () => {
   const text = flowWith(`await vu.get("/a", {\n        name: "A",\n        extract: { t: { regex: "x" } },\n        check: { status: 200 },\n    });`);
-  const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.rec = "r1"; });
-  assert.ok(next.includes(`        name: "A",\n        rec: "r1",\n        query: { q: "1" },\n        headers: { "accept": "x" },\n        extract:`), next);
+  const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.id = "r1"; });
+  assert.ok(next.includes(`        name: "A",\n        id: "r1",\n        query: { q: "1" },\n        headers: { "accept": "x" },\n        extract:`), next);
   const body = edit(text, "A", (f) => { f.body = { json: { a: 1 } }; });
   assert.ok(body.includes(`        name: "A",\n        json: { a: 1 },\n        extract:`), body);
   const asserted = edit(flowWith(`await vu.get("/a", { name: "A", headers: { a: "b" } });`), "A", (f) => { f.assert = [{ status: 200 }]; });

@@ -22,7 +22,7 @@ const fixture = [
   "",
   '  await bg.request("GET", "/b", {',
   '    name: "B",',
-  '    rec: "b",',
+  '    id: "b",',
   "    check: {status:200}",
   "  });",
   "",
@@ -89,7 +89,7 @@ test("only standalone literal request ids are hidden, atomic and excluded from f
   refresh(view);
   assert.deepEqual(
     hidden(view).map(([a, b]) => view.state.sliceDoc(a, b).trim()),
-    ['id: "a",', 'rec: "b",', 'id: "c"'],
+    ['id: "a",', 'id: "b",', 'id: "c"'],
   );
   view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: 'id: "a"' })) });
   assert.ok(getSearchQuery(view.state).getCursor(view.state).next().done);
@@ -203,7 +203,7 @@ test("seeded edit sequences preserve request identity, parse and match plain Cod
       );
       const owned = new Set<ts.Node>();
       function check(n: ts.Node) {
-        if (ts.isPropertyAssignment(n) && ["id", "rec"].includes(n.name.getText()))
+        if (ts.isPropertyAssignment(n) && n.name.getText() === "id")
           assert.ok(owned.has(n), "orphaned id");
         if (
           ts.isCallExpression(n) &&
@@ -212,7 +212,7 @@ test("seeded edit sequences preserve request identity, parse and match plain Cod
         ) {
           const [url, options] = n.arguments.slice(-2);
           assert.ok(ts.isStringLiteral(url) && ts.isObjectLiteralExpression(options));
-          const ids = options.properties.filter((p) => p.name && ["id", "rec"].includes(p.name.getText()));
+          const ids = options.properties.filter((p) => p.name && p.name.getText() === "id");
           assert.equal(ids.length, 1);
           owned.add(ids[0]);
           assert.equal((ids[0] as ts.PropertyAssignment).initializer.getText(), JSON.stringify(url.text.slice(1)));
@@ -270,13 +270,13 @@ test("line commands include hidden ids in the interior of a multi-request select
     const decorated = editor(true), plain = editor(false);
     for (const v of [plain,decorated]) v.dispatch({selection:{anchor:from,head:to}});
     refresh(decorated);
-    assert.ok(hidden(decorated).some(([a,b]) => decorated.state.sliceDoc(a,b).includes('rec: "b"')));
+    assert.ok(hidden(decorated).some(([a,b]) => decorated.state.sliceDoc(a,b).includes('id: "b"')));
     command(decorated);
     command(plain);
     assert.equal(decorated.state.doc.toString(),plain.state.doc.toString());
     const text = decorated.state.doc.toString();
-    if (command === cmd.toggleComment) assert.match(text,/\/\/\s*rec: "b"/);
-    if (command === cmd.deleteLine) assert.doesNotMatch(text,/rec: "b"/);
-    if (command === cmd.copyLineDown || command === cmd.copyLineUp) assert.equal(text.split('rec: "b"').length - 1,2);
+    if (command === cmd.toggleComment) assert.match(text,/\/\/\s*id: "b"/);
+    if (command === cmd.deleteLine) assert.doesNotMatch(text,/id: "b"/);
+    if (command === cmd.copyLineDown || command === cmd.copyLineUp) assert.equal(text.split('id: "b"').length - 1,2);
   }
 });

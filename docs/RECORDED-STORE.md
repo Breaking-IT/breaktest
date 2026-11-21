@@ -1,7 +1,7 @@
 # The store of recordings
 
 A HAR import (`bt import-har`, `bt record`, Studio's import into a new project or an open
-project) gives every request a readable `id` (`api-csrf`; `rec` is the old name, still read) and keeps what was recorded for it: the request
+project) gives every request a readable `id` (`api-csrf`) and keeps what was recorded for it: the request
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
 
@@ -111,7 +111,7 @@ Requests and recordings are matched by id only.
 - Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
   *Remove orphaned recordings* deletes every recording no request names, after a question.
   `bt check` lists them as `orphaned-recording` warnings. Both read the source without running
-  it: a request names a recording with a string literal `id` (or `rec`) in its options, also
+  it: a request names a recording with a string literal `id` in its options, also
   through a spread or a variable of a constant object of the project. A spread inside
   `headers`, `query` or `json` (how imports share header sets) changes nothing. When a
   request's id cannot be known that way (`id: vu.vars.x`, options built by a function, a

@@ -971,9 +971,8 @@ impl<'p> User<'p> {
         if kept.keys.iter().any(|key| key == "name") || !same_path {
             set_literal(&mut shape.request.name, name);
         }
-        if kept.keys.iter().any(|key| key == "id" || key == "rec") {
-            // `id` wins over the deprecated `rec` when a call gives both.
-            shape.request.id = match get("id").or_else(|| get("rec")) {
+        if kept.keys.iter().any(|key| key == "id") {
+            shape.request.id = match get("id") {
                 Some(Value::String(id)) => Some(id.as_str().into()),
                 None => None,
                 Some(_) => return Ok(false),
@@ -1010,7 +1009,7 @@ impl<'p> User<'p> {
             if !matches!(shape.request.body, Body::Json(_)) {
                 return Ok(false);
             }
-            shape.request.body = Body::Json(Json::Literal(json.clone()));
+            shape.request.body = Body::Json(json.clone());
         }
         Ok(true)
     }
@@ -1062,7 +1061,6 @@ impl<'p> User<'p> {
                     "response",
                     "report",
                     "id",
-                    "rec",
                     "__source",
                     "__discard",
                     "timeout",
@@ -1093,7 +1091,6 @@ impl<'p> User<'p> {
                     "__source",
                     "__discard",
                     "id",
-                    "rec",
                 ]
                 .contains(&key.as_str())
                 {
@@ -1394,13 +1391,9 @@ impl<'p> User<'p> {
     }
 }
 /// Makes a template the literal `text`, reusing its allocation when it already is a literal.
-/// The `id` option of a request call, or the deprecated `rec`; `id` wins when both are given.
+/// The `id` option of a request call.
 fn request_id(options: &Value) -> Option<Box<str>> {
-    options
-        .get("id")
-        .or_else(|| options.get("rec"))
-        .and_then(Value::as_str)
-        .map(Into::into)
+    options.get("id").and_then(Value::as_str).map(Into::into)
 }
 fn set_literal(tpl: &mut Tpl, text: &str) {
     if let [crate::program::Seg::Text(kept)] = tpl.0.as_mut_slice() {
@@ -1487,7 +1480,7 @@ fn flow_body(
         if !headers.iter().any(|(h, _)| h == http::header::CONTENT_TYPE) {
             headers.push((http::header::CONTENT_TYPE, Tpl::literal("application/json")));
         }
-        return Ok(Body::Json(Json::Literal(json.clone())));
+        return Ok(Body::Json(json.clone()));
     }
     if let Some(form) = native
         .and_then(|v| v.get("form"))

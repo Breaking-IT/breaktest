@@ -378,10 +378,7 @@ impl Server {
                 results::one(&capture.events, args, has)
             }
             "recorded_get" => {
-                let id = match (
-                    args["id"].as_str().or(args["rec"].as_str()),
-                    args["index"].as_u64(),
-                ) {
+                let id = match (args["id"].as_str(), args["index"].as_u64()) {
                     (Some(id), _) => id.to_owned(),
                     (None, Some(index)) => {
                         let run = self
@@ -392,10 +389,7 @@ impl Server {
                         capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no request `id`: its request was not made from a recording"))?
                     }
                     _ => {
-                        return Err(
-                            "Pass `id` (a request's id; `rec` also works) or `index` (a run event)"
-                                .into(),
-                        );
+                        return Err("Pass `id` (a request's id) or `index` (a run event)".into());
                     }
                 };
                 let r = self.recording(&id)?;
@@ -773,8 +767,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "recorded_get",
-            "Read a recording from the project's store (`recorded/`): by request `id` (`rec` also works), or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
-            json!({"id":s,"rec":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
+            "Read a recording from the project's store (`recorded/`): by request `id`, or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
+            json!({"id":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
             &[],
         ),
         tool(

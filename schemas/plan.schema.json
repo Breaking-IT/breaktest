@@ -1556,19 +1556,11 @@
           ]
         },
         "id": {
-          "description": "Stable identity of this request, unique in the project, optional: it links the request\nto its recording (`recorded/<id>.json`) and lets tools find it, for example\n`api-csrf`. It never changes what is sent. `rec` is the deprecated spelling, still read;\ngiving both is an error.",
+          "description": "Stable identity of this request, unique in the project, optional: it links the request\nto its recording (`recorded/<id>.json`) and lets tools find it, for example\n`api-csrf`. It never changes what is sent.",
           "type": [
             "string",
             "null"
           ]
-        },
-        "rec": {
-          "description": "Deprecated spelling of `id`.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "deprecated": true
         }
       },
       "additionalProperties": false
@@ -1758,17 +1750,6 @@
             }
           ]
         },
-        "source": {
-          "description": "Older spelling of `from` (`responseHeaders` is `from: headers`).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ExtractInput"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "regex": {
           "description": "Regular expression; Perl and Java syntax (look-around, literal `{`) is accepted.",
           "type": [
@@ -1936,14 +1917,6 @@
       "additionalProperties": false,
       "required": [
         "variable"
-      ]
-    },
-    "ExtractInput": {
-      "description": "Older spelling of `from`: `body` or `responseHeaders`.",
-      "type": "string",
-      "enum": [
-        "body",
-        "responseHeaders"
       ]
     },
     "Boundary": {

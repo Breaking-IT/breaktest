@@ -202,7 +202,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
     f.write("breaktest.config.ts","import {defineProject} from 'breaktest'; import a from './a';import b from './b';import c from './c';export default defineProject({tests:{all:{duration:'1s',flows:[{flow:a,loops:1},{flow:b,loops:1},{flow:c,loops:1}]}}});");
     f.write("shared.ts","import {env} from 'breaktest';globalThis.__initCount=(globalThis.__initCount||0)+1;export const path=env('PATH');");
     for name in ["a", "b", "c"] {
-        f.write(&format!("{name}.ts"),&format!("import {{flow}} from 'breaktest';import {{path}} from './shared';export default flow({{name:'{name}'}},async vu=>{{await vu.get(path,{{rec:'{name}'}});}});"));
+        f.write(&format!("{name}.ts"),&format!("import {{flow}} from 'breaktest';import {{path}} from './shared';export default flow({{name:'{name}'}},async vu=>{{await vu.get(path,{{id:'{name}'}});}});"));
     }
     let project = typescript::prepare(&f.0).unwrap();
     let script = project.evaluation_script_with_inputs(&std::collections::BTreeMap::from([(
@@ -365,9 +365,9 @@ fn unsupported_vu_receiver_forms_have_actionable_diagnostics() {
 }
 
 #[test]
-fn request_ids_are_read_as_id_or_the_old_rec() {
+fn request_ids_are_read_from_the_id_option() {
     let f = Fixture::new();
-    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {rec: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {id: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
     let project = typescript::prepare(&f.0).unwrap();
     let uses = project.recording_uses();
     let mut ids = uses.ids.clone();
@@ -400,7 +400,7 @@ fn options_spread_from_a_constant_object_are_read_through() {
         "shared/options.ts",
         "export const loginOptions = { id: 'login', headers: { accept: 'application/json' } };\n",
     );
-    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {loginOptions} from './shared/options';\nconst common = {rec: 'old'};\nconst home = {...common, name: 'Home'};\nexport default flow({}, async vu => {\n  const local = {id: 'local'};\n  await vu.post('/login', {...loginOptions, json: {}});\n  await vu.get('/', home);\n  await vu.get('/l', {...local} as const);\n  await vu.request('GET', '/x', loginOptions);\n});\n");
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {loginOptions} from './shared/options';\nconst common = {id: 'old'};\nconst home = {...common, name: 'Home'};\nexport default flow({}, async vu => {\n  const local = {id: 'local'};\n  await vu.post('/login', {...loginOptions, json: {}});\n  await vu.get('/', home);\n  await vu.get('/l', {...local} as const);\n  await vu.request('GET', '/x', loginOptions);\n});\n");
     let uses = typescript::prepare(&f.0).unwrap().recording_uses();
     assert!(uses.certain(), "{uses:?}");
     assert_eq!(uses.ids, ["login", "old", "local", "login"]);
@@ -445,7 +445,7 @@ fn an_id_only_a_run_can_know_names_the_request() {
 fn two_call_sites_with_one_id_warn_naming_both_places() {
     let f = Fixture::new();
     f.write("breaktest.config.ts", "import {flow} from 'breaktest'; import {again} from './again'; export default flow({}, async vu => { for (let i = 0; i < 2; i++) { await vu.get('/a', {id: 'home'}); } await again(vu); await vu.post('/b', {id: 'other', json: {id: 'home'}}); });");
-    f.write("again.ts", "import type {VU} from 'breaktest'; export async function again(vu: VU) { await vu.get('/c', {rec: 'home'}); await vu.get('/d', {id: 'unique'}); }");
+    f.write("again.ts", "import type {VU} from 'breaktest'; export async function again(vu: VU) { await vu.get('/c', {id: 'home'}); await vu.get('/d', {id: 'unique'}); }");
     let project = typescript::prepare(&f.0).unwrap();
     let found = project.duplicate_ids();
     assert_eq!(found.len(), 1, "{found:?}");

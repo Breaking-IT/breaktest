@@ -20,7 +20,7 @@ export function requestIds(file: ts.SourceFile): HiddenId[] {
           if (
             !ts.isPropertyAssignment(p) ||
             !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ||
-            !["id", "rec"].includes(p.name.text) ||
+            p.name.text !== "id" ||
             !ts.isStringLiteral(p.initializer)
           )
             continue;

@@ -212,7 +212,7 @@ fn emitted_legacy_after_fails_same_native_request() {
         "flows": {"main": {"onError": "continue", "steps": [{"request": {
             "name": "Imported cart",
             "path": "/cart",
-            "rec": "recording-cart",
+            "id": "recording-cart",
             "after": [{"script": {"inline": "response.ok = false; response.message = \"cart invalid\";"}}],
         }}]}},
         "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
@@ -477,15 +477,15 @@ fn an_invalid_pause_fails_validation_and_says_where() {
     }
 }
 
-/// A request option `id` names the request in validation samples; the old `rec` still does,
-/// and `id` wins when a call gives both. Options that change per call (a template) work too.
+/// A request option `id` names the request in validation samples. Options that change per
+/// call (a template) work too.
 #[test]
-fn request_id_and_the_old_rec_name_the_request_in_validation_samples() {
+fn request_id_names_the_request_in_validation_samples() {
     let f = Fixture::new();
     let base = &f.base;
     f.write(
         "breaktest.config.ts",
-        &format!("import {{flow}} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n    await vu.get('{base}/a', {{ id: 'new-one' }});\n    await vu.get('{base}/b', {{ rec: 'old-one' }});\n    await vu.get('{base}/c', {{ id: 'wins', rec: 'loses' }});\n    for (let i = 0; i < 2; i++) await vu.get('{base}/d', {{ id: `loop-${{i}}` }});\n    await vu.get('{base}/e');\n}});\n"),
+        &format!("import {{flow}} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n    await vu.get('{base}/a', {{ id: 'new-one' }});\n    for (let i = 0; i < 2; i++) await vu.get('{base}/d', {{ id: `loop-${{i}}` }});\n    await vu.get('{base}/e');\n}});\n"),
     );
     let output = f.bt(&["validate", ".", "--events"]);
     assert!(
@@ -502,14 +502,7 @@ fn request_id_and_the_old_rec_name_the_request_in_validation_samples() {
     let ids: Vec<Option<&str>> = samples.iter().map(|e| e["rec"].as_str()).collect();
     assert_eq!(
         ids,
-        [
-            Some("new-one"),
-            Some("old-one"),
-            Some("wins"),
-            Some("loop-0"),
-            Some("loop-1"),
-            None
-        ],
+        [Some("new-one"), Some("loop-0"), Some("loop-1"), None],
         "{samples:?}"
     );
 }

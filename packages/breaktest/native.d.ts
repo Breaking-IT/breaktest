@@ -354,10 +354,8 @@ declare module "breaktest/native" {
         "connectTimeout"?: (Duration) | (null);
         /** HTTP version for this request, overriding the profile. */
         "version"?: (HttpVersion) | (null);
-        /** Stable identity of this request, unique in the project, optional: it links the request to its recording (`recorded/<id>.json`) and lets tools find it, for example `api-csrf`. It never changes what is sent. `rec` is the deprecated spelling, still read; giving both is an error. */
-        "id"?: string | null;
-        /** Deprecated spelling of `id`. */
-        "rec"?: string | null
+        /** Stable identity of this request, unique in the project, optional: it links the request to its recording (`recorded/<id>.json`) and lets tools find it, for example `api-csrf`. It never changes what is sent. */
+        "id"?: string | null
     };
     export type ReportPolicy = "always" | "onError" | "never";
     export type Body = (string) | (StructuredBody);
@@ -405,8 +403,6 @@ declare module "breaktest/native" {
     export type Extract = {
         /** The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or `{ variable: "name" }`. */
         "from"?: (Input) | (null);
-        /** Older spelling of `from` (`responseHeaders` is `from: headers`). */
-        "source"?: (ExtractInput) | (null);
         /** Regular expression; Perl and Java syntax (look-around, literal `{`) is accepted. */
         "regex"?: string | null;
         /** JSONPath expression selecting a value from the input. */
@@ -444,7 +440,6 @@ declare module "breaktest/native" {
         /** Name of the variable. */
         "variable": string
     };
-    export type ExtractInput = "body" | "responseHeaders";
     export type Boundary = {
         /** Text immediately before the match. */
         "left": string;

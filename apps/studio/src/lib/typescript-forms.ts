@@ -632,7 +632,7 @@ const lineIndent = (text: string, at: number) => /^[ \t]*/.exec(text.slice(text.
 
 /** The order the recorder writes a request's options in; a key not named here is "the rest",
  *  after these and before `after`. */
-const OPTION_ORDER = [["name"], ["id", "rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
+const OPTION_ORDER = [["name"], ["id"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
 const optionRank = (key: string | null): number | undefined => { const rank = OPTION_ORDER.findIndex((keys) => key !== null && keys.includes(key)); return rank < 0 ? undefined : rank; };
 type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string; headerOwner?: ts.ObjectLiteralExpression };
 /** Sets, adds or removes one property of an object in the source. */

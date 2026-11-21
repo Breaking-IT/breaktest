@@ -40,6 +40,7 @@ fn run(name: &str, plan: &Value, options: Options) -> Summary {
         options.test = Some("test".into());
     }
     let target = bt_engine::Target {
+        proxy: None,
         test: options.test.as_deref(),
         profile: None,
         validate: options.validate,
@@ -51,6 +52,7 @@ fn run(name: &str, plan: &Value, options: Options) -> Summary {
 
 fn options() -> Options {
     Options {
+        run_details: false,
         test: None,
         workers: Some(2),
         insecure: false,

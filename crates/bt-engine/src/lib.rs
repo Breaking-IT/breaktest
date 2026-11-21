@@ -3,10 +3,8 @@
 pub mod csvrows;
 pub mod exec;
 pub mod functions;
-pub mod hpack;
 pub mod http;
 pub mod lean;
-pub mod lean_h2;
 pub mod metrics;
 pub mod program;
 pub mod runner;

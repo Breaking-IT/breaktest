@@ -55,6 +55,7 @@ fn compile(name: &str, plan: &Value) -> Program {
 
 fn options() -> Options {
     Options {
+        run_details: false,
         test: Some("load".into()),
         workers: Some(2),
         insecure: false,

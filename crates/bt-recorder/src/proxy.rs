@@ -601,7 +601,7 @@ fn control(shared: &Shared, path: &str, query: &str) -> Response<ProxyBody> {
             .split('&')
             .filter_map(|p| p.split_once('='))
             .find(|(k, _)| *k == name)
-            .map(|(_, v)| crate::correlate::url_decode(v))
+            .map(|(_, v)| crate::percent::decode_form(v))
             .unwrap_or_default()
     };
     match path.trim_start_matches("/__bt").trim_matches('/') {

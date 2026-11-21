@@ -134,6 +134,7 @@ fn run_loaded(loaded: &bt_plan::Loaded, profile: Option<&str>) -> bt_engine::Sum
     let program = bt_engine::compile_for(
         loaded,
         &bt_engine::Target {
+            proxy: None,
             test: Some("run"),
             profile,
             validate: false,
@@ -141,6 +142,7 @@ fn run_loaded(loaded: &bt_plan::Loaded, profile: Option<&str>) -> bt_engine::Sum
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     let options = Options {
+        run_details: false,
         test: Some("run".into()),
         workers: Some(1),
         insecure: false,

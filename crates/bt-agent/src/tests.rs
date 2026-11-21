@@ -474,13 +474,13 @@ fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     );
     let got = server.call("recorded_get", &json!({"index":1})).unwrap();
     assert_eq!(got["response"]["status"], 302);
-    // By id, and by the old argument name `rec`.
+    // By id.
     assert_eq!(
         server.call("recorded_get", &json!({"id":"ga1"})).unwrap()["response"]["status"],
         200
     );
     assert_eq!(
-        server.call("recorded_get", &json!({"rec":"gb2"})).unwrap()["response"]["status"],
+        server.call("recorded_get", &json!({"id":"gb2"})).unwrap()["response"]["status"],
         302
     );
     assert!(server.call("run_event", &json!({"index":1})).unwrap()["hasRecording"] == true);

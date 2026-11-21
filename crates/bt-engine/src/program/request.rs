@@ -10,7 +10,7 @@ pub struct Request {
     pub route: Option<Arc<crate::settings::HttpSettings>>,
     pub header_names: Option<Arc<std::collections::HashMap<HeaderName, String>>>,
     pub source_path: Vec<String>,
-    /// The `id` option (or the deprecated `rec`); only a validation run shows it.
+    /// The `id` option; only a validation run shows it.
     pub id: Option<Box<str>>,
     pub name: Tpl,
     pub method: Method,
@@ -40,7 +40,7 @@ pub struct Request {
 pub enum Body {
     None,
     Text(Tpl),
-    Json(Json),
+    Json(serde_json::Value),
     Form(Vec<(String, Tpl)>),
     File(Bytes),
     Multipart {
@@ -57,11 +57,6 @@ pub struct Upload {
     pub content_type: String,
     /// Read once when the plan is compiled and shared by every request.
     pub bytes: Bytes,
-}
-
-#[derive(Clone)]
-pub enum Json {
-    Literal(serde_json::Value),
 }
 
 impl Compiler<'_> {
@@ -183,9 +178,8 @@ impl Compiler<'_> {
                 )
             })
             .or_else(|| {
-                std::env::var("BT_STUDIO_PROXY")
-                    .ok()
-                    .map(|url| crate::settings::ProxySetting::parse(&url, None, None, &[]))
+                self.default_proxy
+                    .map(|url| crate::settings::ProxySetting::parse(url, None, None, &[]))
             })
             .and_then(|result| match result {
                 Ok(p) => Some(p),
@@ -198,7 +192,11 @@ impl Compiler<'_> {
             keep_alive: http.keep_alive.unwrap_or(true),
             // Script flows can issue concurrent requests even without an explicit limit.
             // Use the HTTP/1 pool default and negotiate multiplexing for HTTP/2 and HTTP/3.
-            max_connections_per_host: Some(http.max_connections_per_host.unwrap_or(6) as usize),
+            max_connections_per_host: http
+                .max_connections_per_host
+                .map_or(crate::settings::DEFAULT_MAX_CONNECTIONS_PER_HOST, |n| {
+                    n as usize
+                }),
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
             hosts: http

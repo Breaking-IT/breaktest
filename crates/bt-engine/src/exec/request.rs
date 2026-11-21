@@ -85,12 +85,6 @@ fn diagnostic_body(body: &[u8], content_type: &str) -> String {
     )
 }
 
-pub(super) fn render_json(json: &Json) -> &serde_json::Value {
-    match json {
-        Json::Literal(value) => value,
-    }
-}
-
 // A dispatched TypeScript request publishes exactly once even when its scope is canceled:
 // as a failed sample, unless the test is ending (its hard stop, or Stop), when it is only
 // counted as interrupted. Decided here, on the cancellation path, never per request.
@@ -172,7 +166,7 @@ impl<'p> User<'p> {
         let body = match &request.body {
             Body::None => Bytes::new(),
             Body::Text(tpl) => Bytes::from(encode(self.render(tpl))),
-            Body::Json(json) => Bytes::from(encode(render_json(json).to_string())),
+            Body::Json(json) => Bytes::from(encode(json.to_string())),
             Body::Form(fields) => {
                 let mut form = Vec::new();
                 for (key, value) in fields {

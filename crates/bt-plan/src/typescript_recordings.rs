@@ -1,6 +1,6 @@
 //! Which recordings a project's requests name, read from the source without running it.
 //!
-//! A request names a recording with a literal `id` (or its old name `rec`) in its options. A
+//! A request names a recording with a literal `id` in its options. A
 //! spread inside `headers`, `query` or `json` cannot add an `id`, so it does not matter here;
 //! what can hide one is at the level of the options object itself: options passed as a value
 //! that is not a constant object, a spread of such a value, a computed key, or an `id` that is
@@ -285,7 +285,7 @@ impl<'a> Reader<'a> {
                     if key == "__proto__" && !property.computed {
                         return Err("its options set `__proto__`".into());
                     }
-                    if key != "id" && key != "rec" {
+                    if key != "id" {
                         continue;
                     }
                     if property.kind != PropertyKind::Init || property.method {

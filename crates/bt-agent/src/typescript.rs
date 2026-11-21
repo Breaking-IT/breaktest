@@ -109,7 +109,7 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
 ## Requests
 `vu.get|post|put|patch|delete(url, options)` and `vu.request(method, url, options)`; a path
 starts from the profile's `http.baseUrl`, a full URL is sent as is. Options: `name`, `id`
-(stable identity, unique in the project, links the recording; `rec` is the old name), `headers`
+(stable identity, unique in the project, links the recording), `headers`
 (a header set constant spread with request headers), `query`, `json` or `body` (string, `{form}`,
 `{json}`, `{file}`, `{multipart}`), `extract` (name → extractor: `regex` (group 1), `jsonpath`,
 `header` (a response header's whole value), `css` + `group` attribute, `xpath`, `boundary {left,right}`;

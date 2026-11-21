@@ -430,6 +430,54 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// The step kinds a plan can write, by key. The deserializer and the "unknown step" error
+/// both come from this one table, so the error always lists every kind that is accepted.
+macro_rules! step_kinds {
+    ($($key:literal => $variant:ident),* $(,)?) => {
+        const STEP_KINDS: &[&str] = &[$($key),*];
+
+        /// Reads the value of the step `key`; `None` when `key` is not a step kind.
+        fn read_step<'de, A: serde::de::MapAccess<'de>>(
+            key: &str,
+            map: &mut A,
+        ) -> Result<Option<Step>, A::Error> {
+            Ok(Some(match key {
+                $($key => Step::$variant(map.next_value()?),)*
+                _ => return Ok(None),
+            }))
+        }
+    };
+}
+
+step_kinds! {
+    "request" => Request,
+    "transaction" => Transaction,
+    "parallel" => Parallel,
+    "background" => Background,
+    "retry" => Retry,
+    "endIfFailed" => EndIfFailed,
+    "repeat" => Repeat,
+    "while" => While,
+    "if" => If,
+    "forEach" => ForEach,
+    "think" => Think,
+    "counter" => Counter,
+    "random" => Random,
+    "csv" => Csv,
+    "set" => Set,
+    "call" => Call,
+    "group" => Group,
+    "once" => Once,
+    "percent" => Percent,
+    "choose" => Choose,
+    "timeBox" => TimeBox,
+    "stop" => Stop,
+    "sample" => Sample,
+    "recordSample" => RecordSample,
+    "script" => Script,
+    "throttle" => Throttle,
+}
+
 impl<'de> Deserialize<'de> for Step {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
@@ -454,56 +502,10 @@ impl<'de> Deserialize<'de> for Step {
                             "a step must contain exactly one element",
                         ));
                     }
-                    step = Some(match key.as_str() {
-                        "request" => Step::Request(map.next_value()?),
-                        "transaction" => Step::Transaction(map.next_value()?),
-                        "parallel" => Step::Parallel(map.next_value()?),
-                        "background" => Step::Background(map.next_value()?),
-                        "retry" => Step::Retry(map.next_value()?),
-                        "endIfFailed" => Step::EndIfFailed(map.next_value()?),
-                        "repeat" => Step::Repeat(map.next_value()?),
-                        "while" => Step::While(map.next_value()?),
-                        "if" => Step::If(map.next_value()?),
-                        "forEach" => Step::ForEach(map.next_value()?),
-                        "think" => Step::Think(map.next_value()?),
-                        "counter" => Step::Counter(map.next_value()?),
-                        "random" => Step::Random(map.next_value()?),
-                        "csv" => Step::Csv(map.next_value()?),
-                        "set" => Step::Set(map.next_value()?),
-                        "call" => Step::Call(map.next_value()?),
-                        "group" => Step::Group(map.next_value()?),
-                        "once" => Step::Once(map.next_value()?),
-                        "percent" => Step::Percent(map.next_value()?),
-                        "choose" => Step::Choose(map.next_value()?),
-                        "timeBox" => Step::TimeBox(map.next_value()?),
-                        "stop" => Step::Stop(map.next_value()?),
-                        "sample" => Step::Sample(map.next_value()?),
-                        "recordSample" => Step::RecordSample(map.next_value()?),
-                        "script" => Step::Script(map.next_value()?),
-                        "throttle" => Step::Throttle(map.next_value()?),
-                        other => {
-                            return Err(serde::de::Error::unknown_variant(
-                                other,
-                                &[
-                                    "request",
-                                    "transaction",
-                                    "parallel",
-                                    "background",
-                                    "retry",
-                                    "endIfFailed",
-                                    "repeat",
-                                    "while",
-                                    "if",
-                                    "forEach",
-                                    "think",
-                                    "csv",
-                                    "counter",
-                                    "random",
-                                    "set",
-                                    "script",
-                                    "throttle",
-                                ],
-                            ));
+                    step = Some(match read_step(&key, &mut map)? {
+                        Some(step) => step,
+                        None => {
+                            return Err(serde::de::Error::unknown_variant(&key, STEP_KINDS));
                         }
                     });
                 }
@@ -596,6 +598,53 @@ impl Step {
             Step::RecordSample(_) => "recordSample",
             Step::Script(_) => "script",
             Step::Throttle(_) => "throttle",
+        }
+    }
+}
+
+#[cfg(test)]
+mod step_kind_tests {
+    use super::*;
+
+    #[test]
+    fn the_unknown_step_error_lists_every_accepted_kind() {
+        let message = serde_json::from_value::<Step>(serde_json::json!({"nonsense": {}}))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("unknown variant `nonsense`"), "{message}");
+        for kind in [
+            "call",
+            "group",
+            "once",
+            "percent",
+            "choose",
+            "timeBox",
+            "stop",
+            "sample",
+            "recordSample",
+            "request",
+            "transaction",
+            "parallel",
+            "script",
+            "throttle",
+        ] {
+            assert!(
+                STEP_KINDS.contains(&kind),
+                "{kind} is missing from the table"
+            );
+            assert!(message.contains(&format!("`{kind}`")), "{message}");
+        }
+        assert_eq!(STEP_KINDS.len(), 26);
+    }
+
+    #[test]
+    fn every_listed_kind_is_read_as_a_step() {
+        for kind in STEP_KINDS {
+            let message = serde_json::from_value::<Step>(serde_json::json!({ *kind: 0 }))
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(!message.contains("unknown variant"), "{kind}: {message}");
         }
     }
 }

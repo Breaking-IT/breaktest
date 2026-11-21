@@ -75,6 +75,7 @@ pub fn load(dir: &Path, plan: &Value) -> bt_plan::Loaded {
 /// Options for a quiet run of test `test` on one worker.
 pub fn options(test: &str) -> Options {
     Options {
+        run_details: false,
         test: Some(test.into()),
         workers: Some(1),
         insecure: true,

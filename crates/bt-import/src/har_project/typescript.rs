@@ -331,13 +331,13 @@ fn key(name: &str) -> String {
     }
 }
 
-/// Request ids written in the project's TypeScript and JavaScript files, `id` and `rec`, as
+/// Request ids written in the project's TypeScript and JavaScript files, `id`, as
 /// the loader finds them and as text (a file the loader cannot read can still name one).
 fn project_ids(config: &Path, root: &Path) -> BTreeSet<String> {
     let mut ids: BTreeSet<String> = bt_plan::typescript::prepare(config)
         .map(|p| p.recording_uses().ids.into_iter().collect())
         .unwrap_or_default();
-    let pattern = regex::Regex::new(r#"\b(?:id|rec)["']?\s*:\s*["'`]([^"'`$\\]+)["'`]"#).unwrap();
+    let pattern = regex::Regex::new(r#"\bid["']?\s*:\s*["'`]([^"'`$\\]+)["'`]"#).unwrap();
     fn visit(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -381,30 +381,12 @@ pub fn import(
         "../../../../packages/breaktest/templates/starter.json"
     ))
     .expect("starter project");
-    // Older Studio releases used a compact starter. Only replace an exact template match.
-    const COMPACT_STARTER: &str = r#"import { defineProject } from "breaktest";
-import main from "./flows/main";
-
-export default defineProject({
-    name: __NAME__,
-    profiles: { local: { default: true, http: { baseUrl: "http://localhost" }, headers: { "User-Agent": "BreakTest", Accept: "*/*", "Accept-Encoding": "gzip, deflate, br" } } },
-    tests: { smoke: { duration: "1m", flows: [{ flow: main, loops: 1 }] } },
-});
-"#;
+    // Only a project still holding the unmodified starter is replaced.
     let pretty = template["config"].as_str().unwrap();
-    // Also recognize the previous multiline starter with its original header defaults.
-    let previous_pretty = pretty.replacen("\"Accept\":", "Accept:", 1).replacen(
-        "gzip, deflate, br, zstd",
-        "gzip, deflate, br",
-        1,
-    );
-    let starter_name = [pretty, previous_pretty.as_str(), COMPACT_STARTER]
-        .iter()
-        .find_map(|source| {
-            let (prefix, suffix) = source.split_once("__NAME__")?;
-            let quoted = original.strip_prefix(prefix)?.strip_suffix(suffix)?;
-            serde_json::from_str::<String>(quoted).ok().map(|_| quoted)
-        });
+    let starter_name = pretty.split_once("__NAME__").and_then(|(prefix, suffix)| {
+        let quoted = original.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        serde_json::from_str::<String>(quoted).ok().map(|_| quoted)
+    });
     let starter_path = root.join("flows/main.ts");
     let starter_code = template["flow"].as_str().unwrap();
     let starter = starter_name.is_some()

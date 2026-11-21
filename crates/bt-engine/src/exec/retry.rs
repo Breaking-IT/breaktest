@@ -84,7 +84,7 @@ impl<'p> User<'p> {
     /// Inside an attempt, a failure ends the attempt (`None` outside one).
     #[inline]
     pub(super) fn attempt_failed(&self) -> Option<Abort> {
-        if !self.program.retry {
+        if !self.program.has_flows() {
             return None;
         }
         ATTEMPT.try_with(|_| Abort::FailedAttempt).ok()

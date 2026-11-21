@@ -194,6 +194,7 @@ fn run(f: &Fixture) -> Summary {
 
 fn run_with_csv(f: &Fixture, csv: Option<PathBuf>) -> Summary {
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: false,
@@ -465,6 +466,7 @@ fn validation_events_include_dynamic_extractions_without_panicking() {
         r#"await vu.get('/json',{extract:{id:{jsonpath:'$.order.id'}},check:{equals:'42',in:{variable:'id'}}});"#,
     );
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: false,
@@ -808,6 +810,7 @@ fn unsupported_gc_callbacks_cannot_escape_the_flow_scheduler() {
 #[test]
 fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: false,
@@ -1351,6 +1354,7 @@ fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
     let mut program = bt_engine::compile(&f.loaded).unwrap();
     program.params.insert("origin".into(), "cli".into());
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: false,
@@ -2249,6 +2253,7 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
     "#
     ));
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: true,
@@ -2446,6 +2451,7 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
         serde_json::json!({"flow": "main", "loops": 2, "stages": [{"users": 3}]}),
     );
     let options = Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(2),
         insecure: false,

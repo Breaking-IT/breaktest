@@ -146,9 +146,13 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     let config = dir.join("breaktest.config.ts");
     let har = dir.join("shop.har");
     std::fs::write(&har, recording("http://localhost")).unwrap();
-    // A file the project does not import still names ids, in both spellings: they stay taken.
+    // A file the project does not import still names ids: they stay taken.
     std::fs::create_dir_all(dir.join("flows")).unwrap();
-    std::fs::write(dir.join("flows/old.ts"), "// vu.get(\"/api/home\", { id: \"api-home\" }); vu.get(\"/x\", { rec: 'api-products' });\n").unwrap();
+    std::fs::write(
+        dir.join("flows/old.ts"),
+        "// vu.get(\"/api/home\", { id: \"api-home\" }); vu.get(\"/x\", { id: 'api-products' });\n",
+    )
+    .unwrap();
     let imported = import(&har, &config, "recorded-shop", think()).unwrap();
     assert_eq!(
         Path::new(&imported.path),
@@ -411,13 +415,9 @@ fn only_an_untouched_studio_starter_is_replaced() {
         .as_str()
         .unwrap()
         .replace("__NAME__", "\"Starter\"");
-    let previous = current
-        .replace("\"Accept\":", "Accept:")
-        .replace("gzip, deflate, br, zstd", "gzip, deflate, br");
     for (name, config, touched) in [
         ("replace-main", current.as_str(), false),
         ("kept-main", current.as_str(), true),
-        ("replace-previous-main", previous.as_str(), false),
     ] {
         let dir = project(name, config);
         std::fs::create_dir(dir.join("flows")).unwrap();
