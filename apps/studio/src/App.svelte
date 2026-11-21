@@ -2005,7 +2005,8 @@
     api.onLog(appendRunLog);
     api.onExit((code) => {
       const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
-      appendRunLog(forceStopping ? "[info] Test force stopped" : code === 0 ? "[info] Engine finished"
+      const stoppedCleanly = stopping && (code === 0 || (thresholdsFailed && summary?.thresholds?.every(rule => rule.reason === "run stopped early")));
+      appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
         : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
         : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
