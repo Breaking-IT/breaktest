@@ -1,5 +1,0 @@
-Created the tree successfully using /Users/jvangaalen/git/breakingit/breaktest-rs/benches/mixed-https/plan.jmx
-Starting standalone test @ 2026 Nov 16 09:12:45 GMT+01:00 (1794816765736)
-Waiting for possible Shutdown/StopTestNow/Pause/Resume/HeapDump/ThreadDump message on port 4445
-Tidying up ...    @ 2026 Nov 16 09:13:20 GMT+01:00 (1794816800860)
-... end of run

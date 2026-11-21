@@ -1,9 +1,0 @@
-[package]
-name = "bench-common"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-libc = "0.2"
-memory-stats = "1.2"

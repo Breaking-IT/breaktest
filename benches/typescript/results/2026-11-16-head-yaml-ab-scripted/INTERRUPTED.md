@@ -1,1 +1,0 @@
-Interrupted to prioritize the user-approved fresh Gatling CPU comparison. This incomplete hook/body/saturation series is not acceptance evidence. Completed individual runs are retained; primary cheap and mixed historical YAML series completed separately.

@@ -1,7 +1,0 @@
-{"type":"phase","message":"Checking and compiling plan…"}
-{"type":"tick","seconds":1.026721167,"users":1,"requests":1,"errors":1,"rows":[{"kind":"transaction","name":"T1","count":1,"errors":1,"avgMs":10.578,"maxMs":10.578},{"kind":"request","name":"T1-large","count":1,"errors":1,"avgMs":3.567,"maxMs":3.567}]}
-{"type":"tick","seconds":2.060407084,"users":1,"requests":1,"errors":1,"rows":[]}
-{"type":"tick","seconds":3.101661792,"users":1,"requests":1,"errors":1,"rows":[]}
-{"type":"tick","seconds":4.128456167,"users":1,"requests":1,"errors":1,"rows":[]}
-{"type":"tick","seconds":5.165615209,"users":1,"requests":1,"errors":1,"rows":[]}
-{"type":"summary","seconds":6.006484792,"requests":1,"errors":1,"rows":[{"kind":"request","name":"T1-large","count":1,"errors":1,"avgMs":3.567,"p50Ms":3.567,"p95Ms":3.567,"p99Ms":3.567,"maxMs":3.567,"perSecond":0.16648672803299092,"reasons":{"the body does not contain `END-OF-PAYLOAD`":1}},{"kind":"transaction","name":"T1","count":2,"errors":1,"avgMs":5.4195,"p50Ms":0.261,"p95Ms":10.583,"p99Ms":10.583,"maxMs":10.583,"perSecond":0.33297345606598183,"reasons":{"failed":1}}],"startupMs":53.517042000000004,"csv":null,"written":null}

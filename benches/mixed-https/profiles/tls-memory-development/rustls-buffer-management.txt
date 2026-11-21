@@ -1,9 +1,0 @@
-Installed dependency: rustls 0.23.46
-
-Source inspected: src/msgs/deframer/buffers.rs, DeframerVecBuffer::prepare_read.
-It uses a 4096-byte read size. When used == 0, it resizes and shrinks the allocation to that size. Partial record bytes are retained.
-
-Source inspected: src/conn.rs, ConnectionCommon::read_tls.
-It marks has_seen_eof only for Ok(0); WouldBlock from a reader is returned without marking EOF. Backpressure and received close_notify are checked before reading.
-
-The optimization relies on this installed behavior for its memory benefit, not on private struct layout or unsafe code.

@@ -1,5 +1,0 @@
-/tmp/bt-native-zlib-comparison/bt-after:
-	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)
-	/usr/lib/libiconv.2.dylib (compatibility version 7.0.0, current version 7.0.0)
-	/usr/lib/libz.1.dylib (compatibility version 1.0.0, current version 1.2.12)
-	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)

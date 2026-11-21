@@ -1,3 +1,0 @@
-# Preserve raw captured evidence, including tool-generated whitespace.
-results/** -whitespace
-profiles/** -whitespace

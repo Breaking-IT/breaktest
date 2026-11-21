@@ -1,9 +1,0 @@
-{
-  "/private/tmp/bt-zlib-comparison/bt-before": "f2b30f418ef13941be5500af5d4c0079eca12ef642a6d49acbace456b1aa21e6",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/target/release/examples/mock_https": "38f4ea6ed87955ef0bc764bd2523dd7a10f1f17d50bf754681f6ea8c1f6d6086",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/plan.yaml": "af1987db73575ee932e0e9b9a83ee022b38f58d03bbcef9c99c7ca44da97940f",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/k6.js": "c2a3e790124cdb673063cdfb1b329d5c4c4906b1c3108c29dd08f9d34351eea4",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/src/Users.java": "2f9f6bdfd3c39b031da567928cf3d992350dd6df68224d1dff22e48d09f0f3d0",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/run.py": "e5d548609a3d7bc5312b8603c3a85258d1bc4e149c3b89acc52a36d0178dc7b3",
-  "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/results/2026-11-15-zlib-rs/round-2-before/payload.gz": "be6e3d23de73810d2dc28ac55e5506a52f6fdc5a89eedc9b228bd1875d361daf"
-}

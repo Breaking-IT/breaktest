@@ -1,4 +1,0 @@
-   Compiling zlib-rs v0.6.8
-   Compiling flate2 v1.1.11
-   Compiling bt-decode-probe v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/decode-probe)
-    Finished `release` profile [optimized] target(s) in 4.32s

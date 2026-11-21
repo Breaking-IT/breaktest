@@ -1,9 +1,0 @@
-[package]
-name = "bench-v8"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-bench-common = { path = "../common" }
-v8 = "152"

@@ -1,1 +1,0 @@
-Before either JMeter run started, enabled ThreadGroup.delayedStart to avoid integer rounding of the 1.25 ms per-user ramp interval to 1 ms. Updated JMX source snapshot and hash. Other engine sources were unchanged.

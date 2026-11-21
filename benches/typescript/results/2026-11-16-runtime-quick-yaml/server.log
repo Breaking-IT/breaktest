@@ -1,1 +1,0 @@
-bench target: http://127.0.0.1:18080, https://127.0.0.1:18444 (HTTP/1.1, HTTP/2, HTTP/3), 256 byte body

@@ -1,1 +1,0 @@
-["/Users/jvangaalen/git/breakingit/typescript-steering-safety-20261116/binaries/bt-baseline-head", "--format", "json", "run", "/Users/jvangaalen/git/breakingit/breaktest-rs-typescript-gate2/benches/typescript/results/2026-11-16-head-yaml-ab-cheap/native-5-baseline/plan.yaml", "--test", "many", "--workers", "2", "--quiet"]

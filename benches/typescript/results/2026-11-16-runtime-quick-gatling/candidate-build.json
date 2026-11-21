@@ -1,6 +1,0 @@
-{
-  "revision": "f591e705fdf09cc5f8690976dd1f1ae2a10ea376",
-  "sha256": "90ca0f43bf900ea4df249d59cea627219f0322bb1fb193f954dbb65b25c16464",
-  "command": "cargo build --locked --release -p bt-cli --bin bt",
-  "sourceStatus": ""
-}

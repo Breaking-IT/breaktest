@@ -1,9 +1,0 @@
-   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.53s
-     Running tests/wp1_requests.rs (target/debug/deps/wp1_requests-3ef38af4b7e4b121)
-
-running 1 test
-test tls_h1_fragmented_records_keep_discard_and_both_eof_styles ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.02s
-

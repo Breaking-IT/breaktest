@@ -11,11 +11,6 @@ members = [
     "crates/bt-recorder",
     "crates/bt-import",
     "apps/studio/src-tauri",
-    "benches/script-engines/common",
-    "benches/script-engines/native",
-    "benches/script-engines/quickjs",
-    "benches/script-engines/luau",
-    "benches/script-engines/v8",
 ]
 
 [workspace.package]
