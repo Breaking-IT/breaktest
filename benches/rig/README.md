@@ -21,6 +21,9 @@ benches/rig/linux.sh                                   # Linux in Docker, pinned
 `results.json` and `results.md` in the output directory, next to every generated TypeScript
 project (one directory with a `breaktest.config.ts` per measurement).
 
+The [VU capacity benchmark](../vu-capacity/README.md) measures how many sleeping VUs,
+or VUs with six open HTTPS connections and five background tasks each, fit within 500 MB and 1 GB.
+
 ## Budgets
 
 `--check benches/rig/budgets.json` fails the run when a number is more than the file's
