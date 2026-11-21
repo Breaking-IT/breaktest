@@ -1561,7 +1561,7 @@ impl Project {
         self.pack_with(evaluated, output, &crate::pack::Options::default())
     }
     /// [`Project::pack`] with `--include` globs and `--include-secrets` from `options`
-    /// (`evaluated` is already evaluated with the `--params` values; `options.output` is not read).
+    /// (`evaluated` is already evaluated with the `--param-file` values; `options.output` is not read).
     pub fn pack_with(
         &self,
         evaluated: &str,

@@ -11,7 +11,7 @@ pub struct Options {
     pub include: Vec<String>,
     /// A parameter file (JSON name/value mapping): the configuration is evaluated with these
     /// values when packing, so `env(...)` gives them and the archive runs with them.
-    pub params: Option<PathBuf>,
+    pub param_file: Option<PathBuf>,
     /// Pack files that look like private keys or certificates (a warning names each one).
     pub include_secrets: bool,
     /// Leave the data files (the CSV files a project reads) out of the archive: the archive

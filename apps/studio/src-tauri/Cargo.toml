@@ -13,10 +13,12 @@ tauri-build = { version = "2", features = [] }
 tempfile.workspace = true
 chrono.workspace = true
 bt-agent.workspace = true
+bt-check.workspace = true
 bt-codegen.workspace = true
 bt-import.workspace = true
 bt-plan.workspace = true
 bt-recorder.workspace = true
+bt-results.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 tauri = { version = "2", features = [] }

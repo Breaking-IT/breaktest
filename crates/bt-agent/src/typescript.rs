@@ -131,7 +131,7 @@ An extractor with `which: "all"` (or `match: "all"`) stores a `string[]` of ever
 `vu.vars.items` and `response.extracted.items`: `vu.vars.items[1]`, `vu.vars.items.length`,
 `for (const id of vu.vars.items)`; `[]` when nothing matched (`[default]` with a default). Never split it.
 `vu.secret(name)` reads a runtime secret the project declares in `secrets: [...]` (given with
-`--secret NAME=VALUE`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
+`--secret NAME=VALUE` or `--secret-file secrets.json`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
 configuration only.
 
 ## Control flow
@@ -266,7 +266,7 @@ impl Server {
     /// runs: the profiles, tests and flows the configuration produces, checked as a plan.
     fn ts_loaded(&self) -> Result<(bt_plan::Loaded, Option<bt_plan::Loaded>)> {
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
-        Ok(crate::check::project(
+        Ok(bt_check::project(
             &plan,
             self.buffers()?,
             &Default::default(),

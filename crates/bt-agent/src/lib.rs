@@ -1,6 +1,5 @@
 //! Bounded stdio MCP tools for a TypeScript project (`breaktest.config.ts` and its modules).
 //! Stdout is protocol only.
-pub mod check;
 mod results;
 pub mod typescript;
 use serde_json::{Value, json};

@@ -536,7 +536,7 @@ declare module "breaktest" {
     export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
     /** A native configuration template for profile/auth fields. In a flow use vu.secret(). */
     export function secret(name: string): string;
-    /** Read a configuration parameter supplied with --param or --params, using the fallback when absent.
+    /** Read a configuration parameter supplied with --param or --param-file, using the fallback when absent.
      * @example env("BASE_URL", "http://localhost")
      */
     export function env(name: string, fallback?: string): string;

@@ -12,6 +12,8 @@ members = [
     "crates/bt-recorder",
     "crates/bt-import",
     "crates/bt-codegen",
+    "crates/bt-results",
+    "crates/bt-check",
     "apps/studio/src-tauri",
 ]
 
@@ -25,11 +27,15 @@ repository = "https://github.com/Breaking-IT/breaktest-rs"
 [workspace.dependencies]
 # Internal crates.
 bt-agent = { path = "crates/bt-agent" }
+bt-check = { path = "crates/bt-check" }
 bt-codegen = { path = "crates/bt-codegen" }
 bt-engine = { path = "crates/bt-engine" }
 bt-import = { path = "crates/bt-import" }
+# Vendored results database; its source is not edited here.
+bt-local-db = { path = "crates/bt-local-db" }
 bt-plan = { path = "crates/bt-plan" }
 bt-recorder = { path = "crates/bt-recorder" }
+bt-results = { path = "crates/bt-results" }
 bt-sink = { path = "crates/bt-sink" }
 bt-writer-csv = { path = "crates/bt-writer-csv" }
 bt-writer-db = { path = "crates/bt-writer-db" }
@@ -43,6 +49,8 @@ encoding_rs = "0.8"
 fastrand = "2"
 flate2 = "1"
 futures-util = "0.3"
+getrandom = "0.4"
+hex = "0.4"
 http = "1"
 http-body-util = "0.1"
 hyper = "1"

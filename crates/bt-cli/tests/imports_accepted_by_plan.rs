@@ -125,7 +125,7 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     let (second, _) = bt_import::import_typescript_into(&source, &open).unwrap();
     assert_eq!(second, root.join("open/flows/jmx-scripts-2.ts"));
     assert_eq!(accepted(&open), 2);
-    let (_, resolved) = bt_agent::check::project(&open, Default::default(), &Default::default());
+    let (_, resolved) = bt_check::project(&open, Default::default(), &Default::default());
     let loaded = resolved.expect("merged project runs its TypeScript configuration");
     assert!(
         !loaded

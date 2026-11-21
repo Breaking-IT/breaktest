@@ -3,7 +3,8 @@
 //! The interface opens and checks a TypeScript project itself, reading its files through the
 //! commands here. Running load is left to the `bt` engine, started as a separate process whose
 //! events are passed on to the window. Engine execution is independent of the UI event loop;
-//! both processes still share the machine’s CPU and memory.
+//! both processes still share the machine’s CPU and memory. Saved runs (history, dashboards,
+//! edits, export and import) are read and changed here, through `bt-results`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -31,7 +32,7 @@ async fn configuration_check(
     plan: PathBuf,
     buffers: bt_plan::Buffers,
 ) -> Result<Vec<bt_plan::Diagnostic>, String> {
-    tauri::async_runtime::spawn_blocking(move || bt_agent::check::diagnostics(&plan, buffers))
+    tauri::async_runtime::spawn_blocking(move || bt_check::diagnostics(&plan, buffers))
         .await
         .map_err(|e| e.to_string())
 }
@@ -531,53 +532,44 @@ fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
     Ok(())
 }
 
+/// The saved runs of the project at `path` (its results directory), or what Studio's results
+/// view reads of one of them: its dashboard, the samples of one `series`, or the statistics or
+/// chart of a time `range`.
 #[tauri::command]
 async fn result_history(
     path: String,
     id: Option<String>,
-    series: Option<(String, String, Option<String>)>,
+    series: Option<bt_results::Series>,
     range: Option<[f64; 2]>,
     chart_width: Option<f64>,
-    compact: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut command = Command::new(engine());
-        command.arg("results").arg(path);
-        if let Some(id) = id {
-            command.arg("--run-id").arg(id);
-            if series.is_none() && range.is_none() {
-                command.arg(if compact == Some(true) {
-                    "--studio-dashboard"
-                } else {
-                    "--dashboard"
-                });
+        let root = bt_results::directory(Path::new(&path));
+        let text = match (id, series, range, chart_width) {
+            (None, ..) => json(&bt_results::list(&root)?)?,
+            (Some(id), Some(series), range, _) => {
+                json(&bt_results::scatter(&root, &id, &series, range)?)?
             }
-            if let Some(series) = series {
-                command
-                    .arg("--scatter")
-                    .arg(serde_json::json!(series).to_string());
+            (Some(id), None, Some(range), Some(width)) => {
+                json(&bt_results::chart_window(&root, &id, range, width)?)?
             }
-            if let Some(width) = chart_width {
-                command.arg("--chart-width").arg(width.to_string());
+            (Some(id), None, Some(range), None) => {
+                json(&bt_results::window_statistics(&root, &id, range)?)?
             }
-            if let Some(range) = range {
-                command
-                    .arg("--window")
-                    .arg(serde_json::json!(range).to_string());
-            }
-        }
-        let output = command.output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        let json = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-        let value = serde_json::value::RawValue::from_string(json).map_err(|e| e.to_string())?;
-        Ok(tauri::ipc::Response::new(
-            Box::<str>::from(value).into_string(),
-        ))
+            (Some(id), None, None, _) => bt_results::dashboard(&root, &id)?
+                .into_json()
+                .get()
+                .to_owned(),
+        };
+        Ok(tauri::ipc::Response::new(text))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A result as JSON text, which the window receives as it is.
+fn json(value: &impl Serialize) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -591,47 +583,37 @@ fn result_library(app: AppHandle) -> Result<String, String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
+/// Exports the saved run `id` of the project at `path` to `file`, or without `id` imports
+/// `file` into its results and gives the imported run's record.
 #[tauri::command]
 async fn transfer_result(
     path: String,
     file: String,
     id: Option<String>,
-) -> Result<serde_json::Value, String> {
+) -> Result<Option<bt_results::RunRecord>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = Command::new(engine());
-        cmd.arg("results").arg(path);
-        match id {
-            Some(id) => cmd.arg("--run-id").arg(id).arg("--export"),
-            None => cmd.arg("--import"),
-        };
-        let output = cmd.arg(file).output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+        let root = bt_results::directory(Path::new(&path));
+        let file = Path::new(&file);
+        Ok(match id {
+            Some(id) => {
+                bt_results::export(&root, &id, file)?;
+                None
+            }
+            None => Some(bt_results::import(&root, file)?),
+        })
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+/// Renames, trims, clears or deletes saved runs of the project at `path`.
 #[tauri::command]
-async fn edit_result(path: String, edit: serde_json::Value) -> Result<(), String> {
+async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut child = Command::new(engine())
-            .arg("results")
-            .arg(path)
-            .arg("--edit")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let sent = serde_json::to_writer(child.stdin.take().unwrap(), &edit);
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        sent.map_err(|e| e.to_string())
+        Ok(bt_results::edit(
+            &bt_results::directory(Path::new(&path)),
+            edit,
+        )?)
     })
     .await
     .map_err(|e| e.to_string())?

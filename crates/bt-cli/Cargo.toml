@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 bt-agent.workspace = true
+bt-check.workspace = true
+bt-results.workspace = true
 bt-plan.workspace = true
 bt-engine.workspace = true
 bt-writer-db.workspace = true
@@ -19,16 +21,10 @@ bt-writer-csv.workspace = true
 bt-recorder.workspace = true
 bt-import.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
-serde_json = { workspace = true, features = ["raw_value"] }
-serde.workspace = true
-tempfile.workspace = true
-getrandom = "0.4"
-hex = "0.4"
-zip = { workspace = true, features = ["deflate"] }
-sha2.workspace = true
-
-bt-local-db = { path = "../bt-local-db" }
-zstd.workspace = true
+serde_json.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+getrandom.workspace = true
+hex.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -39,6 +35,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 bt-codegen.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

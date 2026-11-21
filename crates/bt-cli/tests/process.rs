@@ -615,12 +615,12 @@ fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
     };
     assert_eq!(validate(&[]), "missing-fallback");
     assert_eq!(
-        validate(&["--params".as_ref(), file.as_os_str()]),
+        validate(&["--param-file".as_ref(), file.as_os_str()]),
         "from-file-42"
     );
     assert_eq!(
         validate(&[
-            "--params".as_ref(),
+            "--param-file".as_ref(),
             file.as_os_str(),
             "--param".as_ref(),
             "label=override=a".as_ref()
@@ -631,8 +631,8 @@ fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
     let old = plan.with_file_name("parameters.yaml");
     std::fs::write(&old, "label: from-file\n").unwrap();
     for (flag, said) in [
-        ("--params", "parameters are not valid JSON"),
-        ("--secrets", "expected a JSON name/value mapping"),
+        ("--param-file", "parameters are not valid JSON"),
+        ("--secret-file", "expected a JSON name/value mapping"),
     ] {
         let refused = Command::new(env!("CARGO_BIN_EXE_bt"))
             .arg("validate")
@@ -2205,13 +2205,15 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let history = |root: &Path, id: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
-        command.arg("results").arg("--results-dir").arg(root);
-        if let Some(id) = id {
-            command.args(["--run-id", id]);
-        }
-        let output = command.output().unwrap();
+    // `bt --format json results <args> --results-dir <root>`.
+    let results = |root: &Path, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(["--format", "json", "results"])
+            .args(args)
+            .arg("--results-dir")
+            .arg(root)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -2219,8 +2221,9 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         );
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
+    let history = |root: &Path| results(root, &["list"]);
     let root = tmp.path().join("results");
-    let list = history(&root, None);
+    let list = history(&root);
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_ne!(list[0]["id"], list[1]["id"]);
     assert_ne!(list[0]["name"], list[1]["name"]);
@@ -2229,28 +2232,21 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         assert_eq!(record["status"], "finished");
         assert_eq!(record["maxVus"], 1);
         let id = record["id"].as_str().unwrap();
-        let detail = history(&root, Some(id));
-        assert_eq!(detail["requests"][0]["parent"], "Visit");
-        assert_eq!(detail["requests"][0]["p95"], 19.5);
-        assert_eq!(detail["transactions"][0]["count"], 1);
-        let dashboard = |root: &Path, flags: &[&str]| {
-            let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-                .arg("results")
-                .arg("--results-dir")
-                .arg(root)
-                .args(["--run-id", id])
-                .args(flags)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        let shown = results(&root, &["show", id]);
+        assert_eq!(shown["run"], *record);
+        assert_eq!(shown["requests"][0]["parent"], "Visit");
+        assert_eq!(shown["requests"][0]["p95"], 19.5);
+        assert_eq!(shown["transactions"][0]["count"], 1);
+        let detail = bt_results::statistics(&root, id).unwrap();
+        // Studio's view of the run, read in process.
+        let studio = |root: &Path| -> serde_json::Value {
+            serde_json::from_str(bt_results::dashboard(root, id).unwrap().json()).unwrap()
+        };
+        let final_statistics = |dashboard: &serde_json::Value| -> bt_results::Statistics {
+            serde_json::from_value(dashboard["finalStatistics"].clone()).unwrap()
         };
         let check_chart = |root: &Path| {
-            let data = dashboard(root, &["--dashboard"]);
+            let data = results(root, &["dashboard", id]);
             let ticks = data["ticks"].as_array().unwrap();
             assert_eq!(
                 ticks.iter().filter_map(|t| t["users"].as_i64()).max(),
@@ -2276,28 +2272,28 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
             );
             assert_eq!(data["summary"]["requests"], 0);
             assert_eq!(data["summary"]["errors"], 1);
-            let series = r#"["custom","Page","Visit"]"#;
-            let points = dashboard(root, &["--scatter", series]);
-            assert_eq!(points.as_array().unwrap().len(), 3);
+            let series = ("custom".into(), "Page".into(), Some("Visit".into()));
+            let points = bt_results::scatter(root, id, &series, None).unwrap();
+            assert_eq!(points.len(), 3);
+            assert!(points.iter().any(|p| p.duration_us == 900000 && !p.ok));
+            let range = results(root, &["show", id, "--from", "0", "--to", "60"]);
             assert!(
-                points
+                range["rows"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|p| p[1] == 900000 && p[2] == false)
+                    .any(|r| r["name"] == "Page"
+                        && r["count"] == 3
+                        && r["errors"] == 1
+                        && r["p95Ms"] == 19.5)
             );
-            let range = dashboard(root, &["--window", "[0,60]"]);
-            assert!(range.as_array().unwrap().iter().any(|r| r["name"] == "Page"
-                && r["count"] == 3
-                && r["errors"] == 1
-                && r["p95Ms"] == 19.5));
         };
         let cache = root.join(id).join("studio-dashboard-v1.zst");
         assert!(
             cache.is_file(),
             "projection must be ready when the run finishes"
         );
-        let cached = dashboard(&root, &["--studio-dashboard"]);
+        let cached = studio(&root);
         assert!(
             cached["summary"]["thresholdBaseline"]
                 .as_array()
@@ -2305,7 +2301,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
                 .iter()
                 .any(|row| row["scope"] == "transaction" && row["name"] == "Visit")
         );
-        assert_eq!(cached["finalStatistics"], detail);
+        assert_eq!(final_statistics(&cached), detail);
         assert!(
             cached["series"]
                 .as_array()
@@ -2313,7 +2309,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
                 .contains(&serde_json::json!(["custom", "Page", "Visit"]))
         );
         std::fs::write(&cache, b"truncated").unwrap();
-        assert_eq!(dashboard(&root, &["--studio-dashboard"]), cached);
+        assert_eq!(studio(&root), cached);
         check_chart(&root);
         let totals = &record["totals"]["requests"];
         assert_eq!(totals["count"], 3);
@@ -2322,43 +2318,32 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
 
         let archive = tmp.path().join(format!("{id}.btresult"));
         let archive_path = archive.to_str().unwrap();
-        dashboard(&root, &["--export", archive_path]);
+        results(&root, &["export", id, archive_path]);
         let standalone = tempfile::tempdir().unwrap();
         for _ in 0..2 {
-            let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-                .arg("results")
-                .arg("--results-dir")
-                .arg(standalone.path())
-                .arg("--import")
-                .arg(&archive)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            // The run's whole record, its threshold baseline too.
+            let mut imported = results(standalone.path(), &["import", archive_path]);
+            assert!(imported["thresholdBaseline"].is_array());
+            imported
+                .as_object_mut()
+                .unwrap()
+                .remove("thresholdBaseline");
+            assert_eq!(imported, *record);
         }
-        assert_eq!(
-            history(standalone.path(), None),
-            serde_json::json!([record])
-        );
-        assert_eq!(
-            dashboard(standalone.path(), &["--studio-dashboard"]),
-            cached
-        );
+        assert_eq!(history(standalone.path()), serde_json::json!([record]));
+        assert_eq!(studio(standalone.path()), cached);
         check_chart(standalone.path());
 
         // Enterprise publishes just the sealed data directory under its storage ID.
         let imported = tempfile::tempdir().unwrap();
         std::fs::rename(root.join(id).join("data"), imported.path().join(id)).unwrap();
-        let published = history(imported.path(), None);
+        let published = history(imported.path());
         assert_eq!(published[0]["totals"], record["totals"]);
         assert_eq!(published[0]["maxVus"], 1);
-        assert_eq!(history(imported.path(), Some(id)), detail);
+        assert_eq!(bt_results::statistics(imported.path(), id).unwrap(), detail);
         check_chart(imported.path());
-        let imported_chart = dashboard(imported.path(), &["--studio-dashboard"]);
-        assert_eq!(imported_chart["finalStatistics"], detail);
+        let imported_chart = studio(imported.path());
+        assert_eq!(final_statistics(&imported_chart), detail);
         assert!(
             !imported
                 .path()
@@ -2459,11 +2444,11 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let results = |args: &[&str]| -> Value {
+    // The project's saved runs, as `bt --format json results <project>` lists them.
+    let results = || -> Value {
         let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-            .arg("results")
+            .args(["--format", "json", "results"])
             .arg(&plan)
-            .args(args)
             .output()
             .unwrap();
         assert!(
@@ -2473,43 +2458,39 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         );
         serde_json::from_slice(&output.stdout).unwrap()
     };
+    // Studio edits and reads charts in process.
+    let root = bt_results::directory(&plan);
     let edit = |change: Value, success: bool| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
-            .arg("results")
-            .arg(&plan)
-            .arg("--edit")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), &change).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(
-            output.status.success(),
-            success,
-            "editing {change}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let outcome = serde_json::from_value(change.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|change| bt_results::edit(&root, change).map_err(String::from));
+        assert_eq!(outcome.is_ok(), success, "editing {change}: {outcome:?}");
     };
-    let original = results(&[])[0]["id"].as_str().unwrap().to_owned();
+    let series = |id: &str, name: &str| {
+        let series = ("custom".to_owned(), name.to_owned(), None);
+        bt_results::scatter(&root, id, &series, None).unwrap()
+    };
+    let dashboard = |id: &str| -> Value {
+        serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap()
+    };
+    let chart = |id: &str, range: [f64; 2], width: f64| {
+        serde_json::to_value(bt_results::chart_window(&root, id, range, width).unwrap()).unwrap()
+    };
+    let window =
+        |id: &str, range: [f64; 2]| bt_results::window_statistics(&root, id, range).unwrap().0;
+    let original = results()[0]["id"].as_str().unwrap().to_owned();
     edit(
         json!({"action":"rename","id":original,"name":"Baseline","description":"A saved run"}),
         true,
     );
-    let initial = results(&[]);
+    let initial = results();
     assert_eq!(initial[0]["name"], "Baseline");
     let duration = (initial[0]["endedMs"].as_i64().unwrap()
         - initial[0]["startedMs"].as_i64().unwrap()) as f64
         / 1000.0;
     // Startup can take longer than the gap assumed by a fixed trim boundary.
     // Pick an actual point between the two recorded samples.
-    let sample_ms = |name: &str| {
-        let key = json!(["custom", name, null]).to_string();
-        results(&["--run-id", &original, "--scatter", &key])[0][0]
-            .as_i64()
-            .unwrap()
-    };
+    let sample_ms = |name: &str| series(&original, name)[0].at_ms;
     let start = (sample_ms("Warmup") + sample_ms("Measure")
         - 2 * initial[0]["startedMs"].as_i64().unwrap()) as f64
         / 2000.;
@@ -2517,7 +2498,7 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         json!({"action":"trim","id":original,"start":start,"end":duration,"copy":true}),
         true,
     );
-    let list = results(&[]);
+    let list = results();
     let copy = list
         .as_array()
         .unwrap()
@@ -2527,12 +2508,10 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     let id = copy["id"].as_str().unwrap();
     assert_eq!(copy["description"], "A saved run");
     assert!((copy["seconds"].as_f64().unwrap() - (duration - start)).abs() < 0.00001);
-    let dashboard = || results(&["--run-id", id, "--studio-dashboard"]);
-    let before = dashboard();
+    let before = dashboard(id);
     assert_eq!(before["startMs"], copy["startedMs"]);
     assert!(!before["runErrors"].as_array().unwrap().is_empty());
-    let series = ["--run-id", id, "--scatter", r#"["custom","Measure",null]"#];
-    assert_eq!(results(&series).as_array().unwrap().len(), 1);
+    assert_eq!(series(id, "Measure").len(), 1);
     assert!(
         before["finalStatistics"]["requests"]
             .as_array()
@@ -2544,9 +2523,9 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         json!({"action":"clear","id":id,"raw":false,"errors":true}),
         true,
     );
-    assert!(dashboard()["runErrors"].as_array().unwrap().is_empty());
-    assert_eq!(results(&series).as_array().unwrap().len(), 1);
-    let zoom = results(&["--run-id", id, "--window", "[0,5]", "--chart-width", "0.01"]);
+    assert!(dashboard(id)["runErrors"].as_array().unwrap().is_empty());
+    assert_eq!(series(id, "Measure").len(), 1);
+    let zoom = chart(id, [0., 5.], 0.01);
     assert_eq!(zoom["width"], 0.01);
     assert!(
         zoom["observed"]
@@ -2569,18 +2548,15 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         json!({"action":"clear","id":id,"raw":true,"errors":false}),
         true,
     );
-    assert!(results(&series).as_array().unwrap().is_empty());
-    let window = results(&["--run-id", id, "--window", "[0,5]"]);
+    assert!(series(id, "Measure").is_empty());
     assert!(
-        window
-            .as_array()
-            .unwrap()
+        window(id, [0., 5.])
             .iter()
             .any(|r| r["name"] == "Measure" && r["count"] == 1 && r["p95Ms"].is_null())
     );
-    let fallback = results(&["--run-id", id, "--window", "[0,5]", "--chart-width", "0.01"]);
+    let fallback = chart(id, [0., 5.], 0.01);
     assert_eq!(fallback["width"], 1.);
-    let after = dashboard();
+    let after = dashboard(id);
     assert_eq!(before["finalStatistics"], after["finalStatistics"]);
     assert_eq!(before["summary"], after["summary"]);
     edit(
@@ -2588,19 +2564,16 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         false,
     );
     edit(json!({"action":"delete","ids":[id,"../invalid"]}), false);
-    assert_eq!(results(&[]).as_array().unwrap().len(), 2);
+    assert_eq!(results().as_array().unwrap().len(), 2);
     assert_eq!(
-        results(&["--run-id", &original, "--studio-dashboard"])["runErrors"]
-            .as_array()
-            .unwrap()
-            .len(),
+        dashboard(&original)["runErrors"].as_array().unwrap().len(),
         1
     );
     edit(
         json!({"action":"trim","id":original,"start":start,"end":duration,"copy":false}),
         true,
     );
-    let trimmed = results(&["--run-id", &original, "--studio-dashboard"]);
+    let trimmed = dashboard(&original);
     assert!(
         trimmed["finalStatistics"]["requests"]
             .as_array()
@@ -2608,7 +2581,7 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
             .iter()
             .all(|r| r["name"] != "Warmup")
     );
-    assert_eq!(results(&[]).as_array().unwrap().len(), 2);
+    assert_eq!(results().as_array().unwrap().len(), 2);
     edit(json!({"action":"delete","ids":[id,original]}), true);
     let orphan = "interrupted-test";
     let run_dir = dir.join("results").join(orphan);
@@ -2620,12 +2593,12 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     .unwrap();
     let owner = std::fs::File::create(run_dir.join("data/writer.lock")).unwrap();
     owner.lock().unwrap();
-    assert_eq!(results(&[])[0]["status"], "unfinalized");
+    assert_eq!(results()[0]["status"], "unfinalized");
     edit(json!({"action":"delete","ids":[orphan]}), false);
     drop(owner);
-    assert_eq!(results(&[])[0]["status"], "interrupted");
+    assert_eq!(results()[0]["status"], "interrupted");
     edit(json!({"action":"delete","ids":[orphan]}), true);
-    assert_eq!(results(&[]), json!([]));
+    assert_eq!(results(), json!([]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

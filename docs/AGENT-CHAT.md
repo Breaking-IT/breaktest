@@ -58,7 +58,7 @@ the project folder and network access (validation reaches the target host). Clau
 print mode with `stream-json`, partial messages and an explicit `--resume` ID; its tools are
 Read, Glob, Grep, Edit and Write confined to the project folder, plus `bt check` and
 `bt validate`, and `dontAsk` denies everything else. Both receive an explicit MCP configuration
-(`bt mcp --root <project> --plan <config>`); Codex approves tools of the BreakTest server for
+(`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
 this noninteractive workflow.
 
 ## Permissions

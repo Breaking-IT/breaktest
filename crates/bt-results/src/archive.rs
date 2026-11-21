@@ -81,7 +81,7 @@ fn options(size: u64) -> SimpleFileOptions {
         .large_file(size >= u32::MAX as u64)
 }
 
-pub fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
+fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
     let _lock = lock_file(&root.join(".edit.lock"))?;
     let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
@@ -99,7 +99,7 @@ pub fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
         archive.start_file(name, options(0)).map_err(err)?;
         serde_json::to_writer(&mut archive, &data).map_err(err)?;
     }
-    let dashboard = studio_dashboard(root, id)?;
+    let dashboard = dashboard_cache::get(root, id)?;
     archive
         .start_file(DASHBOARD, options(dashboard.get().len() as u64))
         .map_err(err)?;
@@ -119,7 +119,7 @@ pub fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
     Ok(())
 }
 
-pub fn export_file(root: &Path, id: &str, out: &Path) -> Result<Value> {
+pub(super) fn export_file(root: &Path, id: &str, out: &Path) -> Result<()> {
     if !out
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("btresult"))
@@ -134,7 +134,7 @@ pub fn export_file(root: &Path, id: &str, out: &Path) -> Result<Value> {
     export(root, id, tmp.as_file_mut())?;
     tmp.as_file().sync_all().map_err(err)?;
     tmp.persist(out).map_err(err)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn metadata(zip: &mut ZipArchive<File>, name: &str) -> Result<Value> {
@@ -155,7 +155,7 @@ fn metadata(zip: &mut ZipArchive<File>, name: &str) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(err)
 }
 
-pub fn import(root: &Path, file: File) -> Result<Value> {
+pub(super) fn import(root: &Path, file: File) -> Result<Value> {
     let mut zip = ZipArchive::new(file).map_err(|e| format!("Invalid result archive: {e}"))?;
     let envelope = metadata(&mut zip, "result.json")?;
     if envelope["format"] != VERSION {
@@ -229,7 +229,7 @@ pub fn import(root: &Path, file: File) -> Result<Value> {
             return Err("Incomplete dashboard".into());
         }
         bt_local_db::Embedded::validate_import(&data, id)?;
-        let db = bt_local_db::Embedded::open(tmp.path(), native::key()?, true)?;
+        let db = bt_local_db::Embedded::open(tmp.path(), run::key()?, true)?;
         db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
     }
     atomic_json(&staged.join("run.json"), record)?;
