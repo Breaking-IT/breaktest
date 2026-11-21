@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recorder-settings-save"
+description = "Enables the recorder_settings_save command without any pre-configured scope."
+commands.allow = ["recorder_settings_save"]
+
+[[permission]]
+identifier = "deny-recorder-settings-save"
+description = "Denies the recorder_settings_save command without any pre-configured scope."
+commands.deny = ["recorder_settings_save"]

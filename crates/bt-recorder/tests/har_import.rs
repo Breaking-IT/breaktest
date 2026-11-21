@@ -372,39 +372,55 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
 }
 
 #[test]
-fn sec_fetch_headers_are_kept_unless_switched_off() {
+fn selected_recorded_origin_controls_profile_and_relative_paths() {
+    let parsed = har::parse(&recording()).unwrap();
+    let origins = har::analyze(&parsed).origins;
+    assert_eq!(origins[0].1, "https://shop.example.com");
+    assert_eq!(origins[1].1, "https://cdn.example.net");
+    let target = "http://localhost:8080/staging";
+    let options = Options { recorded_origin: Some(origins[1].1.clone()), base_url: Some(target.into()), ..Options::default() };
+    let converted = har::convert(&parsed, &options);
+    assert_eq!(converted.plan["profiles"]["recorded"]["http"]["baseUrl"], target);
+    let requests = requests(&converted.plan);
+    assert!(requests.iter().any(|r| r.get("path") == Some(&json!("/app.js"))));
+    assert!(requests.iter().any(|r| r.get("url") == Some(&json!("https://shop.example.com/home"))));
+}
+
+#[test]
+fn sec_headers_are_kept_unless_switched_off() {
     let fetch = json!({"request": {"headers": [
         {"name": "Accept", "value": "*/*"},
         {"name": "Sec-Fetch-Mode", "value": "navigate"},
         {"name": "sec-fetch-site", "value": "same-origin"},
         {"name": "Sec-Fetch-Dest", "value": "document"},
-        {"name": "sec-ch-ua-mobile", "value": "?0"}
+        {"name": "SeC-CH-UA-Mobile", "value": "?0"}
     ]}});
     let recording = json!({"log": {"entries": [
         entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/", 200, fetch.clone()),
         entry("2026-11-10T10:00:01.000Z", 50.0, "GET", "https://shop.example.com/next", 200, fetch),
     ]}}).to_string();
     let parsed = har::parse(&recording).unwrap();
-    assert!(Options::default().include_sec_fetch);
+    assert!(Options::default().include_sec_headers);
     let kept = har::convert(&parsed, &Options::default());
     let headers = |converted: &har::Converted| -> Vec<String> {
         let mut names: Vec<String> = converted.plan["shared"]["headers"].as_object().into_iter().flatten().flat_map(|(_, set)| set.as_object().unwrap().keys().cloned()).collect();
         names.extend(requests(&converted.plan).iter().filter_map(|r| r.get("headers")).flat_map(|h| h.as_object().unwrap().keys().cloned()));
         names
     };
-    for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest"] {
+    for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest", "SeC-CH-UA-Mobile"] {
         assert!(headers(&kept).contains(&header.to_ascii_lowercase()), "{header}: {:#}", kept.plan);
     }
-    let dropped = har::convert(&parsed, &Options { include_sec_fetch: false, ..Options::default() });
-    assert!(!dropped.plan.to_string().to_ascii_lowercase().contains("sec-fetch"), "{:#}", dropped.plan);
-    // Only sec-fetch-* goes; other client hints and the rest stay.
-    assert!(headers(&dropped).contains(&"sec-ch-ua-mobile".to_owned()) && headers(&dropped).contains(&"accept".to_owned()), "{:#}", dropped.plan);
+    let dropped = har::convert(&parsed, &Options { include_sec_headers: false, ..Options::default() });
+    assert!(!dropped.plan.to_string().to_ascii_lowercase().contains("sec-"), "{:#}", dropped.plan);
+    assert!(headers(&dropped).contains(&"accept".to_owned()), "{:#}", dropped.plan);
     assert_eq!(check(&dropped.plan, &dropped.files), Vec::<String>::new());
-    // The option arrives from the wizard as `includeSecFetch`, and is on when absent.
-    let from_wizard: Options = serde_json::from_value(json!({"includeSecFetch": false})).unwrap();
-    assert!(!from_wizard.include_sec_fetch);
+    // The option arrives from the wizard as `includeSecHeaders`, and is on when absent.
+    let from_wizard: Options = serde_json::from_value(json!({"includeSecHeaders": false})).unwrap();
+    assert!(!from_wizard.include_sec_headers);
+    let legacy: Options = serde_json::from_value(json!({"includeSecFetch": false})).unwrap();
+    assert!(!legacy.include_sec_headers);
     let absent: Options = serde_json::from_value(json!({})).unwrap();
-    assert!(absent.include_sec_fetch);
+    assert!(absent.include_sec_headers);
 }
 
 /// Ids are derived from the request alone: the last meaningful path segments and the method
