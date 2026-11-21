@@ -9,6 +9,25 @@ impl Drop for Driver {
 }
 
 impl Client {
+    /// The TCP connection for a WebSocket, opened as an HTTP connection is: through the
+    /// plan's proxy, host addresses, source address and this VU's resolved names.
+    pub(crate) async fn websocket_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        let origin = Origin {
+            // A proxy cannot forward an upgrade: it tunnels ws:// as it does wss://.
+            https: true,
+            host: host.into(),
+            port,
+            version: self.tls.versions,
+            ntlm: None,
+            route: 0,
+        };
+        let (tcp, _) = self
+            .open(&origin, &self.settings, &mut ConnectionInfo::default())
+            .await
+            .map_err(io::Error::other)?;
+        Ok(tcp)
+    }
+
     pub(crate) async fn event_stream(
         &self,
         url: &Url,

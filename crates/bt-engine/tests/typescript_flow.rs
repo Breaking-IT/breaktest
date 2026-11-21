@@ -1657,9 +1657,10 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
                         vu.sample("Binary match",0);
                     }},
                 ]});
-                await vu.wsConnect({...options,socketId,existingSessionAction:"reuse",on:[
+                const reused=await vu.wsConnect({...options,socketId,existingSessionAction:"reuse",on:[
                     {match:{exact:"challenge:123"},handle:async()=>{throw Error("reuse replaced the handlers");}}
                 ]});
+                if(!reused.ok || reused.status!==200)throw Error("a reused socket reports no handshake");
                 const duplicate=await vu.wsConnect({...options,socketId,existingSessionAction:"fail"});
                 if(duplicate.ok)throw Error("duplicate connection accepted");
                 const id=vu.id+"/"+vu.iteration+"/"+socketId;
@@ -1702,8 +1703,8 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
         8
     );
     use bt_engine::metrics::Kind;
-    assert_eq!(result.entries[&(Kind::Request, "Prices push".into())].count, 28);
-    assert!(!result.entries.contains_key(&(Kind::Request, "WS Connect / message".into())));
+    assert_eq!(result.entries[&(Kind::Custom, "Prices push".into())].count, 28);
+    assert!(!result.entries.contains_key(&(Kind::Custom, "WS Connect / message".into())));
     for name in ["Handler answered", "Exact match", "Audited reply", "Binary match"] {
         assert_eq!(result.entries[&(Kind::Custom, name.into())].count, 8, "{name}");
     }
@@ -1761,7 +1762,7 @@ fn sse_streams_match_independently_and_cancel_pending_reads_on_close() {
     assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
     assert_eq!(summary.errors(), 4, "{:?}", reasons(&summary));
     assert_eq!(
-        summary.entries[&(bt_engine::metrics::Kind::Request, "Push".into())].count,
+        summary.entries[&(bt_engine::metrics::Kind::Custom, "Push".into())].count,
         2
     );
 }
@@ -1877,4 +1878,82 @@ fn sse_each_vu_consumes_its_setup_streams_across_iterations() {
     assert_clean(&summary);
     assert_eq!(paths(&fixture).len(), 8);
     assert_eq!(summary.entries[&(bt_engine::metrics::Kind::Request, "SSE Receive".into())].count, 24);
+}
+
+#[test]
+fn websocket_connects_through_the_plans_host_addresses_and_to_ipv6_literals() {
+    // A name only the plan's `hosts` can resolve: the fixture's HTTP server answers the upgrade.
+    let f = fixture_of(|dir, address| {
+        let code = format!(r#"
+            const named = await vu.wsConnect({{socketId:"named", url:"ws://ws.test:{port}/named", timeout:"2s"}});
+            if (named.ok || named.status === 0) throw Error("host address ignored: " + named.status);
+        "#, port = address.port());
+        let mut main = bt_plan::json::script_flow(&bt_plan::json::flow_script(&code));
+        main["onError"] = serde_json::json!("continue");
+        let plan = serde_json::json!({
+            "version": 3,
+            "name": "WebSocket addresses",
+            "profiles": {"local": {"http": {"baseUrl": format!("http://{address}"), "hosts": {"ws.test": "127.0.0.1"}}}},
+            "flows": {"main": main},
+            "tests": {"test": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
+        });
+        bt_plan::from_json(&dir.join("plan.json"), &plan)
+    });
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(paths(&f).contains(&"/named".to_owned()), "{:?}", paths(&f));
+
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else { return };
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut head = [0; 1024];
+        let _ = tcp.read(&mut head).unwrap();
+        tcp.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let code = r#"
+        const literal = await vu.wsConnect({socketId:"v6", url:"ws://[::1]:PORT/", timeout:"2s"});
+        if (literal.status !== 403) throw Error("IPv6 literal not reached: " + literal.status);
+    "#.replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    peer.join().unwrap();
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+}
+
+#[test]
+fn sse_arrivals_are_custom_samples_with_a_bounded_number_of_event_type_names() {
+    use bt_engine::metrics::Kind;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut head = [0; 1024];
+        let _ = tcp.read(&mut head).unwrap();
+        let mut body = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+        for n in 0..40 {
+            body.push_str(&format!("event: order-{n}\ndata: {n}\n\n"));
+        }
+        body.push_str("event: done\ndata: end\n\n");
+        tcp.write_all(body.as_bytes()).unwrap();
+        // Hold the stream open until the flow closes it.
+        let _ = tcp.read(&mut head);
+    });
+    let code = r#"
+        const socketId = "feed";
+        await vu.sseConnect({socketId, url:"http://127.0.0.1:PORT/feed", name:"Feed"});
+        const done = await vu.sseReceive({socketId, match:{eventName:"done"}, timeout:"2s"});
+        if (!done.ok) throw Error("stream not read");
+        await vu.sseClose({socketId});
+    "#.replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    peer.join().unwrap();
+    assert_clean(&s);
+    // The arrivals are no requests: only connect, receive and close are.
+    assert_eq!(s.requests(), 3);
+    let arrivals: Vec<_> = s.entries.keys().filter(|(kind, name)| *kind == Kind::Custom && name.starts_with("Feed / ")).collect();
+    assert_eq!(arrivals.len(), 33, "{arrivals:?}");
+    assert_eq!(s.entries[&(Kind::Custom, "Feed / order-0".into())].count, 1);
+    assert_eq!(s.entries[&(Kind::Custom, "Feed / other".into())].count, 9);
 }

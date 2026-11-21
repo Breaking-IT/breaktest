@@ -569,6 +569,11 @@ fn stream_events(har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMa
                 if let Some(marker) = m.get("_breaktest") {
                     event.transaction_id = text(&marker["transactionId"]);
                     event.transaction_name = text(&marker["transactionName"]);
+                } else if let Some(last) = kept.iter().rev().find(|other| other.start_ms <= event.start_ms) {
+                    // As an outgoing WebSocket message: the transaction of the work it arrived during,
+                    // not that of a connect made long before.
+                    event.transaction_id = last.transaction_id.clone();
+                    event.transaction_name = last.transaction_name.clone();
                 }
                 let name = m["event"].as_str().unwrap_or("message");
                 socket_steps.insert(event.index,json!({"sseReceive":{"socketId":id,"match":{"eventName":name},"timeout":format!("{}ms",timeout.saturating_add(10000))}}));
