@@ -188,10 +188,46 @@ pub struct Progress {
     pub requests: AtomicU64,
     pub errors: AtomicU64,
     pub users: AtomicI64,
+    pub max_users: AtomicI64,
+    // A subsecond spike must survive the one-second VU reporting interval.
+    pub(crate) pending_peak: std::sync::Mutex<Option<(std::time::SystemTime, i32, i32, i32)>>,
+    pub(crate) first_user: std::sync::OnceLock<std::time::Instant>,
+    pub(crate) first_user_signal: std::sync::Weak<std::sync::mpsc::Sender<crate::runner::Report>>,
     pub users_started: AtomicU64,
     pub users_finished: AtomicU64,
     pub dropped_arrivals: AtomicU64,
     pub(crate) sse_arrival_types: crate::sse::ArrivalTypes,
+}
+
+impl Progress {
+    pub(crate) fn start_user(&self) {
+        if self.first_user.get().is_none() {
+            let mut first = false;
+            self.first_user.get_or_init(|| {
+                let instant = std::time::Instant::now();
+                self.increment_users();
+                if let Some(signal) = self.first_user_signal.upgrade() {
+                    let _ = signal.send(crate::runner::Report::FirstUser { instant, at: std::time::SystemTime::now() });
+                }
+                first = true;
+                instant
+            });
+            if first { return; }
+        }
+        self.increment_users();
+    }
+
+    fn increment_users(&self) {
+        let active = self.users.fetch_add(1, Ordering::Relaxed) + 1;
+        let started = self.users_started.fetch_add(1, Ordering::Relaxed) + 1;
+        self.max_users.fetch_max(active, Ordering::Relaxed);
+        {
+            let mut peak = self.pending_peak.lock().unwrap_or_else(|e| e.into_inner());
+            if peak.is_none_or(|(_,users,_,_)| active > i64::from(users)) {
+                *peak = Some((std::time::SystemTime::now(), active as i32, started as i32, self.users_finished.load(Ordering::Relaxed) as i32));
+            }
+        }
+    }
 }
 
 /// One worker thread's results.
@@ -216,6 +252,9 @@ pub struct Recorder {
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
     pub studio_details: bool,
+    pending_scatter_points: bool,
+    pub(crate) all_scatter: bool,
+    pub(crate) scatter: Option<crate::runner::ScatterSeries>,
     pub recent_errors: std::collections::VecDeque<serde_json::Value>,
     pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
     pub(crate) on_first_request: Option<Box<dyn FnOnce(&mut Recorder) + Send>>,
@@ -245,10 +284,11 @@ fn micros_per_tick(precision: MetricsPrecision) -> u64 {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, track_rpm: false, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, track_rpm: false, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, pending_scatter_points: false, all_scatter: true, scatter: None, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
+        if !std::mem::take(&mut self.pending_scatter_points) { return; }
         let Some(window) = self.window.as_mut() else { return };
         let rows: Vec<_> = window.iter_mut().filter(|(_, w)| !w.points.is_empty())
             .map(|((kind,name,parent),w)| serde_json::json!({
@@ -446,10 +486,12 @@ impl Recorder {
             let entry = window.entry((sample.kind, sample.name.to_owned(), sample.parent.map(str::to_owned))).or_default();
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
-            if self.studio_details {
+            if self.studio_details && (self.all_scatter || self.scatter.as_ref().is_some_and(|(kind, name, parent)|
+                kind == sample.kind.as_str() && name == sample.name && parent.as_deref() == sample.parent)) {
                 if entry.points.len() == 128 { entry.points.pop_front(); }
                 // Scatter points keep their completion time even when a retry delays publication.
                 entry.points.push_back((end_ms(), us, sample.ok));
+                self.pending_scatter_points = true;
             }
             entry.min_us = if entry.count == 0 { us } else { entry.min_us.min(us) };
             entry.count += 1;
@@ -549,6 +591,7 @@ pub struct Summary {
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
     pub elapsed: Duration,
+    pub max_users: i64,
     pub dropped_arrivals: u64,
     /// Requests sent but cut off because the test was ending (its duration, or Stop): not
     /// samples, not in the errors, the CSV or BreakTest DB.
@@ -562,6 +605,13 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Studio records custom series identities because the Enterprise request
+    /// stream also accepts custom samples with regular HTTP status codes.
+    pub fn custom_series(&self) -> Option<Vec<(&str, Option<&str>)>> {
+        Some(self.event_rows.as_ref()?.iter().filter(|r| r["kind"] == "custom")
+            .filter_map(|r| Some((r["name"].as_str()?, r["parent"].as_str()))).collect())
+    }
+
     /// The results as JSON, for tools and the Studio.
     pub fn to_json(&self) -> serde_json::Value {
         let seconds = self.elapsed.as_secs_f64().max(0.001);
@@ -768,7 +818,7 @@ mod timing_tests {
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { thresholds: Default::default(), metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
+        let summary = Summary { max_users: 0, thresholds: Default::default(), metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

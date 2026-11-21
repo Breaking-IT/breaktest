@@ -234,7 +234,7 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
             &mut stream,
             200,
             "application/json",
-            json!({"path":state.path,"root":state.root})
+            json!({"path":state.path.is_file().then_some(&state.path),"root":state.root})
                 .to_string()
                 .as_bytes(),
         );
@@ -254,6 +254,39 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
         drop(queue);
         return response(&mut stream, 200, "application/json", body.as_bytes());
     }
+    if method == "POST" && let Some((route, query)) = url.split_once('?')
+        && matches!(route,"/api/import_result" | "/api/export_result")
+    {
+        use std::io::Seek;
+        let args: std::collections::HashMap<_,_> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        let transfer = (|| -> Result<_,String> {
+            if content_type != "application/octet-stream" { return Err("Expected a result archive transfer".into()); }
+            let root = result_root(state,&json!(args))?;
+            let mut file = tempfile::tempfile().map_err(|e|e.to_string())?;
+            if route == "/api/export_result" {
+                crate::results::archive::export(&root,args.get("id").ok_or("Missing run ID")?,&mut file)?;
+                file.rewind().map_err(|e|e.to_string())?;
+                Ok((Some(file),Value::Null))
+            } else {
+                if length == 0 || length as u64 >= bt_local_db::Embedded::available_bytes(&std::env::temp_dir())? {
+                    return Err("Empty result upload or insufficient temporary disk space".into());
+                }
+                let received = std::io::copy(&mut reader.take(length as u64),&mut file).map_err(|e|e.to_string())?;
+                if received != length as u64 {return Err("Incomplete result upload".into());}
+                file.rewind().map_err(|e|e.to_string())?;
+                Ok((None,crate::results::archive::import(&root,file)?))
+            }
+        })();
+        return match transfer {
+            Ok((Some(mut file),_)) => {
+                let size=file.metadata()?.len();
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+                std::io::copy(&mut file,&mut stream).map(|_| ())
+            }
+            Ok((None,row)) => response(&mut stream,200,"application/json",row.to_string().as_bytes()),
+            Err(error) => response(&mut stream,400,"application/json",json!({"error":error}).to_string().as_bytes()),
+        };
+    }
     if method == "POST" && url.starts_with("/api/") {
         if !content_type.starts_with("application/json") || length > 16 * 1024 * 1024 {
             return response(
@@ -267,16 +300,22 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
         reader.read_exact(&mut body)?;
         let result = serde_json::from_slice::<Value>(&body)
             .map_err(|e| e.to_string())
-            .and_then(|args| dispatch(state, &url[5..], &args));
+            .and_then(|args| {
+                if url == "/api/result_history" && args["compact"] == true {
+                    return crate::results::studio_dashboard(&result_root(state, &args)?, arg(&args, "id")?)
+                        .map(|value| Box::<str>::from(value).into_string());
+                }
+                dispatch(state, &url[5..], &args).map(|value| value.to_string())
+            });
         let (status, value) = match result {
             Ok(v) => (200, v),
-            Err(e) => (400, json!({"error":e})),
+            Err(e) => (400, json!({"error":e}).to_string()),
         };
         return response(
             &mut stream,
             status,
             "application/json",
-            value.to_string().as_bytes(),
+            value.as_bytes(),
         );
     }
     if method == "GET" {
@@ -312,6 +351,12 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
 fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args[key].as_str().ok_or_else(|| format!("missing {key}"))
 }
+fn result_root(state: &State, args: &Value) -> Result<PathBuf, String> {
+    let project = state.path(arg(args, "path")?, false)?;
+    let root = crate::results::directory(&project);
+    state.path(root.to_str().ok_or("invalid results path")?, true)
+}
+
 fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, String> {
     // Serialize browser read/compare/write sequences across tabs.
     let _files = if matches!(command, "create_project" | "save_plan" | "delete_file") {
@@ -355,6 +400,26 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         "list_files" => {
             let root = state.path(arg(args, "dir")?, false)?;
             Ok(Value::Array(list_files(&root, &root, 0, &mut 5000)))
+        }
+        "edit_result" => {
+            let root = result_root(state,args)?;
+            let edit = serde_json::from_value(args["edit"].clone()).map_err(|e|e.to_string())?;
+            crate::results::edit_history(&root,edit)
+        }
+        "result_history" => {
+            let root = result_root(state, args)?;
+            if let Some(id) = args["id"].as_str() {
+                let series = args.get("series").cloned().map(serde_json::from_value).transpose().map_err(|e|e.to_string())?;
+                let range=args.get("range").cloned().map(serde_json::from_value).transpose().map_err(|e|e.to_string())?;
+                if let (Some(range),Some(width))=(range,args["chartWidth"].as_f64()) { return crate::results::chart_window(&root,id,range,width); }
+                crate::results::dashboard(&root,id,series.as_ref(),range)
+            } else { crate::results::history(&root,None) }
+        }
+        "scatter" => {
+            if let Some(stdin) = state.child.lock().unwrap().as_mut().and_then(|child| child.stdin.as_mut()) {
+                writeln!(stdin, "{}", json!({"scatter":args["series"]})).map_err(|e| e.to_string())?;
+            }
+            Ok(Value::Null)
         }
         "start" => start(state, args),
         "stop" => {
@@ -646,7 +711,7 @@ fn list_files(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<
             break;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
+        if name.starts_with('.') || bt_plan::stored_result_entry(root,&entry.path()) || matches!(name.as_str(), "target" | "node_modules") {
             continue;
         }
         let Ok(meta) = entry.file_type() else {
@@ -675,10 +740,10 @@ fn list_files(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<
 }
 fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
     let path = state.path(arg(args, "path")?, false)?;
-    let csv = args["csv"]
-        .as_str()
-        .map(|s| state.path(s, true))
-        .transpose()?;
+    if args["validate"] != true {
+        let root = crate::results::directory(&path);
+        state.path(root.to_str().ok_or("invalid results path")?, true)?;
+    }
     if state.running.swap(true, Ordering::AcqRel) {
         return Err("a run is already active".into());
     }
@@ -686,17 +751,16 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command
             .env("BT_STUDIO_INFO_LOG", "1").env("BT_STUDIO_RUN_DETAILS", "1")
-            .args([
-                "--format",
-                "json",
-                if args["validate"].as_bool().unwrap_or(false) {
-                    "validate"
-                } else {
-                    "run"
-                },
-            ])
+            .arg(if args["validate"] == true { "validate" } else { "run" })
             .arg(path)
             .arg("--control");
+        command.arg("--events");
+        if args["validate"] != true {
+            // Studio history and raw sample queries use the open project's database.
+            command.env_remove("BT_DB_URL").env_remove("BT_DB_RUN_ID").env_remove("BT_DB_TOKEN").env_remove("BREAKTEST_DB_ADMIN_TOKEN");
+            if let Some(name) = args["runName"].as_str() { command.arg(format!("--run-name={name}")); }
+            if let Some(notes) = args["description"].as_str() { command.arg(format!("--description={notes}")); }
+        }
         if let Some(test) = args["test"].as_str() {
             command.args(["--test", test]);
         }
@@ -710,9 +774,6 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
         }
         if args["thinkTime"].as_bool() == Some(true) && args["validate"].as_bool() == Some(true) {
             command.arg("--think-time");
-        }
-        if let Some(csv) = csv {
-            command.arg("--csv").arg(csv);
         }
         let mut child = command
             .stdin(Stdio::piped())

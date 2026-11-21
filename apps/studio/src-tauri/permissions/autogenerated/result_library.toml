@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-result-library"
+description = "Enables the result_library command without any pre-configured scope."
+commands.allow = ["result_library"]
+
+[[permission]]
+identifier = "deny-result-library"
+description = "Denies the result_library command without any pre-configured scope."
+commands.deny = ["result_library"]

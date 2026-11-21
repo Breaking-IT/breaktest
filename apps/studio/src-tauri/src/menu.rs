@@ -8,7 +8,7 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuIte
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 13] = ["enable-editor-support", "close-project", "export-pack", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
+const NEED_PLAN: [&str; 12] = ["enable-editor-support", "close-project", "export-pack", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "palette"];
 
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<Handles>>);
@@ -49,7 +49,6 @@ const VIEW: &[(&str, &str, Option<&str>)] = &[
 ];
 const THEMES: &[(&str, &str, Option<&str>)] = &[("theme-system", "Follow the System", None), ("theme-light", "Light", None), ("theme-dark", "Dark", None)];
 const RUN: &[(&str, &str, Option<&str>)] = &[("validate", "Validate", Some("CmdOrCtrl+Enter")), ("run", "Run", Some("CmdOrCtrl+R")), ("stop", "Stop", Some("CmdOrCtrl+."))];
-const RUN_MORE: &[(&str, &str, Option<&str>)] = &[("csv-results", "Save Results as CSV…", None)];
 const TOOLS: &[(&str, &str, Option<&str>)] = &[("enable-editor-support", "Enable editor support", None), ("correlation-rules", "Correlation Rules…", None), ("jmx-report", "Show JMX Import Report", None)];
 const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
 
@@ -113,8 +112,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let view = SubmenuBuilder::new(app, "View").items(&refs(&view_items)).item(&separator()?).item(&appearance).item(&separator()?).item(&PredefinedMenuItem::fullscreen(app, None)?).build()?;
 
     let run_items = items(app, RUN, &mut all)?;
-    let run_more = items(app, RUN_MORE, &mut all)?;
-    let run = SubmenuBuilder::new(app, "Run").items(&refs(&run_items)).item(&separator()?).items(&refs(&run_more)).build()?;
+    let run = SubmenuBuilder::new(app, "Run").items(&refs(&run_items)).build()?;
     let tools_items = items(app, TOOLS, &mut all)?;
     let tools = SubmenuBuilder::new(app, "Tools").items(&refs(&tools_items)).build()?;
     let help_items = items(app, HELP, &mut all)?;
@@ -198,7 +196,7 @@ pub fn menu_state(state: tauri::State<MenuState>, has_plan: bool, running: bool,
     for (id, item) in &handles.items {
         let enabled = match id.as_str() {
             "stop" => running,
-            "validate" | "run" => has_plan && !running,
+            "validate" => has_plan && !running,
             "jmx-report" => has_jmx,
             other if NEED_PLAN.contains(&other) => has_plan,
             _ => true,
@@ -217,7 +215,7 @@ mod tests {
         for id in ["validate", "stop", "save", "save-all", "theme-dark", "theme-system"] {
             assert!(stays_in_validation_window(id), "{id}");
         }
-        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "export-pack", "csv-results", "recent:0", "correlation-rules"] {
+        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "export-pack", "recent:0", "correlation-rules"] {
             assert!(!stays_in_validation_window(id), "{id}");
         }
     }
@@ -228,7 +226,7 @@ mod tests {
         // window forward: this lists which, so that adding one is a decision.
         let keep = ["validate", "stop", "save", "save-all"];
         let forward = ["open-plan", "import-har", "import-jmx", "find-replace", "palette", "toggle-mode", "run"];
-        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EXPORT, EDIT, VIEW, THEMES, RUN, RUN_MORE, TOOLS, HELP] {
+        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EXPORT, EDIT, VIEW, THEMES, RUN, TOOLS, HELP] {
             for (id, _, keys) in list {
                 if keys.is_some() {
                     assert!(keep.contains(id) || forward.contains(id), "{id} has a shortcut and no route");

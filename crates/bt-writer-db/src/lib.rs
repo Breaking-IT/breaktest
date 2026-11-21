@@ -16,10 +16,19 @@ const PG_EPOCH_US: i64 = 946_684_800_000_000;
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
+/// In-process access to the same producer routes used by HTTP writers.
+pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
+    /// Every active worker has handed over its samples through this clock and the
+    /// writer has delivered those batches. Later script reports may be backdated.
+    fn committed(&self, _through_us: i64) {}
+    fn post(&self, path: &str, headers: &std::collections::HashMap<String, String>, body: &[u8]) -> Result<serde_json::Value, String>;
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Base URL of the store, for example `http://localhost:8099`.
     pub url: String,
+    pub local: Option<Arc<dyn LocalEndpoint>>,
     pub run_id: String,
     /// One to four comma-separated producer tokens assigned to this generator.
     pub token: String,
@@ -359,22 +368,26 @@ struct Lane {
 }
 
 impl Lane {
-    fn url(&self, path: &str) -> String {
-        format!("{}/runs/{}{path}", self.config.url.trim_end_matches('/'), self.config.run_id)
+    fn request(&self, path: &str, body: &[u8], mut headers: std::collections::HashMap<String, String>) -> Result<(u16, String), String> {
+        let route = format!("/runs/{}{path}", self.config.run_id);
+        headers.insert("authorization".into(), format!("Bearer {}", self.config.token));
+        if let Some(local) = &self.config.local {
+            return Ok(match local.post(&route, &headers, body) {
+                Ok(value) => (200, value.to_string()),
+                Err(error) => (error.split_whitespace().next().and_then(|code| code.parse().ok()).unwrap_or(500), error),
+            });
+        }
+        let mut request = self.agent.post(format!("{}{route}", self.config.url.trim_end_matches('/')));
+        for (key, value) in headers { request = request.header(key, value); }
+        let response = request.send(body).map_err(|e| e.to_string())?;
+        Ok((response.status().as_u16(), response.into_body().read_to_string().map_err(|e| e.to_string())?))
     }
 
     /// Registers with the store. Returns the highest sequence its last checkpoint covers.
     fn hello(&mut self) -> Result<u64, String> {
         let body = serde_json::json!({ "source_clock_us": self.precision.time(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
-        let response = self
-            .agent
-            .post(self.url("/hello"))
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .header("Content-Type", "application/json")
-            .send(body.to_string())
+        let (status, text) = self.request("/hello", body.to_string().as_bytes(), [("content-type".into(), "application/json".into())].into())
             .map_err(|e| format!("cannot reach BreakTest DB at {}: {e}", self.config.url))?;
-        let status = response.status().as_u16();
-        let text = response.into_body().read_to_string().unwrap_or_default();
         if status != 200 {
             return Err(format!("BreakTest DB refused this run or token: {status} {}", text.trim()));
         }
@@ -394,25 +407,17 @@ impl Lane {
         let mut attempt = 0u32;
         let mut last = String::new();
         while Instant::now() < deadline {
-            let mut request = self
-                .agent
-                .post(self.url(path))
-                .header("Authorization", format!("Bearer {}", self.config.token))
-                .header("X-Incarnation", &self.incarnation)
-                .header("X-Sequence", sequence.to_string())
-                .header("X-Run-Id", &self.config.run_id)
-                .header("Content-Type", content_type);
+            let mut headers = std::collections::HashMap::from([
+                ("x-incarnation".into(), self.incarnation.clone()),
+                ("x-sequence".into(), sequence.to_string()),
+                ("x-run-id".into(), self.config.run_id.clone()),
+                ("content-type".into(), content_type.to_owned()),
+            ]);
             if path == "/ingest/batch" {
-                request = request.header("Content-Encoding", "zstd");
+                headers.insert("content-encoding".into(), "zstd".into());
+                if let Some(watermark) = watermark { headers.insert("x-watermark-us".into(), watermark.to_string()); }
             }
-            if let Some(watermark) = watermark.filter(|_| path == "/ingest/batch") {
-                request = request.header("X-Watermark-Us", watermark.to_string());
-            }
-            let response = request.send(body).and_then(|response| {
-                let status = response.status().as_u16();
-                let text = response.into_body().read_to_string()?;
-                Ok((status, text))
-            });
+            let response = self.request(path, body, headers);
             match response {
                 // A connection lost while reading the acknowledgement is ambiguous too.
                 Err(e) => last = e.to_string(),
@@ -738,6 +743,7 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
     let mut next_lane = 0;
     let mut buffered = 0;
     let mut request_rows = 0;
+    let mut published_active_user = false;
     let mut requests = Vec::new();
     let mut transactions = Vec::new();
     let mut errors = Vec::new();
@@ -757,6 +763,8 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
             buffered += message.charge();
         }
         let had_requests = request_rows != 0;
+        let first_active = !published_active_user && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
+        published_active_user |= first_active;
         match received {
             Ok(Message::Rows { worker, chunk, last }) => {
                 request_rows += count_rows(&chunk.requests);
@@ -784,17 +792,19 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
         }
         let first_requests = !had_requests && request_rows != 0;
         let now = Instant::now();
-        if open && !first_requests && buffered < MAX_BATCH_BYTES && now < next_flush {
+        if open && !first_active && !first_requests && buffered < MAX_BATCH_BYTES && now < next_flush {
             continue;
         }
-        // Publish the first request rows early without delaying the usual flush.
-        if !first_requests || now >= next_flush {
+        // Publish startup measurements immediately and preserve the regular flush deadline.
+        if !(first_active || first_requests) || now >= next_flush {
             next_flush = now + Duration::from_secs(1);
         }
         // Complete up to the earliest promise of the workers still running. At the very end
         // everything is complete up to now.
         let running: Vec<Option<i64>> = promised.iter().zip(&finished).filter(|(_, done)| !**done).map(|(p, _)| *p).collect();
-        let watermark = if !open || running.is_empty() { Some(lanes[0].precision.time(SystemTime::now())) } else if backdated_samples { None } else { running.into_iter().min().flatten() };
+        let drained = !open || running.is_empty();
+        let handover = if drained { Some(lanes[0].precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let watermark = handover.filter(|_| drained || !backdated_samples);
         let mut runtime = Vec::new();
         if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
             let time = lanes[0].precision.time(SystemTime::now()).max(lanes[0].watermark);
@@ -815,6 +825,7 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
             state.progress("final_flush");
         }
         flush(lanes, &mut next_lane, parts, watermark)?;
+        if let (Some(local), Some(through)) = (&lanes[0].config.local, handover) { local.committed(through); }
         state.queued.fetch_sub(buffered, Ordering::Relaxed);
         buffered = 0;
     }
@@ -881,7 +892,7 @@ mod tests {
     use super::*;
 
     fn config() -> Config {
-        Config { url: "http://localhost:1".into(), run_id: "run-1".into(), token: "t".repeat(32), location: "Local".into(), node_name: "node".into(), error_details: true, response_bodies: false, queue_bytes: DEFAULT_QUEUE_BYTES }
+        Config { local: None, url: "http://localhost:1".into(), run_id: "run-1".into(), token: "t".repeat(32), location: "Local".into(), node_name: "node".into(), error_details: true, response_bodies: false, queue_bytes: DEFAULT_QUEUE_BYTES }
     }
 
     fn sample(rows: &mut Rows, name: &str) {

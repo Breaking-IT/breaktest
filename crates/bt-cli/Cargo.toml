@@ -16,6 +16,21 @@ bt-writer-db = { path = "../bt-writer-db" }
 bt-recorder = { path = "../bt-recorder" }
 bt-import = { path = "../bt-import" }
 clap = { version = "4", features = ["derive", "env"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+serde = "1"
+tempfile = "3"
 getrandom = "0.4"
 hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+url = "2"
+sha2 = "0.10"
+
+bt-local-db = { path = "../bt-local-db" }
+zstd = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook-registry = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

@@ -15,7 +15,7 @@ bt-import = { path = "../../../crates/bt-import" }
 bt-plan = { path = "../../../crates/bt-plan" }
 bt-recorder = { path = "../../../crates/bt-recorder" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 uuid = { version = "1", features = ["v4"] }
