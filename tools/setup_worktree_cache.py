@@ -71,10 +71,8 @@ def main():
         'CARGO_AUTOPRUNE_MAX_SIZE = "12G"\n'
     )
     settings = MARKER + body
-    # Builds in other worktrees may read this file while the installer is rerun.
     previous = config.read_bytes() if config.is_file() else None
     legacy = previous if previous and not previous.startswith(MARKER.encode()) else None
-    replace(config, settings)
 
     # This file is machine-local and can also be generated on historical branches.
     exclude = common / "info/exclude"
@@ -90,22 +88,30 @@ def main():
         with hook.open("x") as stream:
             stream.write(HOOK)
     hook.chmod(0o755)
+    roots = []
     for field in git("worktree", "list", "--porcelain", "-z").split(b"\0"):
         if field.startswith(b"worktree "):
             root = Path(os.fsdecode(field[len(b"worktree "):]))
             if (root / ".git").exists():
-                local = root / ".cargo/config.toml"
-                if not local.parent.is_symlink() and not local.is_symlink() and local.is_file():
-                    current = local.read_bytes()
-                    # Only the clone's exact unmarked template is eligible for migration.
-                    if current.startswith(MARKER.encode()) or current == legacy:
-                        if current != settings.encode():
-                            replace(local, settings)
-                            print(f"Updated generated Cargo configuration in {root}")
-                        continue
-                subprocess.run([hook, "", "", "1"], cwd=root, check=True)
-                if not local.is_file() or local.read_bytes() != settings.encode():
-                    print(f"Kept existing Cargo configuration in {root}")
+                roots.append(root)
+
+    for root in roots:
+        local = root / ".cargo/config.toml"
+        if local.parent.is_symlink() or local.is_symlink() or not local.is_file():
+            continue
+        current = local.read_bytes()
+        if (current.startswith(MARKER.encode()) or current == legacy) and current != settings.encode():
+            replace(local, settings)
+            print(f"Updated generated Cargo configuration in {root}")
+
+    # Keep the old template available until all legacy copies have migrated, so a retry
+    # can still identify them if an update fails partway through the loop.
+    replace(config, settings)
+    for root in roots:
+        subprocess.run([hook, "", "", "1"], cwd=root, check=True)
+        local = root / ".cargo/config.toml"
+        if not local.is_file() or local.read_bytes() != settings.encode():
+            print(f"Kept existing Cargo configuration in {root}")
     print(f"Worktree cache configured for {common}")
 
 
