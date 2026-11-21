@@ -146,6 +146,38 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
 }
 
 #[test]
+fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second() {
+    let (plan, _) = fixture_with_delay(Duration::from_millis(35));
+    edit_config(&plan, "duration: '30s'", "duration: '3s'");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).env("BT_STUDIO_RUN_DETAILS", "1")
+        .arg("run").arg(&plan).args(["--test","load","--events","--control","--workers","1"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let events = events(output.stdout);
+    let workload = events.iter().find(|event| event["type"] == "workloadStarted").unwrap();
+    assert_eq!(workload["durationSeconds"].as_f64(), Some(3.0));
+    assert!(workload["startMs"].as_u64().is_some());
+    let ticks: Vec<_> = events.iter().filter(|e| e["type"] == "tick").collect();
+    assert_eq!(ticks[0]["users"], 1);
+    assert_eq!(ticks[0]["requests"], 0);
+    assert!(ticks[0]["rows"].as_array().unwrap().is_empty());
+    assert!(events.iter().all(|event| event["type"] != "rawPoints"));
+    let first_interval = ticks[1];
+    assert!(first_interval["seconds"].as_f64().unwrap() - ticks[0]["seconds"].as_f64().unwrap() >= 1.0);
+    let first_row = first_interval["rows"].as_array().unwrap().iter().find(|r| r["kind"] == "request").unwrap();
+    assert!(first_row["count"].as_u64().unwrap() > 1);
+    let mut total = 0;
+    for tick in ticks {
+        for row in tick["rows"].as_array().unwrap() {
+            assert!(row["points"].as_array().unwrap().is_empty());
+            if row["kind"] == "request" { total += row["count"].as_u64().unwrap(); }
+        }
+    }
+    let summary = events.iter().find(|e| e["type"] == "summary").unwrap();
+    assert_eq!(total, summary["requests"].as_u64().unwrap());
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
     let (plan, _) = fixture();
     edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
@@ -168,7 +200,7 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let events = events(output.stdout);
     let summary = events.last().unwrap();
-    let first_tick = events.iter().find(|event| event["type"] == "tick").unwrap();
+    let first_tick = events.iter().find(|event| event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| !rows.is_empty())).unwrap();
     assert_eq!(first_tick["finished"], false);
     assert!(first_tick["rows"].as_array().unwrap().iter().any(|row| row["parent"] == "First" && row["p50Ms"].is_number()));
     let rows = summary["rows"].as_array().unwrap();
@@ -253,7 +285,7 @@ fn check_load_stop(during_sleep: bool) {
     }
     let events = reader.join().unwrap();
     if during_sleep {
-        let first = events.iter().find(|event| event["type"] == "tick").unwrap();
+        let first = events.iter().find(|event| event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| !rows.is_empty())).unwrap();
         assert!(first["seconds"].as_f64().unwrap() < 1.0, "{first}");
         assert_eq!(first["rows"][0]["name"], "Home");
         assert_eq!(first["rows"][0]["count"], 1);
@@ -1102,5 +1134,311 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
     assert_eq!(error["responseBody"], "ok", "{error}");
     assert_eq!(error["protocol"], "HTTP/1.1", "{error}");
     assert!(error["responseHeaders"].as_str().unwrap().starts_with("HTTP/1.1 200"), "{error}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
+    let (plan, _) = fixture_with_delay(Duration::from_millis(5));
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    edit_config(&plan, "duration: '30s'", r#"duration: '5s', thresholds: [
+        { scope: 'request', metric: 'errorPct', lte: 50 },
+        { scope: 'request', metric: 'peakRpm', gte: 1 },
+        { scope: 'transaction', name: 'Visit', metric: 'p95Ms', condition: '>', limit: 0 },
+    ]"#);
+    write_flow(&plan, r#"await vu.transaction('Visit', async () => {
+        await vu.get('/', { name: 'Good' });
+        await vu.get('/', { name: 'Bad', check: {status: 404} });
+    });"#);
+    let run = |command: &str| Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg(command).arg(&plan).args(["--test", "load", "--events"]).output().unwrap();
+    let pass = run("run");
+    assert!(pass.status.success(), "{}", String::from_utf8_lossy(&pass.stderr));
+    let summary = events(pass.stdout).pop().unwrap();
+    assert_eq!(summary["thresholds"][0]["observed"], 50.0);
+    assert_eq!(summary["thresholds"][1]["passed"], true);
+    let all = summary["thresholdBaseline"].as_array().unwrap().iter()
+        .find(|r| r["scope"] == "request" && r["name"].is_null()).unwrap();
+    assert_eq!(all["count"], 2);
+    assert_eq!(all["values"]["errorPct"], 50.0);
+    assert_eq!(all["values"]["peakRpm"], 1.0);
+    let combined = "{ scope: 'request', metric: 'errorPct', lte: 50 }";
+    let individual = "{ scope: 'request', aggregation: 'individual', metric: 'errorPct', lte: 50 }";
+    edit_config(&plan, combined, &format!("{combined}, {individual}"));
+    let mixed = run("run");
+    assert_eq!(mixed.status.code(), Some(1));
+    let summary = events(mixed.stdout).pop().unwrap();
+    let results = summary["thresholds"].as_array().unwrap();
+    assert_eq!(results[0]["passed"], true);
+    for (name, passed) in [("Good", true), ("Bad", false)] {
+        let row = results.iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(row["passed"], passed);
+    }
+    edit_config(&plan, &format!("{combined}, {individual}"), combined);
+    edit_config(&plan, "lte: 50", "lt: 50");
+    edit_config(&plan, "gte: 1", "gt: 1");
+    edit_config(&plan, "name: 'Visit'", "name: 'Missing'");
+    let fail = run("run");
+    assert_eq!(fail.status.code(), Some(1));
+    let summary = events(fail.stdout).pop().unwrap();
+    assert_eq!(summary["thresholds"][0]["passed"], false);
+    assert_eq!(summary["thresholds"][1]["passed"], false);
+    assert_eq!(summary["thresholds"][2]["reason"], "no matching samples");
+    write_flow(&plan, VISIT);
+    let validate = run("validate");
+    assert!(validate.status.success());
+    assert_eq!(events(validate.stdout).pop().unwrap()["thresholds"], serde_json::json!([]));
+    edit_config(&plan, "lt: 50", "lt: 101");
+    let bad = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).output().unwrap();
+    assert!(!bad.status.success());
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = project(tmp.path(), "localhost", r#"
+        await vu.transaction("Visit", async () => {
+            vu.sample("Page", 10);
+            vu.sample("Page", 20);
+            vu.sample("Page", 900, false);
+        });
+    "#, "{ flow: main, loops: 1 }");
+    let run = |name: &str| Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run").arg(&plan).args(["--test", "load", "--run-name", name, "--description", "comparison"])
+        .env_remove("BT_DB_URL").stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let children = [run("Baseline"), run("Repeat")];
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let history = |root: &Path, id: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
+        command.arg("results").arg("--results-dir").arg(root);
+        if let Some(id) = id { command.args(["--run-id", id]); }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let root = tmp.path().join("results");
+    let list = history(&root, None);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_ne!(list[0]["id"], list[1]["id"]);
+    assert_ne!(list[0]["name"], list[1]["name"]);
+    for record in list.as_array().unwrap() {
+        assert_eq!(record["description"], "comparison");
+        assert_eq!(record["status"], "finished");
+        assert_eq!(record["maxVus"], 1);
+        let id = record["id"].as_str().unwrap();
+        let detail = history(&root, Some(id));
+        assert_eq!(detail["requests"][0]["parent"], "Visit");
+        assert_eq!(detail["requests"][0]["p95"], 19.5);
+        assert_eq!(detail["transactions"][0]["count"], 1);
+        let dashboard = |root: &Path, flags: &[&str]| {
+            let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg("--results-dir").arg(root)
+                .args(["--run-id", id]).args(flags).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        let check_chart = |root: &Path| {
+            let data = dashboard(root, &["--dashboard"]);
+            let ticks = data["ticks"].as_array().unwrap();
+            assert_eq!(ticks.iter().filter_map(|t| t["users"].as_i64()).max(), Some(1));
+            let rows: Vec<_> = ticks.iter().flat_map(|t| t["rows"].as_array().unwrap()).collect();
+            assert_eq!(rows.iter().filter(|r| r["kind"] == "custom").map(|r| r["count"].as_i64().unwrap()).sum::<i64>(), 3);
+            assert_eq!(rows.iter().filter(|r| r["kind"] == "transaction").map(|r| r["count"].as_i64().unwrap()).sum::<i64>(), 1);
+            assert_eq!(data["summary"]["requests"], 0);
+            assert_eq!(data["summary"]["errors"], 1);
+            let series = r#"["custom","Page","Visit"]"#;
+            let points = dashboard(root, &["--scatter", series]);
+            assert_eq!(points.as_array().unwrap().len(), 3);
+            assert!(points.as_array().unwrap().iter().any(|p| p[1] == 900000 && p[2] == false));
+            let range = dashboard(root, &["--window","[0,60]"]);
+            assert!(range.as_array().unwrap().iter().any(|r| r["name"]=="Page" && r["count"]==3 && r["errors"]==1 && r["p95Ms"]==19.5));
+        };
+        let cache = root.join(id).join("studio-dashboard-v1.zst");
+        assert!(cache.is_file(), "projection must be ready when the run finishes");
+        let cached = dashboard(&root, &["--studio-dashboard"]);
+        assert!(cached["summary"]["thresholdBaseline"].as_array().unwrap().iter()
+            .any(|row| row["scope"] == "transaction" && row["name"] == "Visit"));
+        assert_eq!(cached["finalStatistics"], detail);
+        assert!(cached["series"].as_array().unwrap().contains(&serde_json::json!(["custom","Page","Visit"])));
+        std::fs::write(&cache, b"truncated").unwrap();
+        assert_eq!(dashboard(&root, &["--studio-dashboard"]), cached);
+        check_chart(&root);
+        let totals = &record["totals"]["requests"];
+        assert_eq!(totals["count"], 3);
+        assert_eq!(totals["errors"], 1);
+        assert_eq!(totals["avg"], 15.0);
+
+        let archive = tmp.path().join(format!("{id}.btresult"));
+        let archive_path = archive.to_str().unwrap();
+        dashboard(&root, &["--export", archive_path]);
+        let standalone = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results")
+                .arg("--results-dir").arg(standalone.path()).arg("--import").arg(&archive)
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+        assert_eq!(history(standalone.path(), None), serde_json::json!([record]));
+        assert_eq!(dashboard(standalone.path(), &["--studio-dashboard"]), cached);
+        check_chart(standalone.path());
+
+        // Enterprise publishes just the sealed data directory under its storage ID.
+        let imported = tempfile::tempdir().unwrap();
+        std::fs::rename(root.join(id).join("data"), imported.path().join(id)).unwrap();
+        let published = history(imported.path(), None);
+        assert_eq!(published[0]["totals"], record["totals"]);
+        assert_eq!(published[0]["maxVus"], 1);
+        assert_eq!(history(imported.path(), Some(id)), detail);
+        check_chart(imported.path());
+        let imported_chart = dashboard(imported.path(), &["--studio-dashboard"]);
+        assert_eq!(imported_chart["finalStatistics"], detail);
+        assert!(!imported.path().join(id).join("studio-dashboard-v1.zst").exists());
+        assert!(!imported.path().join(id).join("run.json").exists());
+    }
+}
+
+#[test]
+fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = project(root.path(), "localhost", r#"
+        await vu.transaction("Visit", async () => {
+            vu.sample("Page", 10);
+            vu.sample("Page", 20, false);
+        });
+        await vu.transaction("Other", async () => { vu.sample("Page", 99); });
+        await vu.sleep("5s");
+    "#, "{ flow: main, loops: 1 }");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run").arg(plan).args(["--test", "load", "--control", "--events", "--workers", "1"])
+        .env("BT_STUDIO_RUN_DETAILS", "1").env_remove("BT_DB_URL")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut subscribed = false;
+    let mut recovered = Vec::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if !subscribed && event["type"] == "tick" && event["rows"].as_array().unwrap().iter().any(|r| r["name"] == "Other") {
+            writeln!(child.stdin.as_mut().unwrap(), r#"{{"scatter":["custom","Page","Visit"]}}"#).unwrap();
+            subscribed = true;
+        }
+        if recovered.is_empty() && event["type"] == "scatterHistory" && event["points"].as_array().unwrap().len() == 2 {
+            recovered = event["points"].as_array().unwrap().iter().map(|p| (p[1].as_i64().unwrap(),p[2].as_bool().unwrap())).collect();
+            writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    recovered.sort_unstable();
+    assert_eq!(recovered, [(10_000, true), (20_000, false)]);
+}
+
+#[test]
+fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
+    use serde_json::{Value, json};
+    let (plan, _) = fixture();
+    let dir = plan.parent().unwrap();
+    write_flow(&plan, "  vu.sample('Warmup', 400); await vu.sleep('800ms'); vu.sample('Measure', 12); await vu.get('/', {name:'Failed check', check:{status:201}}); await vu.sleep('400ms');");
+    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
+    let run = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
+        .args(["--test","load"]).env_remove("BT_DB_URL").output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let results = |args: &[&str]| -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg(&plan).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let edit = |change: Value, success: bool| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg(&plan).arg("--edit")
+            .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &change).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.success(),success,"editing {change}: {}",String::from_utf8_lossy(&output.stderr));
+    };
+    let original = results(&[])[0]["id"].as_str().unwrap().to_owned();
+    edit(json!({"action":"rename","id":original,"name":"Baseline","description":"A saved run"}),true);
+    let initial = results(&[]);
+    assert_eq!(initial[0]["name"],"Baseline");
+    let duration = (initial[0]["endedMs"].as_i64().unwrap()-initial[0]["startedMs"].as_i64().unwrap()) as f64/1000.0;
+    // Startup can take longer than the gap assumed by a fixed trim boundary.
+    // Pick an actual point between the two recorded samples.
+    let sample_ms=|name:&str| {
+        let key=json!(["custom",name,null]).to_string();
+        results(&["--run-id",&original,"--scatter",&key])[0][0].as_i64().unwrap()
+    };
+    let start=(sample_ms("Warmup")+sample_ms("Measure")-2*initial[0]["startedMs"].as_i64().unwrap()) as f64/2000.;
+    edit(json!({"action":"trim","id":original,"start":start,"end":duration,"copy":true}),true);
+    let list = results(&[]);
+    let copy = list.as_array().unwrap().iter().find(|r|r["id"]!=original).unwrap();
+    let id = copy["id"].as_str().unwrap();
+    assert_eq!(copy["description"],"A saved run");
+    assert!((copy["seconds"].as_f64().unwrap() - (duration - start)).abs() < 0.00001);
+    let dashboard = || results(&["--run-id",id,"--studio-dashboard"]);
+    let before = dashboard();
+    assert_eq!(before["startMs"],copy["startedMs"]);
+    assert!(!before["runErrors"].as_array().unwrap().is_empty());
+    let series = ["--run-id",id,"--scatter",r#"["custom","Measure",null]"#];
+    assert_eq!(results(&series).as_array().unwrap().len(),1);
+    assert!(before["finalStatistics"]["requests"].as_array().unwrap().iter().all(|r|r["name"]!="Warmup"));
+    edit(json!({"action":"clear","id":id,"raw":false,"errors":true}),true);
+    assert!(dashboard()["runErrors"].as_array().unwrap().is_empty());
+    assert_eq!(results(&series).as_array().unwrap().len(),1);
+    let zoom=results(&["--run-id",id,"--window","[0,5]","--chart-width","0.01"]);
+    assert_eq!(zoom["width"],0.01);
+    assert!(zoom["observed"].as_array().unwrap().iter().any(|series|
+        series[0]=="custom" && series[1]=="Measure" && series[2][0][1]==12.));
+    assert!(zoom["ticks"].as_array().unwrap().iter().flat_map(|t|t["rows"].as_array().unwrap()).any(|r|r["name"]=="Measure" && r["avgMs"]==12.));
+    edit(json!({"action":"clear","id":id,"raw":true,"errors":false}),true);
+    assert!(results(&series).as_array().unwrap().is_empty());
+    let window=results(&["--run-id",id,"--window","[0,5]"]);
+    assert!(window.as_array().unwrap().iter().any(|r|r["name"]=="Measure" && r["count"]==1 && r["p95Ms"].is_null()));
+    let fallback=results(&["--run-id",id,"--window","[0,5]","--chart-width","0.01"]);
+    assert_eq!(fallback["width"],1.);
+    let after = dashboard();
+    assert_eq!(before["finalStatistics"],after["finalStatistics"]);
+    assert_eq!(before["summary"],after["summary"]);
+    edit(json!({"action":"trim","id":id,"start":0,"end":0.5,"copy":false}),false);
+    edit(json!({"action":"delete","ids":[id,"../invalid"]}),false);
+    assert_eq!(results(&[]).as_array().unwrap().len(),2);
+    assert_eq!(results(&["--run-id",&original,"--studio-dashboard"])["runErrors"].as_array().unwrap().len(),1);
+    edit(json!({"action":"trim","id":original,"start":start,"end":duration,"copy":false}),true);
+    let trimmed = results(&["--run-id",&original,"--studio-dashboard"]);
+    assert!(trimmed["finalStatistics"]["requests"].as_array().unwrap().iter().all(|r|r["name"]!="Warmup"));
+    assert_eq!(results(&[]).as_array().unwrap().len(),2);
+    edit(json!({"action":"delete","ids":[id,original]}),true);
+    let orphan="interrupted-test";
+    let run_dir=dir.join("results").join(orphan);
+    std::fs::create_dir_all(run_dir.join("data")).unwrap();
+    std::fs::write(run_dir.join("run.json"),json!({"id":orphan,"status":"unfinalized","name":"Interrupted"}).to_string()).unwrap();
+    let owner=std::fs::File::create(run_dir.join("data/writer.lock")).unwrap();
+    owner.lock().unwrap();
+    assert_eq!(results(&[])[0]["status"],"unfinalized");
+    edit(json!({"action":"delete","ids":[orphan]}),false);
+    drop(owner);
+    assert_eq!(results(&[])[0]["status"],"interrupted");
+    edit(json!({"action":"delete","ids":[orphan]}),true);
+    assert_eq!(results(&[]),json!([]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn default_local_results_never_block_a_run_but_requested_storage_does() {
+    let (plan, _) = fixture();
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    edit_config(&plan, "duration: '30s'", "duration: '5s', thresholds: [{ scope: 'request', metric: 'errorPct', lte: 0 }]");
+    // A file where the results directory belongs: the store cannot open, like a read-only checkout.
+    std::fs::write(plan.with_file_name("results"), "not a directory").unwrap();
+    let run = |extra: &[&str]| Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run").arg(&plan).args(["--test", "load"]).args(extra).output().unwrap();
+    let plain = run(&[]);
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain.status.success(), "{stderr}");
+    assert!(stderr.contains("running without local results"), "{stderr}");
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("Threshold PASS"));
+    for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
+        let required = run(extra);
+        assert_eq!(required.status.code(), Some(1), "{extra:?}");
+        assert!(!String::from_utf8_lossy(&required.stderr).contains("running without local results"));
+    }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }

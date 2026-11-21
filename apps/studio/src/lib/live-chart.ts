@@ -1,16 +1,25 @@
-import type { MetricsPrecision, RawRows, Tick } from "./backend.ts";
+import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 
 export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
-export type Series = { name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
+export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
+
+const rateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const transactionRateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+const metricFormats = new Map<number, Intl.NumberFormat>();
 
 export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
   if (value == null) return "—";
-  if (unit === "RPS") {
-    return value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (unit === "RPS") return rateFormat.format(value);
+  if (unit === "TPS") return transactionRateFormat.format(value);
+  const digits = unit === "ms" ? timingDecimals : 2;
+  let format = metricFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat(undefined, { maximumFractionDigits: digits });
+    metricFormats.set(digits, format);
   }
-  return value.toLocaleString(undefined, { maximumFractionDigits: unit === "ms" ? timingDecimals : 2 });
+  return format.format(value);
 }
 
 type Count = { count: number; totalMs: number; min: number; max: number };
@@ -22,7 +31,7 @@ function include(stat: Count, row: Tick["rows"][number]) {
   stat.min = Math.min(stat.min, row.minMs ?? NaN);
   stat.max = Math.max(stat.max, row.maxMs);
 }
-type Bucket = Count & { errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
+type Bucket = Count & { vuOnly:boolean; errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
 
 export function niceStep(value: number) {
   if (value <= 0) return 1;
@@ -35,6 +44,13 @@ export function timeStep(end: number) {
 }
 
 export const granularities = [1,2,3,5,10,20,30,60,120,300,600];
+// Enterprise targets 500 visible points. Deep windows read raw timings and
+// keep the Enterprise 100 ms rate buckets alongside observed latency times.
+export function zoomWidth([from,to]:TimeRange,raw:boolean) {
+  const span=to-from;
+  if(raw && span<=5) return .1;
+  return [...(raw?[.1,.25,.5]:[]),...granularities].find(step=>step>=span/500) ?? Math.ceil(span/500);
+}
 export const intervalLabel = (s:number) => s < 60 ? s+"s" : s/60+"m";
 function shortFinal(tick:Tick, previous:number) {
   return tick.finished && tick.seconds - previous < 1;
@@ -42,7 +58,7 @@ function shortFinal(tick:Tick, previous:number) {
 
 /** Select the reporting intervals that overlap the visible range. */
 export function selectTicks(ticks: Tick[], [from, to]: TimeRange) {
-  const first = ticks.findIndex(tick => tick.seconds > from);
+  const first = ticks.findIndex((tick,i) => tick.seconds > from || (i === 0 && from === 0 && tick.seconds === 0));
   if (first < 0 || to <= from) return { start: from, ticks: [] };
   const last = ticks.findIndex((tick, i) => i >= first && tick.seconds >= to);
   return { start: ticks[first - 1]?.seconds ?? 0, ticks: ticks.slice(first, last < 0 ? undefined : last + 1) };
@@ -79,38 +95,25 @@ export function latestRequestValues(ticks:Tick[]) {
   return {rate:count/Math.max(1,last.seconds-start),avgMs:count ? totalMs/count : 0};
 }
 
-export type FirstResponse = { name: string; seconds: number; ms: number };
-
-export function firstRawResponse(rows: RawRows, startMs: number): FirstResponse | null {
-  let first: FirstResponse | null = null;
-  for (const row of rows) {
-    if (row.kind !== "request") continue;
-    for (const [endMs, durationUs] of row.points ?? []) {
-      const seconds = Math.max(0, (endMs - startMs) / 1000);
-      if (!first || seconds < first.seconds) first = { name: row.name, seconds, ms: durationUs / 1000 };
-    }
-  }
-  return first;
-}
-
-export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null, precision = ticks.at(-1)?.metricsPrecision, start = 0) {
+export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1, alreadyBucketed = false) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
   const metricNames = new Set<string>();
   for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
   const metrics=metricNames.size;
   const target = Math.min(600,Math.max(30,Math.floor(3600 / Math.max(1,metrics))));
-  const autoWidth = granularities.find(s=>(end-start)/s<=target) ?? granularities.at(-1)!;
+  const autoWidth = Math.max(minimumWidth, granularities.find(s=>(end-start)/s<=target) ?? granularities.at(-1)!);
   const width = granularity || autoWidth;
   const buckets: Bucket[] = [];
   const names = {requests:new Set<string>(), transactions:new Set<string>(), custom:new Set<string>()};
   let previous = start, lastIndex = -1;
   for (const tick of ticks) {
-    if (tick.seconds <= previous) continue;
+    if (tick.seconds < previous || (tick.seconds === previous && (buckets.length || previous !== 0))) continue;
     const index = Math.floor(previous / width);
     let b = buckets.at(-1);
-    if (!b || (index !== lastIndex && !shortFinal(tick,previous))) {
-      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), custom:new Map(), ...empty() };
+    const vuOnly = !b && !!tick.startup && tick.users > 0 && !tick.requests && !tick.rows.length;
+    if (!b || b.vuOnly || alreadyBucketed || (index !== lastIndex && !shortFinal(tick,previous))) {
+      b = { vuOnly, errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), custom:new Map(), ...empty() };
       buckets.push(b);
       lastIndex = index;
     }
@@ -129,11 +132,16 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
     }
   }
   type Group = keyof typeof names;
-  const rates = (name?: string, group:Group="requests"): Series => ({
-    name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
-    avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(1,end-start) : null,
-    values: buckets.map(b => (name === undefined ? b.count : b[group].get(name)?.count ?? 0) / Math.max(1,b.end - b.start)),
-  });
+  const rates = (name?: string, group:Group="requests"): Series => {
+    return {
+      name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
+      avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(alreadyBucketed ? .000001 : 1,end-start) : null,
+      values: buckets.map(b => {
+        const count = name === undefined ? b.count : b[group].get(name)?.count ?? 0;
+        return b.vuOnly ? null : count / Math.max(alreadyBucketed ? .000001 : 1,b.end - b.start);
+      }),
+    };
+  };
   const times = (name?: string, group:Group="requests"): Series => {
     const total = empty();
     for (const b of buckets) {
@@ -158,22 +166,81 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
   const requests = [...names.requests].sort();
   const transactions = [...names.transactions].sort();
   const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
-  // A worker can deliver an empty interval before its first response window is ready.
-  const preview = requests.length === 0 ? firstResponse : null;
-  const previewTimes = preview ? [preview.seconds] : undefined;
-  const response = (name?: string): Series => {
-    if (!preview) return times(name);
-    const value = timing(preview.ms);
-    return { name: name ?? "Average response time", unit: "ms", min: value, avg: value, max: value, values: [value] };
-  };
   const overviewRate = { ...rates(), color: "#41ae86" };
-  return { width, autoWidth, times: buckets.map(b => b.end), charts: [
-    { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...overviewRate, values: [null], avg: null } : overviewRate, response()] },
+  const latency=times();
+  return { width, autoWidth, end, averageMs:latency.avg, starts: buckets.map(b => b.start),
+    times: buckets.map((b,i) => i === 0 ? b.start : b.end), charts: [
+    { title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
     { title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
-    { title: "Response time per request", times: previewTimes, series: preview ? [response(preview.name)] : requests.map(n=>times(n)) },
+    { title: "Response time per request", series: requests.map(n=>times(n)) },
     { title: "RPS per request", series: requests.map(n=>rates(n)) },
     { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
     ...(names.custom.size ? [{ title: "Custom sample response time", series: [...names.custom].sort().map(n => times(n, "custom")) }] : []),
   ] };
+}
+
+/** Preserve lifetime counts and weighted means while coarsening older chart intervals.
+ * Keep the last minute at native resolution for the live view and scatter selection.
+ * A merged interval has cumulative percentiles at its end but no zoom histogram. */
+export function compactLiveTicks(ticks: Tick[]): Tick[] {
+  if (ticks.length <= 720) return ticks;
+  const recent = ticks.slice(-60);
+  const width = Math.max(2, 2 ** Math.ceil(Math.log2(recent[0].seconds / 300)));
+  const older: Tick[] = [];
+  let bucket = -1;
+  let rows = new Map<string, Tick["rows"][number]>();
+  for (const tick of ticks.slice(0, -60)) {
+    const index = Math.floor(tick.seconds / width);
+    if (index !== bucket) {
+      rows = new Map();
+      older.push({...tick,startup:false,rows:[]});
+      bucket = index;
+    }
+    const merged = older[older.length - 1];
+    Object.assign(merged, {seconds:tick.seconds,users:tick.users,requests:tick.requests,errors:tick.errors,droppedArrivals:tick.droppedArrivals});
+    for (const row of tick.rows) {
+      const key = JSON.stringify([row.kind,row.name,row.parent]);
+      const prev = rows.get(key);
+      if (!prev) {
+        const {latencyBins,points,...stat} = row;
+        rows.set(key,stat);
+        merged.rows.push(stat);
+      } else {
+        const count = prev.count + row.count;
+        prev.avgMs = count ? (prev.avgMs * prev.count + row.avgMs * row.count) / count : 0;
+        prev.count = count;
+        prev.errors += row.errors;
+        const min = Math.min(prev.minMs ?? Infinity,row.minMs ?? Infinity);
+        if (Number.isFinite(min)) prev.minMs = min;
+        prev.maxMs = Math.max(prev.maxMs,row.maxMs);
+        prev.p50Ms = row.p50Ms ?? prev.p50Ms;
+        prev.p95Ms = row.p95Ms ?? prev.p95Ms;
+        prev.p99Ms = row.p99Ms ?? prev.p99Ms;
+      }
+    }
+  }
+  return [...older,...recent];
+}
+
+/** Merge the DB snapshot with the live tail. The store's durations are in
+ * milliseconds. Preserve live microseconds and genuine same-millisecond twins. */
+export function mergeScatterSamples(history: RawPoint[], live: RawPoint[]): RawPoint[] {
+  const limit = 4096;
+  if (!history.length || (live.length === limit && live[0][0] > history[history.length - 1][0])) return live;
+  if (!live.length || history[history.length - 1][0] < live[0][0]) return [...history, ...live].slice(-limit);
+  const identity = ([at, us, ok]: RawPoint) => at + "/" + Math.floor(us / 1000) + "/" + (ok !== false);
+  const counts = new Map<string, number>();
+  for (const sample of live) {
+    if (sample[0] > history[history.length - 1][0]) break;
+    const key = identity(sample);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const previous = history.filter(sample => {
+    const key = identity(sample), matches = counts.get(key) ?? 0;
+    if (!matches) return true;
+    counts.set(key, matches - 1);
+    return false;
+  });
+  return [...previous, ...live].sort((a,b) => a[0] - b[0]).slice(-limit);
 }

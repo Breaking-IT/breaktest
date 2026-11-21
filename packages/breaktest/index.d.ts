@@ -6,6 +6,13 @@ declare const log: typeof logs;
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {
     import type * as Native from "breaktest/native";
+    type ComparisonKey = "lt" | "lte" | "gt" | "gte" | "eq" | "neq";
+    type Comparison = {
+        [K in ComparisonKey]: Record<K, number> & Partial<Record<Exclude<ComparisonKey, K> | "limit" | "condition", never>>
+    }[ComparisonKey];
+    /** An end-of-run rule, for example { scope: "request", metric: "peakRpm", gte: 1200 }. */
+    export type Threshold = (Omit<Native.Threshold, "condition" | "limit"> & Comparison)
+        | (Native.Threshold & Partial<Record<ComparisonKey, never>>);
     type DurationPart = `${number}${"ms" | "s" | "m" | "min" | "h"}`;
     /** Runtime validation also accepts longer unit sequences. */
     export type Duration = "0" | DurationPart | `${DurationPart}${DurationPart}`
@@ -501,6 +508,8 @@ declare module "breaktest" {
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
             metricsPrecision?: Native.MetricsPrecision;
+            /** Evaluated once after a load run; every threshold must pass. */
+            thresholds?: readonly Threshold[];
             /** Workloads and load models for this test. */
             flows: readonly Workload[];
             /** Run these flows before the workloads. */

@@ -40,7 +40,7 @@
 
 <style>
   dialog{width:min(920px,90vw);background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px}dialog::backdrop{background:#0007}dialog button{margin-left:auto}
-  .console { flex: none; border-bottom: 1px solid var(--line); }
+  .console { flex: none; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 3px 8px; }
   label { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
   .messages { max-height:65vh; overflow: auto; padding: 6px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }

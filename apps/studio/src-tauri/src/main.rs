@@ -63,7 +63,7 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         // Hidden files and build output are not part of a test project.
-        if name.starts_with('.') || name == "node_modules" || name == "target" { continue; }
+        if name.starts_with('.') || name == "node_modules" || name == "target" || bt_plan::stored_result_entry(root,&path) { continue; }
         let Ok(meta) = entry.metadata() else { continue };
         *budget -= 1;
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
@@ -257,7 +257,7 @@ fn engine() -> PathBuf {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>, think_time: Option<bool>, flow: Option<String>, parallel: Option<bool>, proxy: Option<String>) -> Result<(), String> {
+fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, on_error: Option<String>, think_time: Option<bool>, flow: Option<String>, parallel: Option<bool>, proxy: Option<String>, run_name: Option<String>, description: Option<String>) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
         return Err("a run is already in progress or draining results".into());
@@ -266,12 +266,18 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
     let mut command = Command::new(&engine);
     if let Some(proxy) = proxy { command.env("BT_STUDIO_PROXY", proxy); }
     command.env("BT_STUDIO_INFO_LOG", "1").env("BT_STUDIO_RUN_DETAILS", "1");
-    command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events").arg("--control");
+    command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--control");
+    command.arg("--events");
+    if !validate {
+        // Studio history and raw sample queries use the open project's database.
+        command.env_remove("BT_DB_URL").env_remove("BT_DB_RUN_ID").env_remove("BT_DB_TOKEN").env_remove("BREAKTEST_DB_ADMIN_TOKEN");
+        if let Some(name) = run_name { command.arg(format!("--run-name={name}")); }
+        if let Some(notes) = description { command.arg(format!("--description={notes}")); }
+    }
     if validate {
         if let Some(flow) = flow { command.args(["--flow", &flow]); }
         if parallel == Some(true) { command.arg("--parallel"); }
     }
-    if let Some(csv) = csv { command.arg("--csv").arg(csv); }
     if let Some(test) = test {
         command.args(["--test", &test]);
     }
@@ -329,6 +335,71 @@ fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn result_history(path: String, id: Option<String>, series: Option<(String,String,Option<String>)>, range:Option<[f64;2]>, chart_width: Option<f64>, compact: Option<bool>) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut command = Command::new(engine());
+        command.arg("results").arg(path);
+        if let Some(id) = id {
+            command.arg("--run-id").arg(id);
+            if series.is_none() && range.is_none() { command.arg(if compact == Some(true) { "--studio-dashboard" } else { "--dashboard" }); }
+            if let Some(series) = series { command.arg("--scatter").arg(serde_json::json!(series).to_string()); }
+            if let Some(width)=chart_width { command.arg("--chart-width").arg(width.to_string()); }
+            if let Some(range)=range { command.arg("--window").arg(serde_json::json!(range).to_string()); }
+        }
+        let output = command.output().map_err(|e| e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+        let json = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        let value = serde_json::value::RawValue::from_string(json).map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(Box::<str>::from(value).into_string()))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn result_library(app: AppHandle) -> Result<String,String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("imported");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn transfer_result(path:String, file:String, id:Option<String>) -> Result<serde_json::Value,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new(engine());
+        cmd.arg("results").arg(path);
+        match id {
+            Some(id) => cmd.arg("--run-id").arg(id).arg("--export"),
+            None => cmd.arg("--import"),
+        };
+        let output = cmd.arg(file).output().map_err(|e|e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+        serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn edit_result(path: String, edit: serde_json::Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut child = Command::new(engine()).arg("results").arg(path).arg("--edit")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .spawn().map_err(|e| e.to_string())?;
+        let sent = serde_json::to_writer(child.stdin.take().unwrap(), &edit);
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+        sent.map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn scatter(running: State<Running>, series: Option<(String, String, Option<String>)>) -> Result<(), String> {
+    if let Some(engine) = running.0.lock().unwrap().as_mut() {
+        if let Some(stdin) = &mut engine.child.stdin {
+            writeln!(stdin, "{}", serde_json::json!({"scatter":series})).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
         let child = &mut active.child;
@@ -377,7 +448,7 @@ fn main() {
             Ok(())
         })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, create_project, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, recorder_settings::recorder_settings_load, recorder_settings::recorder_settings_save, record::record_prepare_certificate, record::record_start, record::record_open_certificate, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, create_project, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, result_history, result_library, transfer_result, edit_result, scatter, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, recorder_settings::recorder_settings_load, recorder_settings::recorder_settings_save, record::record_prepare_certificate, record::record_start, record::record_open_certificate, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

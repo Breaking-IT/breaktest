@@ -696,6 +696,10 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
       const overrides = named.object.properties.find(p => p.name && keyOf(p.name) === "overrides");
       if (overrides && ts.isPropertyAssignment(overrides) && ts.isObjectLiteralExpression(overrides.initializer)) ctx.headerOwner = overrides.initializer;
     }
+    if (named.kind === "test" && next.thresholds !== undefined && read.raw.thresholds === undefined &&
+        named.object.properties.some(p => p.name && keyOf(p.name) === "thresholds")) {
+      throw new Error("This test computes its thresholds. Edit the expression in the code view.");
+    }
     if (named.kind === "test" && next.flows !== undefined) {
       const taken = topNames(named.root), imported = new Map<string, string>();
       next.flows = withFlowReferences(next.flows, read.codes, (chosen) => {

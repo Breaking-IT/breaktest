@@ -8,7 +8,7 @@ const tick = (seconds:number, count:number, avgMs:number):Tick => ({
 });
 test("RPS uses elapsed time and latency gaps differ from zero throughput", () => {
   const { times, charts } = runSeries([tick(2,4,100), tick(3,0,0)]);
-  assert.deepEqual(times,[2,3]);
+  assert.deepEqual(times,[0,3]);
   assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[100,null]]);
   assert.deepEqual(charts[1].series[0].values,[4,4]);
   assert.deepEqual(charts[2].series[0].values,[100,null]);
@@ -16,10 +16,35 @@ test("RPS uses elapsed time and latency gaps differ from zero throughput", () =>
 });
 test("a long run preserves its full range and weights latency by request count", () => {
   const ticks = Array.from({length:1200},(_,i)=>tick(i+1,i%2?3:1,i%2?100:20));
-  const {times,charts} = runSeries(ticks);
+  const {times,charts,end} = runSeries(ticks);
   assert.equal(times.length,600);
   assert.equal(times.at(-1),1200);
+  assert.equal(end,1200);
   assert.equal(charts[0].series[1].values[0],80);
+});
+test("partial startup reports fill the zero-second bucket once and later series keep their actual start", () => {
+  const first = tick(0.08, 1, 12), full = tick(1.02, 3, 4), later = tick(2.02, 1, 30);
+  later.rows[0].name = "Checkout";
+  const graph = runSeries([first, full, later], 1);
+  assert.deepEqual(graph.starts, [0, 1.02]);
+  assert.deepEqual(graph.times, [0, 2.02]);
+  assert.equal(graph.end, 2.02);
+  assert.deepEqual(graph.charts[2].series.map(s => [s.name, s.values]), [
+    ["Cart", [6, null]], ["Checkout", [null, 30]],
+  ]);
+});
+test("the first VU starts the axis without adding a throughput or latency point", () => {
+  const first = {...tick(0,0,0), startup:true, users:1, rows:[]};
+  const waiting = runSeries([first]);
+  assert.deepEqual(waiting.times,[0]);
+  assert.deepEqual(waiting.charts[0].times,[]);
+  assert.deepEqual(waiting.charts[1].series[0].values,[1]);
+  const reports = [first,tick(1,4,5),tick(2,10,16)];
+  const {times,charts} = runSeries(reports);
+  assert.deepEqual(times,[0,1,2]);
+  assert.deepEqual(charts[0].series.map(s=>s.values),[[null,4,10],[null,5,16]]);
+  assert.deepEqual(charts[3].series[0].values,[null,4,10]);
+  assert.equal(charts[0].series[1].avg,(20+160)/14);
 });
 test("transactions have their own throughput and weighted duration even with the same request name", () => {
   const first=tick(2,4,10);
@@ -33,7 +58,8 @@ test("a short final flush joins the preceding interval without a throughput spik
   const a=tick(1,80,50), b=tick(1.01,20,100);
   a.rows[0].errors=2; b.rows[0].errors=3; b.finished=true;
   const graph=runSeries([a,b],1);
-  assert.deepEqual(graph.times,[1.01]);
+  assert.deepEqual(graph.times,[0]);
+  assert.equal(graph.end,1.01);
   assert.deepEqual(graph.charts[0].series[0].values,[100/1.01]);
   assert.deepEqual(graph.charts[0].series[1].values,[60]);
   assert.deepEqual(graph.charts[1].series[1].values,[5]);
@@ -56,6 +82,8 @@ test("elapsed and wall clock axes use readable intervals across minute boundarie
   const wall=timeAxis([0,6],origin,true);
   assert.ok(wall.length>=5);
   assert.ok(wall.every(t=>(origin+Math.round(t.seconds*1000))%1000===0));
+  assert.equal(timeLabel(331.29,origin,false),"5m 31s");
+  assert.equal(timeLabel(59.99,origin,false),"1m");
   assert.equal(timeLabel(60.5,origin,false,true),"1m 0.5s");
 });
 
@@ -73,10 +101,10 @@ test("legend latency uses individual sample extrema and a count-weighted average
 
 test("millisecond charts round the weighted average after combining intervals", () => {
   const ticks = [tick(1, 100, 1.49), tick(2, 10, 2.49)];
-  const millisecond = runSeries(ticks, 5, null, "milliseconds").charts[2].series[0];
+  const millisecond = runSeries(ticks, 5, "milliseconds").charts[2].series[0];
   assert.equal(millisecond.avg, 2);
   assert.deepEqual(millisecond.values, [2]);
-  const microsecond = runSeries(ticks, 5, null, "microseconds").charts[2].series[0];
+  const microsecond = runSeries(ticks, 5, "microseconds").charts[2].series[0];
   assert.ok(Math.abs(microsecond.avg! - (100 * 1.49 + 10 * 2.49) / 110) < 1e-9);
 });
 
@@ -87,6 +115,8 @@ test("chart labels use the selected latency precision and one fixed RPS decimal"
   assert.equal(formatChartMetric(2.035, "ms", milliseconds), digit(2));
   assert.equal(formatChartMetric(2.035, "ms", microseconds), `${digit(2)}${decimal}${digit(0)}${digit(3)}${digit(5)}`);
   assert.equal(formatChartMetric(2, "RPS", milliseconds), `${digit(2)}${decimal}${digit(0)}`);
+  assert.equal(formatChartMetric(20, "TPS", milliseconds), (20).toLocaleString(undefined,{minimumFractionDigits:1}));
+  assert.equal(formatChartMetric(11.04, "TPS", milliseconds), (11.04).toLocaleString());
   assert.equal(formatChartMetric(2.16, "RPS", microseconds), `${digit(2)}${decimal}${digit(2)}`);
 });
 
@@ -95,7 +125,7 @@ test("zoom uses overlapping reporting intervals and recalculates weighted chart 
   assert.equal(selectTicks(samples, [11.1, 11.9]).ticks.length, 1);
   const selected = selectTicks(samples, [10, 11.9]);
   assert.deepEqual(selected, { start: 10, ticks: samples.slice(1, 3) });
-  const chart = runSeries(selected.ticks, 1, null, "milliseconds", selected.start).charts[0];
+  const chart = runSeries(selected.ticks, 1, "milliseconds", selected.start).charts[0];
   assert.deepEqual(chart.series.map(s => s.avg), [5, 84]);
   assert.equal(selectTicks(samples, [14, 15]).ticks.length, 0);
 });
@@ -106,23 +136,12 @@ test("zoom percentiles use the combined bucket counts and reject incomplete hist
   assert.ok(Number.isNaN(rangePercentiles(bins, 21).p50Ms));
 });
 
-test("the first raw response previews latency until a request window replaces it", async () => {
-  const { firstRawResponse } = await import("../src/lib/live-chart.ts");
-  const preview = firstRawResponse([
-    { kind: "transaction", name: "Group", points: [[1010, 9000]] },
-    { kind: "request", name: "Later", points: [[1090, 60000]] },
-    { kind: "request", name: "Cart", points: [[1050, 48001, false]] },
-  ], 1000);
-  assert.deepEqual(preview, { name: "Cart", seconds: 0.05, ms: 48.001 });
-  for (const ticks of [[], [{ ...tick(1, 0, 0), rows: [] }]]) {
-    const { charts } = runSeries(ticks, 1, preview);
-    assert.deepEqual(charts[2].times, [0.05]);
-    assert.deepEqual(charts[2].series[0].values, [48.001]);
-    assert.deepEqual(charts[0].series.map(s => s.values), [[null], [48.001]]);
-    assert.deepEqual(charts[3].series, []);
-  }
-  const ticks = [tick(1, 4, 25)];
-  assert.deepEqual(runSeries(ticks, 1, preview), runSeries(ticks, 1));
+test("a run shorter than a second plots the final partial interval once", () => {
+  const first = {...tick(0,0,0), startup:true, users:1, rows:[]};
+  const graph = runSeries([first,{...tick(0.3,2,15), finished:true}]);
+  assert.deepEqual(graph.times,[0,0.3]);
+  assert.deepEqual(graph.charts[0].series[1].values,[null,15]);
+  assert.equal(graph.charts[0].series[1].avg,15);
 });
 
 test("custom timings have their own series even with the same request name", () => {
@@ -131,4 +150,32 @@ test("custom timings have their own series even with the same request name", () 
   const {charts} = runSeries([first]);
   assert.deepEqual(charts[0].series.map(s => s.values), [[1], [10]]);
   assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
+});
+
+test("compacting a long live run preserves totals and weighted latency while bounding history", async () => {
+  const {compactLiveTicks} = await import("../src/lib/live-chart.ts");
+  let ticks: import("../src/lib/backend.ts").Tick[] = [];
+  for (let t=1; t<=10000; t++) {
+    ticks.push({type:"tick",seconds:t,users:1,requests:t,errors:0,rows:[{kind:"request",name:"X",count:1,errors:0,minMs:t,maxMs:t,avgMs:t,p95Ms:t}]});
+    if(ticks.length>720) ticks=compactLiveTicks(ticks);
+  }
+  assert.ok(ticks.length<=720);
+  assert.equal(ticks.reduce((n,t)=>n+t.rows[0].count,0),10000);
+  assert.equal(ticks.reduce((n,t)=>n+t.rows[0].avgMs*t.rows[0].count,0),50005000);
+  assert.equal(ticks.at(-1)?.rows[0].count,1);
+});
+
+test("a DB backfill preserves live precision and repeated samples without counting overlaps twice", async () => {
+  const {mergeScatterSamples} = await import("../src/lib/live-chart.ts");
+  assert.deepEqual(mergeScatterSamples([[1,9000,true],[2,10000,true],[2,10000,true],[2,10000,false]], [[2,10980,true],[3,2000,true]]),
+    [[1,9000,true],[2,10000,true],[2,10000,false],[2,10980,true],[3,2000,true]]);
+});
+
+
+test("historical zoom follows the visible range and respects retained resolution", async () => {
+  const {zoomWidth} = await import("../src/lib/live-chart.ts");
+  assert.equal(zoomWidth([75, 77],true), .1);
+  assert.equal(zoomWidth([75, 81],true), .1);
+  assert.equal(zoomWidth([75, 155],true), .25);
+  assert.equal(zoomWidth([75, 155],false), 1);
 });

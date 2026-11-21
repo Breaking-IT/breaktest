@@ -30,7 +30,6 @@ export function eventLogLines(event: EngineEvent): string[] {
         if (row.kind !== "request") continue;
         for (const [reason, count] of Object.entries(row.reasons ?? {})) lines.push(`[error] ${row.name}: ${reason} (×${count})`);
       }
-      if (event.csv?.error) lines.push(`[error] CSV output: ${event.csv.error}`);
       return lines;
     }
     default: return [];

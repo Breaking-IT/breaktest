@@ -1,11 +1,11 @@
 <script lang="ts">
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import { firstRawResponse, type FirstResponse } from "./lib/live-chart";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { compactLiveTicks, mergeScatterSamples } from "./lib/live-chart";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
@@ -28,7 +28,9 @@
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
   import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
-  import { menuMove, runBlockedMessage } from "./lib/run-menu";
+  import { getIn } from "./lib/form-value";
+  import { plannedPeaks } from "./lib/load-model";
+  import RunHistory from "./lib/RunHistory.svelte";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
@@ -85,7 +87,6 @@
 
   let api = $state.raw<Backend | undefined>();
   let codeEditor = $state<Editor>();
-  let workspace = $state<Workspace>();
 
   // The project: the source text is the single source of truth for both views. The editor holds
   // one of its files at a time: `path` and `text` are that file, `plan` is the project's
@@ -124,58 +125,113 @@
   // The run the engine is on, or was on last: a validation shows in the validation window,
   // a load run in the dock.
   let runMode = $state<"validate" | "run" | null>(null);
-  /** What the dock shows: the last load run, once there was one. */
-  let dockMode = $state<"run" | null>(null);
+
   let running = $state(false);
-  let csv = $state<string | null>(null);
   let engineInfo = $state("");
   let stopping = $state(false);
   let forceStopping = $state(false);
   let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
   let runPrecision = $state<import("./lib/backend").MetricsPrecision>();
-  let firstResponse = $state.raw<FirstResponse | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
+  let runStartMs=$state(0);
+  let workload = $state.raw<{start:number; duration:number}>();
+  // Engine time places samples. The browser's monotonic clock advances the viewport between them.
+  let metricClock = $state.raw<{engineSeconds:number; zeroAt:number} | null>(null);
+  const metricStartMs = $derived(runStartMs + (metricClock?.engineSeconds ?? 0)*1000);
+  function observeMetric(engineSeconds:number) {
+    const now = performance.now();
+    const origin = metricClock?.engineSeconds ?? engineSeconds;
+    const seconds = Math.max(0, engineSeconds-origin);
+    // A delayed first delivery can share a batch with later measurements.
+    // Catch up once if necessary, without moving the axis backwards on late deliveries.
+    const zeroAt = now - seconds*1000;
+    if (!metricClock || zeroAt < metricClock.zeroAt) metricClock = {engineSeconds:origin, zeroAt};
+    return seconds;
+  }
   function addTick(event:Tick) {
     const {recentErrors,rows,...tick}=event;
     if(recentErrors?.length) runErrors=[...recentErrors,...runErrors].sort((a,b)=>b.endMs-a.endMs).slice(0,20);
+    if (!metricClock && !event.users && !event.requests && !event.errors && !rows.length) return;
+    const seconds = observeMetric(event.seconds);
     collectPoints(rows);
     const totals=rows.map(({points,...row})=>row);
-    ticks.push({...tick,rows:totals});
+    ticks = compactLiveTicks([...ticks, {...tick,seconds,rows:totals}]);
   }
-  let runStartMs=$state(0);
+  let scatterKey: string|null=null;
+  let historyScatter: RawPoint[] = [], liveScatter: RawPoint[] = [];
+  let scatterCommands = Promise.resolve();
+  let savedRun=$state<{id:string;startMs:number}|null>(null);
+  let scatterVersion=0;
+  function selectScatter(key:string|null,range?:[number,number]) {
+    const version=++scatterVersion;
+    if(savedRun && api && plan && key) {
+      const offset=(metricStartMs-savedRun.startMs)/1000;
+      const windowRange: [number,number]|undefined=range ? [range[0]+offset,range[1]+offset] : undefined;
+      api.historicalScatter(plan,savedRun.id,JSON.parse(key),windowRange).then(points=>{
+        if(version===scatterVersion) rawPoints=new Map([[key,points]]);
+      }).catch(e=>{if(version===scatterVersion)appendRunLog(String(e));});
+      return;
+    }
+    scatterKey=key; rawPoints=new Map(); pendingPoints=[]; historyScatter=[]; liveScatter=[];
+    scatterCommands=scatterCommands.then(async()=>{
+      if(activeRun) await api?.scatter(key ? JSON.parse(key) : null);
+    }).catch(error=>appendRunLog(String(error)));
+  }
   let pendingPoints:import("./lib/backend").RawRows=[];
   let pointFrame=0;
   function collectPoints(rows:import("./lib/backend").RawRows) {
-    for(const row of rows) if(row.points?.length) pendingPoints.push(row);
+    if(!scatterKey) return;
+    for(const row of rows) {
+      if(row.points?.length && JSON.stringify([row.kind,row.name,row.parent ?? null])===scatterKey) {
+        pendingPoints.push(row);
+        // Background tabs can suspend animation frames while IPC continues.
+        if(pendingPoints.length>32) pendingPoints.shift();
+      }
+    }
     if(!pendingPoints.length || pointFrame) return;
     pointFrame=requestAnimationFrame(()=>{
-      const groups=new Map<string,import("./lib/backend").RawPoint[]>();
-      for(const row of pendingPoints){
-        const key=JSON.stringify([row.kind,row.name,row.parent ?? null]);
-        const points=groups.get(key) ?? [];
-        points.push(...row.points!);
-        groups.set(key,points);
-      }
-      const next=new Map(rawPoints);
-      for(const [key,points] of groups){
-        points.sort((a,b)=>a[0]-b[0]);
-        const prior=next.get(key) ?? [];
-        const combined=[...prior,...points];
-        if(prior.length && points[0][0]<prior[prior.length-1][0]) combined.sort((a,b)=>a[0]-b[0]);
-        next.set(key,combined.slice(-4096));
-      }
-      rawPoints=next; pendingPoints=[]; pointFrame=0;
+      const points = pendingPoints.flatMap(row=>row.points ?? []);
+      liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(-4096);
+      if (scatterKey) rawPoints = new Map([[scatterKey, mergeScatterSamples(historyScatter, liveScatter)]]);
+      pendingPoints=[]; pointFrame=0;
     });
   }
-  let ticks = $state<Tick[]>([]);
+  let ticks = $state.raw<Tick[]>([]);
+  import { failedOnlyThresholds, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  let baselineKey = "";
+  let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
+  function runsFor(key: string): RecentRun[] {
+    if (recentRuns[key]) return recentRuns[key];
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  }
+  const historyKey = (project: string, test: string) => "bt-threshold-runs:" + JSON.stringify([project, test]);
+  setContext<RecentRuns>(recentThresholdRuns, async test => {
+    void historyRevision;
+    if (!plan || !api) return [];
+    const cached = runsFor(historyKey(plan, test));
+    try {
+      const saved = await savedThresholdRuns(api, plan, test);
+      return saved.length ? saved : cached;
+    } catch (error) {
+      if (cached.length) return cached;
+      throw error;
+    }
+  });
+  function rememberRun(result: Summary) {
+    if (!baselineKey || stopping || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
+    const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
+    recentRuns = { ...recentRuns, [baselineKey]: recent };
+    try { localStorage.setItem(baselineKey, JSON.stringify(recent)); } catch { /* Still available for this session. */ }
+  }
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
-  // The list of tests that Run drops down when the plan has more than one.
   let validationChoice = $state("");
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
   const validationTarget = $derived(validationFlows.some(n => n.detail === validationChoice) || ["all-sequential","all-parallel"].includes(validationChoice) ? validationChoice : validationFlows.find(n => n.file === activeFile)?.detail ?? validationFlows[0]?.detail ?? "all-sequential");
-  let runMenuOpen = $state(false);
   const NONE: never[] = [];
 
   // The validation window. Its state lives here, in the window that owns the engine: the
@@ -609,8 +665,56 @@
     localStorage.setItem("bt-default-agent", defaultAgent);
     theme = appearance; settingsOpen = false;
   }
-  let runScreen = $state(false);
-  let runName = $state("");
+  let section = $state<"design"|"run"|"results">("design");
+  let library = $state<string|null>(null), openingResult = $state(false);
+  async function openSavedResults(pickFile:boolean) {
+    if (!api || openingResult) return;
+    openingResult=true; message="";
+    try {
+      const dir=await api.resultLibrary();
+      if (pickFile) {
+        const run=await api.importResult(dir);
+        if (!run) return;
+        window.history.pushState({...window.history.state,studioResult:{plan:dir,id:run.id}},"");
+      } else {
+        window.history.replaceState({...window.history.state,studioResult:null},"");
+      }
+      library=dir;
+    } catch (e) {message=String(e);}
+    finally {openingResult=false;}
+  }
+  let selectedTest = $state(""), runTitle = $state(""), description = $state("");
+  let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
+  const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : checked.tests[0]?.[0] ?? "");
+  const runTestNode = $derived(checked.outline.find(n => n.kind === "test" && n.label === selectedRunTest));
+  let plannedLoad = $state("");
+  $effect(() => {
+    plannedLoad = "";
+    const node = runTestNode;
+    if (section !== "run" || activeRun || reviewLast || !node) return;
+    let current = true;
+    editorProject?.read(node.file ?? "").then(source => {
+      if (!current) return;
+      const model = formModel(source,node);
+      if (!model || model.notes.length) return;
+      const peaks = plannedPeaks(getIn(model.data, model.path));
+      plannedLoad = peaks.map(({model,peak}) => model === "closed"
+        ? `${Math.ceil(peak).toLocaleString()} max VUs`
+        : `${peak.toLocaleString(undefined,{maximumSignificantDigits:4})} max new VUs/s`
+      ).join(" · ");
+    }).catch(() => {});
+    return () => {current = false;};
+  });
+  function viewRunTest() {
+    if (!runTestNode) return;
+    section = "design";
+    view = "ui";
+    void select(runTestNode);
+  }
+  const activeRun = $derived(running && runMode==="run");
+  function openRun() { section="run"; reviewLast=false; }
+  function changeTest(test:string) { selectedTest=test; runTitle=test; description=""; }
+
   let entityError = $state("");
 
   let palette = $state(false);
@@ -985,7 +1089,7 @@
       const opened = await api.open(target);
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
-      runScreen=false; runName=""; plan = path = opened.path;
+      section="design"; library=null; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = opened.path;
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       activeFile = "";
       others = {};
@@ -1207,7 +1311,7 @@
     if (!api || plan === null) return;
     if (running) { message = "Stop the run before closing"; return; }
     if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
-    runScreen=false; runName=""; plan = path = null;
+    section="design"; library=null; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
@@ -1221,7 +1325,7 @@
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
-    validate: () => start(true), run: runPressed, stop, "csv-results": chooseCsv,
+    validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
     shortcuts: () => (help = true),
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
@@ -1241,41 +1345,11 @@
     void invoke("menu_state", { hasPlan: path !== null, running, hasJmx: !!jmx }).catch(() => {});
   });
 
-  /** Run: there is no default test. With one test Run starts it; with more, it drops down the
-   * list of tests to pick one. */
-  function runPressed() {
-    if (running) return;
-    const tests = checked.tests.map(([id]) => id);
-    if (tests.length === 1) void start(false, tests[0]);
-    else if (tests.length) { if (runMenuOpen) closeRunMenu(); else runMenuOpen = true; }
-    // A plan that cannot be read lists no tests: that is not a plan without tests.
-    else message = runBlockedMessage(errors.length);
-  }
-
-  // The list of tests takes the keyboard while it is open: the first test has the focus,
-  // arrows move, Enter starts the test, Escape closes the list and gives the focus back to Run.
-  let runButton = $state<HTMLButtonElement>();
-  let runMenuElement = $state<HTMLDivElement>();
-  const runMenuItems = () => [...(runMenuElement?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-  $effect(() => { if (runMenuOpen && runMenuElement) runMenuItems()[0]?.focus(); });
-  function closeRunMenu(focusRun = true) {
-    runMenuOpen = false;
-    if (focusRun) queueMicrotask(() => runButton?.focus());
-  }
-  function runMenuKey(event: KeyboardEvent) {
-    const items = runMenuItems();
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRunMenu(); return; }
-    if (event.key === "Tab") { closeRunMenu(false); return; }
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); items[current]?.click(); return; }
-    const next = menuMove(current, event.key, items.length);
-    if (next !== null) { event.preventDefault(); items[next].focus(); }
-  }
+  function runPressed() { if (plan) openRun(); }
 
   /** Validate runs every flow once, in the validation window; a load run runs `test`. */
   let starting = false;
   async function start(validate: boolean, test: string | null = null) {
-    runMenuOpen = false;
     if (validate) openValidation();
     if (!api || path === null || running || starting) return;
     if (!validate && !test) { runPressed(); return; }
@@ -1304,16 +1378,17 @@
       eventQueue = [];
       dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false });
     } else {
-      runScreen = true; runName = test ?? ""; closeValidation();
-      dockMode = "run";
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); firstResponse=null; runErrors=[]; ticks = [];
+      baselineKey = plan && test ? historyKey(plan, test) : "";
+      section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
+
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; scatterVersion++; savedRun=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     try {
-      await api.start(plan!, validate ? null : test, validate, csv, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel");
+      await api.start(plan!, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:runTitle.trim() || test || "",description});
     } catch (error) {
       running = false;
       appendRunLog(`[error] ${error}`);
@@ -1343,10 +1418,6 @@
       stopping = force;
       appendRunLog(`[error] ${error}`);
     }
-  }
-  async function chooseCsv() {
-    try { const picked = await api?.pickCsv(); if (picked) csv = picked; }
-    catch (error) { message = String(error); }
   }
 
   let newProjectOpen = $state(false);
@@ -1839,7 +1910,7 @@
     lastProblem = problemKey(problem);
     problemsOpen = false;
     pendingLine = null;
-    runScreen = false;
+    section = "design";
     view = "code";
     await tick();
     codeEditor?.goToLine(problem.line || 1, true, problem.column);
@@ -1883,7 +1954,7 @@
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
     { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
     { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
-    ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => start(false, id) })),
+    ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => { changeTest(id); openRun(); } })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
 
@@ -1919,9 +1990,8 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || jmxImport !== null || notes.length > 0;
+      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || jmxImport !== null || notes.length > 0;
       help = false;
-      if (runMenuOpen) closeRunMenu();
       if (!other && validationOpen && !validationDetached) closeValidation();
     }
   }
@@ -1936,20 +2006,37 @@
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (runMode === "validate") queueValidation(event);
+      else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
+      else if(event.type==="savedRun") savedRun=event;
       else if(event.type==="runClock") { runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
+      else if(event.type==="scatterHistory") {
+        if(scatterKey && JSON.stringify(event.series)===scatterKey) {
+          historyScatter=event.points;
+          rawPoints=new Map([[scatterKey,mergeScatterSamples(historyScatter,liveScatter)]]);
+        }
+      }
       else if(event.type==="rawPoints") {
-        firstResponse ??= firstRawResponse(event.rows, runStartMs);
+        if (!metricClock) {
+          let earliest = Infinity;
+          for (const row of event.rows) for (const point of row.points ?? []) earliest = Math.min(earliest, point[0]);
+          if (Number.isFinite(earliest)) observeMetric((earliest-runStartMs)/1000);
+        }
         collectPoints(event.rows);
       }
       else if (event.type === "tick") addTick(event);
-      else if (event.type === "summary") summary = event;
+      else if (event.type === "summary") { summary = event; rememberRun(event); }
     });
     api.onLog(appendRunLog);
     api.onExit((code) => {
-      appendRunLog(forceStopping ? "[info] Test force stopped" : code === 0 ? "[info] Engine finished" : `[error] Engine ended (exit ${code ?? "unknown"})`);
+      const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
+      const stoppedCleanly = stopping && (code === 0 || (thresholdsFailed && summary?.thresholds?.every(rule => rule.reason === "run stopped early")));
+      appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
+        : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
+        : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
-      else exitCode = forceStopping ? undefined : code;
+      // The finished run stays on screen; "New run" returns to the form.
+      else { exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true; }
     });
     // The detached validation window: what it asks for, and that it was closed. One that is
     // still there from before this window loaded gets the state as it is now.
@@ -1985,18 +2072,22 @@
 
 <div class="app" class:has-plan={path !== null}>
   <header class="bar">
-    <strong class="product">BreakTest Studio</strong>
+    <div class="project-identity"><strong class="product">BreakTest Studio</strong>
     {#if path}
       <span class="plan">{checked.name ?? fileName}</span>{#if root}<span class="dim project" title={root}>project</span>{/if}
       <span class="dim file" title={fileName}>{checked.outline.find((n) => n.kind === "flow" && activeFile !== "" && (n.file ?? "") === activeFile)?.label ?? fileName}{dirty ? " •" : ""}</span>
     {/if}
-    <span class="spacer"></span>
-    {#if path && runScreen}
-      <strong>{running ? "Running" : "Run results"} · {runName}</strong>
-      {#if running}<button onclick={stop} disabled={forceStopping}>{stopping ? "Force Stop" : "Stop"}</button>{/if}
-      <button onclick={()=>runScreen=false}>Back to plan</button>
-    {:else if path}
-      {#if runName}<button onclick={()=>runScreen=true}>Run results</button>{/if}
+    </div>
+    {#if path}
+      <nav class="modes sections" aria-label="Project views">
+        <button class:on={section==="design"} aria-current={section==="design" ? "page" : undefined} onclick={()=>section="design"}>Design</button>
+        <button class:on={section==="run"} aria-current={section==="run" ? "page" : undefined} onclick={openRun} class:active-run={activeRun} aria-label={activeRun ? "Run (active)" : "Run"}>Run</button>
+        <button class:on={section==="results"} aria-current={section==="results" ? "page" : undefined} onclick={()=>section="results"}>Results</button>
+      </nav>
+    {/if}
+    <div class="bar-actions">
+    {#if !path && library}<button onclick={()=>library=null}>Back to Studio</button>{/if}
+    {#if path && section==="design"}
       <button onclick={() => runMenu("import-har")} title={`Import (${mod}I)`}>Import</button>
       <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
       <div class="modes" role="tablist">
@@ -2006,25 +2097,17 @@
       <div class="validation-actions">
         <button onclick={openValidation} title="Open the validation window">Validate</button>
       </div>
-      {#if running}
-        <button onclick={stop} disabled={forceStopping || (stopping && runMode === "validate")}>{stopping ? (runMode === "run" ? "Force Stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
-      {:else}
-        <div class="run-picker">
-          <button class="primary" bind:this={runButton} onclick={runPressed} aria-haspopup={checked.tests.length > 1 ? "menu" : undefined} aria-expanded={checked.tests.length > 1 ? runMenuOpen : undefined} title={checked.tests.length === 1 ? `Run test ${checked.tests[0][0]}` : checked.tests.length ? "Choose the test to run" : "The plan has no test yet"}>Run{checked.tests.length > 1 ? " ▾" : ""} <kbd>{mod}R</kbd></button>
-          {#if runMenuOpen}
-            <!-- Clicking beside the list closes it; Escape does the same from the keyboard. -->
-            <div class="menu-backdrop" role="presentation" onclick={() => closeRunMenu()}></div>
-            <div class="run-menu" role="menu" aria-label="Test to run" tabindex="-1" bind:this={runMenuElement} onkeydown={runMenuKey}>
-              {#each checked.tests as [id] (id)}<button role="menuitem" tabindex="-1" onclick={() => start(false, id)}>{id}<span class="dim">{checked.outline.find((n) => n.kind === "test" && n.label === id)?.detail ?? ""}</span></button>{/each}
-            </div>
-          {/if}
-        </div>
-      {/if}
+    {/if}
+    {#if path && running}
+      <button onclick={stop} disabled={forceStopping || (stopping && runMode==="validate")}>{stopping ? (activeRun ? "Force stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
     {/if}
     <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
+    </div>
   </header>
 
-  {#if path === null}
+  {#if !path && library && api}
+    <RunHistory {api} plan={library} tests={[]} revision={0}/>
+  {:else if path === null}
     <main class="welcome">
       <Backdrop />
       <h1>BreakTest Studio</h1>
@@ -2032,6 +2115,8 @@
       <div class="start">
         <button class="primary" onclick={newPlan}>Create new project</button>
         <button onclick={openFolder}>Open project</button>
+        <button onclick={()=>openSavedResults(true)} disabled={!ready || openingResult}>{openingResult ? "Opening…" : "Import test result…"}</button>
+        <button onclick={()=>openSavedResults(false)} disabled={!ready || openingResult}>Saved results</button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -2058,7 +2143,7 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    <div class="workspace-shell" hidden={runScreen}><Workspace bind:this={workspace} showChat={assistantOpen} {flagCount} onFlags={openFlags}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
         {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
@@ -2070,9 +2155,30 @@
         {#if !textView}<div class="pane"><TypeScriptInspector onRenameProfile={renameSelectedProfile} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
-      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {runPrecision} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
     </Workspace></div>
-    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {runPrecision} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
+    {#if section==="run"}
+      <main class="run-screen" aria-label="Run">
+        {#if activeRun || reviewLast}
+          <Results {api} {plan} runName={lastRun} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
+        {:else}
+          <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
+            <h1>Start a run</h1>
+            <div class="test-choice"><label for="run-test-choice">Test</label>
+              <Dropdown id="run-test-choice" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
+              <button type="button" disabled={!runTestNode} onclick={viewRunTest}>View</button>
+              {#if selectedRunTest}<small class="dim">{plannedLoad || "Load determined by test configuration"}</small>{/if}
+            </div>
+            <label>Run name<input placeholder={selectedRunTest} bind:value={runTitle} /></label>
+            <label>Description<textarea rows="3" bind:value={description}></textarea></label>
+            {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
+            {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
+            <button class="primary" disabled={running || !selectedRunTest}>Start test</button>
+          </form>
+        {/if}
+      </main>
+    {:else if section==="results" && api && plan}
+      {#key plan}<RunHistory {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision}/>{/key}
+    {/if}
     <footer class="status">
       <button class="ghost" onclick={() => problemsOpen = true} aria-label="Show problems" aria-haspopup="dialog">
         {#if visibleErrors}<span class="bad">✕ {visibleErrors}</span>{/if}
@@ -2114,8 +2220,8 @@
     <h2>Studio settings</h2>
     <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
     <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
-    <label>Appearance <select bind:value={appearance}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-    <label>Default AI CLI <select bind:value={agentPreference}>{#each catalog as agent (agent.id)}<option value={agent.id}>{agent.label}</option>{/each}</select></label>
+    <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[{value:"system",label:"System"},{value:"light",label:"Light"},{value:"dark",label:"Dark"}]} /></label>
+    <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
     <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
       <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
@@ -2126,10 +2232,6 @@
     </fieldset>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
-      {#if lastSummary?.csv?.error}<span class="bad" title={lastSummary.csv.error}>CSV incomplete: {lastSummary.csv.error}</span>{:else if lastSummary?.csv?.rows !== undefined}<span>{lastSummary.csv.rows} CSV rows saved</span>{/if}
-      <button onclick={chooseCsv} disabled={running}>CSV results…</button>
-      <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
-      {#if csv}<button class="ghost" disabled={running} onclick={() => csv = null} aria-label="Disable CSV output">×</button>{/if}
 </fieldset>{/if}
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
@@ -2366,24 +2468,36 @@
   .workspace-shell { display:contents }
   .workspace-shell[hidden] { display:none }
   .run-screen { min-height:0; overflow:auto; background:var(--panel) }
+  .modes.sections { display:grid; grid-template-columns:70px 60px 70px; }
+  .modes.sections button { position:relative; display:grid; place-items:center; padding-inline:0; white-space:nowrap; }
+  .sections .active-run::after { content:""; position:absolute; right:6px; width:5px; height:5px; border-radius:50%; background:var(--accent); }
+  .test-choice { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 8px; margin:14px 0; align-items:center; }
+  .test-choice label, .test-choice small { grid-column:1/-1; }
+  .bar-actions { max-width:100%; overflow-x:auto; scrollbar-width:none; }
+  .bar-actions > * { flex-shrink:0; }
+  .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
+  .run-setup h1 {font-size:1.45rem}
+  .run-setup > label {display:grid;gap:5px;margin:14px 0}
+  .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}
   .preferences { width:min(440px,90vw); padding:20px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px }
   .preferences label { display:grid; gap:5px; margin:12px 0 6px }
-  .preferences input,.preferences select { width:100%; box-sizing:border-box; padding:7px }
+  .preferences input,.preferences :global(.dropdown) { width:100%; box-sizing:border-box; padding:7px }
   .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
   .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
   .preferences::backdrop { background:#0006 }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
   .validation-actions button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-  .run-picker { position: relative; }
-  .run-picker .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; }
-  .run-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 200; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
-  .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
-  .run-menu .dim { color: var(--dim); font-size: 11px; }
 
+
+  .project-identity, .bar-actions { display:flex; align-items:center; gap:8px; min-width:0; white-space:nowrap; }
+  .project-identity { overflow:hidden; }
+  .project-identity span { overflow:hidden; text-overflow:ellipsis; }
+  .bar-actions { grid-column:3; justify-self:end; }
   .bar {
     grid-column: 1 / -1;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
     align-items: center;
     gap: 8px;
     padding: 0 12px;

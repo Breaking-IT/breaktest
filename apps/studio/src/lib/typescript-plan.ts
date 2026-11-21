@@ -10,7 +10,7 @@ import { indentWidth } from "./editor-files.ts";
 export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
-export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
+export type TypeScriptNode = OutlineNode & { source: SourceSpan; sampleName?: string | null; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
 /** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
 export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
@@ -232,6 +232,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
         const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
         const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
+        const sampleName = value(options, "name") ?? target;
+        result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
         result.rec = name(value(options, "id")) || name(value(options, "rec")) || undefined; // `id`, or the old `rec`; the field keeps its name
         const after = property(options, "after");
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
@@ -240,6 +242,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       if (isStreamKind(method)) {
         const opts = call.arguments[0];
         const result = make(node, method, name(value(opts, "name")) || streamLabels[method]);
+        const sampleName = value(opts, "name");
+        result.sampleName = sampleName ? ts.isStringLiteralLike(sampleName) ? sampleName.text : null : streamLabels[method].replace("WebSocket ", "WS ");
         if (method === "wsConnect" || method === "sseConnect") result.rec = name(value(opts, "id")) || undefined;
         const handlers = method === "wsConnect" ? value(opts, "on") : undefined;
         if (handlers && ts.isArrayLiteralExpression(handlers)) {
@@ -253,7 +257,11 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         return make(node, method, name(value(call.arguments[0], "name")) || (method === "udpSend" ? "UDP Send" : "UDP Receive"));
       }
       if (method === "sample") return make(node, "custom", name(call.arguments[0]) || "Custom sampler");
-      if (method === "transaction") return make(node, "transaction", name(call.arguments[0]) || "Transaction", body(callback(call.arguments[1])));
+      if (method === "transaction") {
+        const label = call.arguments[0];
+        return { ...make(node, "transaction", name(label) || "Transaction", body(callback(call.arguments[1]))),
+          sampleName: label && ts.isStringLiteralLike(label) ? label.text : null };
+      }
       if (method === "parallel") {
         const branches = call.arguments[0];
         return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)

@@ -90,11 +90,11 @@ export type TickRow = {
   latencyBins?: [number, number][];
 };
 export type MetricsPrecision = "milliseconds" | "microseconds";
-export type Tick = { metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
+export type Tick = { startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type Summary = { thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
-export type EngineEvent = {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+export type EngineEvent = {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { origins: [string, string][]; requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
@@ -136,8 +136,33 @@ export type PackExported = { output: string; files: string[]; total_size: number
 /** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
  * project is done here, in the front end, on top of `readFile` and `listFiles`
  * (typescript-backend.ts); the transports provide the rest (`Transport`). */
+export type RunOptions = {runName:string; description:string};
+export type ScatterSeries = [kind:string,name:string,parent:string|null];
+export type RunStats = {count:number;errors:number;min:number|null;avg:number|null;p50:number|null;p75:number|null;p90:number|null;p95:number|null;p99:number|null;max:number|null;maxRpm?:number};
+export type HistoryEdit =
+  | {action:"rename"; id:string; name:string; description:string}
+  | {action:"trim"; id:string; start:number; end:number; copy:boolean}
+  | {action:"clear"; id:string; raw:boolean; errors:boolean}
+  | {action:"delete"; ids:string[]};
+export type RunRecord = {scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export function resultFilename(run:RunRecord):string {
+  const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
+  return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
+}
+export type RunDetail = { finalStatistics: Record<"requests"|"transactions", (RunStats & {name:string;parent?:string|null})[]>; startMs:number; intervalSeconds:number; ticks:Tick[]; runErrors:RunError[]; summary:Summary };
+
+// The wire format shares series names across intervals. Expand only in the consumer.
+type StoredTick = Omit<Tick, "rows"> & { rows: [number, number, number, number, number, number][] };
+export type StoredDashboard = Omit<RunDetail, "ticks"> & { series: [string, string, string|null][]; ticks: StoredTick[] };
+export function decodeDashboard({series,ticks,...detail}: StoredDashboard): RunDetail {
+  return {...detail, ticks: ticks.map(tick => ({...tick, rows: tick.rows.map(([id,count,errors,avgMs,minMs,maxMs]) => {
+    const [kind,name,parent] = series[id];
+    return {kind,name,parent,count,errors,avgMs,minMs,maxMs};
+  })}))};
+}
+
+
 export interface Backend {
-  pickCsv(): Promise<string | null>;
   /** A data or value file (CSV, JSON, XML) the user picks to copy into the project: its name and
    *  text. The browser reads it from the file picker, as `bt studio` reads only project files. */
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
@@ -206,7 +231,17 @@ export interface Backend {
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
-  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean): Promise<void>;
+  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions): Promise<void>;
+  editResult(path:string, edit:HistoryEdit):Promise<void>;
+  resultLibrary():Promise<string>;
+  exportResult(path:string,run:RunRecord):Promise<boolean>;
+  importResult(path:string):Promise<RunRecord|null>;
+  history(path:string):Promise<RunRecord[]>;
+  runDetail(path:string,id:string):Promise<RunDetail>;
+  historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
+  historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
+  historicalWindow(path:string,id:string,range:[number,number]):Promise<SummaryRow[]>;
+  scatter(series:ScatterSeries|null):Promise<void>;
   stop(force?: boolean): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
@@ -225,8 +260,8 @@ async function tauriBackend(): Promise<Transport> {
   // longer has it (the chat agent changed it on disk) is refused, as in the browser transport.
   const revisions = new Map<string, string>();
   const readFile = async (path: string, trackRevision = true) => { const text = await invoke<string>("read_file", { path }); if (trackRevision) revisions.set(path, text); return text; };
+  const archiveFilter = [{name:"BreakTest result",extensions:["btresult"]}];
   return {
-    pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     chooseDataFile: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml", "yaml", "yml"] }] });
       return typeof picked === "string" ? { name: picked.split(/[\\/]/).pop() || "data.csv", text: await readFile(picked) } : null;
@@ -283,7 +318,24 @@ async function tauriBackend(): Promise<Transport> {
     deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, csv, onError, thinkTime = false, flow = null, parallel = false) => invoke("start", { proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, csv, onError, thinkTime, insecure: false }),
+    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, insecure: false }),
+    editResult: (path,edit) => invoke("edit_result", {path,edit}),
+    resultLibrary: () => invoke("result_library"),
+    exportResult: async (path,run) => {
+      const file = await dialog.save({defaultPath:resultFilename(run),filters:archiveFilter});
+      if (!file) return false;
+      await invoke("transfer_result",{path,id:run.id,file}); return true;
+    },
+    importResult: async path => {
+      const file = await dialog.open({multiple:false,filters:archiveFilter});
+      return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
+    },
+    history: path => invoke("result_history", {path}),
+    runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id,compact:true}).then(decodeDashboard),
+    historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
+    historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
+    historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
+    scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
@@ -399,7 +451,16 @@ function previewBackend(): Transport {
   /** An import writes a project at `out`: here a new, empty one, unless something is there. */
   const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newSingleFileProject(name)); return out; };
   return {
-    pickCsv: async () => "preview-results.csv",
+    editResult: async () => { throw new Error("Open a project to edit saved runs"); },
+    resultLibrary: async () => PREVIEW,
+    importResult: async () => {throw new Error("Open Studio to import a result");},
+    exportResult: async () => {throw new Error("Open Studio to export a result");},
+    history: async () => [],
+    runDetail: async () => { throw Error("No stored preview run"); },
+    historicalScatter: async () => [],
+    historicalChart: async () => ({ticks:[],start:0,width:1}),
+    historicalWindow: async () => [],
+    scatter: async () => {},
     chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),
     initialPath: async () => PREVIEW_CONFIG,
     pickPlan: async () => PREVIEW_CONFIG,
@@ -472,7 +533,7 @@ function previewBackend(): Transport {
     deleteFile: async (path) => { files.delete(path); },
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
-    start: async (_path, _test, validate, _csv, _onError, _thinkTime = false) => {
+    start: async (_path, _test, validate, _onError, _thinkTime = false) => {
       clearInterval(timer);
       stopStream?.();
       if (validate && STREAM > 0) {
@@ -497,6 +558,7 @@ function previewBackend(): Transport {
         onExit(1);
         return;
       }
+      onEvent({type:"workloadStarted",startMs:Date.now(),durationSeconds:30});
       let second = 0;
       const totals = names.map(() => ({ count: 0, errors: 0 }));
       timer = setInterval(() => {

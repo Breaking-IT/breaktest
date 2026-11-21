@@ -88,6 +88,7 @@ struct KeptDetail {
 }
 
 pub struct Stats {
+    successful_by_second: BTreeMap<u64, u64>,
     /// The histogram's values are in the selected load-run precision.
     pub times: Histogram<u64>,
     /// Sum of sample durations in the histogram's unit, independent of bucket rounding.
@@ -115,17 +116,37 @@ impl Stats {
             .collect()
     }
 
-    fn new(precision: MetricsPrecision) -> Stats {
-        Stats { times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+    pub(crate) fn new(precision: MetricsPrecision) -> Stats {
+        Stats { successful_by_second: BTreeMap::new(), times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
     }
 
-    fn merge(&mut self, other: Stats) {
+    pub(crate) fn merge_timings(&mut self, other: &Stats) {
+        for (&second, &count) in &other.successful_by_second {
+            *self.successful_by_second.entry(second).or_default() += count;
+        }
         self.total_ticks += other.total_ticks;
         self.count += other.count;
         self.errors += other.errors;
+        self.times.add(&other.times).expect("compatible run histograms");
+    }
+
+    pub(crate) fn peak_rpm(&self) -> u64 {
+        let mut oldest = self.successful_by_second.iter().peekable();
+        let (mut window, mut peak) = (0, 0);
+        for (&second, count) in &self.successful_by_second {
+            while oldest.peek().is_some_and(|(start, _)| second - **start >= 60) {
+                window -= oldest.next().unwrap().1;
+            }
+            window += count;
+            peak = peak.max(window);
+        }
+        peak
+    }
+
+    fn merge(&mut self, other: Stats) {
+        self.merge_timings(&other);
         self.sent += other.sent;
         self.received += other.received;
-        let _ = self.times.add(&other.times);
         for (reason, count) in other.reasons {
             *self.reasons.entry(reason).or_insert(0) += count;
         }
@@ -167,10 +188,46 @@ pub struct Progress {
     pub requests: AtomicU64,
     pub errors: AtomicU64,
     pub users: AtomicI64,
+    pub max_users: AtomicI64,
+    // A subsecond spike must survive the one-second VU reporting interval.
+    pub(crate) pending_peak: std::sync::Mutex<Option<(std::time::SystemTime, i32, i32, i32)>>,
+    pub(crate) first_user: std::sync::OnceLock<std::time::Instant>,
+    pub(crate) first_user_signal: std::sync::Weak<std::sync::mpsc::Sender<crate::runner::Report>>,
     pub users_started: AtomicU64,
     pub users_finished: AtomicU64,
     pub dropped_arrivals: AtomicU64,
     pub(crate) sse_arrival_types: crate::sse::ArrivalTypes,
+}
+
+impl Progress {
+    pub(crate) fn start_user(&self) {
+        if self.first_user.get().is_none() {
+            let mut first = false;
+            self.first_user.get_or_init(|| {
+                let instant = std::time::Instant::now();
+                self.increment_users();
+                if let Some(signal) = self.first_user_signal.upgrade() {
+                    let _ = signal.send(crate::runner::Report::FirstUser { instant, at: std::time::SystemTime::now() });
+                }
+                first = true;
+                instant
+            });
+            if first { return; }
+        }
+        self.increment_users();
+    }
+
+    fn increment_users(&self) {
+        let active = self.users.fetch_add(1, Ordering::Relaxed) + 1;
+        let started = self.users_started.fetch_add(1, Ordering::Relaxed) + 1;
+        self.max_users.fetch_max(active, Ordering::Relaxed);
+        {
+            let mut peak = self.pending_peak.lock().unwrap_or_else(|e| e.into_inner());
+            if peak.is_none_or(|(_,users,_,_)| active > i64::from(users)) {
+                *peak = Some((std::time::SystemTime::now(), active as i32, started as i32, self.users_finished.load(Ordering::Relaxed) as i32));
+            }
+        }
+    }
 }
 
 /// One worker thread's results.
@@ -178,6 +235,7 @@ pub struct Recorder {
     origin: std::time::Instant,
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
+    pub(crate) track_rpm: bool,
     pub(crate) entries: SeriesEntries,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
@@ -194,6 +252,9 @@ pub struct Recorder {
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
     pub studio_details: bool,
+    pending_scatter_points: bool,
+    pub(crate) all_scatter: bool,
+    pub(crate) scatter: Option<crate::runner::ScatterSeries>,
     pub recent_errors: std::collections::VecDeque<serde_json::Value>,
     pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
     pub(crate) on_first_request: Option<Box<dyn FnOnce(&mut Recorder) + Send>>,
@@ -223,10 +284,11 @@ fn micros_per_tick(precision: MetricsPrecision) -> u64 {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, track_rpm: false, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, pending_scatter_points: false, all_scatter: true, scatter: None, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
+        if !std::mem::take(&mut self.pending_scatter_points) { return; }
         let Some(window) = self.window.as_mut() else { return };
         let rows: Vec<_> = window.iter_mut().filter(|(_, w)| !w.points.is_empty())
             .map(|((kind,name,parent),w)| serde_json::json!({
@@ -424,10 +486,12 @@ impl Recorder {
             let entry = window.entry((sample.kind, sample.name.to_owned(), sample.parent.map(str::to_owned))).or_default();
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
-            if self.studio_details {
+            if self.studio_details && (self.all_scatter || self.scatter.as_ref().is_some_and(|(kind, name, parent)|
+                kind == sample.kind.as_str() && name == sample.name && parent.as_deref() == sample.parent)) {
                 if entry.points.len() == 128 { entry.points.pop_front(); }
                 // Scatter points keep their completion time even when a retry delays publication.
                 entry.points.push_back((end_ms(), us, sample.ok));
+                self.pending_scatter_points = true;
             }
             entry.min_us = if entry.count == 0 { us } else { entry.min_us.min(us) };
             entry.count += 1;
@@ -464,6 +528,9 @@ impl Recorder {
             let parent = self.window.as_ref().and(sample.parent).map(str::to_owned);
             let key = (sample.kind, sample.name.to_owned(), parent);
             let stats = self.entries.entry(key).or_insert_with(|| Stats::new(self.precision));
+            if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
+                *stats.successful_by_second.entry(end_ms() / 1000).or_default() += 1;
+            }
             stats.count += 1;
             stats.sent += sample.sent;
             stats.received += sample.received;
@@ -513,8 +580,9 @@ impl Recorder {
 
 /// The merged results of a run.
 pub struct Summary {
+    pub thresholds: crate::thresholds::ThresholdReport,
     pub metrics_precision: MetricsPrecision,
-    /// Per-series statistics. Empty when the database is the only metrics destination.
+    /// Per-series statistics. Database-only runs retain these when thresholds are configured.
     pub entries: IndexMap<(Kind, String), Stats>,
     pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
@@ -523,6 +591,7 @@ pub struct Summary {
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
     pub elapsed: Duration,
+    pub max_users: i64,
     pub dropped_arrivals: u64,
     /// Requests sent but cut off because the test was ending (its duration, or Stop): not
     /// samples, not in the errors, the CSV or BreakTest DB.
@@ -536,6 +605,13 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Studio records custom series identities because the Enterprise request
+    /// stream also accepts custom samples with regular HTTP status codes.
+    pub fn custom_series(&self) -> Option<Vec<(&str, Option<&str>)>> {
+        Some(self.event_rows.as_ref()?.iter().filter(|r| r["kind"] == "custom")
+            .filter_map(|r| Some((r["name"].as_str()?, r["parent"].as_str()))).collect())
+    }
+
     /// The results as JSON, for tools and the Studio.
     pub fn to_json(&self) -> serde_json::Value {
         let seconds = self.elapsed.as_secs_f64().max(0.001);
@@ -552,6 +628,8 @@ impl Summary {
             "interrupted": self.interrupted,
             "droppedArrivals": self.dropped_arrivals,
             "rows": rows,
+            "thresholds": self.thresholds.results,
+            "thresholdBaseline": self.thresholds.baseline,
             "startupMs": self.time_to_first_byte.map(|d| d.as_secs_f64() * 1000.0),
             "csv": match &self.csv_written {
                 Some(Ok(rows)) => serde_json::json!({ "rows": rows }),
@@ -628,6 +706,13 @@ impl fmt::Display for Summary {
                 )?;
             }
         }
+        for result in &self.thresholds.results {
+            let rule = &result.rule;
+            let measured = result.reason.map(str::to_owned).or_else(|| result.observed.map(|v| v.to_string())).unwrap_or_default();
+            writeln!(f, "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                if result.passed { "PASS" } else { "FAIL" }, rule.scope, rule.name.as_deref().unwrap_or("(all)"),
+                rule.metric, measured, rule.condition, rule.limit)?;
+        }
         let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
         for ((kind, _), stats) in &self.entries {
             if *kind != Kind::Transaction {
@@ -684,6 +769,17 @@ mod timing_tests {
     use super::*;
 
     #[test]
+    fn peak_rpm_merges_seconds_before_selecting_a_rolling_window() {
+        let mut a = Stats::new(MetricsPrecision::Milliseconds);
+        a.successful_by_second.extend([(10, 5), (69, 3), (70, 4)]);
+        assert_eq!(a.peak_rpm(), 8);
+        let mut b = Stats::new(MetricsPrecision::Milliseconds);
+        b.successful_by_second.extend([(70, 2), (150, 7)]);
+        a.merge_timings(&b);
+        assert_eq!(a.peak_rpm(), 9);
+    }
+
+    #[test]
     fn live_and_final_aggregates_use_network_samples_across_worker_merges() {
         for precision in [MetricsPrecision::Milliseconds, MetricsPrecision::Microseconds] {
             aggregated_network_samples(precision);
@@ -722,7 +818,7 @@ mod timing_tests {
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
+        let summary = Summary { max_users: 0, thresholds: Default::default(), metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

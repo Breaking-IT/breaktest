@@ -4,6 +4,11 @@ const clock=new Intl.DateTimeFormat(undefined,{hourCycle:"h23",hour:"2-digit",mi
 const preciseClock=new Intl.DateTimeFormat(undefined,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});
 
 export type TimeRange = [number,number];
+/** Refresh live tick labels at most ten times a second during startup and once a second thereafter. */
+export function liveTickEnd(seconds:number) {
+  const stepsPerSecond = seconds < 1 ? 10 : 1;
+  return Math.ceil(seconds * stepsPerSecond) / stepsPerSecond;
+}
 export function timeAxis(range:TimeRange, startMs:number, absolute:boolean) {
   const [from,to]=range, span=to-from;
   const step=span<4 ? Math.max(.001,niceStep(span/6)) : timeStep(span);
@@ -18,7 +23,7 @@ export function timeAxis(range:TimeRange, startMs:number, absolute:boolean) {
 }
 export function timeLabel(seconds:number,startMs:number,absolute:boolean,fraction=false){
   if(absolute) return (fraction ? preciseClock : clock).format(startMs+Math.round(seconds*1000));
-  const s=Math.max(0,Math.round(seconds*1000)/1000);
+  const s=Math.max(0,fraction ? Math.round(seconds*1000)/1000 : Math.round(seconds));
   if(s<60) return s+"s";
   const minutes=Math.floor(s/60), rest=+(s-minutes*60).toFixed(3);
   return minutes+"m"+(rest?" "+rest+"s":"");

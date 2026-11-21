@@ -595,3 +595,59 @@ leaves them out unless `--include 'recorded/*'`.
   [`native.d.ts`](../packages/breaktest/native.d.ts): every option and its type.
 - [`examples/`](../examples): a purchase flow, a shop with CSV and shared transactions, multipart
   uploads, and the 97-request BenchMark Rust reference flow.
+
+## End-of-run thresholds
+
+Set thresholds on individual tests in `breaktest.config.ts`. For example, these
+rules require checkout p95 at or below 500 ms, fewer than 1% failed requests,
+and a peak of at least 1,200 successful requests per minute.
+
+```ts
+tests: {
+  load: {
+    duration: "10m",
+    flows: [{ flow: checkout }],
+    thresholds: [
+      { scope: "transaction", name: "Checkout", metric: "p95Ms", lte: 500 },
+      { scope: "request", metric: "errorPct", lt: 1 },
+      { scope: "request", metric: "peakRpm", gte: 1200 },
+    ],
+  },
+}
+```
+
+Use `request` or `transaction`. Omitting `name` pools all completed samples
+of that kind (**All Combined**), including samples from setup and teardown. An exact name pools
+that name across flows and parents. For **All Individual**, omit the name and
+set `aggregation: "individual"`. Each observed name gets its own measurement
+and verdict, and any failed member fails the test. For example,
+`{ scope: "request", aggregation: "individual", metric: "errorPct", lt: 1 }`
+checks each named request independently. Percentiles use the merged histogram in the
+test's configured precision. Response-time metrics (milliseconds) are `minMs`,
+`avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
+Use `failedCount` for a count or `errorPct` for failed samples divided by all
+matching samples times 100. Specify one comparison: `lt`, `lte`, `gt`, `gte`, `eq`, or `neq`.
+Existing `condition` and `limit` rules still work.
+
+`peakRpm` counts successful completions in the busiest 60 consecutive one-second
+buckets, including for transaction scopes. Short runs use the actual count.
+Pooled rules combine counts by second before finding the peak. The helper
+suggests a minimum with downward headroom (1,600 observed at 25% suggests
+`gte: 1200`). Older runs without RPM data require a new observation.
+
+`bt run` exits with code 1 when any threshold fails, including a rule with no
+matching samples or a stopped run. Existing engine, script and output failures
+still fail the command. `bt validate` skips load thresholds. The final text
+summary and the `--events` JSON summary report the limit, observation and verdict.
+
+In Studio, select the test and open **Thresholds → Open threshold grid**.
+Choose a saved CLI or Studio run and adjust the headroom (default 25%).
+Each row targets a named request or transaction, All Combined, or All Individual.
+Click a grey limit to accept it, or enter a custom limit. **Apply thresholds**
+adds the selected cells together, updating an existing rule with the same target,
+metric and comparison. A zero-error baseline suggests zero errors.
+The helper lists the latest three eligible runs of the selected test first,
+then up to three from other tests. For All Individual it uses the worst member
+(maximum for upper limits, minimum for peak RPM). Older result bundles offer
+only measurements recoverable from their stored statistics. Save the edited project to use the same
+thresholds in CI.

@@ -1220,7 +1220,22 @@ impl Project {
         }
         // Replace imported function descriptors with stable IDs in tests.
         if let Some(tests) = object.get_mut("tests").and_then(Value::as_object_mut) {
-            for test in tests.values_mut() {
+            for (id, test) in tests.iter_mut() {
+                if let Some(rules) = test.get_mut("thresholds").and_then(Value::as_array_mut) {
+                    for (index, rule) in rules.iter_mut().enumerate() {
+                        if let Some(fields) = rule.as_object_mut() {
+                            for (key, op) in [("lt", "<"), ("lte", "<="), ("gt", ">"), ("gte", ">="), ("eq", "=="), ("neq", "!=")] {
+                                if let Some(limit) = fields.remove(key) {
+                                    if fields.contains_key("condition") || fields.contains_key("limit") {
+                                        return Err(format!("tests.{id}.thresholds[{index}]: specify exactly one comparison"));
+                                    }
+                                    fields.insert("condition".into(), json!(op));
+                                    fields.insert("limit".into(), limit);
+                                }
+                            }
+                        }
+                    }
+                }
                 for key in ["setup", "teardown"] {
                     if let Some(flows) = test.get_mut(key).and_then(Value::as_array_mut) {
                         for flow in flows {
@@ -1889,7 +1904,7 @@ pub fn vars_declaration_of(root: &Path) -> String {
             if path.is_symlink() { continue; }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.is_dir() {
-                if name != "node_modules" && !name.starts_with('.') {
+                if name != "node_modules" && !crate::stored_result_entry(root,&path) && !name.starts_with('.') {
                     walk(root, &path, out);
                 }
             } else if [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].iter().any(|e| name.ends_with(e)) && !name.contains(".d.") {
