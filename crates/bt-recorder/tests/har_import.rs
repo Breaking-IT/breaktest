@@ -387,18 +387,18 @@ fn selected_recorded_origin_controls_profile_and_relative_paths() {
 }
 
 #[test]
-fn the_most_used_origin_is_offered_first_even_when_another_comes_first() {
+fn wizard_origins_follow_file_order_even_when_request_counts_and_timestamps_differ() {
     let recording = json!({"log": {"entries": [
-        entry("2026-11-10T10:00:00.000Z", 10.0, "GET", "https://www.googletagmanager.com/gtm.js", 200, json!({})),
+        entry("2026-11-10T10:00:01.000Z", 10.0, "GET", "https://www.googletagmanager.com/gtm.js", 200, json!({})),
         entry("2026-11-10T10:00:00.100Z", 10.0, "GET", "https://shop.example.com/", 200, json!({})),
         entry("2026-11-10T10:00:00.200Z", 10.0, "GET", "https://shop.example.com/cart", 200, json!({})),
     ]}}).to_string();
     let parsed = har::parse(&recording).unwrap();
     let origins: Vec<_> = har::analyze(&parsed).origins.into_iter().map(|(_, origin)| origin).collect();
-    assert_eq!(origins, ["https://shop.example.com", "https://www.googletagmanager.com"]);
-    // The first offered origin is the one `convert` picks when nothing is chosen.
+    assert_eq!(origins, ["https://www.googletagmanager.com", "https://shop.example.com"]);
+    // Non-wizard callers retain their automatic most-used-origin default.
     let automatic = har::convert(&parsed, &Options::default());
-    assert_eq!(automatic.plan["profiles"]["recorded"]["http"]["baseUrl"], origins[0].as_str());
+    assert_eq!(automatic.plan["profiles"]["recorded"]["http"]["baseUrl"], origins[1].as_str());
 }
 
 #[test]
@@ -408,7 +408,8 @@ fn sec_headers_are_kept_unless_switched_off() {
         {"name": "Sec-Fetch-Mode", "value": "navigate"},
         {"name": "sec-fetch-site", "value": "same-origin"},
         {"name": "Sec-Fetch-Dest", "value": "document"},
-        {"name": "SeC-CH-UA-Mobile", "value": "?0"}
+        {"name": "SeC-CH-UA-Mobile", "value": "?0"},
+        {"name": "Sec-WebSocket-Protocol", "value": "ordinary-http-header"}
     ]}});
     let recording = json!({"log": {"entries": [
         entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/", 200, fetch.clone()),
@@ -422,7 +423,7 @@ fn sec_headers_are_kept_unless_switched_off() {
         names.extend(requests(&converted.plan).iter().filter_map(|r| r.get("headers")).flat_map(|h| h.as_object().unwrap().keys().cloned()));
         names
     };
-    for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest", "SeC-CH-UA-Mobile"] {
+    for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest", "SeC-CH-UA-Mobile", "Sec-WebSocket-Protocol"] {
         assert!(headers(&kept).contains(&header.to_ascii_lowercase()), "{header}: {:#}", kept.plan);
     }
     let dropped = har::convert(&parsed, &Options { include_sec_headers: false, ..Options::default() });
