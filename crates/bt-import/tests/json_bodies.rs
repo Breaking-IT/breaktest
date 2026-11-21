@@ -1,4 +1,5 @@
 //! A recorded JSON request body is written as `json:` when sending it gives the recorded bytes.
+mod common;
 use bt_import::har;
 use serde_json::{Value, json};
 
@@ -19,7 +20,7 @@ fn entry(
     })
 }
 
-/// The converted plan, checked clean.
+/// The converted plan, which reads and prints.
 fn convert(entries: Vec<serde_json::Value>) -> Value {
     let parsed = har::parse(&json!({"log": {"entries": entries}}).to_string()).unwrap();
     let converted = har::convert(
@@ -29,20 +30,7 @@ fn convert(entries: Vec<serde_json::Value>) -> Value {
             ..Default::default()
         },
     );
-    let dir = std::env::temp_dir().join(format!(
-        "bt-json-body-{}-{}",
-        std::process::id(),
-        converted.plan.to_string().len()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &converted.plan);
-    let errors: Vec<String> = loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error)
-        .map(|d| d.to_string())
-        .collect();
-    assert!(errors.is_empty(), "{errors:?}\n{:#}", converted.plan);
+    common::imported(&converted.plan);
     converted.plan
 }
 
@@ -91,17 +79,20 @@ fn a_plain_json_body_is_a_json_object_in_both_formats() {
             || request.get("useHeaders").is_some(),
         "the recorded header stays: {plan:#}"
     );
-    let ts = bt_codegen::emit(&plan).unwrap();
+    let ts = bt_codegen::emit(&bt_codegen::ir::decode(&plan).unwrap()).unwrap();
     assert!(ts.contains(r#"json: { shippingMethod: "standard", items: [{ productId: 1, quantity: 1 }], gift: false, note: null, price: 12.5 },"#), "{ts}");
     assert!(!ts.contains("body:"), "{ts}");
 }
 
 #[test]
 fn key_order_is_kept() {
-    let ts = bt_codegen::emit(&single(
-        "application/json",
-        r#"{"b":1,"a":2,"c":{"z":1,"y":2}}"#,
-    ))
+    let ts = bt_codegen::emit(
+        &bt_codegen::ir::decode(&single(
+            "application/json",
+            r#"{"b":1,"a":2,"c":{"z":1,"y":2}}"#,
+        ))
+        .unwrap(),
+    )
     .unwrap();
     let at = |s: &str| ts.find(s).unwrap_or_else(|| panic!("{s} in {ts}"));
     assert!(at("b: 1") < at("a: 2") && at("z: 1") < at("y: 2"), "{ts}");
@@ -132,7 +123,7 @@ fn a_correlated_value_becomes_a_variable_or_a_template_inside_the_object() {
         "${oauth_access_token}",
         "{plan:#}"
     );
-    let ts = bt_codegen::emit(&plan).unwrap();
+    let ts = bt_codegen::emit(&bt_codegen::ir::decode(&plan).unwrap()).unwrap();
     assert!(ts.contains("token: vu.vars.oauth_access_token,"), "{ts}");
     assert!(
         ts.contains("note: `Bearer ${vu.vars.oauth_access_token}!`"),

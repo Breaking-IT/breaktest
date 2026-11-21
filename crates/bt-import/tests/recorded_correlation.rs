@@ -1,4 +1,5 @@
 //! A BreakTest archive keeps the recorded responses; the import correlates from them.
+mod common;
 use std::io::Write;
 
 fn sampler(name: &str, method: &str, path: &str, exchange: &str, args: &str) -> String {
@@ -95,10 +96,7 @@ fn recorded_responses_of_an_archive_drive_the_correlation_rules() {
             .summary()
             .ends_with("1 correlations applied")
     );
-    let dir = std::env::temp_dir().join(format!("bt-import-corr-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    assert!(!loaded.has_errors(), "{:?}\n{plan:#}", loaded.diagnostics);
+    common::imported(plan);
 }
 
 #[test]

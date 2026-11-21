@@ -319,48 +319,10 @@ impl Pacing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RateScope {
-    /// Shared by every user (of the workload, or that runs the step).
+    /// Shared by every user of the workload.
     Workload,
     /// Each user keeps to the rate on its own.
     User,
-}
-
-/// Wait so that the users reaching this step pass it at most at a rate. Write `120/min`, or
-/// `{ rate: 120/min, scope: user }`. JMeter: a Constant Throughput Timer placed inside a
-/// controller.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum Throttle {
-    Rate(String),
-    Full(ThrottleSpec),
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThrottleSpec {
-    /// Most passes per time, for example `120/min`.
-    pub rate: String,
-    /// `workload` (default): shared by every user that runs this step. `user`: per user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<RateScope>,
-}
-
-impl Throttle {
-    pub fn rate(&self) -> &str {
-        match self {
-            Throttle::Rate(rate) => rate,
-            Throttle::Full(spec) => &spec.rate,
-        }
-    }
-    pub fn per_user(&self) -> bool {
-        matches!(
-            self,
-            Throttle::Full(ThrottleSpec {
-                scope: Some(RateScope::User),
-                ..
-            })
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -377,14 +339,14 @@ pub enum Arrivals {
     Random,
 }
 
-/// What a user does after a failed request, sample or script step.
+/// What a user does after a failed request or a script error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum OnError {
     /// End the iteration; the user starts its next one.
     #[default]
     Stop,
-    /// Go on with the next step.
+    /// Go on with the flow.
     Continue,
     /// End the user: it starts no further iteration.
     StopUser,

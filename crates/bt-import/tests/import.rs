@@ -1,5 +1,6 @@
 //! Imports a hand-written JMX that uses every element the importer converts, plus some it
 //! does not. The fixture is written by `fixtures/make_classic.py`.
+mod common;
 
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -55,14 +56,7 @@ fn requests(value: &Value) -> Vec<&Map<String, Value>> {
 fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     let (out, imported) = import("classic.jmx", "plan");
     let plan = &imported.plan;
-    let loaded = bt_plan::from_json(&out.join("plan.json"), plan);
-    let problems: Vec<String> = loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.code != "unknown-fragment")
-        .map(|d| d.to_string())
-        .collect();
-    assert_eq!(problems, Vec::<String>::new(), "{plan:#}");
+    common::imported(plan);
     let text = plan.to_string();
     let lacks = |key: &str| {
         assert!(
@@ -390,13 +384,7 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "wp2");
-    let plan = bt_plan::from_json(Path::new("/tmp/wp2-import.json"), &imported.plan);
-    assert!(
-        !plan.has_errors(),
-        "{:?}\n{:#}",
-        plan.diagnostics,
-        imported.plan
-    );
+    let p = common::imported(&imported.plan);
     // Shared transactions sit between the profiles and the flows.
     let keys: Vec<&String> = imported.plan.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -418,16 +406,15 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
         "{:#}",
         imported.plan
     );
-    let p = plan.plan.unwrap();
     assert!(p.shared.transactions.contains_key("login"));
-    let bt_plan::model::Step::Call(id) = &p.flows["users"].steps[0] else {
+    let bt_codegen::ir::Step::Call(id) = &p.flows["users"].steps[0] else {
         panic!("no call")
     };
     assert!(p.shared.transactions.contains_key(id));
-    let bt_plan::model::Step::Repeat(r) = &p.flows["users"].steps[1] else {
+    let bt_codegen::ir::Step::Repeat(r) = &p.flows["users"].steps[1] else {
         panic!("no repeat")
     };
-    let bt_plan::model::Step::Request(request) = &r.steps[0] else {
+    let bt_codegen::ir::Step::Request(request) = &r.steps[0] else {
         panic!("no request")
     };
     assert_eq!(
@@ -446,7 +433,7 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
 }
 
 #[test]
-fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
+fn module_targets_inherit_call_site_headers_and_cycles_are_left_out() {
     let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
 <ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <GenericController testclass="GenericController" testname="Original"/><hashTree>
@@ -460,14 +447,12 @@ fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "scope");
-    let p = bt_plan::from_json(Path::new("/tmp/wp2-scopes.json"), &imported.plan);
-    assert!(!p.has_errors(), "{:?}", p.diagnostics);
-    let plan = p.plan.unwrap();
+    let plan = common::imported(&imported.plan);
     let fragment = plan.shared.transactions.values().next().unwrap();
-    let bt_plan::model::Step::Group(g) = &fragment.steps[0] else {
+    let bt_codegen::ir::Step::Group(g) = &fragment.steps[0] else {
         panic!("group")
     };
-    let bt_plan::model::Step::Request(r) = &g.steps[0] else {
+    let bt_codegen::ir::Step::Request(r) = &g.steps[0] else {
         panic!("request")
     };
     assert_eq!(r.headers["X-Scope"], "caller");
@@ -481,12 +466,9 @@ fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
     );
     let source = bt_import::jmx::read_bytes(cyclic.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "cycle");
-    let p = bt_plan::from_json(Path::new("/tmp/wp2-cycle.json"), &imported.plan);
-    assert!(
-        p.diagnostics.iter().any(|d| d.code == "call-cycle"),
-        "{:?}",
-        p.diagnostics
-    );
+    // The call that would never end is not written.
+    let typescript = common::typescript(&imported.plan);
+    assert!(typescript.contains("it calls back to here"), "{typescript}");
 }
 
 #[test]
@@ -510,8 +492,7 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
     assert_eq!(a["response"], "keepOnError");
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());
-    let checked = bt_plan::from_json(std::path::Path::new("/tmp/wp1-import.json"), &imported.plan);
-    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    common::imported(&imported.plan);
     for class in ["DNSCacheManager", "AuthManager"] {
         assert_eq!(imported.report.elements[class].converted, 1);
     }
@@ -599,13 +580,7 @@ fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
     );
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "fork");
-    let checked = bt_plan::from_json(Path::new("/tmp/fork-import.json"), &imported.plan);
-    assert!(
-        !checked.has_errors(),
-        "{:?}\n{:#}",
-        checked.diagnostics,
-        imported.plan
-    );
+    common::imported(&imported.plan);
     let plan: serde_json::Value = imported.plan.clone();
     let steps = &plan["flows"]["users"]["steps"];
     // Defaults are the plan's defaults, so the first fork writes none of them.
@@ -665,14 +640,7 @@ fn script_assertions_become_after_hooks_behind_post_processors() {
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "assertion");
-    let checked = bt_plan::from_json(Path::new("/tmp/assertion-import.json"), &imported.plan);
-    // Only converted in memory: the script files are not on disk.
-    let errors: Vec<_> = checked
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error && d.code != "missing-file")
-        .collect();
-    assert!(errors.is_empty(), "{errors:?}\n{:#}", imported.plan);
+    common::imported(&imported.plan);
     let plan: serde_json::Value = imported.plan.clone();
     let after = &plan["flows"]["users"]["steps"][0]["request"]["after"];
     let files: Vec<&str> = after
@@ -729,19 +697,12 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
     );
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "names");
-    let loaded = bt_plan::from_json(Path::new("/tmp/names-import.json"), &imported.plan);
-    assert!(
-        !loaded.has_errors(),
-        "{:?}\n{:#}",
-        loaded.diagnostics,
-        imported.plan
-    );
-    let plan = loaded.plan.unwrap();
+    let plan = common::imported(&imported.plan);
     let requests: Vec<&bt_plan::model::Request> = plan.flows["users"]
         .steps
         .iter()
         .filter_map(|step| match step {
-            bt_plan::model::Step::Request(r) => Some(r),
+            bt_codegen::ir::Step::Request(r) => Some(r),
             _ => None,
         })
         .collect();
@@ -842,8 +803,7 @@ fn the_error_action_of_a_thread_group_becomes_the_flows_on_error() {
             "{:?}",
             imported.report.review
         );
-        let loaded = bt_plan::from_json(Path::new("/tmp/stop-import.json"), &imported.plan);
-        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        common::imported(&imported.plan);
         // The TypeScript project says it on the flow, and the loader accepts it.
         let dir = std::env::temp_dir().join(format!(
             "bt-import-on-error-{action}-{}",
@@ -899,9 +859,12 @@ fn imported_dummy_records_the_configured_measurement_without_sleeping() {
         None,
         "Offline",
     );
-    let source = bt_codegen::emit_project(&imported.plan, &Default::default())
-        .unwrap()
-        .source;
+    let source = bt_codegen::emit_project(
+        &bt_codegen::ir::decode(&imported.plan).unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .source;
     assert!(
         source.contains(r#"vu.sample("Synthetic", 250, false, { status: 200 });"#),
         "{source}"

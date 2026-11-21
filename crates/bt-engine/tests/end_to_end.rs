@@ -523,42 +523,35 @@ fn conditional_requests_are_sent_as_written_every_iteration() {
 /// The browser-cache settings were removed; a plan that still has one says what to do.
 #[test]
 fn removed_cache_settings_fail_with_a_clear_message() {
-    let step = |request: Value| json!({"steps": [{"request": request}]});
+    let flow = || common::flow("await vu.get('/');");
+    let overridden = |http: Value| {
+        let mut flow = flow();
+        flow["overrides"] = json!({ "http": http });
+        flow
+    };
     let plans = [
         (
             "profiles.local.http.cache",
             json!({"local": {"http": {"baseUrl": "http://x.test", "cache": true}}}),
-            step(json!({"path": "/"})),
+            flow(),
             "cache",
         ),
         (
             "profiles.local.http.cacheExpires",
             json!({"local": {"http": {"baseUrl": "http://x.test", "cacheExpires": false}}}),
-            step(json!({"path": "/"})),
+            flow(),
             "cacheExpires",
         ),
         (
             "flows.main.overrides.http.cache",
             json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
-            json!({"overrides": {"http": {"cache": true}}, "steps": [{"request": {"path": "/"}}]}),
+            overridden(json!({"cache": true})),
             "cache",
         ),
         (
             "flows.main.overrides.http.cacheExpires",
             json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
-            json!({"overrides": {"http": {"cacheExpires": true}}, "steps": [{"request": {"path": "/"}}]}),
-            "cacheExpires",
-        ),
-        (
-            "flows.main.steps[0].request.cache",
-            json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
-            step(json!({"path": "/", "cache": false})),
-            "cache",
-        ),
-        (
-            "flows.main.steps[0].request.cacheExpires",
-            json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
-            step(json!({"path": "/", "cacheExpires": false})),
+            overridden(json!({"cacheExpires": true})),
             "cacheExpires",
         ),
     ];

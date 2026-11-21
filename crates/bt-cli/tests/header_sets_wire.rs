@@ -118,7 +118,7 @@ fn old_and_new_import_output_send_the_same_headers() {
         &options,
     )
     .plan;
-    let new_ts = bt_codegen::emit(&new_plan).unwrap();
+    let new_ts = bt_codegen::emit(&bt_codegen::ir::decode(&new_plan).unwrap()).unwrap();
     assert!(
         new_ts.contains("...apiHeaders") && !new_ts.contains("vu.state") && !old_shim(&new_ts),
         "{new_ts}"
@@ -129,7 +129,7 @@ fn old_and_new_import_output_send_the_same_headers() {
     );
     // The old output's plan data, written as TypeScript today.
     let old_json: serde_json::Value = serde_json::from_str(&fixture("old.json")).unwrap();
-    let old_emitted = bt_codegen::emit(&old_json).unwrap();
+    let old_emitted = bt_codegen::emit(&bt_codegen::ir::decode(&old_json).unwrap()).unwrap();
     // The old project runs last: what the others send is compared first.
     let mut reference = None;
     for (file, text) in [

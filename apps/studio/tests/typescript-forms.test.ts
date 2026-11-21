@@ -27,10 +27,10 @@ export default flow({ name: "Recorded" }, async (vu) => {
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const nodes = (text: string) => all(typescriptOutline(text).outline);
 const pick = (text: string, label: string) => nodes(text).find((n) => n.label === label);
-const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: getIn(model.data, model.path) as any, data: (model.data as any).flows.flow.steps[0] }; };
+const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: getIn(model.data, model.path) as any, data: (model.data as any) }; };
 /** A form edit: change the step's plan data and write it back. */
 function edit(text: string, label: string, change: (fields: any) => void): string {
-  const node = pick(text, label), model = formModel(text, node)!, plan = structuredClone(model.data) as any, item = plan.flows.flow.steps[0];
+  const node = pick(text, label), model = formModel(text, node)!, plan = structuredClone(model.data) as any, item = plan;
   change(model.kind === "think" ? item : item[model.kind]);
   return applyForm(text, text, node, plan);
 }
@@ -112,7 +112,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   const get = nodes(plain).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(get, nodes(plain).map((n) => n.label).join(", "));
   const read = formModel(plain, get)!;
-  assert.deepEqual((read.data as any).flows.flow.steps[0].request, {
+  assert.deepEqual((read.data as any).request, {
     path: "/account/${vu.vars.csrf}",
     query: { token: "${vu.vars.csrf}" },
     useHeaders: ["apiHeaders"],
@@ -121,7 +121,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   assert.equal(applyForm(plain, plain, get, read.data), plain);
   const pause = nodes(plain).find((n) => n.label === "Sleep");
   const think = formModel(plain, pause)!;
-  assert.deepEqual((think.data as any).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
+  assert.deepEqual((think.data as any), { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
   assert.equal(applyForm(plain, plain, pause, think.data), plain);
   // An edit next to them keeps them as they are.
   const renamed = edit(plain, get.label, (r) => { r.name = "Account"; });
@@ -140,7 +140,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   const node = nodes(text).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(node, nodes(text).map((n) => n.label).join(", "));
   const model = formModel(text, node)!;
-  const request = (model.data as any).flows.flow.steps[0].request;
+  const request = (model.data as any).request;
   assert.deepEqual(request, {
     path: '/account/${vu.vars.csrf ?? ""}',
     query: { token: '${vu.vars.csrf ?? ""}' },
@@ -212,7 +212,7 @@ test("a single check written as an object stays an object when the form edits it
   const find = (nodes: any[]): any => nodes.map((n) => n.kind === "request" ? n : find(n.children)).find(Boolean);
   const node = find(typescriptOutline(text).outline as any[]);
   const data = formModel(text, node)!.data;
-  const assertAt = ["flows", "flow", "steps", 0, "request", "assert"];
+  const assertAt = ["request", "assert"];
   const one = applyForm(text, text, node, setIn(data, [...assertAt, 0, "status"], 201));
   assert.ok(one.includes("check: { status: 201 }"), one);
   const two = applyForm(text, text, node, setIn(data, [...assertAt, 1], { contains: "ok" }));

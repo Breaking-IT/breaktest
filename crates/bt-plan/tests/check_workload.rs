@@ -13,7 +13,6 @@ fn workload_rules_point_at_the_mistake() {
         .map(|d| (d.code, d.path.clone(), d.message.clone()))
         .collect();
     for (code, path, words) in [
-        ("rate", "flows.main.steps[1].throttle", "not a rate"),
         (
             "stages",
             "tests.wrong.flows[0].stages[1].rate",
@@ -80,8 +79,8 @@ fn workload_rules_point_at_the_mistake() {
             "missing {code} at {path} ({words}): {found:#?}"
         );
     }
-    // The well-formed flow entry and the per-user throttle add nothing else.
-    assert_eq!(found.len(), 15, "{found:#?}");
+    // The well-formed flow entry adds nothing else.
+    assert_eq!(found.len(), 14, "{found:#?}");
 }
 
 /// Checks a plan given as JSON text; returns (severity is error, code, path, message).
@@ -119,13 +118,9 @@ fn a_sequence_entry_that_never_ends_is_an_error() {
   },
   "flows": {
     "main": {
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     }
   },
   "tests": {
@@ -273,13 +268,9 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
   },
   "flows": {
     "main": {
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     }
   },
   "tests": {
@@ -416,22 +407,14 @@ fn several_profiles_need_a_default_for_flows_without_one() {
   "flows": {
     "named": {
       "profile": "local",
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     },
     "plain": {
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     }
   },
   "tests": {
@@ -470,149 +453,4 @@ fn several_profiles_need_a_default_for_flows_without_one() {
         [],
         "default given"
     );
-}
-
-#[test]
-fn end_if_failed_in_a_flow_that_stops_on_errors_is_a_warning() {
-    let found = problems(
-        r#"
-{
-  "version": 3,
-  "name": "End if failed",
-  "profiles": {
-    "local": {
-      "http": {
-        "baseUrl": "http://localhost"
-      }
-    }
-  },
-  "shared": {
-    "transactions": {
-      "give-up": {
-        "steps": [
-          {
-            "endIfFailed": "test"
-          }
-        ]
-      },
-      "plain": {
-        "steps": [
-          {
-            "request": {
-              "path": "/shared"
-            }
-          }
-        ]
-      }
-    }
-  },
-  "flows": {
-    "stops": {
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        },
-        {
-          "endIfFailed": "user"
-        },
-        {
-          "transaction": {
-            "name": "Nested",
-            "steps": [
-              {
-                "request": {
-                  "path": "/b"
-                }
-              },
-              {
-                "endIfFailed": "iteration"
-              }
-            ]
-          }
-        },
-        {
-          "call": "give-up"
-        },
-        {
-          "call": "plain"
-        }
-      ]
-    },
-    "explicit": {
-      "onError": "stop",
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        },
-        {
-          "endIfFailed": "test"
-        }
-      ]
-    },
-    "goes-on": {
-      "onError": "continue",
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        },
-        {
-          "endIfFailed": "user"
-        },
-        {
-          "call": "give-up"
-        }
-      ]
-    }
-  },
-  "tests": {
-    "load": {
-      "duration": "1m",
-      "flows": [
-        {
-          "flow": "stops",
-          "loops": 1
-        },
-        {
-          "flow": "explicit",
-          "loops": 1
-        },
-        {
-          "flow": "goes-on",
-          "loops": 1
-        }
-      ]
-    }
-  }
-}
-"#,
-    );
-    let mut unreached: Vec<&str> = found
-        .iter()
-        .filter(|(error, code, ..)| !*error && *code == "end-if-failed-unreached")
-        .map(|(_, _, path, _)| path.as_str())
-        .collect();
-    unreached.sort_unstable();
-    assert_eq!(
-        unreached,
-        [
-            "flows.explicit.steps[1].endIfFailed",
-            "flows.stops.steps[1].endIfFailed",
-            "flows.stops.steps[2].transaction.steps[1].endIfFailed",
-            "flows.stops.steps[3].call"
-        ],
-        "{found:#?}"
-    );
-    assert!(
-        found
-            .iter()
-            .all(|(_, _, _, message)| message.contains("`onError: continue`")),
-        "{found:#?}"
-    );
-    assert_eq!(found.len(), 4, "{found:#?}");
 }

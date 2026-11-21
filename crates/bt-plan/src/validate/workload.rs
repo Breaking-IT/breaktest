@@ -1,6 +1,7 @@
 //! Checks on tests and their flow entries.
 
 use super::*;
+use crate::duration::parse_rate;
 
 impl Checker<'_> {
     pub(super) fn tests(&mut self) {
@@ -340,16 +341,6 @@ impl Checker<'_> {
                 "`max` is below `min`",
             ),
             _ => {}
-        }
-    }
-
-    pub(super) fn throttle(&mut self, file: usize, here: &[String], throttle: &Throttle) {
-        let path = match throttle {
-            Throttle::Rate(_) => here.to_vec(),
-            Throttle::Full(_) => at(here, &["rate"]),
-        };
-        if let Err(message) = parse_rate(throttle.rate()) {
-            self.error(file, &path, "rate", message);
         }
     }
 }

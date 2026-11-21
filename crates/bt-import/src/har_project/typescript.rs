@@ -89,7 +89,7 @@ fn new_config(plan: &serde_json::Value) -> Result<String, String> {
             profile.shift_remove("variables");
         }
     }
-    bt_codegen::project_config(&plan)
+    bt_codegen::project_config(&bt_codegen::ir::decode(&plan)?)
 }
 
 /// Adds a recording to the TypeScript project of `config_path` as the module
@@ -189,7 +189,7 @@ pub fn import(
     recording.uploads(root, flow, &mut writes)?;
     let mut plan = recording.plan.clone();
     plan["flows"] = serde_json::json!({ flow: recording.body });
-    let module = bt_codegen::flow_module(&plan, &export)?;
+    let module = bt_codegen::flow_module(&bt_codegen::ir::decode(&plan)?, &export)?;
     let mut notes = std::mem::take(&mut recording.notes);
     recording.recordings(&store, &mut writes)?;
     writes.push((

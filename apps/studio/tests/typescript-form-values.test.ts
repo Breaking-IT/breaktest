@@ -7,9 +7,9 @@ import { applyForm, formModel, type FormProject } from "../src/lib/typescript-fo
 
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const pick = (text: string, label: string) => all(typescriptOutline(text).outline).find((n) => n.label === label);
-const fields = (text: string, label: string, project: FormProject = {}) => { const model = formModel(text, pick(text, label), project)!; const item = (model.data as any).flows.flow.steps[0]; return model.kind === "think" ? item : item[model.kind]; };
+const fields = (text: string, label: string, project: FormProject = {}) => { const model = formModel(text, pick(text, label), project)!; const item = (model.data as any); return model.kind === "think" ? item : item[model.kind]; };
 function edit(text: string, label: string, change: (fields: any) => void, project: FormProject = {}): string {
-  const node = pick(text, label), model = formModel(text, node, project)!, plan: any = structuredClone(model.data), item = plan.flows.flow.steps[0];
+  const node = pick(text, label), model = formModel(text, node, project)!, plan: any = structuredClone(model.data), item = plan;
   change(model.kind === "think" ? item : item[model.kind]);
   return applyForm(text, text, node, plan, project);
 }
@@ -83,7 +83,7 @@ test("headers: set is one shared header set; an own header spreads it", () => {
 
 test("parallel: no concurrency is no limit; the option is written only when set", () => {
   const text = flowOf(`await vu.parallel([() => vu.get("/a"), () => vu.get("/b")]);`);
-  assert.deepEqual(fields(text, "Parallel"), { steps: [] });
+  assert.deepEqual(fields(text, "Parallel"), {});
   const set = edit(text, "Parallel", (p) => { p.maxConcurrency = 100; });
   assert.match(set, /\], \{ concurrency: 100 \}\);/);
   // Removing it takes the options out again.

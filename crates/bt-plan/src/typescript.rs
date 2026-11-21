@@ -1508,7 +1508,7 @@ impl Project {
                 q(export)
             );
             let options = definition.get("options").cloned().unwrap_or(json!({}));
-            let mut flow = json!({"name":options.get("name").and_then(Value::as_str).unwrap_or(&id),"steps":[{"script":{"inline":script}}]});
+            let mut flow = json!({"name":options.get("name").and_then(Value::as_str).unwrap_or(&id),"script":{"inline":script}});
             if let Some(policy) = options.get("onError").and_then(Value::as_str) {
                 if !["continue", "stop", "stopUser", "stopTest"].contains(&policy) {
                     return Err(format!("unsupported onError {policy}"));

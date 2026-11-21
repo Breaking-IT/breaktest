@@ -171,42 +171,6 @@ await vu.get('/end');
 }
 
 #[test]
-fn checks_reject_cycles_missing_calls_and_bad_choices() {
-    // Static checks of native step data, as the importers produce it.
-    let plan = json!({
-        "version": 3,
-        "name": "invalid",
-        "shared": {"transactions": {
-            "a": {"steps": [{"call": "b"}]},
-            "b": {"steps": [{"call": "a"}]},
-        }},
-        "flows": {"main": {"steps": [
-            {"call": "absent"},
-            {"stop": "loop"},
-            {"percent": {"of": 101, "steps": []}},
-            {"choose": {"by": "weight", "options": [{"weight": 0, "steps": []}]}},
-            {"timeBox": {"for": "0ms", "steps": []}},
-        ]}},
-        "tests": {},
-    });
-    let p = bt_plan::from_json(std::path::Path::new("/tmp/wp2-invalid.json"), &plan);
-    for code in [
-        "call-cycle",
-        "unknown-fragment",
-        "loop-control",
-        "percentage",
-        "choice-weight",
-        "time-box",
-    ] {
-        assert!(
-            p.diagnostics.iter().any(|d| d.code == code),
-            "{code}: {:?}",
-            p.diagnostics
-        );
-    }
-}
-
-#[test]
 fn duration_expiry_and_open_arrivals_run_user_teardown() {
     // The test's duration is the hard stop of both models.
     for (duration, workload) in [

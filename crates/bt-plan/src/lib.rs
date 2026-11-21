@@ -49,12 +49,21 @@ pub(crate) fn finish_checks(loaded: &mut Loaded) {
     loaded.diagnostics.dedup();
 }
 
-/// The JSON Schema of the plan data (what a project's configuration resolves to).
+/// The JSON Schema of the plan data (what a project's configuration resolves to), with the
+/// types a flow's requests and pauses take in TypeScript (`Request`, `Think`), which the
+/// plan itself does not hold.
 pub fn schema() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(model::Plan)).expect("schema")
+    let mut generator = schemars::SchemaGenerator::default();
+    let mut schema =
+        serde_json::to_value(generator.root_schema_for::<model::Plan>()).expect("schema");
+    generator.subschema_for::<model::Request>();
+    generator.subschema_for::<model::Think>();
+    let definitions = schema["$defs"].as_object_mut().expect("definitions");
+    for (name, definition) in generator.take_definitions(true) {
+        definitions.entry(name).or_insert(definition);
+    }
+    schema
 }
-
-pub mod condition;
 
 pub mod editor_support;
 

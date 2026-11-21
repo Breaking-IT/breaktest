@@ -138,7 +138,7 @@ mod tests {
         let (condition, review) = super::super::flow::condition("${__isVarDefined(token)}");
         assert!(!review);
         assert!(condition.contains("${defined("));
-        assert!(bt_plan::condition::parse(&condition).is_some());
+        assert!(bt_codegen::ir::condition::parse(&condition).is_some());
     }
     #[test]
     fn simple_groovy_conditions_become_native() {

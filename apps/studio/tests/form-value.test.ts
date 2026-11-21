@@ -29,7 +29,7 @@ test("set: missing objects and lists are made on the way; a number makes a list"
   assert.deepEqual(setIn(null, [0], "x"), ["x"]);
   assert.deepEqual(setIn({ a: 1 }, [], { b: 2 }), { b: 2 });
   // A text path segment of digits indexes a list, as the outline's paths are written.
-  assert.deepEqual(setIn({ steps: [{ think: "1s" }] }, ["steps", "0", "think"], "2s"), { steps: [{ think: "2s" }] });
+  assert.deepEqual(setIn({ flows: [{ name: "a" }] }, ["flows", "0", "name"], "b"), { flows: [{ name: "b" }] });
   // An index past the end fills the gap with null, as JSON writes a hole.
   assert.deepEqual(setIn({ l: [1] }, ["l", 3], 4), { l: [1, null, null, 4] });
 });
@@ -117,8 +117,8 @@ test("values stay the type they are: text that looks like a number, a boolean or
 });
 
 test("unset and empty are different edits: empty text is written, a reset takes the option out", () => {
-  const at = ["flows", "flow", "steps", 0, "request", "name"];
-  const data = { flows: { flow: { steps: [{ request: { path: "/", name: "Home" } }] } } };
+  const at = ["request", "name"];
+  const data = { request: { path: "/", name: "Home" } };
   assert.deepEqual(getIn(editFormValue(data, at, ""), at.slice(0, -1)), { path: "/", name: "" });
   assert.deepEqual(getIn(editFormValue(data, at, undefined, true), at.slice(0, -1)), { path: "/" });
 });
@@ -132,7 +132,7 @@ test("keys the UI adds go where a person writes them", () => {
   const profile = { default: true, http: {}, variables: {} };
   assert.deepEqual(Object.keys((placeKey({ profiles: { p: profile } }, ["profiles", "p"], "cookies", false) as any).profiles.p), ["default", "http", "cookies", "variables"]);
   // A flow of a project is a whole file: its keys are at the top.
-  assert.deepEqual(Object.keys(placeKey({ name: "F", steps: [] }, [], "onError", "stop") as any), ["name", "onError", "steps"]);
+  assert.deepEqual(Object.keys(placeKey({ name: "F", script: { file: "f.ts" } }, [], "onError", "stop") as any), ["name", "onError", "script"]);
   // A key that is there keeps its place; one without a rule, or in a mapping without one, goes last.
   assert.deepEqual(Object.keys((placeKey({ tests: { t: { flows: [], duration: "1m" } } }, ["tests", "t"], "flows", [1]) as any).tests.t), ["flows", "duration"]);
   assert.deepEqual(Object.keys((placeKey({ tests: { t: test } }, ["tests", "t"], "other", 1) as any).tests.t), ["duration", "flows", "other"]);
@@ -146,7 +146,7 @@ export default flow({ name: "F" }, async (vu) => {
 });`;
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const request = (text: string) => all(typescriptOutline(text).outline).find((n) => n.kind === "request");
-const at = ["flows", "flow", "steps", 0, "request"];
+const at = ["request"];
 
 test("typed scalars reach the code as their type, and an unchanged model changes nothing", () => {
   const node = request(source), model = formModel(source, node)!;

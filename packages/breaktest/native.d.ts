@@ -17,7 +17,7 @@ declare module "breaktest/native" {
         "profiles"?: {
         [key: string]: Profile
     };
-        /** What flows share: header sets and transactions. */
+        /** What flows share: header sets. */
         "shared"?: Shared;
         /** Compiled virtual-user flows, keyed by id. */
         "flows"?: {
@@ -232,71 +232,39 @@ declare module "breaktest/native" {
         [key: string]: {
         [key: string]: string
     }
-    };
-        /** Reusable steps run by `call`; recursion is rejected. */
-        "transactions"?: {
-        [key: string]: Fragment
     }
     };
-    export type Fragment = {
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Step = ({
-        "request": Request
-    }) | ({
-        "transaction": Transaction
-    }) | ({
-        "parallel": Parallel
-    }) | ({
-        "background": Background
-    }) | ({
-        "retry": Retry
-    }) | ({
-        "endIfFailed": EndIfFailed
-    }) | ({
-        "repeat": Repeat
-    }) | ({
-        "while": While
-    }) | ({
-        "if": If
-    }) | ({
-        "forEach": ForEach
-    }) | ({
-        "think": Think
-    }) | ({
-        "csv": Csv
-    }) | ({
-        "counter": Counter
-    }) | ({
-        "random": RandomVariable
-    }) | ({
-        "set": {
-        [key: string]: string
-    }
-    }) | ({
+    export type Flow = {
+        /** Display name; the id is used when absent. */
+        "name"?: string | null;
+        /** Profile for validation runs of this flow (default: the default profile). Load tests ignore it: there the test decides. */
+        "profile"?: string | null;
+        /** After a failed request or script: `stop` (default) ends the iteration, `continue` goes on. */
+        "onError"?: (OnError) | (null);
+        /** Profile settings this flow replaces, whichever profile runs. */
+        "overrides"?: (Overrides) | (null);
+        /** The flow's script, starting with `"use flow"`: inline, or a project file. */
         "script": ScriptRef
-    }) | ({
-        "recordSample": RecordedSample
-    }) | ({
-        "sample": ScriptSample
-    }) | ({
-        "stop": Stop
-    }) | ({
-        "timeBox": TimeBox
-    }) | ({
-        "choose": Choose
-    }) | ({
-        "percent": Percent
-    }) | ({
-        "once": ReadonlyArray<Step>
-    }) | ({
-        "group": Group
-    }) | ({
-        "call": string
-    }) | ({
-        "throttle": Throttle
-    });
+    };
+    export type OnError = ("stop") | ("continue") | ("stopUser") | ("stopTest");
+    export type Overrides = {
+        /** HTTP settings used when sending requests. */
+        "http"?: HttpSettings;
+        /** Headers added to, or replacing, the profile's. */
+        "headers"?: {
+        [key: string]: string
+    };
+        /** Variables added to, or replacing, the profile's. */
+        "variables"?: {
+        [key: string]: Scalar
+    }
+    };
+    export type ScriptRef = {
+        /** Project-relative JavaScript source file. */
+        "file"?: string | null;
+        /** JavaScript source written directly in the plan. */
+        "inline"?: string | null
+    };
     export type Request = {
         /** Scoped credentials, overriding the profile's credentials when present. */
         "auth"?: ReadonlyArray<Auth> | null;
@@ -393,12 +361,6 @@ declare module "breaktest/native" {
     export type Hook = {
         /** JavaScript executed by this operation. */
         "script": ScriptRef
-    };
-    export type ScriptRef = {
-        /** Project-relative JavaScript source file. */
-        "file"?: string | null;
-        /** JavaScript source written directly in the plan. */
-        "inline"?: string | null
     };
     export type Extract = {
         /** The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or `{ variable: "name" }`. */
@@ -498,16 +460,6 @@ declare module "breaktest/native" {
         /** Longest accepted time, for example `2s` or `500ms`. */
         "max"?: (Duration) | (null)
     };
-    export type Transaction = {
-        /** Transaction name shown in the results. */
-        "name": string;
-        /** Pause before starting this transaction; excluded from its measured duration. */
-        "delay"?: (Think) | (null);
-        /** Minimum cycle duration, including delay and execution; wait after recording results. */
-        "pacing"?: (Think) | (null);
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
     export type Think = (Duration) | (string) | (ShapedDelay) | (DynamicDelay);
     export type ShapedDelay = ({
         "fixed": Duration
@@ -532,197 +484,5 @@ declare module "breaktest/native" {
         "min": string;
         /** Longest delay in the range. */
         "max": string
-    };
-    export type Parallel = {
-        /** Most steps in flight at once. Default 100. */
-        "maxConcurrency"?: number | null;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Background = {
-        /** Name identifying the background work. */
-        "name": string;
-        /** What happens to it when the iteration that started it ends. Default `stop`. */
-        "onIterationEnd"?: (BackgroundEnd) | (null);
-        /** When the step is reached while its earlier start still runs. Default `skip`. */
-        "ifRunning"?: (IfRunning) | (null);
-        /** When one of its requests or samples fails. Default `continue`. */
-        "onError"?: (BackgroundError) | (null);
-        /** When the user ends (end of the test, a stop, or its last iteration). Default `stop`. */
-        "onTestEnd"?: (BackgroundFinal) | (null);
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type BackgroundEnd = ("stop") | ("cancel") | ("wait") | ("keep");
-    export type IfRunning = ("skip") | ("restart") | ("wait");
-    export type BackgroundError = ("continue") | ("stop") | ("endIteration") | ("endIterationNow");
-    export type BackgroundFinal = ("stop") | ("cancel");
-    export type Retry = {
-        /** Attempts after the first: `times: 3` runs the steps at most four times. */
-        "times": number;
-        /** Pause between attempts: a duration such as `"500ms"`, or `{ min: "200ms", max: "2s" }` for a random pause in that range. Default: no pause. */
-        "wait"?: (RetryWait) | (null);
-        /** Multiply the pause by this after each attempt: with `wait: 1s` and `backoff: 2` the pauses are 1s, 2s, 4s. At least 1. Default 1. */
-        "backoff"?: number | null;
-        /** Which attempts are results: `all` (default) records each attempt, `last` only the last one, as if earlier attempts had `report: never`. */
-        "report"?: (RetryReport) | (null);
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type RetryWait = (Duration) | (Range);
-    export type RetryReport = ("all") | ("last");
-    export type EndIfFailed = ("iteration") | ("user") | ("test");
-    export type Repeat = {
-        /** Variable holding the zero-based loop index. */
-        "index"?: string | null;
-        /** A number, or a `${variable}` holding one. */
-        "count": Scalar;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type While = {
-        /** JavaScript expression, for example `vars.get("page") < 5`. */
-        "condition": string;
-        /** Safety stop. Default 1000. */
-        "maxIterations"?: number | null;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type If = {
-        /** JavaScript expression. */
-        "condition": string;
-        /** Steps taken when the condition is true. */
-        "then": ReadonlyArray<Step>;
-        /** Steps taken when the condition is false. */
-        "else"?: ReadonlyArray<Step>
-    };
-    export type ForEach = {
-        /** The values: a list, or a `${variable}` filled by an extractor with `match: all`. */
-        "in": ForEachItems;
-        /** Variable that holds the current value. */
-        "as": string;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type ForEachItems = (string) | (ReadonlyArray<Scalar>);
-    export type Counter = {
-        /** Variable to assign when this step executes. */
-        "variable": string;
-        /** Initial value (default 1). */
-        "start"?: number | null;
-        /** Positive increment (default 1). */
-        "step"?: number | null;
-        /** Wrap to start after this inclusive maximum. */
-        "max"?: number | null;
-        /** Independent sequence per virtual user (default true); false shares a sequence. */
-        "perUser"?: boolean | null;
-        /** Zero-padding pattern, for example `000`. */
-        "format"?: string | null;
-        /** Per user only: begin again at `start` in every iteration. JMeter: Counter "Reset counter on each Thread Group Iteration". */
-        "resetEachIteration"?: boolean | null
-    };
-    export type RandomVariable = {
-        /** Variable to assign when this step executes. */
-        "variable": string;
-        /** Inclusive lower bound. */
-        "min": number;
-        /** Inclusive upper bound. */
-        "max": number;
-        /** Independent stream per user (default true); false shares one stream. */
-        "perUser"?: boolean | null;
-        /** Repeatable stream; shared stream assignment depends on scheduling. Optional reproducible seed; independent from Java/JMeter random sequences. */
-        "seed"?: number | null;
-        /** Zero-padding pattern, for example `000`. */
-        "format"?: string | null
-    };
-    export type RecordedSample = {
-        /** Name shown in sampler results. */
-        "name": string;
-        /** Reported elapsed time in whole milliseconds. */
-        "responseTimeMs": number;
-        /** Outcome of the recorded sample. */
-        "successful": boolean;
-        /** Recorded response status. */
-        "status": number
-    };
-    export type ScriptSample = {
-        /** Name of the sample reported by this script. */
-        "name": string;
-        /** JavaScript executed by this operation. */
-        "script": ScriptRef
-    };
-    export type Stop = "iteration" | "user" | "test" | "loop" | "next";
-    export type TimeBox = {
-        /** Time budget for repeating the child steps. */
-        "for": Duration;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Choose = {
-        /** How to select a branch. */
-        "by": ChoiceMode;
-        /** Template compared literally with option `when` values in value mode. */
-        "value"?: string | null;
-        /** Branches available for selection. */
-        "options": ReadonlyArray<ChoiceOption>
-    };
-    export type ChoiceMode = ("weight" | "random" | "roundRobin" | "value") | ("switch");
-    export type ChoiceOption = {
-        /** Nonnegative relative weight (default 1) in weight mode. */
-        "weight"?: number | null;
-        /** Value selecting this branch in value mode. */
-        "when"?: string | null;
-        /** Select this branch when no value matches. */
-        "default"?: boolean;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Percent = {
-        /** Percentage in the inclusive range 0..100. */
-        "of": number;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Group = {
-        /** Label for this group of steps. */
-        "name": string;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type Throttle = (string) | (ThrottleSpec);
-    export type ThrottleSpec = {
-        /** Most passes per time, for example `120/min`. */
-        "rate": string;
-        /** `workload` (default): shared by every user that runs this step. `user`: per user. */
-        "scope"?: (RateScope) | (null)
-    };
-    export type Flow = {
-        /** Display name; the id is used when absent. */
-        "name"?: string | null;
-        /** Profile for validation runs of this flow (default: the default profile). Load tests ignore it: there the test decides. */
-        "profile"?: string | null;
-        /** After a failed request, sample or script step: `stop` (default) ends the iteration, `continue` goes on with the next step. */
-        "onError"?: (OnError) | (null);
-        /** Profile settings this flow replaces, whichever profile runs. */
-        "overrides"?: (Overrides) | (null);
-        /** Once per virtual user, before the first iteration. */
-        "setup"?: ReadonlyArray<Step>;
-        /** Once per virtual user, including graceful stop or duration expiry. */
-        "teardown"?: ReadonlyArray<Step>;
-        /** Child steps executed by this block. */
-        "steps": ReadonlyArray<Step>
-    };
-    export type OnError = ("stop") | ("continue") | ("stopUser") | ("stopTest");
-    export type Overrides = {
-        /** HTTP settings used when sending requests. */
-        "http"?: HttpSettings;
-        /** Headers added to, or replacing, the profile's. */
-        "headers"?: {
-        [key: string]: string
-    };
-        /** Variables added to, or replacing, the profile's. */
-        "variables"?: {
-        [key: string]: Scalar
-    }
     };
 }

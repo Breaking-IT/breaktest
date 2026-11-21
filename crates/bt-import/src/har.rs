@@ -629,7 +629,7 @@ pub struct Options {
     /// Give every request a readable `id` that names its recorded request and response.
     pub record_ids: bool,
     /// Request ids already in use where the import goes (the project or plan it is added to,
-    /// see `bt_plan::load::Loaded::rec_ids`); the new ids avoid them.
+    /// read from its TypeScript); the new ids avoid them.
     pub used_ids: std::collections::BTreeSet<String>,
 }
 

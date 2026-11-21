@@ -2,8 +2,9 @@
 //! and what the importer wrote before this design sent (`fixtures/header-sets/old.json`, the
 //! plan the importer of before made from `recording.har` with `--delay random --min-ms 1
 //! --max-ms 2 --think-variables`, as data).
+use bt_codegen::ir::{Plan, Step};
 use bt_import::har::{self, Delay, Options};
-use bt_plan::model::{Plan, Request, Step};
+use bt_plan::model::Request;
 use std::collections::BTreeMap;
 
 const TOKEN: &str = "fixture-csrf-token-0001";
@@ -28,9 +29,7 @@ fn options() -> Options {
     }
 }
 fn plan(data: &serde_json::Value) -> Plan {
-    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/header-sets.json"), data);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    loaded.plan.unwrap()
+    bt_codegen::ir::decode(data).unwrap()
 }
 fn requests<'a>(steps: &'a [Step], out: &mut Vec<&'a Request>) {
     for step in steps {
@@ -176,6 +175,6 @@ fn a_correlated_value_is_never_frozen_into_a_shared_set() {
         .collect();
     assert_eq!(sending, ["fetch", "${sap_csrf_token}", "${sap_csrf_token}"]);
     // In TypeScript the request reads it from `vu.vars`, beside the set it spreads.
-    let ts = bt_codegen::emit(&converted.plan).unwrap();
+    let ts = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
     assert!(ts.contains(r#"headers: { ...fromProduct1, ...apiPostHeaders, "x-csrf-token": vu.vars.sap_csrf_token },"#), "{ts}");
 }

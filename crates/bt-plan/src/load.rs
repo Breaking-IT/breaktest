@@ -1,7 +1,7 @@
 //! Opens a plan: a TypeScript project (its `breaktest.config.ts`) or a packed project (`.btz`).
 
 use crate::diag::{Diagnostic, Severity, display_path};
-use crate::model::{Plan, Step};
+use crate::model::Plan;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -141,41 +141,6 @@ impl Loaded {
             }
         }
     }
-
-    /// Every request `id` the plan's requests carry: in its flows and shared transactions.
-    /// An import into this plan passes them on, so new ids differ.
-    pub fn rec_ids(&self) -> std::collections::BTreeSet<String> {
-        self.rec_uses().into_iter().collect()
-    }
-
-    /// The `id` of every request that has one, in plan order: an id that two requests
-    /// share is there twice.
-    pub fn rec_uses(&self) -> Vec<String> {
-        fn collect(steps: &[Step], out: &mut Vec<String>) {
-            for step in steps {
-                if let Step::Request(request) = step {
-                    out.extend(request.id.clone());
-                }
-                for (_, children) in child_blocks(step) {
-                    collect(children, out);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for flow in self.plan.iter().flat_map(|plan| plan.flows.values()) {
-            for steps in [&flow.setup, &flow.steps, &flow.teardown] {
-                collect(steps, &mut out);
-            }
-        }
-        for shared in self
-            .plan
-            .iter()
-            .flat_map(|plan| plan.shared.transactions.values())
-        {
-            collect(&shared.steps, &mut out);
-        }
-        out
-    }
 }
 
 /// Decodes plan data as `T`, or the place in it (keys and list indexes) that does not fit
@@ -289,48 +254,6 @@ pub fn normalise(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// The nested steps of a container step that keeps them under `steps`.
-pub fn children(step: &Step) -> Option<&[Step]> {
-    match step {
-        Step::Group(s) => Some(&s.steps),
-        Step::Percent(s) => Some(&s.steps),
-        Step::TimeBox(s) => Some(&s.steps),
-        Step::Transaction(s) => Some(&s.steps),
-        Step::Parallel(s) => Some(&s.steps),
-        Step::Background(s) => Some(&s.steps),
-        Step::Retry(s) => Some(&s.steps),
-        Step::Repeat(s) => Some(&s.steps),
-        Step::While(s) => Some(&s.steps),
-        Step::ForEach(s) => Some(&s.steps),
-        _ => None,
-    }
-}
-
-/// Child arrays and their relative paths in the plan, including unwrapped `once` and choices.
-pub fn child_blocks(step: &Step) -> Vec<(Vec<String>, &[Step])> {
-    match step {
-        Step::Once(steps) => vec![(vec![], steps)],
-        Step::Choose(c) => c
-            .options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                (
-                    vec!["options".into(), i.to_string(), "steps".into()],
-                    o.steps.as_slice(),
-                )
-            })
-            .collect(),
-        Step::If(c) => vec![
-            (vec!["then".into()], &c.then),
-            (vec!["else".into()], &c.otherwise),
-        ],
-        _ => children(step)
-            .map(|s| vec![(vec!["steps".into()], s)])
-            .unwrap_or_default(),
-    }
 }
 
 pub fn load(path: &Path) -> Loaded {

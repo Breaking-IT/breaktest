@@ -44,7 +44,7 @@ test("a request written in a parallel array is a step of the outline, beside cal
 test("forms read and edit a request written in the array as any request", () => {
   const model = formModel(source, pick(source, "GET /api/config"))!;
   assert.equal(model.kind, "request");
-  const node = pick(source, "GET /api/config"), plan = structuredClone(model.data) as any, item = plan.flows.flow.steps[0];
+  const node = pick(source, "GET /api/config"), plan = structuredClone(model.data) as any, item = plan;
   assert.deepEqual(item.request, { path: "/api/config", id: "api-config", useHeaders: ["api"] });
   item.request.name = "Config";
   const renamed = applyForm(source, source, node, plan);

@@ -387,9 +387,8 @@ export function jsonPathExtractor(selection: ResponseSelection): { value: Extrac
 
 // ---- Applying an addition to the form model ---------------------------------------------
 
-/** The form model with `addition` added to the request at `path` (a request's path as the
- * outline gives it, ending in `request`; in a flow or shared transaction file it starts at
- * `steps`). An assertion is appended to `assert`, unless the same one is there; an extractor is
+/** The form model with `addition` added to the request at `path` (the request's path in its
+ * form model, ending in `request`). An assertion is appended to `assert`, unless the same one is there; an extractor is
  * added to `extract` under its name, made unique. */
 export function applyAddition(data: Json, path: (string | number)[], addition: RequestAddition): { data: Json; message: string; name?: string } {
   const keys = path.map((part) => (typeof part === "string" && /^\d+$/.test(part) ? Number(part) : part));
