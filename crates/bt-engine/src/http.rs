@@ -897,7 +897,7 @@ impl Client {
         if let Some(conn) = pooled() { return Some((conn, None)); }
         if backed_off() { return None; }
         // Leave time for TCP fallback on networks that silently drop UDP.
-        match tokio::time::timeout(timeout.min(Duration::from_secs(2)), self.connect_h3(origin, port, settings)).await {
+        match tokio::time::timeout(timeout.min(Duration::from_secs(2)), Box::pin(self.connect_h3(origin, port, settings))).await {
             Ok(Ok(conn)) => {
                 let elapsed = conn.started.elapsed();
                 Some((conn, Some(elapsed)))
@@ -913,7 +913,7 @@ impl Client {
         let version = origin.version;
         let proxied = settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
         if origin.https && !proxied && version == Versions::Http3 {
-            return self.connect_h3(origin, origin.port, settings).await;
+            return Box::pin(self.connect_h3(origin, origin.port, settings)).await;
         }
         let mut info = ConnectionInfo::default();
         let (tcp, started) = self.open(origin, settings, &mut info).await?;
