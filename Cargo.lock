@@ -608,6 +608,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "pem",
  "rcgen",
  "regex",
  "rustls",
@@ -620,6 +621,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "webpki-roots",
+ "x509-parser",
  "yawc",
 ]
 

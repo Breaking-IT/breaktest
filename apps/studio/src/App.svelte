@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
@@ -622,22 +623,42 @@
   let settingsOpen = $state(false);
   let directory = $state("");
   let proxy = $state("");
+  let recorderSettingsReady = $state(false);
+  let caFolder = $state("");
+  let caDays = $state<number>(DEFAULT_CA_DAYS);
   let appearance = $state<Theme>("system");
   let defaultAgent = $state(localStorage.getItem("bt-default-agent") ?? localStorage.getItem("bt-agent") ?? "codex");
   let agentPreference = $state("");
   let settingsError = $state("");
   const defaultDirectory = () => localStorage.getItem("bt-directory") || undefined;
-  function openSettings() {
+  // Set when the saved recorder settings could not be read: the dialog then offers the defaults,
+  // and saving replaces the unreadable file, so the other settings can still be saved.
+  let recorderSettingsError = $state("");
+  async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
+    recorderSettingsReady = false; recorderSettingsError = "";
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
+    try {
+      const settings = await loadRecorderSettings();
+      caFolder = settings.caDir;
+      caDays = settings.caDays;
+    } catch (error) {
+      caFolder = ""; caDays = DEFAULT_CA_DAYS;
+      recorderSettingsError = String(error);
+    } finally { recorderSettingsReady = true; }
   }
-  function saveSettings() {
+  async function saveSettings() {
     if (proxy.trim()) {
       try {
         const url = new URL(proxy.trim());
         if (url.protocol !== "http:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) throw new Error();
       } catch { settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
     }
+    if (!Number.isInteger(caDays) || caDays < 1 || caDays > 365) {
+      settingsError = "Choose a certificate lifetime between 1 and 365 whole days."; return;
+    }
+    try { await saveRecorderSettings({ caDir: caFolder, caDays }); }
+    catch (error) { settingsError = String(error); return; }
     localStorage.setItem("bt-directory", directory.trim());
     localStorage.setItem("bt-proxy", proxy.trim());
     defaultAgent = agentPreference;
@@ -697,7 +718,7 @@
   let entityError = $state("");
 
   let palette = $state(false);
-  let importing = $state(false);
+  let importing = $state<false | "import" | "new-project">(false);
   let rulesOpen = $state(false);
   let recordingsOpen = $state(false);
   // A recording to start the import with: one given on the command line.
@@ -1300,7 +1321,7 @@
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
-    "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
+    "import-har": () => (importing = "import"), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
@@ -1432,7 +1453,10 @@
       const manifest = (await api.createProject(newProjectParent, newProjectName.trim())).replaceAll("\\", "/");
       newProjectOpen = false;
       await openPath(manifest);
-      if (plan === manifest) await enableEditorSupport();
+      if (plan === manifest) {
+        await enableEditorSupport();
+        importing = "new-project";
+      }
     } catch (error) { newProjectError = errorText(error); }
     finally { creatingProject = false; }
   }
@@ -1918,7 +1942,7 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = true) },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
@@ -2023,7 +2047,7 @@
     const initial = await api.initialPath();
     if (initial && /\.har$/i.test(initial)) {
       importFrom = initial;
-      importing = true;
+      importing = "import";
     } else if (initial) {
       try {
         const resume = isDesktop ? await invoke<{file:string; text:string; dirtyFiles:Record<string,string>} | null>("initial_editor") : null;
@@ -2064,7 +2088,7 @@
     <div class="bar-actions">
     {#if !path && library}<button onclick={()=>library=null}>Back to Studio</button>{/if}
     {#if path && section==="design"}
-      <button onclick={openFlags}>⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
+      <button onclick={() => runMenu("import-har")} title={`Import (${mod}I)`}>Import</button>
       <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
@@ -2089,13 +2113,10 @@
       <h1>BreakTest Studio</h1>
       <p class="dim">Open a TypeScript project to edit, validate and run it.</p>
       <div class="start">
+        <button class="primary" onclick={newPlan}>Create new project</button>
+        <button onclick={openFolder}>Open project</button>
         <button onclick={()=>openSavedResults(true)} disabled={!ready || openingResult}>{openingResult ? "Opening…" : "Import test result…"}</button>
         <button onclick={()=>openSavedResults(false)} disabled={!ready || openingResult}>Saved results</button>
-        <button onclick={newPlan}>New project…</button>
-        <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
-        <button onclick={openFolder}>Open folder…</button>
-        <button onclick={() => (importing = true)}>Import… <kbd>{mod}I</kbd></button>
-        <button onclick={importJmx} disabled={opening || jmxImport?.phase === "converting"}>{jmxImport?.phase === "converting" ? "Converting…" : "Import JMX…"} <kbd>{mod}⇧I</kbd></button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -2122,7 +2143,7 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
         {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
@@ -2202,10 +2223,17 @@
     <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[{value:"system",label:"System"},{value:"light",label:"Light"},{value:"dark",label:"Dark"}]} /></label>
     <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
+    <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
+      <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
+      <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
+      <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
+      {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
+      {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
+    </fieldset>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
 </fieldset>{/if}
-    <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings}>Save settings</button></div>
+    <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
 {/if}
 {#if entitySection}
@@ -2250,6 +2278,7 @@
     {api}
     onJmx={openJmx}
     initial={importFrom}
+    newProject={importing === "new-project"}
     project={root ? plan : null}
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}

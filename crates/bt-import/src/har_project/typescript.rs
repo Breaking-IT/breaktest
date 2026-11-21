@@ -299,6 +299,7 @@ export default defineProject({
     } else { original.clone() };
     let config = Config::read(&text)?;
     let store = bt_recorder::recorded::dir_for(config_path);
+    let selected_base = options.base_url.is_some();
     let mut recording: Recording = record(path, &store, project_ids(config_path, root), options)?;
     let (mut base, mut redirects) = config.profile.as_ref().map(|(_, _, p)| profile_http(p)).unwrap_or((None, false));
     // A profile without HTTP settings (a new, empty project) takes the recording's address,
@@ -311,8 +312,12 @@ export default defineProject({
             let follow = if redirects { ", followRedirects: true" } else { "" };
             edits.push(profile.add(&format!("http: {{ baseUrl: {}{follow} }}", serde_json::to_string(&recorded_base).unwrap())));
             recording.notes.push(format!("the profile `{name}` had no address; it now sends to {recorded_base}"));
-            base = Some(recorded_base);
+            base = Some(recorded_base.clone());
         }
+    }
+    if selected_base && !recorded_base.is_empty() && base.as_deref().map(|url| url.trim_end_matches('/')) != Some(&recorded_base) {
+        recording.body["overrides"]["http"]["baseUrl"] = serde_json::json!(recorded_base);
+        base = Some(recorded_base);
     }
     recording.adapt(base, redirects);
 

@@ -2,6 +2,12 @@
   // Import a HAR recording: with a project open it becomes a new flow of that project (never a
   // new project); with none, a new project. Choose the file, the hosts, and how to shape it. Or
   // paste curl commands ("Copy as cURL"), which become a new project in one step.
+  import { loadRecorderSettings } from "./recorder-settings";
+  import { onDestroy } from "svelte";
+  import chromeIcon from "../assets/import/chrome.png";
+  import edgeIcon from "../assets/import/edge.png";
+  import firefoxIcon from "../assets/import/firefox.png";
+  import jmeterIcon from "../assets/import/jmeter.png";
   import stores from "./recorder-stores.json";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { groupHosts, groupSelection } from "./host-groups";
@@ -11,11 +17,12 @@
   import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
-  let { api, initial = null, project = null, flows = [], beforeImport, onJmx, onClose, onImported }: {
+  let { api, initial = null, project = null, newProject = false, flows = [], beforeImport, onJmx, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
     /** The open project's manifest or configuration: the recording becomes a new flow of it. */
     project?: string | null;
+    newProject?: boolean;
     /** The project's flows (outline details), whose ids a new flow cannot take. */
     flows?: string[];
     /** Saves the open project before the import changes its files; false stops the import. */
@@ -26,7 +33,12 @@
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
   let flowId = $state("");
-  let includeSecFetch = $state(true);
+  const browsers = [
+    { key: "Chrome Web Store", name: "Chrome", icon: chromeIcon },
+    { key: "Microsoft Edge Add-ons", name: "Edge", icon: edgeIcon },
+    { key: "Firefox Add-ons", name: "Firefox", icon: firefoxIcon },
+  ] as const;
+  let includeSecHeaders = $state(true);
   let recordIds = $state(true);
 
   let expanded = $state<Record<string, boolean>>({});
@@ -38,6 +50,31 @@
   let busy = $state(false);
 
   let hosts = $state<Record<string, boolean>>({});
+  const origins = $derived(analysis?.origins ?? []);
+  const selectedOrigins = $derived(origins.filter(([host]) => hosts[host]).map(([, origin]) => origin));
+  let sourceChoice = $state("");
+  let baseChoice = $state<string | null>(null);
+  let customBase = $state("");
+  const recordedOrigin = $derived(selectedOrigins.includes(sourceChoice) ? sourceChoice : selectedOrigins[0]);
+  const baseSelection = $derived(baseChoice ?? recordedOrigin);
+  const baseUrl = $derived(baseSelection === "custom" ? customBase : baseSelection);
+
+  function selectBase(choice: string) {
+    if (choice === "custom") {
+      sourceChoice = recordedOrigin;
+      if (!customBase) customBase = baseUrl || recordedOrigin || "";
+    }
+    if (selectedOrigins.includes(choice)) sourceChoice = choice;
+    baseChoice = choice;
+  }
+  const baseProblem = $derived.by(() => {
+    if (baseSelection !== "custom") return "";
+    try {
+      const url = new URL(baseUrl ?? "");
+      if (/^https?:\/\//i.test(baseUrl ?? "") && !url.username && !url.password && !url.search && !url.hash) return "";
+    } catch { /* Show the same hint for incomplete input. */ }
+    return "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment.";
+  });
   let ignoreErrors = $state(true);
   let addIndex = $state(false);
   let idleSeconds = $state(4);
@@ -70,7 +107,9 @@
       thinkVariables: thinkChoice(delay, thinkOn, thinkNames),
       uploads,
       correlation: correlationChoice(proposals, chosenCorrelations, ruleFiles),
-      includeSecFetch,
+      recordedOrigin: baseUrl?.trim() ? recordedOrigin : undefined,
+      baseUrl: baseUrl?.trim(),
+      includeSecHeaders,
       recordIds,
     };
   }
@@ -98,6 +137,11 @@
   }
 
   async function next() {
+    if (step === 2 && sourceChoice && !selectedOrigins.includes(sourceChoice)) {
+      sourceChoice = "";
+      if (baseChoice !== "") baseChoice = null;
+      customBase = "";
+    }
     step += 1;
     if (step === 4) await propose();
   }
@@ -128,16 +172,41 @@
   let transactions = $state<string[]>([]);
   let poll: ReturnType<typeof setInterval> | null = null;
 
-  async function startRecording() {
+  const setup = isTauri() ? crypto.randomUUID() : undefined;
+  let preparedPath = $state("");
+
+  onDestroy(() => {
+    if (setup && preparedPath) void invoke("record_cancel", { setup }).catch(() => {});
+  });
+
+  async function openCertificateFolder() {
+    busy = true;
     problem = "";
     try {
-      recordingAt = await api.recordStart(recordPort, recordInclude, recordExclude);
+      if (recordingAt) {
+        await invoke("record_open_certificate");
+      } else {
+        const settings = await loadRecorderSettings();
+        preparedPath = await invoke<string>("record_prepare_certificate", { setup, ...settings });
+      }
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  async function startRecording() {
+    busy = true;
+    problem = "";
+    try {
+      const { caDir, caDays } = await loadRecorderSettings();
+      recordingAt = await api.recordStart(recordPort, recordInclude, recordExclude, caDir, caDays, preparedPath ? setup : undefined);
+      preparedPath = "";
       transactions = [];
       recordedCount = 0;
       poll = setInterval(async () => (recordedCount = await api.recordStatus().catch(() => recordedCount)), 1000);
     } catch (error) {
       problem = String(error);
     }
+    finally { busy = false; }
   }
 
   async function markTransaction() {
@@ -169,6 +238,7 @@
   }
 
   async function close() {
+    if (busy) return;
     stopPolling();
     if (recordingAt) await api.recordCancel();
     onClose();
@@ -236,6 +306,9 @@
     busy = true;
     try {
       analysis = await api.harAnalyze(picked);
+      sourceChoice = "";
+      baseChoice = null;
+      customBase = "";
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
       out = await freeProject(picked.replace(/\.har$/i, ""));
       flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", takenFlowIds(flows));
@@ -267,39 +340,40 @@
     hosts = Object.fromEntries(Object.keys(hosts).map((host) => [host, on]));
   }
 
-  async function finish() {
+  async function finish(skipCorrelations = false) {
     if (!harPath || !analysis) return;
     const options = baseOptions();
-    if (project) {
-      if (beforeImport && !(await beforeImport())) return;
-      busy = true;
-      problem = "";
-      try {
-        const result = await api.harImportProject(harPath, project, flowId.trim(), options);
-        onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
-      } catch (error) {
-        problem = String(error);
-      }
-      busy = false;
-      return;
+    if (skipCorrelations) {
+      options.correlation = { noRules: true, generic: false, include: [], skip: [], ruleFiles: [] };
     }
     busy = true;
     problem = "";
     try {
+      if (project) {
+        if (beforeImport && !(await beforeImport())) return;
+        const result = await api.harImportProject(harPath, project, flowId.trim(), options);
+        onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
+        return;
+      }
       const result = await api.harImport(harPath, out, options);
       onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
     } catch (error) {
       problem = String(error);
+    } finally {
+      busy = false;
     }
-    busy = false;
   }
 </script>
+
+{#snippet certificateFolderLink()}
+  <button class="certificate-link" onclick={openCertificateFolder} disabled={busy}>Open certificate folder</button>
+{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="backdrop" onclick={close}>
   <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Record" : "Import"}</h3>
+      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : "Import"}</h3>
       {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
@@ -312,22 +386,27 @@
 
     <div class="body">
       {#if step === 1}
+        {#if newProject && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist">
           <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
-          <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}>JMX file</button>
+          <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={!!recordingAt}>Paste curl</button>
-          <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Record</button>
+          <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
         </div>
       {/if}
       {#if step === 1 && source === "record"}
         {#if !recordingAt}
-          <p>Record a plan through a local proxy: set the browser's HTTP and HTTPS proxy to it, then use the site. HTTP/1.1 and HTTP/2 are recorded; HTTPS is opened with a local certificate authority, created on first use.</p>
+          <p>Set your browser’s HTTP and HTTPS proxy to the recorder. To record HTTPS, trust the CA certificate for this recording.</p>
+          {#if isTauri()}{@render certificateFolderLink()}{/if}
+          {#if preparedPath}<p class="dim small mono">{preparedPath}</p>{/if}
           <label class="row"><span>Port</span><input type="number" min="1" max="65535" bind:value={recordPort} /></label>
           <label class="row hostlist"><span>Record only these hosts</span><input class="mono" placeholder="all; or shop.example.com, .example.com" bind:value={recordInclude} /></label>
           <label class="row hostlist"><span>Never record (passed through)</span><input class="mono" placeholder="for example .google-analytics.com" bind:value={recordExclude} /></label>
         {:else}
           <p class="ok">Recording on <span class="mono">{recordingAt.address}</span> · {recordedCount} request{recordedCount === 1 ? "" : "s"}</p>
-          <p class="dim small">Trust <span class="mono">{recordingAt.caPath}</span> in the browser (or open <span class="mono">http://bt.recorder/ca.pem</span> through the proxy) so HTTPS can be recorded.</p>
+          {#if isTauri()}{@render certificateFolderLink()}{/if}
+          <p class="dim small">For Firefox, import <span class="mono">{recordingAt.caPath}</span> under Certificates → View Certificates → Authorities and enable trust for websites. For system trust, open the certificate and approve it in your certificate settings.</p>
+          <p class="dim small">A client using this proxy can also download the certificate at <code>http://bt.recorder/ca.cer</code>. On mobile, transfer the .cer file and install it as a CA in device settings. On iOS, enable full trust under Certificate Trust Settings.</p>
           <div class="file">
             <input class="mono" placeholder="Transaction name, for example Log in" bind:value={transactionName} onkeydown={(e) => e.key === "Enter" && markTransaction()} />
             <button onclick={markTransaction}>Start transaction</button>
@@ -349,7 +428,7 @@
           <button onclick={browseCurl}>Folder…</button>
         </label>
       {:else if step === 1}
-        <p>Select a HAR file captured with a HAR recorder or your browser's network tab.</p>
+        <p>Choose a HAR from the BreakTest HAR Recorder or export one from your browser’s Network tab.</p>
         <div class="file">
           <button onclick={choose} disabled={busy}>Choose HAR file…</button>
           <span class="mono dim">{harPath ?? "No file selected"}</span>
@@ -357,11 +436,11 @@
         {#if busy}<p class="dim">Reading HAR…</p>{/if}
         {#if analysis}<p class="ok">{analysis.requests} requests across {analysis.hosts.length} hosts</p>{/if}
         <aside>
-          <b>Need a HAR recorder?</b>
-          <p class="dim">The BreakTest HAR recorder extension for Chrome, Edge and Firefox records requests and groups them into transactions. A recording made with it keeps those transactions here.</p>
+          <b>BreakTest HAR Recorder</b>
+          <p class="dim">Mark each action as you record, such as “Sign in” or “Checkout”. Studio imports each <strong>named transaction</strong> with its requests already grouped.</p>
           <div class="store-links">
-            {#each Object.entries(stores) as [store, url]}
-              <a href={url} target="_blank" rel="noopener noreferrer" onclick={(event) => openStore(event, store)}>{store}</a>
+            {#each browsers as browser (browser.key)}
+              <a href={stores[browser.key]} target="_blank" rel="noopener noreferrer" onclick={(event) => openStore(event, browser.key)}><img src={browser.icon} width="20" height="20" alt="" />{browser.name}</a>
             {/each}
           </div>
         </aside>
@@ -392,9 +471,23 @@
           {/each}
         </ul>
       {:else if step === 3 && analysis}
+        {#if origins.length}
+          <div class="base-origin" class:custom={baseSelection === "custom"}>
+            <label for="import-base-url">Base URL</label>
+            <select id="import-base-url" value={baseSelection} onchange={(event) => selectBase(event.currentTarget.value)}>
+              {#each origins as [host, origin] (origin)}<option value={origin} disabled={!hosts[host]}>{origin}</option>{/each}
+              <option value="custom">Custom URL…</option>
+              <option value="">Unset (use recorded URLs)</option>
+            </select>
+            {#if baseSelection === "custom"}
+              <input type="url" aria-label="Custom base URL" aria-invalid={!!baseProblem} spellcheck="false" bind:value={customBase} />
+            {/if}
+          </div>
+          {#if baseProblem}<p class="bad small" role="alert">{baseProblem}</p>{/if}
+        {/if}
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
-        <label class="check" title="Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest and Sec-Fetch-User, as the browser sent them"><input type="checkbox" bind:checked={includeSecFetch} /> Include sec-fetch headers</label>
+        <label class="check" title="Keep request headers beginning with Sec-, such as Sec-Fetch-Mode and Sec-CH-UA. Sec-WebSocket-* handshake headers are always kept."><input type="checkbox" bind:checked={includeSecHeaders} /> Include Sec-* headers</label>
         <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>
         {#if !analysis.explicitTransactions}<label class="row">
           <span>New transaction after idle (seconds)</span>
@@ -409,25 +502,31 @@
               <label><input type="radio" name="delay" {value} bind:group={delay} /> {label}</label>
             {/each}
           </div>
+          {#if thinkOffered(delay)}
+            <label class="check"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
+          {/if}
           {#if delay === "asRecorded"}
             <label class="row"><span>Random +/- (%)</span><input type="number" min="0" max="100" bind:value={percent} /></label>
           {:else if delay === "fixed"}
-            <label class="row"><span>Fixed delay (ms)</span><input type="number" min="0" bind:value={fixedMs} /></label>
+            <div class="row" class:with-variable={thinkOn}>
+              <label for="think-fixed-ms">Fixed delay (ms)</label>
+              {#if thinkOn}<input type="text" bind:value={thinkNames.fixed} spellcheck="false" aria-label="Variable for the delay" />{/if}
+              <input id="think-fixed-ms" type="number" min="0" bind:value={fixedMs} />
+            </div>
           {:else if delay === "random" || delay === "gaussian"}
-            <label class="row"><span>Minimum delay (ms)</span><input type="number" min="0" bind:value={minMs} /></label>
-            <label class="row"><span>Maximum delay (ms)</span><input type="number" min="0" bind:value={maxMs} /></label>
+            <div class="row" class:with-variable={thinkOn}>
+              <label for="think-min-ms">Minimum delay (ms)</label>
+              {#if thinkOn}<input type="text" bind:value={thinkNames.min} spellcheck="false" aria-label="Variable for the minimum delay" />{/if}
+              <input id="think-min-ms" type="number" min="0" bind:value={minMs} />
+            </div>
+            <div class="row" class:with-variable={thinkOn}>
+              <label for="think-max-ms">Maximum delay (ms)</label>
+              {#if thinkOn}<input type="text" bind:value={thinkNames.max} spellcheck="false" aria-label="Variable for the maximum delay" />{/if}
+              <input id="think-max-ms" type="number" min="0" bind:value={maxMs} />
+            </div>
           {/if}
-          {#if thinkOffered(delay)}
-            <label class="check" title="The pause refers to variables of the project's profile, so the think time can be changed in one place or per profile"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
-            {#if thinkOn}
-              {#if delay === "fixed"}
-                <label class="row"><span>Variable for the delay</span><input type="text" bind:value={thinkNames.fixed} spellcheck="false" aria-label="Variable for the delay" /></label>
-              {:else}
-                <label class="row"><span>Variable for the minimum</span><input type="text" bind:value={thinkNames.min} spellcheck="false" aria-label="Variable for the minimum delay" /></label>
-                <label class="row"><span>Variable for the maximum</span><input type="text" bind:value={thinkNames.max} spellcheck="false" aria-label="Variable for the maximum delay" /></label>
-              {/if}
-              <p class="dim small">The profile defines {delay === "fixed" ? "it" : "them"} with the values above, as durations such as 5s or 1500ms; change {delay === "fixed" ? "it" : "them"} there to change the think time of the whole script.</p>
-            {/if}
+          {#if thinkOffered(delay) && thinkOn}
+            <p class="dim small">Edit these variables in the project profile to change think time across the script.</p>
           {/if}
           {#if rangeProblem}<p class="bad small">{rangeProblem}</p>{/if}
         </fieldset>
@@ -445,8 +544,9 @@
       {:else if step === 4 && analysis}
         <p>Values the server hands out that later requests send back. A checked one is taken from the response when the plan runs, instead of being sent as recorded.</p>
         {#if proposing}
-          <p class="dim">Looking for correlations…</p>
-        {:else if !proposals.length}
+          <p role="status">Checking correlation rules against the selected requests…</p>
+          <progress class="scan-progress" aria-label="Checking correlation rules"></progress>
+        {:else if !proposals.length && !problem}
           <p class="dim">No correlations found. The recording may hold no response bodies, or nothing it receives is sent back.</p>
         {:else}
           <div class="correlations">
@@ -475,7 +575,7 @@
           </div>
         {/if}
         <div class="bulk">
-          <button onclick={addRules} disabled={proposing}>Add rules file…</button>
+          <button onclick={addRules} disabled={proposing || busy}>Add rules file…</button>
           {#each ruleFiles as file (file)}<span class="mono dim small">{file.split(/[\\/]/).pop()}</span>{/each}
         </div>
       {/if}
@@ -495,31 +595,40 @@
     </div>
 
     <footer>
-      <button class="ghost" onclick={close}>Cancel</button>
+      <button class="ghost" onclick={close} disabled={busy}>{newProject && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
       <span class="spacer"></span>
-      <button onclick={() => (step -= 1)} disabled={step === 1}>Back</button>
+      <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing}>Back</button>
       {#if source === "record"}
         {#if recordingAt}
           <button class="primary" onclick={stopRecording} disabled={busy}>{busy ? "Stopping…" : "Stop and import"}</button>
         {:else}
-          <button class="primary" onclick={startRecording}>Start recording</button>
+          <button class="primary" onclick={startRecording} disabled={busy}>Start recording</button>
         {/if}
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "curl"}
         <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
-      {:else if step < 4}
-        <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0) || (step === 3 && !!rangeProblem)}>Next</button>
+      {:else if step < 3}
+        <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
       {:else}
-        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || (project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : "Finish"}</button>
+        {#if step === 3}
+          <button onclick={next} disabled={!analysis || busy || !!baseProblem || !!rangeProblem}>Check correlation rules</button>
+        {/if}
+        <button class="primary" onclick={() => finish(step === 3)} disabled={busy || proposing || !!baseProblem || !!rangeProblem || (project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : step === 3 ? "Import without correlations" : "Finish import"}</button>
       {/if}
     </footer>
   </div>
 </div>
 
 <style>
+  .certificate-link { padding: 0; border: 0; background: transparent; color: var(--accent); text-decoration: underline; cursor: pointer; }
   .store-links { display: flex; flex-wrap: wrap; gap: 6px 16px; }
-  .store-links a { color: var(--accent); }
+  .store-links a { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; color: inherit; text-decoration: none; background: var(--panel); }
+  .store-links a:hover { border-color: var(--accent); }
+  aside .store-links { margin-top: 12px; }
+  .source img { vertical-align: middle; }
+  .base-origin { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+  .base-origin.custom { grid-template-columns: max-content minmax(0, 1fr) minmax(0, 2fr); }
   .backdrop {
     position: fixed;
     inset: 0;
@@ -653,6 +762,8 @@
     border-bottom: none;
   }
 
+  .scan-progress { display: block; width: 100%; accent-color: var(--accent); }
+
   .correlations {
     max-height: 42vh;
     overflow: auto;
@@ -721,6 +832,12 @@
     gap: 10px;
     margin: 8px 0;
   }
+
+  .row.with-variable {
+    grid-template-columns: minmax(0, 260px) minmax(0, 140px) minmax(0, 140px);
+  }
+
+  .row.with-variable input { min-width: 0; }
 
   .row.out {
     grid-template-columns: 110px 1fr auto;

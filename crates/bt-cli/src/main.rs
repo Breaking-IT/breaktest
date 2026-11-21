@@ -203,9 +203,9 @@ enum Command {
         idle: u32,
         #[command(flatten)]
         pause: PauseArgs,
-        /// Omit Sec-Fetch-* request headers.
-        #[arg(long)]
-        no_sec_fetch: bool,
+        /// Omit Sec-* request headers (Sec-WebSocket-* handshake headers stay).
+        #[arg(long, alias = "no-sec-fetch")]
+        no_sec_headers: bool,
         /// Uploaded files: save them next to the project file, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
@@ -271,9 +271,12 @@ enum Command {
         /// Do not record this host, and pass its HTTPS through unopened; repeat for more.
         #[arg(long = "exclude-host")]
         exclude: Vec<String>,
-        /// Folder of the certificate authority. Default: ~/.bt/recorder-ca.
+        /// Folder for the reusable recorder CA. Default: ~/.bt/recorder-ca.
         #[arg(long)]
         ca_dir: Option<PathBuf>,
+        /// Recording root certificate lifetime in days.
+        #[arg(long, default_value_t = bt_recorder::proxy::DEFAULT_CA_DAYS, value_parser = clap::value_parser!(u16).range(1..=365))]
+        ca_days: u16,
         /// Accept any server certificate (self-signed test servers).
         #[arg(long)]
         insecure: bool,
@@ -628,7 +631,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Record { port, out, har, name, hosts, exclude, ca_dir, insecure, no_correlate, correlate_generic, rule_files, no_user_rules, pause } => {
+        Command::Record { port, out, har, name, hosts, exclude, ca_dir, ca_days, insecure, no_correlate, correlate_generic, rule_files, no_user_rules, pause } => {
             use bt_recorder::{har as recorder, proxy};
             // Refused before anything is recorded.
             if let Err(message) = recorder::typescript_file(&out) {
@@ -642,6 +645,7 @@ fn main() -> ExitCode {
             options.exclude = exclude;
             options.insecure_upstream = insecure;
             options.stop_on_interrupt = true;
+            options.ca_days = ca_days;
             if let Some(dir) = ca_dir {
                 options.ca_dir = dir;
             }
@@ -653,7 +657,7 @@ fn main() -> ExitCode {
                 }
             };
             eprintln!("Recording on {} (HTTP and HTTPS proxy).", recording.address);
-            eprintln!("Trust the certificate authority {} in the browser, or open http://bt.recorder/ca.pem through the proxy.", recording.ca_path().display());
+            eprintln!("Trust the certificate authority {} in the browser, or open http://bt.recorder/ca.cer through the proxy.", recording.ca_path().display());
             eprintln!("Type a transaction name and Enter to start a transaction; `stop`, Ctrl+D, Ctrl+C or http://bt.recorder/stop ends the recording.");
             let stopper = recording.stopper();
             let names = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -759,7 +763,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::ImportHar { har, out, into, flow, info, name, hosts, keep_errors, add_index, idle, pause, no_sec_fetch, uploads, correlations, no_correlate, correlate_generic, rule_files, no_user_rules, skip, include } => {
+        Command::ImportHar { har, out, into, flow, info, name, hosts, keep_errors, add_index, idle, pause, no_sec_headers, uploads, correlations, no_correlate, correlate_generic, rule_files, no_user_rules, skip, include } => {
             use bt_recorder::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
@@ -785,7 +789,7 @@ fn main() -> ExitCode {
                 ignore_errors: !keep_errors,
                 add_index,
                 idle_seconds: idle,
-                include_sec_fetch: !no_sec_fetch,
+                include_sec_headers: !no_sec_headers,
                 delay,
                 think_variables,
                 uploads: match uploads {

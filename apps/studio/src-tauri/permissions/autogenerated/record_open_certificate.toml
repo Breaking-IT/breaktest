@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-open-certificate"
+description = "Enables the record_open_certificate command without any pre-configured scope."
+commands.allow = ["record_open_certificate"]
+
+[[permission]]
+identifier = "deny-record-open-certificate"
+description = "Denies the record_open_certificate command without any pre-configured scope."
+commands.deny = ["record_open_certificate"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recorder-settings-load"
+description = "Enables the recorder_settings_load command without any pre-configured scope."
+commands.allow = ["recorder_settings_load"]
+
+[[permission]]
+identifier = "deny-recorder-settings-load"
+description = "Denies the recorder_settings_load command without any pre-configured scope."
+commands.deny = ["recorder_settings_load"]

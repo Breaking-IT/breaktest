@@ -37,7 +37,7 @@ const FILE: &[(&str, &str, Option<&str>)] = &[
     ("open-plan", "Open Plan File…", Some("CmdOrCtrl+O")),
 ];
 const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] = &[("close-project", "Close Project", None)];
-const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import…", Some("CmdOrCtrl+I")), ("import-jmx", "Import JMX…", Some("CmdOrCtrl+Shift+I"))];
+const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import…", Some("CmdOrCtrl+I"))];
 const SAVE: &[(&str, &str, Option<&str>)] = &[("save", "Save", Some("CmdOrCtrl+S")), ("save-all", "Save All", Some("CmdOrCtrl+Alt+S"))];
 const EXPORT: &[(&str, &str, Option<&str>)] = &[("export-pack", "Export Pack…", None)];
 const EDIT: &[(&str, &str, Option<&str>)] = &[("find-replace", "Search and Replace…", Some("CmdOrCtrl+Shift+F"))];

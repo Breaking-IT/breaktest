@@ -96,13 +96,13 @@ export type Summary = { thresholds?: (import("./thresholds").Rule & { observed: 
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
-export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
+export type HarAnalysis = { origins: [string, string][]; requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 /** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
 /** Profile variables for the think time: `min` and `max` with random and gaussian, `fixed` with fixed. They hold durations such as `5s`. */
 export type ThinkVariables = { min: string; max: string; fixed: string };
-export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean; recordIds?: boolean };
+export type HarOptions = { recordedOrigin?: string; baseUrl?: string; name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecHeaders?: boolean; recordIds?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
 export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
@@ -201,7 +201,7 @@ export interface Backend {
   /** The values a rule finds in a sample response text. */
   rulesTest(rule: unknown, sample: string): Promise<string[]>;
   /** Starts the recording proxy; `include` and `exclude` are host lists, comma separated. */
-  recordStart(port: number, include: string, exclude: string): Promise<{ address: string; caPath: string }>;
+  recordStart(port: number, include: string, exclude: string, caDir: string, caDays: number, setup?: string): Promise<{ address: string; caPath: string }>;
   /** Starts a transaction in the recording. */
   recordMark(name: string): Promise<void>;
   /** Requests recorded so far. */
@@ -294,7 +294,7 @@ async function tauriBackend(): Promise<Transport> {
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
     harCorrelations: (path, options) => invoke("har_correlations", { path, options }),
-    recordStart: (port, include, exclude) => invoke("record_start", { port, include, exclude }),
+    recordStart: (port, include, exclude, caDir, caDays, setup) => invoke("record_start", { port, include, exclude, caDir, caDays, setup }),
     recordMark: (name) => invoke("record_mark", { name }),
     recordStatus: () => invoke("record_status"),
     recordStop: () => invoke("record_stop"),
@@ -500,7 +500,7 @@ function previewBackend(): Transport {
     pickSavePlan: async (suggested) => suggested,
     pickSavePack: async (suggested) => suggested,
     exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),
-    harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
+    harAnalyze: async () => ({ origins: ["shop.example.com", "api.example.com", "cdn.example.net"].map((host): [string, string] => [host, `https://${host}`]), requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [
       { id: "aspnet-viewstate@3:1", rule: "aspnet-viewstate", group: "ASP.NET", name: "ASP.NET ViewState", variable: "aspnet_viewstate", value: "/wEPDwUKMTY3NzE5MjIzOWRk", source: 3, sourceLabel: "GET /login.aspx", targets: [4], targetLabels: ["POST /login.aspx"], generic: false, enabled: true, extract: { regex: "(?i)<input…" } },
@@ -517,7 +517,7 @@ function previewBackend(): Transport {
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
     rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
     rulesTest: async (rule, sample) => { const r = rule as { expression: string }; try { return [...sample.matchAll(new RegExp(r.expression.replace(/^\(\?i\)/, ""), "g"))].map((m) => m[1] ?? m[0]).slice(0, 5); } catch (error) { throw String(error); } },
-    recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/ca.pem" }),
+    recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/breaktest-preview.cer" }),
     recordMark: async () => {},
     recordStatus: async () => (recorded += 3),
     recordStop: async () => "recording.har",
