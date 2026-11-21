@@ -21,11 +21,11 @@ class CapacityTests(unittest.TestCase):
         self.out = Path(tmp.name) / "results.json"
         # `enterContext` needs Python 3.11; the system Python of macOS is older.
         for manager in (patch.object(run, "peer", return_value=nullcontext([])),
-                        patch.object(compare, "tool_version", return_value="k6 v1"),
+                        patch.object(run, "host_id", return_value="host-a"),
                         redirect_stdout(io.StringIO())):
             manager.__enter__()
             self.addCleanup(manager.__exit__, None, None, None)
-        self.host = {"platform": platform.platform(), "logicalCPUs": os.cpu_count()}
+        self.host = {"hostId": "host-a", "platform": platform.platform(), "logicalCPUs": os.cpu_count()}
 
     def test_resume_preserves_other_profiles_and_exclusions(self):
         old_failure = {"users": 32, "attempt": 1, "reason": "earlier timeout"}
@@ -43,6 +43,7 @@ class CapacityTests(unittest.TestCase):
 
         with (patch.object(sys, "argv", ["compare.py", "--tool", "k6", "--resume", "--out",
                                          str(self.out), "--profiles", "loaded"]),
+              patch.object(compare, "tool_version", return_value="k6 v1"),
               patch.object(compare, "measure", measure), patch.object(compare.subprocess, "run"),
               patch.object(compare, "descriptor_limit", return_value=256 + 6 * 64)):
             compare.main()
@@ -137,6 +138,7 @@ class CapacityTests(unittest.TestCase):
         self.out.write_text(json.dumps(saved))
         argv = ["compare.py", "--resume", "--tool", "k6", "--out", str(self.out), "--profiles", "idle"]
         with (patch.object(sys, "argv", argv), patch.object(compare.subprocess, "run"),
+              patch.object(compare, "tool_version", return_value="k6 v1"),
               self.assertRaisesRegex(SystemExit, "toolVersion")):
             compare.main()
         saved.update(toolVersion="k6 v1", logicalCPUs=self.host["logicalCPUs"] + 1)
@@ -144,6 +146,34 @@ class CapacityTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "logicalCPUs"):
             run.checkpoint(self.out, True, "k6")
         self.assertEqual(json.loads(self.out.read_text()), saved)
+
+    def test_resume_requires_same_machine_even_with_matching_platform_and_cpu_count(self):
+        saved = run.checkpoint(self.out, False, "k6")
+        self.out.write_text(json.dumps(saved))
+        with patch.object(run, "host_id", return_value="host-b"), self.assertRaisesRegex(SystemExit, "hostId"):
+            run.checkpoint(self.out, True, "k6")
+        self.assertEqual(json.loads(self.out.read_text()), saved)
+
+    def test_gatling_version_probe_uses_trial_environment_and_parses_version_line(self):
+        folder = self.out.parent
+        (folder / "classpath").write_text("/lib/gatling-app-3.14.3.jar")
+        options = dict.fromkeys(("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"), "-Xmx128m")
+        with patch.dict(os.environ, options), patch.object(compare.subprocess, "run") as probe:
+            probe.return_value.stderr = 'launcher warning\nopenjdk version "27" 2026-09-15\n'
+            version = compare.tool_version("gatling", folder)
+            self.assertEqual(version, 'gatling 3.14.3, openjdk version "27" 2026-09-15')
+            self.assertTrue(options.keys().isdisjoint(probe.call_args.kwargs["env"]))
+            probe.return_value.stderr = 'launcher warning\nopenjdk version "28"\n'
+            self.assertNotEqual(compare.tool_version("gatling", folder), version)
+
+    def test_unidentified_gatling_build_cannot_resume(self):
+        folder = self.out.parent
+        (folder / "classpath").write_text("/lib/custom-bundle.jar")
+        version = compare.tool_version("gatling", folder)
+        saved = run.checkpoint(self.out, False, "gatling")
+        run.identify(saved, self.out, False, toolVersion=version)
+        with self.assertRaisesRegex(SystemExit, "toolVersion"):
+            run.identify(saved, self.out, True, toolVersion=version)
 
     def test_checkpoint_keeps_the_mode_of_the_file_it_replaces(self):
         report = run.reporter({"profiles": {}}, "idle", self.out)

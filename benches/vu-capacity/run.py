@@ -6,11 +6,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import resource
 import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 HERE = Path(__file__).resolve().parent
 BUDGETS = (500_000_000, 1_000_000_000)
@@ -157,11 +159,28 @@ def search(binary, folder, profile, measure_trial=measure, report=None, origins_
     return {"peakBytes": trials, "budgets": brackets, "excludedTrials": excluded}
 
 
+def host_id():
+    """Store a benchmark-specific digest of the OS machine ID or macOS platform UUID."""
+    try:
+        if sys.platform == "darwin":
+            data = subprocess.check_output(["/usr/sbin/ioreg", "-arc", "IOPlatformExpertDevice"])
+            raw = plistlib.loads(data)[0]["IOPlatformUUID"]
+        else:
+            raw = Path("/etc/machine-id").read_text().strip()
+        machine = uuid.UUID(raw)
+        if machine.int:
+            return hashlib.sha256(b"breaktest/vu-capacity/host:" + machine.bytes).hexdigest()
+    except (OSError, ValueError, IndexError, KeyError, plistlib.InvalidFileException,
+            subprocess.CalledProcessError):
+        pass
+    return None
+
+
 def identify(result, path, resumed, **identity):
     """Record what produced a checkpoint. A resumed one must come from the same client and host:
     peaks of another build, tool version or machine do not belong in one search."""
     for key, value in identity.items():
-        if resumed and result.get(key) != value:
+        if resumed and (value is None or result.get(key) != value):
             raise SystemExit(f"Cannot resume {path}: {key} differs or is missing. "
                              "Use a new output for this client and host.")
         result[key] = value
@@ -177,7 +196,8 @@ def checkpoint(path, resume, tool, binary=None):
         identity["binarySha256"] = digest.hexdigest()
     resumed = resume and path.exists()
     result = json.loads(path.read_text()) if resumed else {"profiles": {}}
-    identify(result, path, resumed, **identity, platform=platform.platform(), logicalCPUs=os.cpu_count())
+    identify(result, path, resumed, **identity, platform=platform.platform(),
+             logicalCPUs=os.cpu_count(), hostId=host_id())
     return result
 
 

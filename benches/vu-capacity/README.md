@@ -32,9 +32,10 @@ once per profile and reused across the two searches. The JSON retains peak bytes
 count. A trial that does not complete its workload is retried, up to three attempts, and
 listed under `excludedTrials`. After an interruption, `--resume` continues with the peaks
 already in `--out`, preserving other profiles and prior exclusions. Checkpoints are replaced
-atomically. Resume requires the same host (platform and logical CPU count), a matching engine name and,
+atomically. Resume requires the same host (machine ID digest, platform and logical CPU count), a matching engine name and,
 for BreakTest, a matching binary SHA-256; for k6 and Gatling, a matching tool version. Start a
-new file for older results without this identity. With a higher
+new file for older results without this identity. A fresh search can run when the machine ID,
+Gatling version, or JVM version cannot be determined, but its checkpoint cannot be resumed. With a higher
 descriptor limit, resume can extend an earlier lower bound. These brackets describe a single run on this machine. Allow headroom for run-to-run
 variation when picking a deployment limit.
 
