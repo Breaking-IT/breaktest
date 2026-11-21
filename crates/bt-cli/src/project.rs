@@ -51,11 +51,14 @@ pub fn pack(
         });
     }
     let result = (|| -> Result<_, String> {
-        // `--params`: the configuration is evaluated with these values, so `env(...)` gives
-        // them in the archive. Secrets are never parameters.
-        let inputs = crate::parameters::load(options.params.as_deref(), &[])?;
-        if inputs.keys().any(|key| key.starts_with("__bt_secret_")) {
-            return Err("reserved parameter prefix; secrets are supplied when the archive runs (--secret or --secrets), never packed".into());
+        // `--param-file`: the configuration is evaluated with these values, so `env(...)`
+        // gives them in the archive. Secrets are never parameters.
+        let inputs = crate::parameters::load(options.param_file.as_deref(), &[])?;
+        if inputs
+            .keys()
+            .any(|key| key.starts_with(bt_check::SECRET_PREFIX))
+        {
+            return Err("reserved parameter prefix; secrets are supplied when the archive runs (--secret or --secret-file), never packed".into());
         }
         let project = bt_plan::typescript::prepare(path).map_err(|errors| {
             errors

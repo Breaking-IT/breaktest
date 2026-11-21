@@ -78,7 +78,7 @@ pub(super) fn get(root: &Path, id: &str) -> Result<Box<RawValue>> {
     if let Some(value) = digest.as_ref().and_then(|d| cached(&path, d)) {
         return Ok(value);
     }
-    let result = dashboard::load(root, id, None, None, true)?;
+    let result = dashboard::load(root, id, None, true)?;
     let value = serde_json::value::to_raw_value(&result).map_err(|e| e.to_string())?;
     if let Some(digest) = digest
         && value.get().len() as u64 <= MAX_CACHED_SIZE

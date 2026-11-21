@@ -34,7 +34,7 @@ Each uses the declarations bundled with BreakTest. If you supply a custom
 
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
-the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--params file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
+the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
 runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
 `bt run <project> --test load` runs a test.
 
@@ -81,12 +81,12 @@ timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`
 `headers`, `cookies`, `variables` (text, numbers or booleans, read as `vu.vars.name`) and `files`.
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
-(`--params file.json`); it never sees the process environment and is for the configuration only.
-`bt pack` evaluates the configuration once, with the values of `bt pack --params file.json` (or
+(`--param-file file.json`); it never sees the process environment and is for the configuration only.
+`bt pack` evaluates the configuration once, with the values of `bt pack --param-file file.json` (or
 the fallbacks): the archive runs with those, and `--param` on a run of the archive does not
 change them.
 Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at run time with
-`--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
+`--secret API_KEY=value` or `--secret-file file.json`, and read in a flow with `vu.secret("API_KEY")`;
 packed projects hold the names, not the values.
 
 For an NTLM-protected site, declare `TEST_PASSWORD` in the project’s `secrets`, import

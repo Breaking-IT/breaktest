@@ -1,5 +1,5 @@
 //! Reconstruct Studio's reporting intervals from a sealed Enterprise bundle.
-use super::{Result, native, read};
+use super::{Result, ScatterPoint, Series as ScatterSeries, read, run as native};
 use bt_local_db::Embedded;
 use serde_json::{Value, json};
 use std::{
@@ -127,34 +127,34 @@ fn rows(answer: &Value) -> Result<&Vec<Value>> {
         .ok_or_else(|| "missing database rows".into())
 }
 
-pub(super) fn load(
+fn metadata(root: &Path, id: &str) -> Result<Value> {
+    let path = root.join(id).join("run.json");
+    if path.is_file() {
+        read(&path)
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+pub(super) fn scatter(
     root: &Path,
     id: &str,
-    scatter: Option<&bt_engine::ScatterSeries>,
+    series: &ScatterSeries,
     range: Option<[f64; 2]>,
-    compact: bool,
-) -> Result<Value> {
+) -> Result<Vec<ScatterPoint>> {
     let db = Embedded::open(root, native::key()?, true)?;
-    let metadata_path = root.join(id).join("run.json");
-    let metadata = if metadata_path.is_file() {
-        read(&metadata_path)?
-    } else {
-        Value::Null
+    let window = Window::open(&db, id, &metadata(root, id)?, 1)?;
+    let (start, end) = match range {
+        Some(r) => window.range(r)?,
+        None => (window.origin / 1000 * 1000, window.end),
     };
-    if let Some(series) = scatter {
-        let window = Window::open(&db, id, &metadata, 1)?;
-        let (start, end) = match range {
-            Some(r) => window.range(r)?,
-            None => (window.origin / 1000 * 1000, window.end),
-        };
-        return Ok(json!(native::scatter_points(
-            &db,
-            &format!("/runs/{id}/query"),
-            series,
-            start,
-            end
-        )?));
-    }
+    native::scatter_points(&db, &format!("/runs/{id}/query"), series, start, end)
+}
+
+/// The dashboard (`range` none), or the statistics of a time window.
+pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool) -> Result<Value> {
+    let db = Embedded::open(root, native::key()?, true)?;
+    let metadata = metadata(root, id)?;
     let custom = custom_keys(&db, id, &metadata)?;
     if let Some(range) = range {
         return window_stats(
@@ -567,16 +567,11 @@ fn chart_ticks(
     })
 }
 
-pub(crate) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -> Result<Value> {
+pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -> Result<Value> {
     let _view = super::edit::read_publication(root)?;
     super::check_bundle(root, id)?;
     let db = Embedded::open(root, native::key()?, true)?;
-    let path = root.join(id).join("run.json");
-    let metadata = if path.is_file() {
-        read(&path)?
-    } else {
-        Value::Null
-    };
+    let metadata = metadata(root, id)?;
     let mut w = Window::open(&db, id, &metadata, 1)?;
     let (start, end) = w.range(range)?;
     if end <= start || !width.is_finite() || width <= 0. {

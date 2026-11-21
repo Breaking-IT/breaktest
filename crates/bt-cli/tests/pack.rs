@@ -47,7 +47,7 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
         "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => {\n  const row = vu.csv('data/users.csv');\n  await vu.get(`/${vu.vars.env}/${row.name}`, { name: 'Home' });\n});\n",
     )
     .unwrap();
-    // The configuration is evaluated when it is packed: `env` gives the --params value then.
+    // The configuration is evaluated when it is packed: `env` gives the --param-file value then.
     std::fs::write(
         dir.join("breaktest.config.ts"),
         format!("import {{ defineProject, env }} from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({{\n  name: 'Shop',\n  profiles: {{ local: {{ http: {{ baseUrl: 'http://{address}' }}, variables: {{ env: env('env', 'staging') }} }} }},\n  tests: {{ smoke: {{ duration: '1m', profile: 'local', flows: [{{ flow: main, loops: 1 }}] }} }},\n}});\n"),
@@ -134,12 +134,12 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
         std::fs::remove_file(elsewhere).unwrap();
     }
     assert!(!archive.exists());
-    // --params: the configuration is evaluated with the file's values; --include adds the
+    // --param-file: the configuration is evaluated with the file's values; --include adds the
     // recordings.
     let packed = bt(&[
         "pack".as_ref(),
         dir.as_os_str(),
-        "--params".as_ref(),
+        "--param-file".as_ref(),
         dir.join("staging.json").as_os_str(),
         "--include".as_ref(),
         "recorded/*".as_ref(),

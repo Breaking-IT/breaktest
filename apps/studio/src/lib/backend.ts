@@ -332,7 +332,7 @@ async function tauriBackend(): Promise<Transport> {
       return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
     },
     history: path => invoke("result_history", {path}),
-    runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id,compact:true}).then(decodeDashboard),
+    runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
     historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),

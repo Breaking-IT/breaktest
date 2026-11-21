@@ -1,30 +1,30 @@
 //! Publish the edited bundle and its run metadata together. The small journal
 //! reconciles the derived catalog if Studio exits between publication and indexing.
 use super::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+/// A change to saved runs, as Studio sends it: `{"action": "rename", ...}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
-pub enum HistoryEdit {
+pub enum Edit {
+    /// Gives a run a new name and description.
     Rename {
         id: String,
         name: String,
         description: String,
     },
+    /// Keeps only the samples between `start` and `end` (seconds from the run start), in a
+    /// copy of the run when `copy`.
     Trim {
         id: String,
         start: f64,
         end: f64,
         copy: bool,
     },
-    Clear {
-        id: String,
-        raw: bool,
-        errors: bool,
-    },
-    Delete {
-        ids: Vec<String>,
-    },
+    /// Deletes the run's raw requests (`raw`, which trimming needs) or its error details.
+    Clear { id: String, raw: bool, errors: bool },
+    /// Deletes runs.
+    Delete { ids: Vec<String> },
 }
 
 // Caller owns .edit.lock, including while importing, so all marked older
@@ -135,7 +135,7 @@ fn stored_record(root: &Path, id: &str) -> Result<Value> {
     Ok(row)
 }
 
-pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
+pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
     if root.is_symlink() || !root.is_dir() {
         return Err("Invalid results directory".into());
     }
@@ -146,7 +146,7 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
         drop(lock_catalog(root)?);
     }
     match edit {
-        HistoryEdit::Rename {
+        Edit::Rename {
             id,
             name,
             description,
@@ -162,7 +162,7 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
             atomic_json(&root.join(&id).join("run.json"), &row)?;
             recover_index(root)?;
         }
-        HistoryEdit::Delete { ids } => {
+        Edit::Delete { ids } => {
             if ids.is_empty() {
                 return Err("Select at least one run".into());
             }
@@ -194,9 +194,9 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
             recover_index(root)?;
             drop(_catalog);
             trash.close().map_err(|e| e.to_string())?;
-            return Ok(Value::Null);
+            return Ok(());
         }
-        HistoryEdit::Clear { id, raw, errors } => {
+        Edit::Clear { id, raw, errors } => {
             let mut streams = Vec::new();
             if raw {
                 streams.push("requests_raw");
@@ -209,7 +209,7 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
             }
             rewrite(root, &id, None, &streams)?;
         }
-        HistoryEdit::Trim {
+        Edit::Trim {
             id,
             start,
             end,
@@ -221,7 +221,7 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
             rewrite(root, &id, Some((start, end, copy)), &[])?;
         }
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&str]) -> Result<()> {
@@ -260,7 +260,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             return Err("Trimming requires the original raw requests".into());
         }
         if copy {
-            target = format!("bt-{}", native::key()?);
+            target = format!("bt-{}", run::key()?);
         }
         let at = |t: f64| origin.saturating_add((t * 1e6).round() as i64);
         let result = bt_local_db::Embedded::rewrite_snapshot(
@@ -271,7 +271,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             Some((at(start), at(end))),
             &[],
         )?;
-        let db = bt_local_db::Embedded::open(stage, native::key()?, true)?;
+        let db = bt_local_db::Embedded::open(stage, run::key()?, true)?;
         let from = result["start_us"].as_i64().ok_or("Missing trimmed start")?;
         let to = result["end_us"].as_i64().ok_or("Missing trimmed end")?;
         let (info, _) = inspect(stage, &target)?;

@@ -347,7 +347,7 @@ export default defineProject({{secrets:['TOKEN'],profiles:{{local:{{http:{{baseU
         ".",
         "--test",
         "smoke",
-        "--secrets",
+        "--secret-file",
         "runtime-secrets.json",
     ]);
     assert!(
@@ -391,7 +391,7 @@ export default defineProject({{secrets:['TOKEN'],profiles:{{local:{{http:{{baseU
         "secret-project.btz",
         "--test",
         "smoke",
-        "--secrets",
+        "--secret-file",
         "runtime-secrets.json",
     ]);
     assert!(
@@ -968,7 +968,14 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
         "{missing}"
     );
     f.write("params.json", r#"{"DURATION":"bad"}"#);
-    let bad = run(&["check", ".", "--params", "params.json", "--format", "json"]);
+    let bad = run(&[
+        "check",
+        ".",
+        "--param-file",
+        "params.json",
+        "--format",
+        "json",
+    ]);
     assert!(
         bad["diagnostics"]
             .as_array()
@@ -980,7 +987,7 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
     let good = run(&[
         "check",
         ".",
-        "--params",
+        "--param-file",
         "params.json",
         "--param",
         "DURATION=1m",

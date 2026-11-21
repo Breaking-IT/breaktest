@@ -452,7 +452,7 @@ fn arguments(
     plan: &Path,
     session: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let mcp = json!(["mcp", "--root", root, "--plan", plan]);
+    let mcp = json!(["mcp", "--root", root, "--project", plan]);
     let server = format!(
         "mcp_servers.breaktest={{command={},args={},enabled=true,required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec=130}}",
         json!(engine),
@@ -1028,7 +1028,7 @@ mod tests {
             .unwrap();
             assert!(
                 args.iter()
-                    .any(|s| s.contains(r#""--plan","/tmp/plan folder/breaktest.config.ts""#)),
+                    .any(|s| s.contains(r#""--project","/tmp/plan folder/breaktest.config.ts""#)),
                 "{args:?}"
             );
             assert_eq!(args.last().unwrap(), "specific-session");
@@ -1086,7 +1086,7 @@ mod tests {
                 .any(|s| s.contains("dangerously") || s == "danger-full-access")
         );
         assert!(codex.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
-            && s.contains(r#""--plan","/p/breaktest.config.ts""#)));
+            && s.contains(r#""--project","/p/breaktest.config.ts""#)));
     }
     #[test]
     fn typescript_projects_give_claude_file_tools_in_the_folder_and_only_the_engine_commands() {
@@ -1144,7 +1144,7 @@ mod tests {
     /// blanket approval flag, and each one is confined to the project folder `/p`.
     #[test]
     fn every_agent_has_an_exact_confined_command_line() {
-        let mcp = r#"["mcp","--root","/p","--plan","/p/breaktest.config.ts"]"#;
+        let mcp = r#"["mcp","--root","/p","--project","/p/breaktest.config.ts"]"#;
         let expected: [(&str, Vec<String>, &[&str]); 8] = [
             ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "-c", "model_reasoning_effort=\"low\"", "-c"].map(String::from).into_iter()
                 .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),

@@ -1,5 +1,5 @@
 //! The agent server of a TypeScript project, run as Studio's chat starts it (`bt mcp --root
-//! <folder> --plan <config>`), validating against a local test server: the failing check is
+//! <folder> --project <config>`), validating against a local test server: the failing check is
 //! found, the file is fixed on disk (as the agent does with its own file tools), and the next
 //! validation passes.
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ export default flow({ name: "Products" }, async (vu) => {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .args(["mcp", "--root"])
         .arg(&dir)
-        .arg("--plan")
+        .arg("--project")
         .arg(&config)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

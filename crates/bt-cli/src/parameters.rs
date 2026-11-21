@@ -1,7 +1,6 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::Path,
-};
+//! `--param` and `--param-file`, `--secret` and `--secret-file`: a JSON name/value mapping
+//! with NAME=VALUE overrides.
+use std::{collections::HashMap, path::Path};
 pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     if let Some(file) = file {
@@ -40,54 +39,4 @@ fn parse(text: &str) -> Result<HashMap<String, String>, String> {
         }
     }
     Ok(result)
-}
-/// The names `${param(...)}` reads in the plan.
-pub fn used(loaded: &bt_plan::load::Loaded) -> Vec<String> {
-    use bt_plan::template::{Segment, parse};
-    fn segments(items: &[Segment], out: &mut BTreeSet<String>) {
-        for s in items {
-            if let Segment::Call { name, arguments } = s {
-                if name == "param"
-                    && let Some(a) = arguments.first()
-                {
-                    out.insert(match a.as_slice() {
-                        [Segment::Text(s)] => s.clone(),
-                        _ => "<computed name>".into(),
-                    });
-                }
-                for a in arguments {
-                    segments(a, out);
-                }
-            }
-        }
-    }
-    fn walk(v: &serde_json::Value, out: &mut BTreeSet<String>) {
-        match v {
-            serde_json::Value::String(s) => {
-                if let Ok(parts) = parse(s) {
-                    segments(&parts, out);
-                }
-            }
-            serde_json::Value::Array(a) => {
-                for v in a {
-                    walk(v, out)
-                }
-            }
-            serde_json::Value::Object(m) => {
-                for v in m.values() {
-                    walk(v, out)
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = BTreeSet::new();
-    if let Some(plan) = loaded
-        .plan
-        .as_ref()
-        .and_then(|plan| serde_json::to_value(plan).ok())
-    {
-        walk(&plan, &mut out);
-    }
-    out.into_iter().collect()
 }

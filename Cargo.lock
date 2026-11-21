@@ -353,10 +353,21 @@ dependencies = [
 name = "bt-agent"
 version = "0.0.0"
 dependencies = [
+ "bt-check",
+ "bt-import",
+ "bt-plan",
+ "serde_json",
+]
+
+[[package]]
+name = "bt-check"
+version = "0.0.0"
+dependencies = [
  "bt-engine",
  "bt-import",
  "bt-plan",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -364,26 +375,24 @@ name = "bt-cli"
 version = "0.0.0"
 dependencies = [
  "bt-agent",
+ "bt-check",
  "bt-codegen",
  "bt-engine",
  "bt-import",
- "bt-local-db",
  "bt-plan",
  "bt-recorder",
+ "bt-results",
  "bt-writer-csv",
  "bt-writer-db",
+ "chrono",
  "clap",
  "getrandom 0.4.3",
  "hex",
  "libc",
- "serde",
  "serde_json",
- "sha2",
  "signal-hook-registry",
  "tempfile",
  "windows-sys 0.61.2",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -557,6 +566,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-results"
+version = "0.0.0"
+dependencies = [
+ "bt-engine",
+ "bt-local-db",
+ "bt-writer-db",
+ "getrandom 0.4.3",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "bt-sink"
 version = "0.0.0"
 
@@ -565,10 +592,12 @@ name = "bt-studio"
 version = "0.0.0"
 dependencies = [
  "bt-agent",
+ "bt-check",
  "bt-codegen",
  "bt-import",
  "bt-plan",
  "bt-recorder",
+ "bt-results",
  "chrono",
  "libc",
  "serde",
