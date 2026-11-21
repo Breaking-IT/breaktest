@@ -76,11 +76,14 @@ fn via_proxy(proxy: std::net::SocketAddr, raw: &str) -> String {
 #[test]
 fn reuses_valid_legacy_ca_and_replaces_unusable_pairs() {
     let key = rcgen::KeyPair::generate().unwrap();
-    for (expired, mismatched) in [(false, false), (true, false), (false, true)] {
+    // (expired, mismatched, expires within the reuse margin)
+    for (expired, mismatched, expiring) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+        let expired = expired || expiring;
         let dir = tempfile::tempdir().unwrap();
         let mut params = rcgen::CertificateParams::default();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         if expired { params.not_after = rcgen::date_time_ymd(2001, 1, 1); }
+        if expiring { params.not_after = time::OffsetDateTime::now_utc() + time::Duration::minutes(30); }
         let cert = params.self_signed(&key).unwrap();
         let key_pem = if mismatched { rcgen::KeyPair::generate().unwrap().serialize_pem() } else { key.serialize_pem() };
         std::fs::write(dir.path().join("ca.pem"), cert.pem()).unwrap();

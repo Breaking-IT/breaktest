@@ -479,7 +479,7 @@
         {/if}
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
-        <label class="check" title="Keep request headers beginning with Sec-, such as Sec-Fetch-Mode and Sec-CH-UA"><input type="checkbox" bind:checked={includeSecHeaders} /> Include Sec-* headers</label>
+        <label class="check" title="Keep request headers beginning with Sec-, such as Sec-Fetch-Mode and Sec-CH-UA. Sec-WebSocket-* handshake headers are always kept."><input type="checkbox" bind:checked={includeSecHeaders} /> Include Sec-* headers</label>
         <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>
         {#if !analysis.explicitTransactions}<label class="row">
           <span>New transaction after idle (seconds)</span>

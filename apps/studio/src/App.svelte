@@ -575,16 +575,21 @@
   let agentPreference = $state("");
   let settingsError = $state("");
   const defaultDirectory = () => localStorage.getItem("bt-directory") || undefined;
+  // Set when the saved recorder settings could not be read: the dialog then offers the defaults,
+  // and saving replaces the unreadable file, so the other settings can still be saved.
+  let recorderSettingsError = $state("");
   async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
-    recorderSettingsReady = false;
+    recorderSettingsReady = false; recorderSettingsError = "";
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
     try {
       const settings = await loadRecorderSettings();
       caFolder = settings.caDir;
       caDays = settings.caDays;
-      recorderSettingsReady = true;
-    } catch (error) { settingsError = String(error); }
+    } catch (error) {
+      caFolder = ""; caDays = DEFAULT_CA_DAYS;
+      recorderSettingsError = String(error);
+    } finally { recorderSettingsReady = true; }
   }
   async function saveSettings() {
     if (proxy.trim()) {
@@ -2117,6 +2122,7 @@
       <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
       <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
       {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
+      {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
     </fieldset>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>

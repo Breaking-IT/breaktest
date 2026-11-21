@@ -266,7 +266,8 @@ pub struct Analysis {
     pub requests: usize,
     /// Host names with their number of requests, sorted by domain and then by name.
     pub hosts: Vec<(String, usize)>,
-    /// HTTP origins in recording order, paired with their selectable hostname.
+    /// HTTP origins paired with their selectable hostname: most HTTP requests first, then in
+    /// recording order.
     pub origins: Vec<(String, String)>,
     /// File names of uploads found in the recording.
     pub uploads: Vec<String>,
@@ -276,18 +277,29 @@ pub struct Analysis {
 
 pub fn analyze(har: &Har) -> Analysis {
     let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut origins = Vec::new();
-    let mut seen = BTreeSet::new();
+    // (host, origin, HTTP requests) in first-seen order.
+    let mut origins: Vec<(String, String, usize)> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     // Parsing sorts requests by timestamp for replay. Use HAR file order for the picker.
     let mut entries: Vec<_> = har.entries.iter().collect();
     entries.sort_unstable_by_key(|entry| entry.index);
     for entry in entries {
         let origin = http_origin(split_url(&entry.url).0);
-        if (origin.starts_with("https://") || origin.starts_with("http://")) && !origin.contains('@') && seen.insert(origin.clone()) {
-            origins.push((entry.host.clone(), origin.into_owned()));
+        if (origin.starts_with("https://") || origin.starts_with("http://")) && !origin.contains('@') {
+            let slot = *seen.entry(origin.clone().into_owned()).or_insert_with(|| {
+                origins.push((entry.host.clone(), origin.into_owned(), 0));
+                origins.len() - 1
+            });
+            // Like the base URL `convert` picks on its own, only plain HTTP exchanges count.
+            if entry.websocket.is_none() && entry.sse.is_none() {
+                origins[slot].2 += 1;
+            }
         }
         *counts.entry((base_domain(&entry.host), entry.host.clone())).or_default() += 1;
     }
+    // The most used origin first, so the picker's default matches the automatic base URL.
+    origins.sort_by_key(|(_, _, n)| std::cmp::Reverse(*n));
+    let origins = origins.into_iter().map(|(host, origin, _)| (host, origin)).collect();
     let uploads = har.entries.iter().flat_map(|e| e.post.iter()).flat_map(|p| p.params.iter()).filter_map(|p| p.file_name.clone()).filter(|n| !n.is_empty()).collect();
     Analysis { requests: har.entries.len(), origins, hosts: counts.into_iter().map(|((_, host), n)| (host, n)).collect(), uploads, explicit_transactions: har.entries.iter().any(|e| !e.transaction_id.trim().is_empty()) }
 }
@@ -413,7 +425,7 @@ pub struct Options {
     pub uploads: Uploads,
     /// Which correlations to apply: rules by default, generic candidates when asked.
     pub correlation: crate::correlate::Choice,
-    /// Keep the browser's `Sec-*` request headers; when off they are dropped.
+    /// Keep the browser's `Sec-*` request headers; when off they are dropped (`Sec-WebSocket-*` always stays).
     #[serde(alias = "includeSecFetch")]
     pub include_sec_headers: bool,
     /// Give every request a readable `id` that names its recorded request and response.
@@ -988,10 +1000,15 @@ impl Correlated {
     }
 }
 
-/// The recording without `Sec-*` request headers (any case).
+/// The recording without `Sec-*` request headers (any case), except `Sec-WebSocket-*`.
 fn without_sec_headers(har: &Har) -> Har {
     let entries = har.entries.iter().cloned().map(|mut entry| {
-        entry.headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("sec-"));
+        // WebSocket handshake headers (`Sec-WebSocket-Protocol` and the like) are protocol, not
+        // browser metadata: dropping them breaks subprotocol negotiation on replay.
+        entry.headers.retain(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            !name.starts_with("sec-") || name.starts_with("sec-websocket-")
+        });
         entry
     });
     Har { entries: entries.collect(), connection: har.connection.clone() }
