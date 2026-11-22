@@ -1,0 +1,662 @@
+//! One request from start to finish: redirects, authentication retries and the exchange
+//! itself over HTTP/1.1, HTTP/2 or HTTP/3.
+
+use super::*;
+
+impl Client {
+    /// Sends a request and reads the whole response, following redirects when asked.
+    /// `request` is left as it was last sent, so after a redirect it holds the final URL.
+    pub async fn send(
+        &self,
+        request: &mut Prepared,
+        mode: BodyMode,
+        follow: bool,
+    ) -> Result<Response, String> {
+        let started = Instant::now();
+        let mut connect = None;
+        let mut sent = 0;
+        let mut received = 0;
+        let mut elapsed = Duration::ZERO;
+        let mut first_started = None;
+        let mut challenged = false;
+        for _ in 0..10 {
+            let mut response = self.once(request, mode, started).await?;
+            elapsed += response.elapsed;
+            first_started =
+                first_started.or(response.stats.as_ref().and_then(|stats| stats.started));
+            // A server that asks for Digest credentials gets them on a second try.
+            if response.status == 401
+                && !challenged
+                && request
+                    .credentials
+                    .as_ref()
+                    .is_some_and(|c| c.mechanism == AuthMechanism::Digest)
+            {
+                let challenge = response
+                    .headers
+                    .get_all("www-authenticate")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .find_map(Challenge::parse);
+                if let Some(challenge) = challenge {
+                    challenged = true;
+                    sent += response.sent;
+                    received += response.received;
+                    connect = connect.or(response.connect);
+                    self.challenges
+                        .borrow_mut()
+                        .insert(request.url.authority().to_owned(), challenge);
+                    continue;
+                }
+            }
+            connect = connect.or(response.connect);
+            sent += response.sent;
+            received += response.received;
+            let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
+            let location = response
+                .headers
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|l| request.url.join(l).ok());
+            match location {
+                Some(next) if follow && redirect => {
+                    if matches!(response.status, 301..=303)
+                        && request.method != Method::GET
+                        && request.method != Method::HEAD
+                    {
+                        request.method = Method::GET;
+                        request.body = Bytes::new();
+                        request.headers.retain(|(name, _)| {
+                            name != http::header::CONTENT_TYPE
+                                && name != http::header::CONTENT_LENGTH
+                        });
+                    }
+                    if request.credentials.as_ref().is_some_and(|c| {
+                        c.mechanism == AuthMechanism::Ntlm
+                            && (next.origin() != request.url.origin()
+                                || !next.as_str().starts_with(&c.prefix))
+                    }) {
+                        request.credentials = None;
+                        request
+                            .headers
+                            .retain(|(name, _)| name != http::header::AUTHORIZATION);
+                    }
+                    request.url = next;
+                }
+                _ => {
+                    response.elapsed = elapsed;
+                    if let Some(stats) = response.stats.as_mut() {
+                        stats.started = first_started;
+                        stats.prior_ms = (elapsed.as_secs_f64() * 1000.0 - stats.total_ms).max(0.0);
+                        stats.total_ms = elapsed.as_secs_f64() * 1000.0;
+                    }
+                    response.connect = connect;
+                    response.sent = sent;
+                    response.received = received;
+                    return Ok(response);
+                }
+            }
+        }
+        Err("more than 10 redirects".into())
+    }
+
+    async fn once(
+        &self,
+        request: &Prepared,
+        mode: BodyMode,
+        started: Instant,
+    ) -> Result<Response, String> {
+        let settings = request.route.as_deref().unwrap_or(&self.settings);
+        let ntlm = request.credentials.as_ref().filter(|c| {
+            c.mechanism == AuthMechanism::Ntlm
+                && !request
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k == http::header::AUTHORIZATION)
+        });
+        let mut version = request.version.unwrap_or(self.tls.versions);
+        if ntlm.is_some() {
+            if !matches!(version, Versions::Auto | Versions::Http11) {
+                return Err("NTLM requires HTTP/1.1. Set HTTP version to auto or 1.1.".into());
+            }
+            version = Versions::Http11;
+        }
+        let origin = Origin {
+            ntlm: ntlm.cloned().map(Arc::new),
+            https: match request.url.scheme() {
+                "https" => true,
+                "http" => false,
+                other => return Err(format!("unsupported URL scheme `{other}`")),
+            },
+            host: request.url.host_str().ok_or("the URL has no host")?.into(),
+            port: request.url.port_or_known_default().unwrap_or(80),
+            version,
+            route: request
+                .route
+                .as_ref()
+                .map_or(0, |r| Arc::as_ptr(r) as usize),
+        };
+        let gate = {
+            let mut pools = self.idle.borrow_mut();
+            let pool = pools.entry(origin.clone()).or_default();
+            if pool.multiplexed {
+                None
+            } else {
+                Some(
+                    pool.gate
+                        .get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+                        .clone(),
+                )
+            }
+        };
+        let mut permit = match gate {
+            Some(gate) => {
+                let waiting = Instant::now();
+                let permit = gate
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "connection pool closed")?;
+                request.queued.set(request.queued.get() + waiting.elapsed());
+                Some(permit)
+            }
+            None => None,
+        };
+        let remaining = request
+            .response_timeout
+            .saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
+        tokio::time::timeout(remaining, async {
+            let mut prior = Duration::ZERO;
+            // A kept-alive connection can have been closed by the server; retry once on a new one.
+            let mut attempt = 0;
+            let mut force_dedicated = false;
+            loop {
+                attempt += 1;
+                let connect_timeout = request.connect_timeout.unwrap_or(self.connect_timeout);
+                let (mut conn, connect) = if let Some(result) = self
+                    .advertised_h3(&origin, settings, connect_timeout.min(remaining / 2))
+                    .await
+                {
+                    result
+                } else {
+                    let pooled = if force_dedicated {
+                        force_dedicated = false;
+                        None
+                    } else {
+                        match self.checkout(&origin) {
+                            Some(conn) => Some(conn),
+                            None => self.coalesce(&origin, settings, connect_timeout).await,
+                        }
+                    };
+                    match pooled {
+                        Some(conn) => (conn, None),
+                        None => {
+                            let conn = tokio::time::timeout(
+                                connect_timeout,
+                                self.connect(&origin, settings),
+                            )
+                            .await
+                            .map_err(|_| {
+                                format!("connect to {}:{} timed out", origin.host, origin.port)
+                            })??;
+                            let elapsed = conn.started.elapsed();
+                            (conn, Some(elapsed))
+                        }
+                    }
+                };
+                let mut begin = if connect.is_some() {
+                    conn.started
+                } else {
+                    Instant::now()
+                };
+                let mut reused = connect.is_none();
+                let mut stats = ResponseStats {
+                    connection: if self.capture.get() {
+                        conn.info.clone()
+                    } else {
+                        ConnectionInfo::default()
+                    },
+                    reused,
+                    ..Default::default()
+                };
+                if reused {
+                    stats.connection.dns_ms = None;
+                    stats.connection.connection_ms = None;
+                    stats.connection.ssl_ms = None;
+                }
+                if !reused {
+                    let multiplexed =
+                        matches!(&conn.transport, Transport::H2(_) | Transport::H3(_));
+                    let mut pools = self.idle.borrow_mut();
+                    let pool = pools.entry(origin.clone()).or_default();
+                    if !pool.negotiated {
+                        pool.negotiated = true;
+                        if !multiplexed && let Some(gate) = &pool.gate {
+                            gate.add_permits(settings.max_connections_per_host.saturating_sub(1));
+                        }
+                    }
+                    pool.multiplexed = multiplexed;
+                    if let Some(shared) = conn.share() {
+                        pool.connections.push(shared);
+                        reused = true;
+                    }
+                }
+                if matches!(&conn.transport, Transport::H2(_) | Transport::H3(_)) {
+                    drop(permit.take());
+                }
+                if let Transport::H3(sender) = &mut conn.transport {
+                    match self
+                        .exchange_h3(sender, request, mode, connect.map(|_| begin), stats)
+                        .await
+                    {
+                        Ok(mut response) => {
+                            self.note_alt_svc(&origin, &response.headers);
+                            if self.use_cookies {
+                                self.store_cookies(&origin, request.url.path(), &response.headers);
+                            }
+                            response.connect = connect;
+                            response.elapsed += prior;
+                            self.checkin(origin, conn, reused);
+                            return Ok(response);
+                        }
+                        Err(_) if connect.is_none() && attempt == 1 => {
+                            prior += begin.elapsed();
+                            // The connection died while idle: forget it and open a new one.
+                            if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
+                                conns
+                                    .connections
+                                    .retain(|c| !matches!(&c.transport, Transport::H3(_)));
+                            }
+                            continue;
+                        }
+                        Err(message) => return Err(message),
+                    }
+                }
+                if let Transport::Lean(lean) = &mut conn.transport {
+                    let mut headers = self.headers(request, &origin, true, true)?;
+                    if ntlm.is_some() {
+                        headers.remove(http::header::CONNECTION);
+                    }
+                    let mut head =
+                        Self::http11_head(request, &origin, settings, &headers, request.body.len());
+                    let capture = self.capture.get();
+                    if connect.is_none() {
+                        begin = Instant::now();
+                    }
+                    stats.started = Some(begin);
+                    stats.sending(begin.elapsed());
+                    match lean
+                        .exchange(
+                            &self.net.buffers,
+                            &head,
+                            &request.body,
+                            request.method == Method::HEAD,
+                            mode,
+                            capture,
+                        )
+                        .await
+                    {
+                        Ok(mut reply) => {
+                            if let Some(credentials) = ntlm
+                                && reply.status == 401
+                                && ntlm_auth::offered(&reply.headers)
+                            {
+                                // The bare 401 may close its socket. Only Types 1, 2 and 3
+                                // are tied to the same physical connection.
+                                if lean.closed {
+                                    let fresh = tokio::time::timeout(
+                                        connect_timeout,
+                                        self.connect(&origin, settings),
+                                    )
+                                    .await
+                                    .map_err(|_| "NTLM reconnect timed out")??;
+                                    let Transport::Lean(socket) = fresh.transport else {
+                                        unreachable!("NTLM requires HTTP/1.1")
+                                    };
+                                    *lean = socket;
+                                    conn.info = fresh.info;
+                                }
+                                (reply, head) = self
+                                    .ntlm_handshake(
+                                        request,
+                                        &origin,
+                                        settings,
+                                        lean,
+                                        mode,
+                                        credentials,
+                                        reply,
+                                    )
+                                    .await?;
+                            }
+                            let received_in = reply.last_byte.saturating_duration_since(begin);
+                            if self.use_cookies {
+                                self.store_cookies(&origin, request.url.path(), &reply.headers);
+                            }
+                            let latency = reply.first_byte.saturating_duration_since(begin);
+                            let want_body = mode.keeps(reply.status);
+                            let encoded = reply.body_bytes;
+                            let complete = want_body && encoded == reply.body.len() as u64;
+                            let (body, diagnostic) =
+                                mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
+                            if self.capture.get() {
+                                stats.finish(
+                                    received_in,
+                                    latency,
+                                    &reply.headers,
+                                    encoded,
+                                    &body,
+                                    complete,
+                                );
+                            }
+                            self.note_alt_svc(&origin, &reply.headers);
+                            if !request.keep_alive || (ntlm.is_some() && reply.status == 401) {
+                                lean.closed = true;
+                            }
+                            let (status, headers, sent, received) =
+                                (reply.status, reply.headers, reply.sent, reply.received);
+                            self.checkin(origin, conn, reused);
+                            let wire = reply.head.map(|response| Wire {
+                                protocol: "HTTP/1.1",
+                                request: String::from_utf8_lossy(&head).into_owned(),
+                                response,
+                            });
+                            return Ok(Response {
+                                elapsed: prior + received_in,
+                                stats: self.capture.get().then_some(stats),
+                                status,
+                                headers,
+                                body,
+                                diagnostic,
+                                latency,
+                                connect,
+                                sent,
+                                received,
+                                http2: false,
+                                http3: false,
+                                wire,
+                            });
+                        }
+                        Err(Failure::Stale) if attempt == 1 => {
+                            prior += begin.elapsed();
+                            continue;
+                        }
+                        Err(Failure::Stale) => {
+                            return Err("the server closed the connection".into());
+                        }
+                        Err(Failure::Error(message)) => return Err(message),
+                    }
+                }
+                let (built, sent) = self.build(
+                    request,
+                    &origin,
+                    matches!(&conn.transport, Transport::H2(_)),
+                )?;
+                let sent_headers = if self.capture.get() {
+                    built.headers().clone()
+                } else {
+                    HeaderMap::new()
+                };
+                if connect.is_none() {
+                    begin = Instant::now();
+                }
+                stats.started = Some(begin);
+                stats.sending(begin.elapsed());
+                let result = match &mut conn.transport {
+                    Transport::Lean(_) | Transport::H3(_) => {
+                        unreachable!("handled above")
+                    }
+                    Transport::H2(sender) => sender.send_request(built).await,
+                };
+                let response = match result {
+                    Ok(response) => response,
+                    Err(_) if reused && attempt == 1 => {
+                        prior += begin.elapsed();
+                        continue;
+                    }
+                    Err(e) => return Err(describe(&e)),
+                };
+                if response.status() == http::StatusCode::MISDIRECTED_REQUEST
+                    && conn
+                        .h2_authority
+                        .as_ref()
+                        .is_some_and(|authority| authority.host != origin.host)
+                {
+                    // Dropping the body cancels this stream without closing the shared connection.
+                    // 421 explicitly permits retrying even a non-idempotent request (RFC 9110).
+                    self.dedicated.borrow_mut().insert(origin.clone());
+                    if let Some(pool) = self.idle.borrow_mut().get_mut(&origin) {
+                        pool.connections.retain(|c| {
+                            !c.h2_authority
+                                .as_ref()
+                                .is_some_and(|a| a.host != origin.host)
+                        });
+                    }
+                    prior += begin.elapsed();
+                    drop(response);
+                    force_dedicated = true;
+                    continue;
+                }
+                let latency = begin.elapsed();
+                let mut last_received = Instant::now();
+                let (parts, mut body) = response.into_parts();
+                let mut received: u64 = 20 + header_bytes(&parts.headers);
+                let want_body = mode.keeps(parts.status.as_u16());
+                let mut kept = BytesMut::new();
+                let mut encoded = 0u64;
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.map_err(|e| describe(&e))?;
+                    last_received = Instant::now();
+                    if let Some(data) = frame.data_ref() {
+                        received += data.len() as u64;
+                        encoded += data.len() as u64;
+                        if want_body && kept.len() < mode.limit() {
+                            kept.extend_from_slice(
+                                &data[..data.len().min(mode.limit() - kept.len())],
+                            );
+                        }
+                    }
+                }
+                if self.use_cookies {
+                    self.store_cookies(&origin, request.url.path(), &parts.headers);
+                }
+                self.note_alt_svc(&origin, &parts.headers);
+                let http2 = matches!(&conn.transport, Transport::H2(_));
+                self.checkin(origin, conn, reused);
+                let received_in = last_received.saturating_duration_since(begin);
+                let complete = want_body && encoded == kept.len() as u64;
+                let (body, diagnostic) =
+                    mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+                if self.capture.get() {
+                    stats.finish(
+                        received_in,
+                        latency,
+                        &parts.headers,
+                        encoded,
+                        &body,
+                        complete,
+                    );
+                }
+                let wire = self.capture.get().then(|| {
+                    let status = parts.status.as_u16().to_string();
+                    if http2 {
+                        Wire {
+                            protocol: "HTTP/2",
+                            request: fields(
+                                &[
+                                    (":method", request.method.as_str()),
+                                    (":scheme", request.url.scheme()),
+                                    (":authority", request.url.authority()),
+                                    (":path", &request.url[url::Position::BeforePath..]),
+                                ],
+                                &sent_headers,
+                            ),
+                            response: fields(&[(":status", &status)], &parts.headers),
+                        }
+                    } else {
+                        Wire {
+                            protocol: "HTTP/1.1",
+                            request: format!(
+                                "{} {} HTTP/1.1\n{}",
+                                request.method,
+                                &request.url[url::Position::BeforePath..],
+                                fields(&[], &sent_headers)
+                            ),
+                            response: format!(
+                                "HTTP/1.1 {}\n{}",
+                                parts.status,
+                                fields(&[], &parts.headers)
+                            ),
+                        }
+                    }
+                });
+                return Ok(Response {
+                    elapsed: prior + received_in,
+                    stats: self.capture.get().then_some(stats),
+                    status: parts.status.as_u16(),
+                    headers: parts.headers,
+                    body,
+                    diagnostic,
+                    latency,
+                    connect,
+                    sent,
+                    received,
+                    http2,
+                    http3: false,
+                    wire,
+                });
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "no complete response within {}",
+                crate::metrics::human(request.response_timeout)
+            ))
+        })
+    }
+
+    async fn exchange_h3(
+        &self,
+        sender: &mut H3Sender,
+        request: &Prepared,
+        mode: BodyMode,
+        begin: Option<Instant>,
+        mut stats: ResponseStats,
+    ) -> Result<Response, String> {
+        use bytes::Buf;
+        let origin = Origin {
+            ntlm: None,
+            https: true,
+            host: request.url.host_str().unwrap_or("").into(),
+            port: request.url.port_or_known_default().unwrap_or(443),
+            version: request.version.unwrap_or(self.tls.versions),
+            route: request
+                .route
+                .as_ref()
+                .map_or(0, |r| Arc::as_ptr(r) as usize),
+        };
+        let headers = self.headers(request, &origin, false, true)?;
+        let sent =
+            (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len())
+                as u64
+                + header_bytes(&headers);
+        let mut built = Request::builder()
+            .method(request.method.clone())
+            .uri(request.url.as_str());
+        let sent_headers = if self.capture.get() {
+            headers.clone()
+        } else {
+            HeaderMap::new()
+        };
+        *built.headers_mut().ok_or("invalid request")? = headers;
+        let built = built
+            .body(())
+            .map_err(|e| format!("invalid request: {e}"))?;
+        let begin = begin.unwrap_or_else(Instant::now);
+        stats.started = Some(begin);
+        stats.sending(begin.elapsed());
+        let mut stream = sender
+            .send_request(built)
+            .await
+            .map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        if !request.body.is_empty() {
+            stream
+                .send_data(request.body.clone())
+                .await
+                .map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        }
+        stream
+            .finish()
+            .await
+            .map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        let response = stream
+            .recv_response()
+            .await
+            .map_err(|e| format!("HTTP/3 response failed: {e}"))?;
+        let latency = begin.elapsed();
+        let (parts, ()) = response.into_parts();
+        let mut received: u64 = 20 + header_bytes(&parts.headers);
+        let want_body = mode.keeps(parts.status.as_u16());
+        let mut kept = BytesMut::new();
+        let mut encoded = 0u64;
+        while let Some(mut chunk) = stream
+            .recv_data()
+            .await
+            .map_err(|e| format!("HTTP/3 response failed: {e}"))?
+        {
+            received += chunk.remaining() as u64;
+            encoded += chunk.remaining() as u64;
+            while chunk.has_remaining() {
+                let piece = chunk.chunk();
+                let length = piece.len();
+                if want_body && kept.len() < mode.limit() {
+                    kept.extend_from_slice(&piece[..piece.len().min(mode.limit() - kept.len())]);
+                }
+                chunk.advance(length);
+            }
+        }
+        let received_in = begin.elapsed();
+        let complete = want_body && encoded == kept.len() as u64;
+        let (body, diagnostic) = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+        if self.capture.get() {
+            stats.finish(
+                received_in,
+                latency,
+                &parts.headers,
+                encoded,
+                &body,
+                complete,
+            );
+        }
+        let wire = self.capture.get().then(|| {
+            let status = parts.status.as_u16().to_string();
+            Wire {
+                protocol: "HTTP/3",
+                request: fields(
+                    &[
+                        (":method", request.method.as_str()),
+                        (":scheme", "https"),
+                        (":authority", request.url.authority()),
+                        (":path", &request.url[url::Position::BeforePath..]),
+                    ],
+                    &sent_headers,
+                ),
+                response: fields(&[(":status", &status)], &parts.headers),
+            }
+        });
+        Ok(Response {
+            elapsed: received_in,
+            stats: self.capture.get().then_some(stats),
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body,
+            diagnostic,
+            latency,
+            connect: None,
+            sent,
+            received,
+            http2: false,
+            http3: true,
+            wire,
+        })
+    }
+}

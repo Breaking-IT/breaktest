@@ -1,5 +1,7 @@
-//! Decoding one HTTP content coding after the transport has collected the wire body.
+//! Decoding a response body's content codings after the transport has collected the wire body.
 use bytes::Bytes;
+use http::HeaderMap;
+use http::header::CONTENT_ENCODING;
 use std::{cell::RefCell, io::Read};
 
 /// Largest response body kept for extractors and checks.
@@ -58,7 +60,7 @@ fn decode_zstd(body: &[u8]) -> Result<Bytes, String> {
 
 /// Up to `limit` decoded bytes of a possibly cut-off body, for diagnostics. What decoded
 /// before a damaged or truncated stream is kept; an unknown coding is returned as it is.
-pub(super) fn decode_prefix(encoding: &str, body: &[u8], limit: usize) -> Bytes {
+fn decode_prefix(encoding: &str, body: &[u8], limit: usize) -> Bytes {
     fn read(mut reader: impl Read, limit: usize) -> Bytes {
         let mut out = vec![0; limit];
         let mut filled = 0;
@@ -89,7 +91,7 @@ pub(super) fn decode_prefix(encoding: &str, body: &[u8], limit: usize) -> Bytes 
     }
 }
 
-pub(super) fn decode_one(encoding: &str, body: Bytes) -> Result<Bytes, String> {
+fn decode_one(encoding: &str, body: Bytes) -> Result<Bytes, String> {
     match encoding {
         "" | "identity" => Ok(body),
         "gzip" | "x-gzip" => {
@@ -111,10 +113,66 @@ pub(super) fn decode_one(encoding: &str, body: Bytes) -> Result<Bytes, String> {
     }
 }
 
+/// Decodes as much of a body's start as its content codings allow, up to `limit` bytes. A
+/// cut-off or damaged stream gives what decoded before the damage.
+pub fn diagnostic_text(headers: &HeaderMap, raw: &[u8], limit: usize) -> Bytes {
+    let encodings: Vec<String> = headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut body = Bytes::copy_from_slice(
+        &raw[..raw.len().min(
+            if encodings.iter().all(|e| e.is_empty() || e == "identity") {
+                limit
+            } else {
+                raw.len()
+            },
+        )],
+    );
+    for encoding in encodings.iter().rev() {
+        body = decode_prefix(encoding, &body, limit);
+    }
+    body
+}
+
+pub(super) fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {
+    let encodings: Vec<_> = headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| "invalid Content-Encoding".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()))
+        .collect();
+    for encoding in encodings.iter().rev() {
+        body = decode_one(encoding, body)?;
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+    fn unpack(encoding: &str, data: Vec<u8>) -> Result<Bytes, String> {
+        let mut h = HeaderMap::new();
+        h.insert(CONTENT_ENCODING, encoding.parse().unwrap());
+        decode(&h, Bytes::from(data))
+    }
+    fn gzip(plain: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(plain).unwrap();
+        encoder.finish().unwrap()
+    }
 
     #[test]
     fn a_cut_off_gzip_body_still_gives_its_start() {
@@ -132,5 +190,106 @@ mod tests {
         let short = decode_prefix("gzip", &gzip[..200], 64 * 1024);
         assert!(!short.is_empty() && text.starts_with(&short));
         assert_eq!(&decode_prefix("identity", b"plain", 3)[..], b"pla");
+    }
+
+    #[test]
+    fn gzip_preserves_multiple_members_and_alias() {
+        let mut encoded = gzip(b"first ");
+        encoded.extend(gzip(b""));
+        encoded.extend(gzip("Café 🦀".as_bytes()));
+        for encoding in ["gzip", "x-gzip"] {
+            assert_eq!(
+                unpack(encoding, encoded.clone()).unwrap().as_ref(),
+                "first Café 🦀".as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn gzip_rejects_corrupt_truncated_and_trailing_data() {
+        let encoded = gzip(b"response body");
+        let mut bad_crc = encoded.clone();
+        let crc_at = bad_crc.len() - 8;
+        bad_crc[crc_at] ^= 1;
+        let mut bad_size = encoded.clone();
+        let size_at = bad_size.len() - 4;
+        bad_size[size_at] ^= 1;
+        let mut bad_second_member = gzip(b"valid first member");
+        bad_second_member.extend(&bad_crc);
+        let mut trailing = encoded.clone();
+        trailing.extend_from_slice(b"not another gzip member");
+        for bytes in [
+            bad_crc,
+            bad_size,
+            encoded[..encoded.len() - 1].to_vec(),
+            encoded[..12].to_vec(),
+            bad_second_member,
+            trailing,
+        ] {
+            assert!(
+                unpack("gzip", bytes)
+                    .unwrap_err()
+                    .contains("compressed response is damaged")
+            );
+        }
+    }
+
+    #[test]
+    fn gzip_enforces_decoded_limit_across_members() {
+        let at_limit = vec![b'x'; BODY_LIMIT];
+        let encoded = gzip(&at_limit);
+        assert_eq!(unpack("gzip", encoded.clone()).unwrap().as_ref(), at_limit);
+        let mut over_limit = encoded;
+        over_limit.extend(gzip(b"x"));
+        assert!(
+            unpack("gzip", over_limit)
+                .unwrap_err()
+                .contains("decoded response exceeds the body limit")
+        );
+        let too_large = gzip(&vec![b'x'; BODY_LIMIT + 1]);
+        assert!(
+            unpack("gzip", too_large)
+                .unwrap_err()
+                .contains("decoded response exceeds the body limit")
+        );
+    }
+
+    #[test]
+    fn decodes_supported_encodings_and_stacked_headers() {
+        let plain = b"<html>Ticket AB00123 &amp; decoded response</html>";
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(plain).unwrap();
+        let gzip = gzip.finish().unwrap();
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        zlib.write_all(plain).unwrap();
+        let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        raw.write_all(plain).unwrap();
+        let mut br = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut br, 4096, 3, 22);
+            writer.write_all(plain).unwrap();
+        }
+        let zstd = zstd::stream::encode_all(&plain[..], 1).unwrap();
+        for (encoding, bytes) in [
+            ("gzip", gzip.clone()),
+            ("deflate", zlib.finish().unwrap()),
+            ("deflate", raw.finish().unwrap()),
+            ("br", br),
+            ("zstd", zstd),
+        ] {
+            assert_eq!(&unpack(encoding, bytes).unwrap()[..], plain, "{encoding}");
+        }
+        let mut stacked = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut stacked, 4096, 3, 22);
+            writer.write_all(&gzip).unwrap();
+        }
+        assert_eq!(&unpack("gzip, br", stacked).unwrap()[..], plain);
+        assert!(
+            unpack("unsupported", vec![1])
+                .unwrap_err()
+                .contains("unsupported")
+        );
+        assert!(unpack("gzip", vec![1, 2, 3]).is_err());
     }
 }

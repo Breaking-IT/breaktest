@@ -1,0 +1,157 @@
+//! TLS settings shared by all users, and the identity check for a shared HTTP/2 connection.
+
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use std::sync::Arc;
+
+/// TLS settings shared by all users. Sessions are not resumed across users: every new
+/// connection is a full handshake.
+pub struct Tls {
+    pub(super) config: Arc<rustls::ClientConfig>,
+    /// The same settings offering only HTTP/1.1, for the lean connection.
+    pub(super) http11: Arc<rustls::ClientConfig>,
+    /// Offering only HTTP/2.
+    pub(super) http2: Arc<rustls::ClientConfig>,
+    /// The same settings for QUIC, offering HTTP/3.
+    pub(super) quic: quinn::ClientConfig,
+    pub(super) versions: Versions,
+    pub(super) verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    pub(super) client_auth: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Versions {
+    Auto,
+    Http11,
+    Http2,
+    Http3,
+}
+
+impl Tls {
+    /// `client` is the certificate chain and key this client presents when a server asks.
+    pub fn new(
+        versions: Versions,
+        insecure: bool,
+        client: Option<(
+            Vec<CertificateDer<'static>>,
+            rustls::pki_types::PrivateKeyDer<'static>,
+        )>,
+    ) -> Result<Tls, String> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .expect("tls versions");
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+            Arc::new(NoVerify(provider.clone()))
+        } else {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|e| format!("cannot build TLS verifier: {e}"))?
+        };
+        let verified = builder
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone());
+        let client_auth = client.is_some();
+        let mut config = match client {
+            Some((chain, key)) => verified
+                .with_client_auth_cert(chain, key)
+                .map_err(|e| format!("the client certificate cannot be used: {e}"))?,
+            None => verified.with_no_client_auth(),
+        };
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.resumption = rustls::client::Resumption::disabled();
+        let mut http11 = config.clone();
+        http11.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut http2 = config.clone();
+        http2.alpn_protocols = vec![b"h2".to_vec()];
+        let mut http3 = config.clone();
+        http3.alpn_protocols = vec![b"h3".to_vec()];
+        let quic = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(http3).expect("TLS 1.3 is enabled"),
+        ));
+        Ok(Tls {
+            config: Arc::new(config),
+            http11: Arc::new(http11),
+            http2: Arc::new(http2),
+            quic,
+            versions,
+            verifier,
+            client_auth,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for NoVerify {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The TLS identity belongs to the physical connection, not a pooled hostname alias.
+pub(super) struct H2Authority {
+    pub(super) host: Box<str>,
+    pub(super) certificates: Vec<CertificateDer<'static>>,
+}
+
+impl H2Authority {
+    pub(super) fn covers(&self, tls: &Tls, host: &str) -> bool {
+        let Ok(name) = ServerName::try_from(host) else {
+            return false;
+        };
+        let Some((leaf, chain)) = self.certificates.split_first() else {
+            return false;
+        };
+        // Even --insecure must not authorize unrelated names on a shared connection.
+        let Ok(parsed) = rustls::server::ParsedCertificate::try_from(leaf) else {
+            return false;
+        };
+        rustls::client::verify_server_name(&parsed, &name).is_ok()
+            && tls
+                .verifier
+                .verify_server_cert(leaf, chain, &name, &[], UnixTime::now())
+                .is_ok()
+    }
+}
