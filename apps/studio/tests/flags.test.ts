@@ -1,6 +1,7 @@
+import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { flagKeys, flagMarks, stepFlag, explorerOrder, newFlag, elementKinds, type FlagSet } from "../src/lib/plan-flags.ts";
+import { flagKeys, flagMarks, stepFlag, explorerOrder, newFlag, type FlagSet } from "../src/lib/plan-flags.ts";
 
 const node = (kind: string, path: string[], label: string, file?: string, children: any[] = []) => ({ kind, path, label, detail: "", line: 1, children, ...(file ? { file } : {}) });
 // A project: a config with a test and a profile, two flow files and a file with a shared header set.
@@ -31,11 +32,11 @@ test("a whole-word flag matches names where no letter, digit or _ stands next to
   assert.deepEqual(flagKeys(set({ query: "homepage", wholeWord: true }), nodes), [key("flows/browse.ts", "@ts/0/request")]);
 });
 
-test("a flag on element types and the colour of a new flag", () => {
-  assert.deepEqual(flagKeys(set({ query: "transaction, headerProfile", mode: "types" }), nodes), [key("flows/browse.ts", "@ts/1/transaction"), key("shared/headers.ts", "")]);
+test("a flag on element types and the default sources of new flags", () => {
   const first = newFlag([]);
   const second = newFlag([first]);
-  assert.notEqual(first.color, second.color);
+  assert.deepEqual(first.sources, ["names","urls","headers","parameters","bodies","all","requestHeaders","requestBody","responseHeaders","responseBody"]);
+  assert.deepEqual(second.sources, first.sources);
   assert.equal(second.id, first.id + 1);
 });
 
@@ -62,10 +63,17 @@ test("next and previous go round the flagged elements from the selection", () =>
   assert.equal(stepFlag(order, [], null, 1), null);
 });
 
-test("the flag panel's kinds come from one pass over the outline", () => {
-  assert.deepEqual(elementKinds(nodes), ["flow", "headerProfile", "profile", "request", "test", "transaction", "workload"]);
-  const big = [node("flow", ["flows", "f"], "F", undefined, Array.from({ length: 5000 }, (_, i) => node(i % 2 ? "request" : "think", ["flows", "f", "steps", String(i), "request"], `R${i}`)))];
-  const start = performance.now();
-  assert.deepEqual(elementKinds(big), ["flow", "request", "think"]);
-  assert.ok(performance.now() - start < 100);
+test("element flags select configured requests, counting each request once", () => {
+  const outline = typescriptOutline(`export const main = flow({}, async vu => {
+    await vu.get("/empty", {check: [], extract: {}});
+    await vu.get("/assert", {check: {status: 200}});
+    await vu.post("/extract", {extract: {id: {jsonpath:"$.id"}}});
+    await vu.request("GET", "/both", {check: [{status: 200}], extract: rules});
+  });`).outline;
+  const requests = outline[0].children;
+  const matched = (query:string) => flagKeys(set({mode:"types",query}),outline);
+  const keys = requests.map(n=>n.path.join("/"));
+  assert.deepEqual(matched("assertions"),[keys[1],keys[3]]);
+  assert.deepEqual(matched("extractors"),[keys[2],keys[3]]);
+  assert.deepEqual(matched("assertions,extractors"),keys.slice(1));
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   // The request or the response of a validation run against the recording of it: one text
   // document on each side, as a line diff, side by side or in one column.
   import DiffView from "./DiffView.svelte";
@@ -43,7 +44,7 @@
       {:else if !compared}
         <p class="dim" role="status">Reading the recording…</p>
       {:else}
-        <DiffView lines={compared.lines} {layout} label={`${side === "request" ? "Request" : "Response"}, recorded against this run`} dim={(text) => compared.volatile.has(text)} />
+        <LocalFind label={side+" comparison"}><DiffView lines={compared.lines} {layout} label={`${side === "request" ? "Request" : "Response"}, recorded against this run`} dim={(text) => compared.volatile.has(text)} /></LocalFind>
       {/if}
     </div>
   </div>

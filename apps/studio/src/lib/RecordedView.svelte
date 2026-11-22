@@ -13,6 +13,7 @@
   let recorded = $state<Recorded | null>(null);
   let error = $state("");
   let dialog = $state<HTMLDivElement>();
+  const paneId = $props.id();
   const views = [["response", "Recorded response"], ["request", "Recorded request"]] as const;
 
   $effect(() => {
@@ -32,12 +33,12 @@
         <span class="dim small">Recording <span class="mono">{sample.rec}</span>{[recorded?.source ? `from ${recorded.source}` : "", recorded?.startedAt ? recorded.startedAt.replace("T", " ").replace(/\.\d+/, "").replace(/Z$/, " UTC") : ""].filter(Boolean).map((part) => ` · ${part}`).join("")}</span>
       </div>
       <div class="views" role="tablist" aria-label="What to show">
-        {#each views as [id, name]}<button role="tab" aria-selected={view === id} class:on={view === id} onclick={() => (view = id)}>{name}</button>{/each}
+        {#each views as [id, name]}<button role="tab" aria-controls={paneId} aria-selected={view === id} class:on={view === id} onclick={() => (view = id)}>{name}</button>{/each}
       </div>
       <button class="ghost" onclick={onClose} aria-label="Close">✕</button>
     </header>
 
-    <div class="content">
+    <div class="content" id={paneId}>
       {#if error}
         <p class="bad" role="alert">{error}</p>
         <p class="dim">The request names the recording <span class="mono">{sample.rec}</span>, but the project's <span class="mono">recorded/</span> folder does not have it. Recordings are written when a HAR file is imported.</p>

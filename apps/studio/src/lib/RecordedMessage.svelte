@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   // The recorded request or response of a recording: what it was, its headers and its body.
   import MessageBody from "./MessageBody.svelte";
   import type { Recorded, RecordedBody } from "./recorded";
@@ -19,6 +20,7 @@
     : [`${recorded.response.httpVersion && /^HTTP\//i.test(recorded.response.httpVersion) ? recorded.response.httpVersion.toUpperCase() : "HTTP/1.1"} ${recorded.response.status}${recorded.response.statusText ? ` ${recorded.response.statusText}` : ""}`, ...recorded.response.headers].join("\n"));
 </script>
 
+{#key side}<LocalFind label={"recorded "+side}>
 <dl class="facts" class:request={side === "request"}>
   {#if side === "request"}
     <div><dt>Request</dt><dd>{recorded.request.method} {recorded.request.url}</dd></div>
@@ -32,6 +34,7 @@
 {#if bodyNote(message.body)}<p class="note">{bodyNote(message.body)}</p>{/if}
 {#key side}<MessageBody label={side === "request" ? "Recorded request" : "Recorded response"} headers={head} body={bodyText(message.body)} bodyTruncated={!!message.body?.truncated} response={side === "response"} actions={side === "response" ? actions : undefined} />{/key}
 
+</LocalFind>{/key}
 <style>
   .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 16px; margin: 0 0 10px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   .facts dt { color: var(--dim); font-size: 11px; text-transform: capitalize; }

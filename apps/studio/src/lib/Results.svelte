@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
@@ -379,6 +380,7 @@
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
+        <LocalFind label={"validation "+tabNames[tab].toLowerCase()}>
         {#if picked && !detail}
           <h4>{picked.name}</h4>
           <p class="dim pad">Loading what was sent and received…</p>
@@ -447,6 +449,7 @@
         {:else}
           <p class="dim pad">Select a request to see what was sent and received.</p>
         {/if}
+        </LocalFind>
       </div>
     </div>
   {:else}

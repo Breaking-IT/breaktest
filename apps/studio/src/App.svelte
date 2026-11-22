@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isFindShortcut, openLocalFind } from "./lib/local-find";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -10,15 +11,15 @@
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newSingleFileProject } from "./lib/new-project";
-  import { canInsert, tsContainer, type Placement } from "./lib/outline-rules";
+  import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
-  import { typescriptOutline } from "./lib/typescript-plan";
+  import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
   import { indexSource, search, type Match } from "./lib/project-search";
   import FlagPanel from "./lib/FlagPanel.svelte";
-  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
+  import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -1389,7 +1390,7 @@
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
+    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
@@ -1858,12 +1859,14 @@
     tree; plan;
     return { records: new Map<string, FlagRecording>(), size: 0 };
   });
+  let flagSearching = $state(false);
   let flagRound = 0;
   $effect(() => {
     const sets = $state.snapshot(flagSets) as FlagSet[];
     const outline = tree;
     const project = plan, backend = api, cache = flagRecordingCache;
     const round = ++flagRound;
+    flagSearching = sets.some(set => set.query.trim());
     const timer = setTimeout(async () => {
       if (round !== flagRound) return;
       const next: Record<number, { keys: string[]; error?: string }> = {};
@@ -1880,11 +1883,11 @@
             for (const key of flagKeys(set, outline)) keys.add(key);
           if (set.mode !== "types") {
             const re = pattern(set);
-            for (const scope of set.sources) {
-              if (scope === "names" || isRecordedField(scope)) continue;
+            const scopes = set.sources.filter(scope => scope !== "names").filter(scope => !isRecordedField(scope));
+            if (scopes.length) {
               indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
               for (const index of indexed) {
-                const matches = search(index,{scope, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
+                const matches = search(index,{scope:scopes, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
                 const spans = nodes.filter((n): n is TypeScriptNode => (n.file ?? "") === index.file && "source" in n && !n.path.includes("@caller"))
                   .sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
                 for (const match of matches) {
@@ -1933,20 +1936,24 @@
           if (unavailable) next[set.id].error = `${unavailable} recording(s) could not be read.`;
         }
       }
-      if (round === flagRound) flagResults = next;
+      if (round === flagRound) { flagResults = next; flagSearching = false; }
     }, 120);
     return () => {++flagRound;clearTimeout(timer);};
   });
   const flagMarksByKey = $derived(flagMarks(tree, [
-    ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: flagColor(set.color), keys: flagResults[set.id]?.keys ?? [] })),
-    { color: "var(--accent)", keys: flags },
+    ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: "var(--flag-amber)", keys: flagResults[set.id]?.keys ?? [] })),
+    { color: "var(--flag-amber)", keys: flags },
   ]));
-  /** The kinds of element in the plan, for the flag panel: once per outline. */
-  const flagKinds = $derived(flagsOpen ? elementKinds(checked.outline) : []);
   const flagCount = $derived(Object.values(flagMarksByKey).filter((mark) => mark.colors.length).length);
   async function removeTargets(targets:TypeScriptNode[],before:Record<string,string>){
     const after={...before};
     if(targets.some(n=>!n.source || n.path.includes("@caller"))) throw new Error("Select the elements in their defining TypeScript file.");
+    const revisions = new Map<string,string>();
+    for (const node of targets) {
+      const file = node.file ?? "";
+      if (before[file] !== undefined && !revisions.has(file)) revisions.set(file,sourceRevision(before[file]));
+      if (node.source.revision !== revisions.get(file)) throw new Error("The file changed. Review the selected elements again.");
+    }
     for (const n of targets.sort((a,b)=>b.source.start-a.source.start)) {
       const file=n.file ?? "", source=after[file];
       const current=nodeFrom(typescriptOutline(source,file).outline,"",n.source.start,n.kind) as TypeScriptNode|null;
@@ -1974,21 +1981,98 @@
       }catch(error){message=String(error);entityError=message;}
     });
   }
-  async function removeFlagged() {
-    if (!api || !await api.confirm(`Remove ${flagCount} flagged elements from the project?`)) return;
-    try {
-      const before = await projectSources();
-      const targets: TypeScriptNode[] = [];
-      function visit(node:OutlineNode) {
-        if (flagMarksByKey[nodeKey(node)]?.colors.length) targets.push(node as TypeScriptNode);
-        else node.children.forEach(visit);
+  type RemovalRow = {key:string; node:OutlineNode; trail:string; parents:string[]; removable:boolean};
+  let removal = $state.raw<{rows:RemovalRow[]; revision:number; project:string|null} | null>(null);
+  let removalKeys = $state<string[]>([]);
+  const selectedRemovalKeys = $derived(new Set(removalKeys));
+  let removingFlags = $state(false);
+  let flagError = $state("");
+  function previewFlagRemoval() {
+    const rows:RemovalRow[] = [];
+    function visit(node:OutlineNode, trail:string, parents:string[]) {
+      const key = nodeKey(node);
+      if (flagMarksByKey[key]?.colors.length) {
+        const removable = "source" in node && !node.path.includes("@caller") &&
+          (canRemove(node) || ["test","profile","flow","headerProfile"].includes(node.kind));
+        rows.push({key,node,trail,parents,removable});
+        if (removable) parents = [...parents,key];
       }
-      checked.outline.forEach(visit);
-      await removeTargets(targets,before); flags=[];flagSets=[newFlag([])];flagsOpen=false;
-      offerUndo("Removed flagged elements","");
-    } catch(error){message=String(error);flagError=message;}
+      for (const child of node.children) visit(child, trail ? trail+" › "+node.label : node.label, parents);
+    }
+    for (const node of tree) visit(node, "", []);
+    removal = {rows,revision,project:plan};
+    removalKeys = rows.filter(row=>row.removable).map(row=>row.key);
+    flagError = "";
   }
-  let flagError=$state("");
+  function chooseRemoval(row:RemovalRow, checked:boolean) {
+    if (!removal) return;
+    const keys = new Set(removalKeys);
+    for (const other of removal.rows) {
+      if (!other.removable) continue;
+      if (other.key === row.key || other.parents.includes(row.key)) {
+        if (checked) keys.add(other.key); else keys.delete(other.key);
+      }
+    }
+    if (!checked) for (const parent of row.parents) keys.delete(parent);
+    removalKeys = [...keys];
+  }
+  async function removeFlagged() {
+    if (!removal || removingFlags || !removalKeys.length) return;
+    const preview = removal, chosen = new Set(removalKeys);
+    removingFlags = true;
+    try {
+      await queued(async () => {
+        const before = await projectSources();
+        if (plan !== preview.project || revision !== preview.revision) throw new Error("The plan changed. Open the removal preview again.");
+        const targets = preview.rows.filter(row=>chosen.has(row.key) && !row.parents.some(key=>chosen.has(key)));
+        await removeTargets(targets.map(row=>row.node as TypeScriptNode),before);
+      });
+      removal = null;
+      flagError = "";
+      offerUndo("Removed selected flagged elements","");
+    } catch (error) { flagError = String(error); }
+    finally { removingFlags = false; }
+  }
+  function movableTools(handle: HTMLElement) {
+    const dialog = handle.closest("dialog")!;
+    let position: {x:number; y:number} | undefined;
+    let drag: {id:number; offsetX:number; offsetY:number} | undefined;
+    function place(x:number, y:number) {
+      position = {
+        x: Math.max(0, Math.min(x, window.innerWidth - dialog.offsetWidth)),
+        y: Math.max(0, Math.min(y, window.innerHeight - dialog.offsetHeight)),
+      };
+      dialog.style.margin = "0";
+      dialog.style.inset = `${position.y}px auto auto ${position.x}px`;
+    }
+    function start(e:PointerEvent) {
+      if (!e.isPrimary || e.button !== 0 || (e.target instanceof Element && e.target.closest("button"))) return;
+      const box = dialog.getBoundingClientRect();
+      drag = {id:e.pointerId, offsetX:e.clientX-box.left, offsetY:e.clientY-box.top};
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
+    function move(e:PointerEvent) {
+      if (drag?.id === e.pointerId) place(e.clientX-drag.offsetX,e.clientY-drag.offsetY);
+    }
+    function finish(e:PointerEvent) {
+      if (drag?.id === e.pointerId) drag = undefined;
+    }
+    function fit() { if (position) place(position.x, position.y); }
+    const resize = new ResizeObserver(fit);
+    resize.observe(dialog);
+    window.addEventListener("resize",fit);
+    handle.addEventListener("pointerdown",start);
+    handle.addEventListener("pointermove",move);
+    handle.addEventListener("lostpointercapture",finish);
+    return {destroy() {
+      resize.disconnect();
+      window.removeEventListener("resize",fit);
+      handle.removeEventListener("pointerdown",start);
+      handle.removeEventListener("pointermove",move);
+      handle.removeEventListener("lostpointercapture",finish);
+    }};
+  }
   function openDialog(el: HTMLDialogElement) { el.showModal(); }
   function openFlags() {
     if (!flagSets.length) flagSets = [newFlag([])];
@@ -2091,7 +2175,7 @@
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
     ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
-    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
@@ -2119,12 +2203,17 @@
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
 
+  function flagsShortcut(event: KeyboardEvent) {
+    if (!isFindShortcut(event) || openLocalFind(event) || !path) return;
+    if (event.target instanceof Element && event.target.closest("dialog")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openFlags();
+  }
+
   function keydown(event: KeyboardEvent) {
     // A key can come from something that is no element (the window, the document).
     const origin = event.target instanceof Element ? event.target : null;
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase()==="f" && !origin?.closest("dialog, .cm-editor")) {
-      if(path){event.preventDefault();findInCode();} return;
-    }
     if (origin?.closest(".agent-chat, dialog")) return;
     const command = event.metaKey || event.ctrlKey;
     const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
@@ -2228,7 +2317,7 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} onfocus={() => void refreshFiles()} />
+<svelte:window onkeydowncapture={flagsShortcut} onkeydown={keydown} onfocus={() => void refreshFiles()} />
 
 
 <div class="app" class:has-plan={path !== null}>
@@ -2421,14 +2510,36 @@
 {/if}
 {#if path && (flagsOpen || searchOpen)}
   <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>
-    <nav aria-label="Project tools">
-      <button class:on={flagsOpen} onclick={openFlags}>Flag</button>
-      <button class:on={searchOpen} onclick={findInCode}>Search / Replace</button>
+    <nav aria-label="Project tools" use:movableTools>
+      <span class="tool-grip" aria-hidden="true" title="Drag to move">⠿</span>
+      <button aria-pressed={flagsOpen} onclick={openFlags}>Flags</button>
+      <button aria-pressed={searchOpen} onclick={findInCode}>Search / Replace</button>
+      <button class="ghost close-tools" aria-label={flagsOpen ? "Close flags" : "Close project search"} onclick={()=>{flagsOpen=false;searchOpen=false;}}>×</button>
     </nav>
-        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} close={()=>searchOpen=false}/>{/if}
-        {#if flagsOpen}<FlagPanel count={flagCount} onRemoveFlagged={removeFlagged} bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-    {#if flagsOpen && flagError}<p role="alert">{flagError}</p>{/if}
+        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} />{/if}
+        {#if flagsOpen}<FlagPanel count={flagCount} onRemoveFlagged={previewFlagRemoval} searching={flagSearching} bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
+    {#if flagsOpen && !removal && flagError}<p role="alert">{flagError}</p>{/if}
   </dialog>
+  {#if flagsOpen && removal}
+    <dialog class="project-tools removal" aria-labelledby="remove-flags-title" use:openDialog oncancel={e=>{e.preventDefault();if (!removingFlags) removal=null;}}>
+      <h3 id="remove-flags-title">Remove flagged elements</h3>
+      <p>Removing a parent also removes its children. Saving deletes recordings that have no remaining references.</p>
+      <div class="actions">
+        <button disabled={removingFlags} onclick={()=>removalKeys=removal!.rows.filter(r=>r.removable).map(r=>r.key)}>Select all</button>
+        <button disabled={removingFlags} onclick={()=>removalKeys=[]}>Deselect all</button>
+      </div>
+      <div class="removal-list">
+        {#each removal.rows as row (row.key)}
+          <label><input type="checkbox" checked={selectedRemovalKeys.has(row.key)} disabled={!row.removable || removingFlags} onchange={e=>chooseRemoval(row,e.currentTarget.checked)}/>
+            <span>{row.node.label}<small>{[row.node.file || (plan && nameOf(plan)), row.trail, row.node.kind].filter(Boolean).join(" · ")}{row.removable ? "" : " · Read-only"}</small></span>
+          </label>
+        {/each}
+      </div>
+      {#if flagError}<p role="alert">{flagError}</p>{/if}
+      <div class="actions"><button disabled={removingFlags} onclick={()=>removal=null}>Cancel</button>
+        <button class="danger" disabled={!removalKeys.length || removingFlags} onclick={removeFlagged}>Remove selected ({removalKeys.length})</button></div>
+    </dialog>
+  {/if}
 {/if}
 
 {#if extractorReview && extractorReview.file === activeFile}
@@ -2649,7 +2760,16 @@
 <style>
   .project-tools { width: min(580px, 90vw); max-height: 80vh; padding: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
   .project-tools::backdrop { background: #0007; }
-  .project-tools nav { display: flex; gap: 6px; margin-bottom: 14px; }
+  .removal h3 {margin-top:0}
+  .removal-list {margin:12px 0;max-height:45vh;overflow:auto;border-block:1px solid var(--line)}
+  .removal-list label {display:flex;align-items:center;gap:10px;padding:7px}
+  .removal-list small {display:block;color:var(--dim)}
+  .tool-grip { color:var(--dim); font-size:18px; }
+  .project-tools nav { cursor:grab; user-select:none; touch-action:none; display:flex; align-items:center; gap:6px; padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+  .project-tools nav:active { cursor:grabbing; }
+  .project-tools nav button[aria-pressed="true"] { background:var(--select); border-color:var(--accent); color:var(--accent); }
+  .project-tools .close-tools { margin-left:auto; font-size:18px; line-height:1; }
+
 
   .app {
     height: 100%;

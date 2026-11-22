@@ -44,6 +44,18 @@ function value(object: ts.Node | undefined, key: string): ts.Expression | undefi
   const p = property(object, key); return p && ts.isPropertyAssignment(p) ? p.initializer : undefined;
 }
 
+function hasResponseRule(options: ts.Node | undefined, key: "check" | "extract"): boolean {
+  const prop = property(options, key);
+  if (!prop) return false;
+  if (ts.isShorthandPropertyAssignment(prop)) return true;
+  if (!ts.isPropertyAssignment(prop)) return false;
+  let rule = prop.initializer;
+  while (ts.isParenthesizedExpression(rule) || ts.isAsExpression(rule) || ts.isSatisfiesExpression(rule)) rule = rule.expression;
+  if (ts.isObjectLiteralExpression(rule)) return rule.properties.length > 0;
+  if (ts.isArrayLiteralExpression(rule)) return rule.elements.length > 0;
+  return rule.kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(rule) && rule.text === "undefined");
+}
+
 export function typeScriptProjectName(text: string, file: string): string | null {
   for (const statement of parse(text, file).statements) {
     const expression = ts.isExportAssignment(statement) ? statement.expression : callOf(statement);
@@ -219,6 +231,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         if(hidden?.length===1){
           const copy=(n:OutlineNode,child:boolean):TypeScriptNode=>({
             ...make(node,n.kind,n.label,n.children.map(c=>copy(c,true)),n.detail),
+            ...(n.hasAssertions && {hasAssertions:true}), ...(n.hasExtractors && {hasExtractors:true}),
             disabled:child?"child":"step",
           });
           return copy(hidden[0],false);
@@ -232,6 +245,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
         const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
         const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
+        if (hasResponseRule(options, "check")) result.hasAssertions = true;
+        if (hasResponseRule(options, "extract")) result.hasExtractors = true;
         const sampleName = value(options, "name") ?? target;
         result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
         result.rec = name(value(options, "id")) || undefined; // the field keeps its old name `rec`

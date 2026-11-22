@@ -1,6 +1,5 @@
 // Flags: temporary marks on the plan explorer's elements that match a pattern. They change
-// nothing in the plan and are never written to its files. Several flags, each in its own
-// colour, can be up at once.
+// nothing in the plan and are never written to its files. Multiple patterns can be active.
 import type { Recorded } from "./recorded";
 import type { Scope } from "./project-search";
 import type { OutlineNode } from "./backend";
@@ -29,15 +28,15 @@ export function matchesRecording(record: FlagRecording, fields: RecordedField[],
     return side.body?.text !== undefined && !side.body.binary && test(side.body.text);
   });
 }
-export type FlagSet = { id: number; query: string; mode: "names" | "types"; sources: FlagSource[]; caseSensitive: boolean; regex: boolean; wholeWord: boolean; color: string };
-export const FLAG_COLORS = ["amber", "green", "violet", "rose", "cyan"];
-export const flagColor = (name: string) => `var(--flag-${name})`;
+export type FlagSet = { id: number; query: string; mode: "names" | "types"; sources: FlagSource[]; caseSensitive: boolean; regex: boolean; wholeWord: boolean };
+export const flagSources: [FlagSource,string][] = [
+    ["names","Element names"], ["urls","Request URLs"], ["headers","Header values"],
+    ["parameters","Query parameter values"], ["bodies","Request bodies"], ["all","Source text"], ...Object.entries(recordedFields) as [FlagSource,string][],
+  ];
 
-/** A new flag in the first colour not in use yet. */
 export function newFlag(sets: FlagSet[]): FlagSet {
   const id = Math.max(0, ...sets.map((s) => s.id)) + 1;
-  const color = FLAG_COLORS.find((c) => !sets.some((s) => s.color === c)) ?? FLAG_COLORS[(id - 1) % FLAG_COLORS.length];
-  return { id, query: "", mode: "names", sources: ["names"], caseSensitive: false, regex: false, wholeWord: false, color };
+  return { id, query: "", mode: "names", sources: flagSources.map(([key]) => key), caseSensitive: false, regex: false, wholeWord: false };
 }
 
 function flatten(nodes: OutlineNode[], out: OutlineNode[] = []): OutlineNode[] {
@@ -68,8 +67,10 @@ export function flagKeys(set: FlagSet, nodes: OutlineNode[]): string[] {
   if (!set.query.trim()) return [];
   const all = flatten(nodes).filter((n) => n.kind !== "sharedGroup");
   if (set.mode === "types") {
-    const kinds = set.query.split(/[\s,|]+/).filter(Boolean).map((k) => k.toLowerCase());
-    return all.filter((n) => kinds.includes(n.kind.toLowerCase())).map(nodeKey);
+    const selected = new Set(set.query.split(","));
+    return all.filter(n => n.kind === "request" && (
+      (selected.has("assertions") && n.hasAssertions) || (selected.has("extractors") && n.hasExtractors)
+    )).map(nodeKey);
   }
   const re = pattern(set);
   const test = (s: string) => { re.lastIndex = 0; return re.test(s); };
@@ -86,7 +87,7 @@ export function flagMarks(nodes: OutlineNode[], sets: { color: string; keys: str
   const marks: Record<string, FlagMark> = {};
   const visit = (node: OutlineNode): string[] => {
     const key = nodeKey(node);
-    const colors = lookup.filter((s) => s.keys.has(key)).map((s) => s.color);
+    const colors = [...new Set(lookup.filter((s) => s.keys.has(key)).map((s) => s.color))];
     const inside = [...new Set(node.children.flatMap(visit))];
     if (colors.length || inside.length) marks[key] = { colors, inside };
     return [...new Set([...colors, ...inside])];
@@ -106,14 +107,6 @@ export function stepFlag(order: string[], flagged: string[], current: string | n
   let i = -1;
   positions.forEach((p, j) => { if (p < at) i = j; });
   return flagged[i < 0 ? flagged.length - 1 : i];
-}
-
-/** The kinds of element in an outline, sorted, for the "types" flag: one pass over the tree. */
-export function elementKinds(nodes: OutlineNode[]): string[] {
-  const kinds = new Set<string>();
-  const visit = (items: OutlineNode[]) => { for (const node of items) { if (node.kind && node.kind !== "file") kinds.add(node.kind); visit(node.children); } };
-  visit(nodes);
-  return [...kinds].sort();
 }
 
 /** The explorer order of every node key. */

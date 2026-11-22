@@ -2,24 +2,25 @@
   // Flags: a pattern per flag, and every element of the plan explorer that matches it gets
   // the flag's colour. Nothing in the plan changes and nothing is saved.
   import Dropdown from "./Dropdown.svelte";
-  import { newFlag, flagColor, FLAG_COLORS, recordedFields, type FlagSource, type FlagSet } from "./plan-flags";
+  import { newFlag, isRecordedField, flagSources as sources, type FlagSet } from "./plan-flags";
 
-  let { sets = $bindable(), results, selectedKey, kinds, manual, onStep, onClearManual, onRemoveFlagged, count, onClose }: {
+  let { sets = $bindable(), results, selectedKey, manual, onStep, onClearManual, onRemoveFlagged, count, searching, onClose }: {
     sets: FlagSet[];
     results: Record<number, { keys: string[]; error?: string }>;
     selectedKey: string | null;
-    kinds: string[];
     manual: number;
     count: number;
+    searching: boolean;
     onRemoveFlagged: () => void;
     onStep: (keys: string[], delta: 1 | -1) => void;
     onClearManual: () => void;
     onClose: () => void;
   } = $props();
 
-  const sources: [FlagSource,string][] = [
-    ["names","Element names"], ["urls","Request URLs"], ["headers","Header values"],
-    ["parameters","Query parameter values"], ["bodies","Request bodies"], ["all","Source text"], ...Object.entries(recordedFields) as [FlagSource,string][],
+  const ruleTypes = [["assertions", "Requests with assertions"], ["extractors", "Requests with extractors"]];
+  const groups = [
+    {label:"Script", items:sources.filter(([key]) => !isRecordedField(key))},
+    {label:"Recording", items:sources.filter(([key]) => isRecordedField(key))},
   ];
   function update(id: number, change: Partial<FlagSet>) { sets = sets.map((s) => (s.id === id ? { ...s, ...change } : s)); }
   function add() {
@@ -30,56 +31,59 @@
   function focusFirst(node: HTMLElement) { node.querySelector<HTMLInputElement>("input")?.focus(); }
   function keys(event: KeyboardEvent, set: FlagSet) {
     const found = results[set.id]?.keys ?? [];
-    if (event.key === "Enter") { event.preventDefault(); onStep(found, event.shiftKey ? -1 : 1); }
+    if (event.key === "Enter") { event.preventDefault(); if (!searching && found.length) onStep(found, event.shiftKey ? -1 : 1); }
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
   }
 </script>
 
 <section class="flags" aria-label="Flags" use:focusFirst>
-  <header>
-    <strong>Flags</strong><span class="dim">highlight only · not saved</span>
-    <button class="ghost close" aria-label="Close flags" title="Close; the flags stay until cleared" onclick={onClose}>✕</button>
-  </header>
   {#each sets as set (set.id)}
     {@const found = results[set.id]?.keys ?? []}
     {@const at = selectedKey ? found.indexOf(selectedKey) : -1}
-    <div class="set" style:--flag={flagColor(set.color)}>
-      <div class="line">
-        <Dropdown aria-label="Flag colour" value={set.color} onchange={color=>update(set.id,{color})} options={FLAG_COLORS.map(color=>({value:color,label:color}))} />
-        {#if set.mode === "types"}
-          <fieldset><legend>Element types</legend>
-            {#each kinds as kind}
-              {@const selected = set.query.split(",").filter(Boolean)}
-              <label><input type="checkbox" checked={selected.includes(kind)} onchange={e=>update(set.id,{query:(e.currentTarget.checked ? [...selected,kind] : selected.filter(k=>k!==kind)).join(",")})}/> {kind}</label>
-            {/each}
-          </fieldset>
-        {:else}
-          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder="Pattern to match…" spellcheck="false" value={set.query} oninput={(e) => update(set.id, { query: e.currentTarget.value })} onkeydown={(e) => keys(e, set)} />
-        {/if}
-        <button class="ghost icon" aria-label="Remove this flag" title="Remove this flag" onclick={() => (sets = sets.filter((s) => s.id !== set.id))}>✕</button>
+    <div class="set">
+      <div class="toolbar">
+        <span>Flag by</span>
+        <Dropdown aria-label="What the flag matches" value={set.mode} options={[{value:"names",label:"Text"},{value:"types",label:"Element type"}]} onchange={v=>{if(v!==set.mode) update(set.id,{mode:v as FlagSet["mode"],query:""});}} />
+        <button class="ghost remove" aria-label="Remove this flag" title="Remove this flag" onclick={() => (sets = sets.filter(s => s.id !== set.id))}>×</button>
       </div>
-      <div class="line">
-        <Dropdown aria-label="What the flag matches" value={set.mode} unset={set.mode === "names"} options={[{value:"names",label:"Text"},{value:"types",label:"Element type"}]} onchange={(v) => update(set.id, { mode: v as FlagSet["mode"], query: v === "types" || set.mode === "types" ? "" : set.query })} />
-        {#if set.mode !== "types"}
-          <button class="toggle" aria-pressed={set.caseSensitive} title="Match case" onclick={() => update(set.id, { caseSensitive: !set.caseSensitive })}>Aa</button>
-          <button class="toggle word" aria-pressed={set.wholeWord} title="Whole word" onclick={() => update(set.id, { wholeWord: !set.wholeWord })}>ab</button>
-          <button class="toggle" aria-pressed={set.regex} title="Regular expression" onclick={() => update(set.id, { regex: !set.regex })}>.*</button>
-        {/if}
-        <span class="count" aria-live="polite">{results[set.id]?.error ? "" : set.query ? `${at >= 0 ? `${at + 1} / ` : ""}${found.length}` : ""}</span>
-        <button class="ghost icon" disabled={!found.length} aria-label="Previous flagged element" title="Previous (Shift+Enter)" onclick={() => onStep(found, -1)}>‹</button>
-        <button class="ghost icon" disabled={!found.length} aria-label="Next flagged element" title="Next (Enter)" onclick={() => onStep(found, 1)}>›</button>
-      </div>
-      {#if set.mode !== "types"}
-        <details><summary>Sources ({set.sources.length})</summary>
-          <fieldset><legend>Match any selected source</legend>
-            {#each sources as [key,label]}
-              <label><input type="checkbox" checked={set.sources.includes(key)} onchange={e => update(set.id, {sources:e.currentTarget.checked ? [...set.sources,key] : set.sources.filter(s=>s!==key)})}/> {label}</label>
+      {#if set.mode === "types"}
+        <fieldset class="choices" aria-label="Element types">
+          {#each ruleTypes as [key,label]}
+            {@const selected = set.query.split(",").filter(Boolean)}
+            <label><input type="checkbox" checked={selected.includes(key)} onchange={e=>update(set.id,{query:(e.currentTarget.checked ? [...selected,key] : selected.filter(k=>k!==key)).join(",")})}/> {label}</label>
+          {/each}
+        </fieldset>
+      {:else}
+        <label class="pattern">Find
+          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder="Pattern to match…" spellcheck="false" value={set.query} oninput={e=>update(set.id,{query:e.currentTarget.value})} onkeydown={e=>keys(e,set)} />
+        </label>
+        <div class="options">
+          <label><input type="checkbox" checked={set.caseSensitive} onchange={e=>update(set.id,{caseSensitive:e.currentTarget.checked})}/> Match case</label>
+          <label><input type="checkbox" checked={set.wholeWord} onchange={e=>update(set.id,{wholeWord:e.currentTarget.checked})}/> Whole word</label>
+          <label><input type="checkbox" checked={set.regex} onchange={e=>update(set.id,{regex:e.currentTarget.checked})}/> Regex</label>
+        </div>
+        <details><summary>Sources <span class="dim">({set.sources.length} of {sources.length})</span></summary>
+          <div class="sources">
+            {#each groups as group}
+              <fieldset><legend>{group.label}</legend>
+                {#each group.items as [key,label]}
+                  <label><input type="checkbox" checked={set.sources.includes(key)} onchange={e=>update(set.id,{sources:e.currentTarget.checked ? [...set.sources,key] : set.sources.filter(s=>s!==key)})}/> {label}</label>
+                {/each}
+              </fieldset>
             {/each}
-            <button onclick={() => update(set.id,{sources:sources.map(([key])=>key)})}>Select all</button>
-            <button onclick={() => update(set.id,{sources:[]})}>Clear selection</button>
-          </fieldset>
+          </div>
+          <div class="source-actions">
+            <button class="ghost" onclick={()=>update(set.id,{sources:sources.map(([key])=>key)})}>Select all</button>
+            <button class="ghost" onclick={()=>update(set.id,{sources:[]})}>Clear selection</button>
+          </div>
         </details>
         {#if !set.sources.length}<small role="status">Select a source to flag matching elements.</small>{/if}
+      {/if}
+      {#if set.query}
+        <div class="navigation"><span aria-live="polite">{searching ? "Searching…" : (at >= 0 ? (at+1)+" of " : "") + found.length + (found.length === 1 ? " match" : " matches")}</span>
+          <button disabled={!found.length || searching} aria-label="Previous flagged element" onclick={()=>onStep(found,-1)}>Previous</button>
+          <button disabled={!found.length || searching} aria-label="Next flagged element" onclick={()=>onStep(found,1)}>Next</button>
+        </div>
       {/if}
       {#if results[set.id]?.error}<p class="error" role="alert">{results[set.id].error}</p>{/if}
     </div>
@@ -88,31 +92,31 @@
     <button class="ghost add" onclick={add}>+ Add flag</button>
     {#if manual}<button class="ghost" onclick={onClearManual} title="Flags set from the explorer's menu">Clear {manual} hand flag{manual === 1 ? "" : "s"}</button>{/if}
     {#if manual || sets.some((s) => s.query)}<button class="ghost clear" onclick={() => {sets = [newFlag([])]; onClearManual();}}>Clear all flags</button>{/if}
-    {#if count}<button onclick={onRemoveFlagged}>Remove flagged elements ({count})…</button>{/if}
+    {#if count}<button disabled={searching} onclick={onRemoveFlagged}>Remove flagged elements ({count})…</button>{/if}
   </div>
 </section>
 
 <style>
-  .flags { padding: 0 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
-  header { display: flex; align-items: baseline; gap: 6px; }
-  header .dim { font-size: 10px; }
-  .close { margin-left: auto; padding: 0 5px; }
-  .set { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-left: 3px solid var(--flag); border-radius: 6px; }
-  .line { display: flex; align-items: center; gap: 3px; min-width: 0; }
-
-  .line input { flex: 1; min-width: 0; padding: 3px 6px; font: 12px var(--mono); }
-  .line :global(.dropdown) { font-size: 11px; padding: 2px 5px; }
-  fieldset { display:flex; flex:1; flex-wrap:wrap; gap:5px 12px; border:1px solid var(--line); border-radius:5px; }
-  fieldset label { display:inline-flex; align-items:center; gap:4px; }
-  fieldset input { flex:none; }
-
-  .icon { padding: 0 6px; flex: none; }
-  .toggle { padding: 0 4px; font: 10.5px var(--mono); border-color: transparent; background: transparent; color: var(--dim); }
-  .toggle.word { text-decoration: underline; }
-  .toggle[aria-pressed="true"] { background: var(--select); border-color: var(--accent); color: var(--text); }
-  .count { margin-left: auto; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .foot button { font-size: 11px; padding: 1px 6px; }
-  .add { color: var(--accent); }
-  .clear { margin-left: auto; }
-  .error { margin: 0; color: var(--bad); font-size: 11px; }
+  .flags, .set { display:grid; gap:12px; min-width:0; }
+  .set { padding:14px; border:1px solid var(--line); border-radius:6px; }
+  .toolbar, .options, .navigation, .foot, .source-actions {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+  .toolbar > span, .pattern, legend {font-weight:600}
+  .remove, .clear {margin-left:auto}
+  .pattern {display:grid; gap:6px}
+  .pattern input {width:100%; box-sizing:border-box; min-width:0; font:inherit; font-family:var(--mono)}
+  .options {gap:8px 18px}
+  label:has(input[type=checkbox]) {display:flex;align-items:center;gap:7px;line-height:1.45}
+  input[type=checkbox] {margin:0;flex:none}
+  details, .navigation {border-top:1px solid var(--line);padding-top:10px}
+  summary {cursor:pointer;font-weight:600}
+  summary span {font-weight:400}
+  .sources, .choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
+  .sources {margin-top:12px}
+  fieldset {border:0;min-width:0;padding:0;margin:0}
+  legend {padding:0;margin-bottom:6px;color:var(--dim)}
+  .sources label + label {margin-top:6px}
+  .source-actions {margin-top:12px}
+  .source-actions button, .add {color:var(--accent)}
+  .navigation span {margin-right:auto;color:var(--dim);font-variant-numeric:tabular-nums}
+  .error {margin:0;color:var(--bad)}
 </style>

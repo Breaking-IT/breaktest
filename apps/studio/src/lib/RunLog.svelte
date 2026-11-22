@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   import { tick, untrack } from "svelte";
   import { logLevel, logLevels, type LogLevel } from "./run-log";
   let { lines, load }: { lines: string[]; load?: (offset:number) => Promise<{lines:string[]; next:number|null}> } = $props();
@@ -35,6 +36,7 @@
       <div class="controls"><strong>Engine log ({shown.length})</strong>
       {#each logLevels as level}<label><input type="checkbox" bind:checked={enabled[level]} />{level}</label>{/each}
       <button onclick={()=>open=false}>Close</button></div>
+    <LocalFind label="engine log">
     <!-- Keyboard users can focus this scrollable region to read older lines. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="messages" bind:this={viewport} tabindex="0" role="region" aria-label="Log messages">
@@ -44,6 +46,7 @@
         <span class="dim">{shown.length ? "No messages match these filters." : loading ? "Loading log…" : load ? "No saved log for this run." : "No messages yet."}</span>
       {/each}
     </div>
+    </LocalFind>
     {#if problem}<p role="alert">{problem}</p>{/if}
     {#if load && next !== null}<button disabled={loading} onclick={more}>{loading ? "Loading…" : "Load more"}</button>{/if}
     </dialog>
