@@ -740,6 +740,8 @@
   let translateFailure = $state<{ title: string; error: string } | null>(null);
   let ready = $state(false);
   let help = $state(false);
+  let license = $state<string | null>(null);
+  async function showLicense() { license = isDesktop ? await invoke<string>("license_text") : "The licence is shown in the desktop app."; }
 
   const dirty = $derived(text !== savedText || Object.values(others).some((o) => o.text !== o.saved));
   const root = $derived(checked.root ?? null);
@@ -1327,7 +1329,7 @@
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
-    shortcuts: () => (help = true),
+    shortcuts: () => (help = true), license: showLicense,
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
   });
   function menuAction(id: string) {
@@ -1951,6 +1953,7 @@
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
+    { id: "license", title: "License", hint: "the beta licence of BreakTest", run: showLicense },
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
     { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
     { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
@@ -2438,6 +2441,17 @@
   </div>
 {/if}
 
+{#if license !== null}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => (license = null)}>
+    <div class="sheet license" onclick={(event) => event.stopPropagation()}>
+      <h3>License</h3>
+      <pre>{license}</pre>
+      <div class="sheet-actions"><button class="primary" onclick={() => (license = null)}>Close</button></div>
+    </div>
+  </div>
+{/if}
+
 {#if help}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => (help = false)}>
@@ -2683,6 +2697,8 @@
   .translation .jmx-error { max-height: 240px; overflow: auto; }
   .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
   .jmx-report .link:hover { text-decoration: underline; }
+  .license { width: min(720px, calc(100vw - 48px)); }
+  .license pre { max-height: calc(100vh - 200px); overflow: auto; margin: 0; white-space: pre-wrap; font-size: 12px; line-height: 1.5; user-select: text; }
   .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
   dl {
