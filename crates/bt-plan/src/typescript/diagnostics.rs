@@ -1,5 +1,14 @@
-use super::*;
-use oxc_ast::ast::{Expression, ObjectPropertyKind};
+use super::{MANIFEST, Project, bindings, diagnostic, scan_vars};
+use crate::{Diagnostic, Severity, load::Loaded};
+use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
+use oxc_ast::ast::{Declaration, Expression, ObjectPropertyKind, Statement};
+use oxc_ast_visit::Visit;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::{GetSpan, SourceType};
+use serde_json::{Value, json};
+use std::collections::HashSet;
 
 fn position(text: &str, offset: u32) -> (usize, usize) {
     let before = &text[..offset as usize];

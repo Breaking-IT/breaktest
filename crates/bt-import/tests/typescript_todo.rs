@@ -220,7 +220,8 @@ fn every_fixture_imports_into_a_project_without_errors() {
     let dir = parent.join("project");
     let error = bt_import::import_typescript(&fixture("included.jmx"), &dir)
         .err()
-        .unwrap();
+        .unwrap()
+        .to_string();
     assert!(error.contains("has no enabled thread group"), "{error}");
     assert!(!dir.exists());
 }

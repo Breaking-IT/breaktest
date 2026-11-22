@@ -8,7 +8,11 @@ use std::path::Path;
 
 /// The HAR file `har` imported into a new project in `folder` as the flow `shop`.
 fn create(har: &Path, folder: &Path, options: Options) -> Result<ProjectImported, String> {
-    har_project::create(Source::Har { path: har, options }, folder, "shop")
+    Ok(har_project::create(
+        Source::Har { path: har, options },
+        folder,
+        "shop",
+    )?)
 }
 
 fn scratch(name: &str) -> bt_test_support::TestDir {
@@ -239,6 +243,7 @@ fn recordings_are_made_from_the_har_entries_and_read_back_whole() {
     assert!(
         recorded::load(&dir, "../ka1")
             .unwrap_err()
+            .to_string()
             .contains("cannot name a recording")
     );
 }

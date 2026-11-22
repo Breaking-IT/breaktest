@@ -6,7 +6,7 @@
 //! that is not a constant object, a spread of such a value, a computed key, or an `id` that is
 //! not a string literal. Constant objects (`const common = { id: "x", ... }`, in the module or
 //! imported from another module of the project) are read through.
-use super::Project;
+use super::{Project, source_type};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
@@ -16,7 +16,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_span::{GetSpan, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -351,13 +351,9 @@ pub(super) fn recording_uses(project: &Project) -> RecordingUses {
         .iter()
         .zip(&allocators)
         .map(|(module, allocator)| {
-            Parser::new(
-                allocator,
-                &module.source,
-                SourceType::from_path(&module.path).unwrap_or(SourceType::ts()),
-            )
-            .parse()
-            .program
+            Parser::new(allocator, &module.source, source_type(&module.path))
+                .parse()
+                .program
         })
         .collect();
     let scopings: Vec<Scoping> = programs

@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod emit;
+mod error;
 pub mod ir;
 pub mod starter;
 
@@ -14,3 +15,4 @@ pub use emit::{
     Emitted, Hints, Manual, ScriptHint, Status, emit, emit_project, flow_module, identifier,
     project_config,
 };
+pub use error::Error;

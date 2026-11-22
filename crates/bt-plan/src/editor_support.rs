@@ -1,4 +1,5 @@
 //! External TypeScript editor support for a BreakTest project.
+use crate::Error;
 use crate::typescript::{VARS_MARKER, vars_declaration_of};
 use std::{
     fs,
@@ -21,7 +22,7 @@ const CONFIG: &str = r#"{
 }
 "#;
 
-pub fn enable_for_plan(plan: &Path) -> Result<String, String> {
+pub fn enable_for_plan(plan: &Path) -> Result<String, Error> {
     enable(
         plan.parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -29,8 +30,12 @@ pub fn enable_for_plan(plan: &Path) -> Result<String, String> {
     )
 }
 
-pub fn enable(dir: &Path) -> Result<String, String> {
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+pub fn enable(dir: &Path) -> Result<String, Error> {
+    let io = |path: &Path| {
+        let path = path.to_owned();
+        move |source| Error::Io { path, source }
+    };
+    fs::create_dir_all(dir).map_err(io(dir))?;
     let vars = vars_declaration_of(dir);
     for (name, content) in [
         (
@@ -45,8 +50,7 @@ pub fn enable(dir: &Path) -> Result<String, String> {
         ("tsconfig.json", CONFIG),
     ] {
         let path = dir.join(name);
-        let custom_config =
-            install(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+        let custom_config = install(&path, content).map_err(io(&path))?;
         if custom_config {
             // A custom include/files list can omit the root declarations. Let the
             // import itself pull them in through normal TypeScript module resolution.
@@ -58,12 +62,12 @@ pub fn enable(dir: &Path) -> Result<String, String> {
                     Err(e)
                         if e.kind() == ErrorKind::AlreadyExists
                             && package.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
-                    Err(e) => return Err(format!("{}: {e}", package.display())),
+                    Err(e) => return Err(io(&package)(e)),
                 }
             }
             let entry = package.join("index.d.ts");
             let references = "/// <reference path=\"../../breaktest.d.ts\" />\n/// <reference path=\"../../vars.d.ts\" />\n";
-            install(&entry, references).map_err(|e| format!("{}: {e}", entry.display()))?;
+            install(&entry, references).map_err(io(&entry))?;
         }
     }
     Ok("Editor support enabled.".into())

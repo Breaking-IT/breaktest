@@ -230,7 +230,9 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
 
     // The same flow id again: refused, and the project is as it was.
     let before = snapshot(&dir);
-    let error = import(&har, &config, "recorded-shop", think()).unwrap_err();
+    let error = import(&har, &config, "recorded-shop", think())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("flows/recorded-shop.ts"), "{error}");
     assert_eq!(snapshot(&dir), before);
     // Another id: its own export, test and recordings; the variables the profile has are kept.
@@ -341,6 +343,7 @@ fn a_configuration_that_does_not_parse_is_refused_before_anything_is_written() {
     assert!(
         import(&har, &config, "shop", Default::default())
             .unwrap_err()
+            .to_string()
             .contains("does not parse")
     );
     assert_eq!(snapshot(&dir), before);
@@ -358,7 +361,9 @@ fn a_project_that_would_not_read_afterwards_is_put_back_as_it_was() {
     let har = dir.join("shop.har");
     std::fs::write(&har, recording("http://localhost")).unwrap();
     let before = snapshot(&dir);
-    let error = import(&har, &config, "shop", think()).unwrap_err();
+    let error = import(&har, &config, "shop", think())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("nothing was imported"), "{error}");
     assert_eq!(snapshot(&dir), before);
     assert!(!dir.join("flows").exists() && !dir.join("recorded").exists());

@@ -74,7 +74,7 @@ pub fn pack(
             .output
             .clone()
             .unwrap_or_else(|| bt_plan::load::resolve(path).with_extension("btz"));
-        project.pack_with(&json, &output, options)
+        Ok(project.pack_with(&json, &output, options)?)
     })();
     result.map_err(|error| bt_plan::pack::Refused {
         errors: vec![error],

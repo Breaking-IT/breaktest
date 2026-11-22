@@ -29,7 +29,7 @@ fn pack(project: &Path, output: &Path) -> Result<bt_plan::pack::Packed, String> 
             .join("\n")
     })?;
     let json = bt_engine::evaluate_project(&project.evaluation_script())?;
-    project.pack(&json, output)
+    Ok(project.pack(&json, output)?)
 }
 
 /// Checks the archive and runs it.

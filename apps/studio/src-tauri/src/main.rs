@@ -45,7 +45,7 @@ fn read_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn create_project(parent: PathBuf, name: String) -> Result<PathBuf, String> {
-    bt_codegen::starter::create(&parent, &name)
+    bt_codegen::starter::create(&parent, &name).map_err(|e| e.to_string())
 }
 
 /// A file or folder beside the plan, for the explorer's file tree.
@@ -116,7 +116,7 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 
 #[tauri::command]
 fn enable_editor_support(dir: String) -> Result<String, String> {
-    bt_plan::editor_support::enable(Path::new(&dir))
+    bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
 /// The files and folders under `dir` (the project folder, or the folder of a plan file).
@@ -221,7 +221,7 @@ fn har_correlations(
     options: bt_import::har::Options,
 ) -> Result<Vec<bt_import::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options)
+    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options).map_err(|e| e.to_string())
 }
 
 /// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its

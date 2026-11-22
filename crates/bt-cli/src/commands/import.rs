@@ -300,7 +300,7 @@ impl ImportHar {
         if info {
             let analysis = std::fs::read_to_string(&har)
                 .map_err(|e| format!("cannot read {}: {e}", har.display()))
-                .and_then(|json| recorder::parse(&json))
+                .and_then(|json| Ok(recorder::parse(&json)?))
                 .map(|parsed| recorder::analyze(&parsed));
             return match analysis {
                 Ok(analysis) => {
@@ -361,8 +361,7 @@ impl ImportHar {
         if correlations {
             let listed = std::fs::read_to_string(&har)
                 .map_err(|e| format!("cannot read {}: {e}", har.display()))
-                .and_then(|json| recorder::parse(&json))
-                .and_then(|parsed| recorder::proposals(&parsed, &options));
+                .and_then(|json| Ok(recorder::proposals(&recorder::parse(&json)?, &options)?));
             return match listed {
                 Ok(mut proposals) => {
                     for proposal in &mut proposals {

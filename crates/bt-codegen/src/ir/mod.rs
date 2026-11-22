@@ -43,8 +43,8 @@ pub struct Plan {
 }
 
 /// Reads plan data an importer built into the import representation.
-pub fn decode(plan: &serde_json::Value) -> Result<Plan, String> {
-    bt_plan::json::decode(plan)
+pub fn decode(plan: &serde_json::Value) -> Result<Plan, crate::Error> {
+    Ok(bt_plan::json::decode(plan)?)
 }
 
 /// What the flows of an import share: header sets, and steps run by `call`.
@@ -699,7 +699,8 @@ mod tests {
             "version": 3, "name": "Typo",
             "flows": {"main": {"steps": [{"request": {"url": "https://example.com/", "methd": "GET"}}]}},
         }))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(
             error.starts_with("flows.main.steps[0].request.methd: unknown key `methd`"),
             "{error}"

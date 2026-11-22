@@ -322,19 +322,25 @@ fn a_breaktest_archive_is_read_like_a_plain_file() {
 
 #[test]
 fn files_that_are_not_test_plans_are_refused_with_a_reason() {
+    let error = bt_import::jmx::read_bytes(b"<html></html>").unwrap_err();
     assert!(
-        bt_import::jmx::read_bytes(b"<html></html>")
-            .unwrap_err()
-            .contains("not a JMeter test plan")
+        matches!(&error, bt_import::Error::NotAJmeterPlan { root } if root == "html"),
+        "{error}"
     );
     assert!(
-        bt_import::jmx::read_bytes(b"not xml at all")
-            .unwrap_err()
-            .contains("not valid XML")
+        error.to_string().contains("not a JMeter test plan"),
+        "{error}"
     );
+    let error = bt_import::jmx::read_bytes(b"not xml at all").unwrap_err();
+    assert!(
+        matches!(error, bt_import::Error::Xml { line: 1, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("not valid XML"), "{error}");
     assert!(
         bt_import::jmx::read_bytes(b"PK\x03\x04broken")
             .unwrap_err()
+            .to_string()
             .contains("archive")
     );
 }

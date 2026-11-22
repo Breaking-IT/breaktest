@@ -8,6 +8,7 @@
 //! (each one an insertion or replacement at a position of the text it read), and applies them
 //! in one step with [`Edits::apply`].
 
+use crate::Error;
 use bt_plan::ts_syntax::property;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, Statement};
@@ -259,7 +260,7 @@ fn member<'a>(parent: &'a ObjectExpression<'a>, key: &str) -> Option<&'a Express
 
 impl Config {
     /// Reads a project configuration; fails only when it does not parse.
-    pub fn read(text: &str) -> Result<Config, String> {
+    pub fn read(text: &str) -> Result<Config, Error> {
         struct Names(BTreeSet<String>);
         impl<'a> Visit<'a> for Names {
             fn visit_binding_identifier(&mut self, name: &oxc_ast::ast::BindingIdentifier<'a>) {
@@ -269,10 +270,9 @@ impl Config {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, text, SourceType::ts()).parse();
         if let Some(error) = parsed.diagnostics.first() {
-            return Err(format!(
-                "{} does not parse ({error}); fix it first",
-                bt_plan::typescript::MANIFEST
-            ));
+            return Err(Error::Syntax {
+                message: error.to_string(),
+            });
         }
         let mut names = Names(BTreeSet::new());
         names.visit_program(&parsed.program);
@@ -388,18 +388,18 @@ pub fn literal(code: &str) -> Option<String> {
 
 /// An object literal written as a member's value (`code`), read on its own. Its positions are
 /// within `(code)`: one past the position in `code`, see [`Object::shifted`].
-pub fn inner(code: &str, what: &str) -> Result<Object, String> {
+pub fn inner(code: &str, what: &str) -> Result<Object, Error> {
     let allocator = Allocator::default();
     let wrapped = format!("({code})");
     let parsed = Parser::new(&allocator, &wrapped, SourceType::ts()).parse();
     let Some(Statement::ExpressionStatement(statement)) = parsed.program.body.first() else {
-        return Err(format!("{what} is not an object literal"));
+        return Err(format!("{what} is not an object literal").into());
     };
     let Expression::ParenthesizedExpression(e) = &statement.expression else {
-        return Err(format!("{what} is not an object literal"));
+        return Err(format!("{what} is not an object literal").into());
     };
     let o = object(&e.expression).ok_or_else(|| format!("{what} is not an object literal"))?;
-    Object::read(o, &wrapped, what)
+    Ok(Object::read(o, &wrapped, what)?)
 }
 
 impl Object {
@@ -442,7 +442,7 @@ impl Edits {
 
     /// `text` with every edit made. Insertions at the same position come out in the reverse
     /// order they were added in. Fails when two edits overlap or one is outside `text`.
-    pub fn apply(mut self, text: &str) -> Result<String, String> {
+    pub fn apply(mut self, text: &str) -> Result<String, Error> {
         self.0
             .sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         let mut out = text.to_owned();
@@ -456,7 +456,8 @@ impl Edits {
                 return Err(format!(
                     "{} cannot be changed: two changes overlap",
                     bt_plan::typescript::MANIFEST
-                ));
+                )
+                .into());
             }
             out.replace_range(range.clone(), &insert);
             limit = range.start;

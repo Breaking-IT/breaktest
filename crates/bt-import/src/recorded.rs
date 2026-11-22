@@ -2,6 +2,7 @@
 //! came back when it was recorded, kept beside the plan and found by the request's `id`.
 //! The format is described in `docs/RECORDED-STORE.md`. The engine never reads the store.
 
+use crate::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -305,11 +306,11 @@ fn recording(id: &str, entry: &Value, source: &str) -> Recording {
 
 /// The files of recordings, by name in the store folder: `<id>.json`, and `<id>.request.body`
 /// or `<id>.response.body` for a body kept outside it.
-pub fn files(recordings: &[Recording]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn files(recordings: &[Recording]) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let mut out = Vec::new();
     for recording in recordings {
         if !valid_id(&recording.id) {
-            return Err(format!("`{}` cannot name a recording", recording.id));
+            return Err(format!("`{}` cannot name a recording", recording.id).into());
         }
         let mut stored = recording.clone();
         for (body, side) in [
@@ -334,7 +335,7 @@ pub fn files(recordings: &[Recording]) -> Result<Vec<(String, Vec<u8>)>, String>
 
 /// Writes `bytes` to `target` whole or not at all: to a temporary name beside it first, then
 /// renamed over it.
-pub fn write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn write_file(target: &Path, bytes: &[u8]) -> Result<(), Error> {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -342,9 +343,13 @@ pub fn write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let written =
         std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, target));
-    written.map_err(|e| {
+    written.map_err(|source| {
         let _ = std::fs::remove_file(&temporary);
-        format!("cannot write {}: {e}", target.display())
+        Error::Io {
+            action: "cannot write",
+            path: target.to_owned(),
+            source,
+        }
     })
 }
 
@@ -355,12 +360,12 @@ fn side_files(id: &str) -> [String; 2] {
 
 /// Writes recordings into the store folder `dir`, creating it, replacing recordings with the
 /// same ids. A body file the new recording no longer uses (its body is inline now) is removed.
-pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), String> {
+pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), Error> {
     if recordings.is_empty() {
         return Ok(());
     }
     let files = files(recordings)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(crate::error::io("cannot create", dir))?;
     for (name, bytes) in &files {
         write_file(&dir.join(name), bytes)?;
     }
@@ -370,7 +375,7 @@ pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), String> {
                 let stale = dir.join(&side);
                 if stale.is_file() {
                     std::fs::remove_file(&stale)
-                        .map_err(|e| format!("cannot remove {}: {e}", stale.display()))?;
+                        .map_err(crate::error::io("cannot remove", &stale))?;
                 }
             }
         }
@@ -407,13 +412,12 @@ fn is_recording(dir: &Path, id: &str) -> bool {
 }
 
 /// Reads the recording `id` with the bodies it keeps in files of their own.
-pub fn load(dir: &Path, id: &str) -> Result<Recording, String> {
+pub fn load(dir: &Path, id: &str) -> Result<Recording, Error> {
     if !valid_id(id) {
-        return Err(format!("`{id}` cannot name a recording"));
+        return Err(format!("`{id}` cannot name a recording").into());
     }
     let file = dir.join(format!("{id}.json"));
-    let json = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let json = std::fs::read_to_string(&file).map_err(crate::error::io("cannot read", &file))?;
     let mut recording: Recording = serde_json::from_str(&json)
         .map_err(|e| format!("{} is not a recording: {e}", file.display()))?;
     if recording.version > VERSION {
@@ -421,7 +425,8 @@ pub fn load(dir: &Path, id: &str) -> Result<Recording, String> {
             "{} is written in format {}, newer than this version reads ({VERSION})",
             file.display(),
             recording.version
-        ));
+        )
+        .into());
     }
     for (body, side) in [
         (&mut recording.request.body, "request"),
@@ -471,18 +476,17 @@ pub fn stored(dir: &Path) -> BTreeMap<String, u64> {
 
 /// Removes recordings and their body files; the folder goes with its last file. A file named
 /// like a recording that is not one is left alone. Returns how many recordings were removed.
-pub fn remove(dir: &Path, ids: &[String]) -> Result<usize, String> {
+pub fn remove(dir: &Path, ids: &[String]) -> Result<usize, Error> {
     let mut removed = 0;
     for id in ids {
         if !valid_id(id) {
-            return Err(format!("`{id}` cannot name a recording"));
+            return Err(format!("`{id}` cannot name a recording").into());
         }
         if !is_recording(dir, id) {
             continue;
         }
         let file = dir.join(format!("{id}.json"));
-        std::fs::remove_file(&file)
-            .map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
+        std::fs::remove_file(&file).map_err(crate::error::io("cannot remove", &file))?;
         for side in side_files(id) {
             let _ = std::fs::remove_file(dir.join(side));
         }

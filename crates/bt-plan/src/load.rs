@@ -302,7 +302,7 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     // A packed project opens at its entry.
     let entry = match crate::archive::entry_path(&path) {
         Ok(entry) => entry,
-        Err(message) => return Loaded::failed(&path, "archive", message),
+        Err(error) => return Loaded::failed(&path, "archive", error.to_string()),
     };
     // A packed TypeScript project holds its resolved plan as JSON.
     if entry.file_name().and_then(|s| s.to_str()) == Some(crate::json::RESOLVED) {

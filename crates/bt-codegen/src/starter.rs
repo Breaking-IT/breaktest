@@ -6,6 +6,7 @@
 //! [`untouched`] tells such a project, [`without_example`] takes the example out of its
 //! configuration.
 
+use crate::Error;
 use crate::config::{Config, Edits};
 use std::{
     fs::{self, OpenOptions},
@@ -56,19 +57,19 @@ fn template() -> Result<&'static Template, String> {
 }
 
 /// The starter's `breaktest.config.ts` for a project named `name`.
-pub fn config(name: &str) -> Result<String, String> {
+pub fn config(name: &str) -> Result<String, Error> {
     Ok(template()?
         .config
         .replacen(NAME, &bt_plan::ts_syntax::quote(name), 1))
 }
 
 /// The starter's example flow, `flows/main.ts`.
-pub fn flow() -> Result<&'static str, String> {
+pub fn flow() -> Result<&'static str, Error> {
     Ok(&template()?.flow)
 }
 
 /// Creates the starter project `name` in a new folder of `parent`; returns its configuration.
-pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn create(parent: &Path, name: &str) -> Result<PathBuf, Error> {
     let name = name.trim();
     if name.is_empty()
         || name.ends_with('.')
@@ -81,14 +82,17 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let config = config(name)?;
     let flow = flow()?;
     let folder = parent.join(name);
-    fs::create_dir(&folder).map_err(|error| {
-        if error.kind() == ErrorKind::AlreadyExists {
-            format!(
-                "{} already exists. Choose a different name or location.",
-                folder.display()
-            )
+    fs::create_dir(&folder).map_err(|source| {
+        if source.kind() == ErrorKind::AlreadyExists {
+            Error::AlreadyExists {
+                path: folder.clone(),
+            }
         } else {
-            format!("Cannot create {}: {error}", folder.display())
+            Error::Io {
+                action: "Cannot create",
+                path: folder.clone(),
+                source,
+            }
         }
     })?;
     let manifest = folder.join(bt_plan::typescript::MANIFEST);
@@ -105,12 +109,13 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
         }
         result
     });
-    if let Err(error) = result {
+    if let Err(source) = result {
         let _ = fs::remove_dir(&folder);
-        return Err(format!(
-            "Cannot create project in {}: {error}",
-            folder.display()
-        ));
+        return Err(Error::Io {
+            action: "Cannot create project in",
+            path: folder,
+            source,
+        });
     }
     Ok(manifest)
 }
@@ -143,7 +148,7 @@ pub fn untouched(root: &Path, config: &str) -> bool {
 
 /// The starter configuration `config` without its example: no import of the example flow, no
 /// smoke test, and no address in the default profile, which a recording brings its own of.
-pub fn without_example(config: &str) -> Result<String, String> {
+pub fn without_example(config: &str) -> Result<String, Error> {
     let read = Config::read(config)?;
     let missing = |what: &str| format!("the starter configuration has no {what}");
     let mut edits = Edits::default();
@@ -189,11 +194,9 @@ mod tests {
 
         fs::write(&path, "existing project").unwrap();
         assert!(!untouched(path.parent().unwrap(), "existing project"));
-        assert!(
-            create(parent.path(), "BenchMart Shop")
-                .unwrap_err()
-                .contains("already exists")
-        );
+        let error = create(parent.path(), "BenchMart Shop").unwrap_err();
+        assert!(matches!(error, Error::AlreadyExists { .. }), "{error}");
+        assert!(error.to_string().contains("already exists"), "{error}");
         assert_eq!(fs::read_to_string(path).unwrap(), "existing project");
         assert!(create(parent.path(), "../elsewhere").is_err());
     }

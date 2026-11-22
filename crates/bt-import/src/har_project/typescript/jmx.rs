@@ -1,6 +1,7 @@
 //! Merge the generated JMX flows, profiles and workloads into a TypeScript project.
 
 use super::{add_profile, write_all};
+use crate::Error;
 use crate::Report;
 use bt_codegen::config::{Config, Edits, Member, Object};
 use bt_plan::ts_syntax::property;
@@ -69,7 +70,7 @@ fn keep_within(root: &Path, path: &Path) -> Result<(), String> {
 
 /// Add the JMX's tests and its own profile to an existing manifest, with a separate flow module.
 /// Returns that module and the conversion report.
-pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf, Report), String> {
+pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf, Report), Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
@@ -252,13 +253,13 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     })();
     if let Err(error) = finish {
         written.undo();
-        return Err(format!("the JMX was not added: {error}"));
+        return Err(format!("the JMX was not added: {error}").into());
     }
     if let Err(error) = bt_plan::editor_support::enable_for_plan(&config_path) {
         imported.report.record(
             "Editor support",
             "Project",
-            crate::report::Outcome::Review(error),
+            crate::report::Outcome::Review(error.to_string()),
         );
     }
     Ok((module_path, imported.report))

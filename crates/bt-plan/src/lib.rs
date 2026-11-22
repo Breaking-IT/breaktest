@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod diag;
 pub mod duration;
+mod error;
 pub mod functions;
 pub mod json;
 pub mod load;
@@ -15,6 +16,7 @@ pub mod validate;
 pub mod values;
 
 pub use diag::{Diagnostic, Severity};
+pub use error::Error;
 pub use json::{from_json, from_json_text};
 pub use load::{Buffers, Loaded, load, load_buffers, load_text};
 

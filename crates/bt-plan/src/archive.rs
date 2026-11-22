@@ -15,6 +15,7 @@
 //! memory. Every file read of the loader, the checker and the engine goes through [`read`]
 //! and [`is_file`]; outside an archive they read the disk.
 
+use crate::Error;
 use crate::load::normalise;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -68,19 +69,21 @@ pub struct Archive {
 
 impl Archive {
     /// Reads and verifies an archive: its manifest, the format version and every checksum.
-    pub fn open(path: &Path) -> Result<Archive, String> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| format!("cannot read archive {}: {e}", path.display()))?;
+    pub fn open(path: &Path) -> Result<Archive, Error> {
+        let bytes = std::fs::read(path).map_err(|source| Error::ReadArchive {
+            path: path.to_owned(),
+            source,
+        })?;
         let mut archive = Archive::from_bytes(&bytes)?;
         archive.path = normalise(path);
         Ok(archive)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Archive, String> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Archive, Error> {
         let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))
             .map_err(|e| format!("not a readable archive: {e}"))?;
         if zip.len() > MAX_ENTRIES {
-            return Err(format!("the archive has more than {MAX_ENTRIES} entries"));
+            return Err(format!("the archive has more than {MAX_ENTRIES} entries").into());
         }
         let mut entries = HashMap::new();
         let mut total = 0u64;
@@ -93,9 +96,7 @@ impl Archive {
             }
             let name = entry.name().to_owned();
             if !safe_name(&name) {
-                return Err(format!(
-                    "archive entry `{name}` is not a plain relative path"
-                ));
+                return Err(format!("archive entry `{name}` is not a plain relative path").into());
             }
             // The declared size can lie; reading stops at the limit either way.
             let room = MAX_TOTAL - total;
@@ -106,17 +107,15 @@ impl Archive {
                 .map_err(|e| format!("archive entry `{name}`: {e}"))?;
             total += content.len() as u64;
             if total > MAX_TOTAL {
-                return Err(format!(
-                    "the archive unpacks to more than {} MiB",
-                    MAX_TOTAL >> 20
-                ));
+                return Err(
+                    format!("the archive unpacks to more than {} MiB", MAX_TOTAL >> 20).into(),
+                );
             }
             entries.insert(name, Arc::from(content));
         }
         let Some(manifest) = entries.remove("manifest.json") else {
             return Err(if entries.contains_key("testplan.jmx") {
-                "this is a JMeter archive (it holds testplan.jmx); convert it with `bt import-jmx`"
-                    .into()
+                Error::JmeterArchive
             } else {
                 "not a BreakTest plan archive: it has no manifest.json".into()
             });
@@ -124,44 +123,44 @@ impl Archive {
         let manifest: Manifest =
             serde_json::from_slice(&manifest).map_err(|e| format!("manifest.json: {e}"))?;
         if manifest.format != FORMAT {
-            return Err(format!(
-                "the archive has format {}; this engine reads format {FORMAT} (packed by engine {}). Repack the TypeScript project with `bt pack`",
-                manifest.format, manifest.engine
-            ));
+            return Err(Error::ArchiveFormat {
+                format: manifest.format,
+                engine: manifest.engine,
+            });
         }
         if !entries.contains_key(ENTRY_JSON) {
-            return Err(format!("the archive has no {ENTRY_JSON}"));
+            return Err(format!("the archive has no {ENTRY_JSON}").into());
         }
         if let Some(bad) = manifest.external.iter().find(|name| !safe_name(name)) {
             return Err(format!(
                 "manifest.json lists external data file `{bad}`, which is not a plain relative path"
-            ));
+            )
+            .into());
         }
         if !manifest.entry.ends_with(".json") {
             return Err(format!(
                 "the archive's entry plan `{}` is not JSON; an archive holds a packed TypeScript project",
                 manifest.entry
-            ));
+            ).into());
         }
         for (name, expected) in &manifest.files {
             let Some(content) = entries.get(name) else {
                 return Err(format!(
                     "the manifest lists `{name}`, which the archive does not hold"
-                ));
+                )
+                .into());
             };
             if content.len() as u64 != expected.size || sha256(content) != expected.sha256 {
                 return Err(format!(
                     "`{name}` does not match its checksum in manifest.json; the archive is damaged or was changed"
-                ));
+                ).into());
             }
         }
         if let Some(extra) = entries
             .keys()
             .find(|name| !manifest.files.contains_key(*name))
         {
-            return Err(format!(
-                "`{extra}` is in the archive but not in manifest.json"
-            ));
+            return Err(format!("`{extra}` is in the archive but not in manifest.json").into());
         }
         let entry_name = Path::new(&manifest.entry);
         if manifest.entry.is_empty()
@@ -171,7 +170,8 @@ impl Archive {
             return Err(format!(
                 "manifest.json names entry plan `{}`, which is not a file name",
                 manifest.entry
-            ));
+            )
+            .into());
         }
         Ok(Archive {
             path: PathBuf::new(),
@@ -243,7 +243,7 @@ static MOUNTED: RwLock<Vec<Arc<Archive>>> = RwLock::new(Vec::new());
 
 /// Opens an archive and makes the paths inside it readable. Opening the same path again
 /// replaces what was mounted, so a re-packed archive is read anew.
-pub fn mount(path: &Path) -> Result<Arc<Archive>, String> {
+pub fn mount(path: &Path) -> Result<Arc<Archive>, Error> {
     let archive = Arc::new(Archive::open(path)?);
     let mut mounted = MOUNTED.write().unwrap();
     mounted.retain(|a| a.path != archive.path);
@@ -252,7 +252,7 @@ pub fn mount(path: &Path) -> Result<Arc<Archive>, String> {
 }
 
 /// The path to load for `path`: the entry plan when it is an archive, else `path` itself.
-pub fn entry_path(path: &Path) -> Result<PathBuf, String> {
+pub fn entry_path(path: &Path) -> Result<PathBuf, Error> {
     if is_archive(path) && path.is_file() {
         Ok(mount(path)?.plan_path())
     } else {
@@ -379,7 +379,7 @@ pub fn write(
     plan: &[u8],
     files: &BTreeMap<String, Vec<u8>>,
     engine: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Error> {
     write_with_external(entry, plan, files, engine, Vec::new())
 }
 
@@ -391,11 +391,12 @@ pub fn write_with_external(
     files: &BTreeMap<String, Vec<u8>>,
     engine: &str,
     external: Vec<String>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Error> {
     if !entry.ends_with(".json") {
         return Err(format!(
             "the entry plan `{entry}` is not JSON; an archive holds a packed TypeScript project"
-        ));
+        )
+        .into());
     }
     let mut contents: BTreeMap<String, &[u8]> = files
         .iter()
@@ -426,7 +427,8 @@ pub fn write_with_external(
             "the files add up to {} MiB; an archive holds at most {} MiB",
             manifest.total_size >> 20,
             MAX_TOTAL >> 20
-        ));
+        )
+        .into());
     }
     let manifest = serde_json::to_vec_pretty(&manifest).expect("manifest");
     let options = zip::write::SimpleFileOptions::default()
@@ -488,11 +490,13 @@ mod tests {
 
     #[test]
     fn writing_an_entry_that_is_not_json_is_refused() {
-        let error = write("shop.yaml", b"{}", &BTreeMap::new(), "0.0.0").unwrap_err();
+        let error = write("shop.yaml", b"{}", &BTreeMap::new(), "0.0.0")
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not JSON"), "{error}");
     }
 
-    fn archive_error(format: u64, entry: &str) -> String {
+    fn archive_error(format: u64, entry: &str) -> Error {
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let manifest = Manifest {
             format,
@@ -523,13 +527,18 @@ mod tests {
 
     #[test]
     fn an_archive_with_a_non_json_entry_is_refused() {
-        let error = archive_error(FORMAT, "plan.yaml");
+        let error = archive_error(FORMAT, "plan.yaml").to_string();
         assert!(error.contains("not JSON"), "{error}");
     }
 
     #[test]
     fn archives_with_step_based_flows_require_repacking() {
         let error = archive_error(2, "breaktest.resolved.json");
+        assert!(
+            matches!(&error, Error::ArchiveFormat { format: 2, .. }),
+            "{error}"
+        );
+        let error = error.to_string();
         assert!(
             error.contains("format 2") && error.contains("bt pack"),
             "{error}"
@@ -558,7 +567,7 @@ mod tests {
             out.write_all(body).unwrap();
         }
         let bytes = out.finish().unwrap().into_inner();
-        let error = Archive::from_bytes(&bytes).err().unwrap();
+        let error = Archive::from_bytes(&bytes).err().unwrap().to_string();
         assert!(
             error.contains("plan.json") && error.contains("checksum"),
             "{error}"
@@ -574,7 +583,8 @@ mod tests {
         let error = Archive::from_bytes(&out.finish().unwrap().into_inner())
             .err()
             .unwrap();
-        assert!(error.contains("bt import-jmx"), "{error}");
+        assert!(matches!(error, Error::JmeterArchive), "{error}");
+        assert!(error.to_string().contains("bt import-jmx"), "{error}");
     }
 
     #[test]
