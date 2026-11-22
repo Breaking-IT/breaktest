@@ -103,6 +103,7 @@ let_underscore_future = "allow" # 1
 
 [profile.release]
 opt-level = 3
+strip = "symbols"
 lto = "thin"
 codegen-units = 1
 # The embedded Enterprise service catches decoding and storage failures at its request boundary.
