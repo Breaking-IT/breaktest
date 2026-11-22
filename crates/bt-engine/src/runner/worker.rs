@@ -1,0 +1,599 @@
+//! One worker thread's share of the load: closed-model users, open-model arrivals, and the
+//! setup and teardown flows.
+
+use super::*;
+
+/// Why a virtual-user task ended without finishing.
+fn user_failure(error: tokio::task::JoinError) -> String {
+    if error.is_panic() {
+        let panic = error.into_panic();
+        format!("a virtual user failed: {}", panic_message(panic.as_ref()))
+    } else {
+        format!("a virtual user was cancelled: {error}")
+    }
+}
+
+/// Reap completed arrivals even while the next scheduled arrival is far in the future.
+async fn wait_for_arrival(
+    running: &mut tokio::task::JoinSet<()>,
+    wait: impl std::future::Future<Output = bool>,
+) -> Result<bool, tokio::task::JoinError> {
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            Some(result) = running.join_next(), if !running.is_empty() => result?,
+            arrived = &mut wait => return Ok(arrived),
+        }
+    }
+}
+
+/// Owns a slot from admission until the arrival finishes, unwinds or is cancelled.
+struct ArrivalSlot {
+    alive: Arc<[AtomicU32]>,
+    index: usize,
+    progress: Arc<Progress>,
+}
+
+impl ArrivalSlot {
+    fn reserve(
+        alive: &Arc<[AtomicU32]>,
+        index: usize,
+        max: u32,
+        progress: Arc<Progress>,
+    ) -> Option<Self> {
+        if alive[index]
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < max).then(|| n + 1)
+            })
+            .is_err()
+        {
+            progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        progress.start_user();
+        Some(Self {
+            alive: alive.clone(),
+            index,
+            progress,
+        })
+    }
+}
+
+impl Drop for ArrivalSlot {
+    fn drop(&mut self) {
+        self.progress.users.fetch_sub(1, Ordering::Relaxed);
+        self.progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        self.alive[self.index].fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub(super) struct Worker {
+    pub(super) script_stop: Arc<AtomicBool>,
+    pub(super) run_stop: crate::exec::RunStop,
+    pub(super) program: Arc<Program>,
+    pub(super) tls: Arc<Tls>,
+    pub(super) dns: Dns,
+    pub(super) recorder: Rc<RefCell<Recorder>>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) started: Instant,
+    pub(super) validate: bool,
+    pub(super) test: String,
+    pub(super) validation_test: Option<Arc<LoadTest>>,
+    pub(super) scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    /// Numbers users across all workers, starting at 1.
+    pub(super) users: Arc<std::sync::atomic::AtomicU64>,
+    /// Per workload, when the test runs them in sequence.
+    pub(super) gates: Option<Arc<[Gate]>>,
+    /// Per workload: its users alive on all workers together, counted for open workloads.
+    pub(super) alive: Arc<[AtomicU32]>,
+    /// The first virtual user that failed (panicked) on this worker.
+    pub(super) failure: RefCell<Option<String>>,
+}
+
+impl Worker {
+    /// A virtual-user task has ended. One that panicked ends the run: the others stop, and
+    /// what was measured is kept.
+    pub(super) fn joined(&self, outcome: Result<(), tokio::task::JoinError>) {
+        if let Err(error) = outcome {
+            self.stop.store(true, Ordering::Release);
+            self.failure
+                .borrow_mut()
+                .get_or_insert_with(|| user_failure(error));
+        }
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.script_stop.load(Ordering::Relaxed)
+    }
+
+    fn test(&self) -> &LoadTest {
+        self.validation_test
+            .as_deref()
+            .unwrap_or_else(|| &self.program.tests[&self.test])
+    }
+
+    fn workload(&self, index: usize) -> &Workload {
+        &self.test().workloads[index]
+    }
+
+    fn user(&self, workload: &Workload, index: usize) -> User<'_> {
+        let mut user = self.create_user(&workload.flow, None, index);
+        if let Some(state) = user.script.as_mut() {
+            state.workload = workload.name.clone();
+        }
+        if !self.validate {
+            user.max_rate = workload.max_rate.clone();
+        }
+        user
+    }
+
+    /// When the load must have stopped; none in a validation run.
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        (!self.validate)
+            .then(|| tokio::time::Instant::from_std(self.started + self.test().duration))
+    }
+
+    /// A user of `flow`, under the flow's profile and overrides. `on_error` replaces the flow's.
+    fn create_user(&self, flow: &str, on_error: Option<OnError>, index: usize) -> User<'_> {
+        let (flow_id, flow) = self
+            .program
+            .flows
+            .get_key_value(flow)
+            .expect("compiled flow");
+        let client = Client::new(
+            self.tls.clone(),
+            self.dns.clone(),
+            self.program.http.clone(),
+            flow.cookies,
+            self.program.connect_timeout,
+        );
+        // A validation run for the Studio shows each exchange as it went over the wire, and so
+        // does a Studio load run that shows failures live. DB error details are put together
+        // only for requests that fail, so a load run without the Studio keeps capture off.
+        client.capture.set(
+            (self.validate && self.recorder.borrow().json) || self.recorder.borrow().studio_details,
+        );
+        let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut user = User::new(
+            &self.program,
+            client,
+            self.recorder.clone(),
+            on_error.unwrap_or(flow.on_error),
+            self.scripts.clone(),
+            id,
+            self.validate,
+        );
+        if !self.validate {
+            user.run_stop = Some(&self.run_stop);
+        }
+        if self.validate {
+            user.validation_flow = Some((flow_id, &flow.name));
+        }
+        if !user.csv_cursors.borrow().is_empty() {
+            user.csv_cursors.borrow_mut()[0] = index;
+        }
+        if let Some(profile) = flow
+            .profile
+            .as_deref()
+            .and_then(|name| self.program.profiles.get(name))
+        {
+            for (slot, value) in &profile.values {
+                user.set(*slot, user.render(value));
+            }
+            user.profile_data = &profile.data;
+        }
+        // The flow's own variables win from the profile's.
+        for (slot, value) in &flow.variables {
+            user.set(*slot, user.render(value));
+        }
+        user
+    }
+
+    pub(super) async fn lifecycle(&self, flows: &[String], teardown: bool) {
+        for (i, name) in flows.iter().enumerate() {
+            if (self.validate || !teardown) && self.stopping() {
+                break;
+            }
+            let test = self.test();
+            let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
+            let user =
+                crate::exec::Held::new(self.create_user(name, Some(OnError::StopTest), index));
+            let flow = &self.program.flows[name];
+            let progress = self.recorder.borrow().progress.clone();
+            progress.start_user();
+            let setup = match user.profile_rows() {
+                Ok(()) => self.iteration(&user, &flow.setup).await,
+                ended => ended,
+            };
+            let result = if setup.is_ok() {
+                self.iteration(&user, &flow.steps).await
+            } else {
+                setup
+            };
+            let stopped = self.validate && self.stopping();
+            end_background(&user, stopped, stopped).await;
+            let cleanup = self.iteration(&user, &flow.teardown).await;
+            if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) {
+                self.script_stop.store(true, Ordering::Relaxed);
+            }
+            progress.users.fetch_sub(1, Ordering::Relaxed);
+            progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Validation cancellation drops the active flow future, including all parallel requests.
+    /// Load runs observe Stop at request boundaries and during pauses.
+    async fn iteration<'p>(
+        &self,
+        user: &User<'p>,
+        steps: &'p crate::program::JsFlow,
+    ) -> Result<(), Abort> {
+        if !self.validate {
+            return user.iteration(steps).await;
+        }
+        tokio::select! {
+            biased;
+            _ = async {
+                while !self.stopping() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Set before the flow is dropped: what it has in flight is interrupted.
+                user.ending.set(true);
+            } => Err(Abort::StopTest),
+            result = user.iteration(steps) => result,
+        }
+    }
+
+    /// Scheduling delays must not hold up an externally requested stop.
+    async fn wait_until(&self, deadline: tokio::time::Instant) -> bool {
+        loop {
+            if self.stopping() {
+                return false;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            tokio::time::sleep_until(deadline.min(now + Duration::from_millis(100))).await;
+        }
+    }
+
+    /// When workload `index` starts: the run start, or in a sequence the end of the workload
+    /// before it, plus its `startAfter`. `None` when the run is stopped while waiting.
+    async fn start_of(&self, index: usize) -> Option<tokio::time::Instant> {
+        let mut base = self.started;
+        if let Some(gates) = &self.gates
+            && let Some(before) = (0..index).rev().find(|&j| gates[j].tasks > 0)
+        {
+            let gate = &gates[before];
+            loop {
+                let notified = gate.notify.notified();
+                if let Some(ended) = gate.ended.get() {
+                    base = *ended;
+                    break;
+                }
+                if self.stopping() {
+                    return None;
+                }
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            }
+        }
+        Some(tokio::time::Instant::from_std(
+            base + self.workload(index).start_after,
+        ))
+    }
+
+    pub(super) fn task_ended(&self, index: usize) {
+        if let Some(gate) = self.gates.as_ref().map(|gates| &gates[index])
+            && gate.left.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            let _ = gate.ended.set(Instant::now());
+            gate.notify.notify_waiters();
+        }
+    }
+
+    pub(super) async fn closed_user(&self, index: usize, after: Duration, until: Option<Duration>) {
+        let workload = self.workload(index);
+        let steps = &self.program.flows[&workload.flow].steps;
+        let (user_duration, iterations, pacing) = match &workload.shape {
+            Shape::Closed {
+                loops,
+                user_duration,
+                pacing,
+                ..
+            } => (*user_duration, *loops, *pacing),
+            Shape::Open { .. } => (None, Some(1), None),
+        };
+        let base = if self.validate {
+            tokio::time::Instant::now()
+        } else {
+            match self.start_of(index).await {
+                Some(base) => base,
+                None => return,
+            }
+        };
+        // The test's duration is the hard stop; a stage that removes this user, or the user's
+        // own duration, ends it after its iteration.
+        let own_end = user_duration.map(|d| base + after + d);
+        let until = match (until.map(|u| base + u), own_end) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let (deadline, until, iterations, pacing) = if self.validate {
+            (None, None, Some(1), None)
+        } else {
+            (self.deadline(), until, iterations, pacing)
+        };
+        if deadline.is_some_and(|d| base + after >= d) {
+            return;
+        }
+        if self.validate {
+            if self.recorder.borrow().json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "type": "flow", "name": self.program.flows[&workload.flow].name })
+                );
+            } else if self.recorder.borrow().trace {
+                println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
+            }
+        }
+        if !self.wait_until(base + after).await {
+            return;
+        }
+        let user = crate::exec::Held::new(self.user(workload, index));
+        if let Some(background) = &user.background {
+            background.keep.set(!workload.new_user_each_iteration);
+        }
+        let progress = self.recorder.borrow().progress.clone();
+        progress.start_user();
+        let flow = &self.program.flows[&workload.flow];
+        // The profile's CSV files give their first row before the flow's setup, and the next
+        // one at the start of every later iteration.
+        let setup = match user.profile_rows() {
+            Ok(()) => self.iteration(&user, &flow.setup).await,
+            other => other,
+        };
+        if matches!(setup, Err(Abort::StopTest)) {
+            self.script_stop.store(true, Ordering::Relaxed);
+        }
+        let mut done = 0u64;
+        loop {
+            let now = tokio::time::Instant::now();
+            if setup.is_err()
+                || self.stopping()
+                || iterations.is_some_and(|n| done >= n)
+                || deadline.is_some_and(|d| now >= d)
+                || until.is_some_and(|u| now >= u)
+            {
+                break;
+            }
+            let began = tokio::time::Instant::now();
+            if workload.new_user_each_iteration && done > 0 {
+                user.client.reset();
+            }
+            user.iteration.set(done);
+            let rows = if done > 0 {
+                user.profile_rows()
+            } else {
+                Ok(())
+            };
+            let result = match deadline {
+                _ if rows.is_err() => rows,
+                // At the end of the run, a user stops where it is.
+                Some(deadline) => {
+                    until_deadline(&user, deadline, self.iteration(&user, steps)).await
+                }
+                None => self.iteration(&user, steps).await,
+            };
+            done += 1;
+            match result {
+                Err(Abort::StopUser) => break,
+                Err(Abort::StopTest) => {
+                    self.script_stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                Ok(()) | Err(Abort::NextIteration | Abort::FailedAttempt) => {}
+            }
+            // Pacing is the time to the start of the next iteration: none after the last.
+            if iterations.is_some_and(|n| done >= n) {
+                break;
+            }
+            if let Some(pacing) = pacing {
+                let next = began + pacing.pick(&mut user.rng.borrow_mut());
+                let next = deadline.map_or(next, |d| next.min(d));
+                let next = until.map_or(next, |u| next.min(u));
+                // `keep` background branches go on between iterations.
+                if !user.drive(self.wait_until(next)).await {
+                    break;
+                }
+            }
+        }
+        let stopped = self.stopping();
+        let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+        end_background(&user, self.validate && stopped, ending).await;
+        if matches!(
+            self.iteration(&user, &flow.teardown).await,
+            Err(Abort::StopTest)
+        ) {
+            self.script_stop.store(true, Ordering::Relaxed);
+        }
+        progress.users.fetch_sub(1, Ordering::Relaxed);
+        progress.users_finished.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Open model: users arrive at a rate, each runs the flow once.
+    pub(super) async fn arrivals(self: &Rc<Self>, index: usize, share: u32) {
+        let workload = self.workload(index);
+        let Shape::Open {
+            rate,
+            random,
+            max_users,
+        } = &workload.shape
+        else {
+            return;
+        };
+        let max_users = *max_users;
+        let Some(base) = self.start_of(index).await else {
+            return;
+        };
+        let deadline = self.deadline();
+        let mut rng = fastrand::Rng::new();
+        // Arrivals are counted over the whole workload; this worker takes one in `share`.
+        let share = share as f64;
+        let gap = |rng: &mut fastrand::Rng| {
+            if *random {
+                -(1.0 - rng.f64()).ln() * share
+            } else {
+                share
+            }
+        };
+        let mut due = if *random {
+            gap(&mut rng)
+        } else {
+            rng.f64() * share
+        };
+        let mut cursor = 0;
+        let mut running = tokio::task::JoinSet::new();
+        while !self.stopping() {
+            let Some(at) = rate.time_of(due, &mut cursor) else {
+                break;
+            };
+            let arrival = base + Duration::from_secs_f64(at);
+            if deadline.is_some_and(|d| arrival >= d) {
+                break;
+            }
+            match wait_for_arrival(&mut running, self.wait_until(arrival)).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    self.joined(Err(error));
+                    break;
+                }
+            }
+            due += gap(&mut rng);
+            let progress = self.recorder.borrow().progress.clone();
+            // `maxUsers` holds for the workload as a whole, whatever worker a user runs on.
+            let Some(slot) = ArrivalSlot::reserve(&self.alive, index, max_users, progress) else {
+                continue;
+            };
+            let worker = self.clone();
+            running.spawn_local(async move {
+                let _slot = slot;
+                let workload = worker.workload(index);
+                let steps = &worker.program.flows[&workload.flow].steps;
+                let user = crate::exec::Held::new(worker.user(workload, index));
+                let flow = &worker.program.flows[&workload.flow];
+                let setup = match user.profile_rows() {
+                    Ok(()) => user.iteration(&flow.setup).await,
+                    other => other,
+                };
+                let result = match (setup, deadline) {
+                    // At the end of the test, a user stops where it is.
+                    (Ok(()), Some(deadline)) => {
+                        until_deadline(&user, deadline, user.iteration(steps)).await
+                    }
+                    (Ok(()), None) => user.iteration(steps).await,
+                    (failed, _) => failed,
+                };
+                let ending =
+                    worker.stopping() || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+                end_background(&user, false, ending).await;
+                let cleanup = user.iteration(&flow.teardown).await;
+                if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest))
+                {
+                    worker.script_stop.store(true, Ordering::Relaxed);
+                }
+            });
+        }
+        // Users that already arrived finish their flow, or stop at the end of the test.
+        while let Some(result) = running.join_next().await {
+            self.joined(result);
+        }
+    }
+}
+
+/// Runs `iteration` until the test's hard stop. At the deadline the user stops where it is:
+/// [`User::ending`] is set before the iteration is dropped, so a request it has in flight is
+/// counted as interrupted rather than failed. Once per iteration, not per request.
+async fn until_deadline<'p>(
+    user: &User<'p>,
+    deadline: tokio::time::Instant,
+    iteration: impl std::future::Future<Output = Result<(), Abort>>,
+) -> Result<(), Abort> {
+    tokio::pin!(iteration);
+    tokio::select! {
+        biased;
+        result = &mut iteration => result,
+        _ = tokio::time::sleep_until(deadline) => {
+            if user.run_stopped() {
+                // An explicit Stop is already draining in-flight requests.
+                iteration.await
+            } else {
+                user.ending.set(true);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Ends the user's background branches (at once, or as their `onTestEnd` says). `ending`: the
+/// test is over (its hard stop or a stop), so a branch's request cut off now is interrupted,
+/// not failed. Cleared afterwards: the user's teardown is judged as usual.
+async fn end_background(user: &User<'_>, at_once: bool, ending: bool) {
+    if ending {
+        user.ending.set(true);
+    }
+    user.end_background(at_once).await;
+    user.ending.set(false);
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_arrival_panic_is_observed_before_the_next_arrival_and_releases_its_slot() {
+        let alive: Arc<[AtomicU32]> = Arc::new([AtomicU32::new(0)]);
+        let progress = Arc::new(Progress::default());
+        let slot = ArrivalSlot::reserve(&alive, 0, 1, progress.clone()).unwrap();
+        let mut running = tokio::task::JoinSet::new();
+        running.spawn(async move {
+            let _slot = slot;
+            panic!("arrival failed");
+        });
+        tokio::task::yield_now().await;
+        let result = wait_for_arrival(&mut running, std::future::ready(true)).await;
+        assert!(result.unwrap_err().is_panic());
+        assert_eq!(alive[0].load(Ordering::Relaxed), 0);
+        assert_eq!(progress.users.load(Ordering::Relaxed), 0);
+        assert_eq!(progress.users_finished.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_panicking_virtual_user_becomes_a_message() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        let (panicked, formatted) = local.block_on(&runtime, async {
+            let panicked = tokio::task::spawn_local(async { panic!("index out of bounds") }).await;
+            let id = 7;
+            let formatted =
+                tokio::task::spawn_local(async move { panic!("user {id} broke") }).await;
+            (panicked, formatted)
+        });
+        assert_eq!(
+            user_failure(panicked.unwrap_err()),
+            "a virtual user failed: index out of bounds"
+        );
+        assert_eq!(
+            user_failure(formatted.unwrap_err()),
+            "a virtual user failed: user 7 broke"
+        );
+    }
+}
