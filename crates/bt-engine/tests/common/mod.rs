@@ -11,9 +11,8 @@ pub mod shop;
 
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A flow whose `main(vu)` runs `body` (JavaScript, as a TypeScript flow's code runs).
 pub fn flow(body: &str) -> Value {
@@ -53,17 +52,9 @@ pub fn plan(base_url: &str, flows: &[(&str, Value)], test: Value) -> Value {
     })
 }
 
-/// A new empty folder for a test's files (CSV data, uploads, archives).
-pub fn temp_dir(name: &str) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "bt-engine-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A new empty folder for a test's files (CSV data, uploads, archives), removed when dropped.
+pub fn temp_dir(name: &str) -> bt_test_support::TestDir {
+    bt_test_support::TestDir::new(&format!("engine-{name}"))
 }
 
 /// The plan, loaded as `<dir>/plan.json`: files it names are read from `dir`. Its static

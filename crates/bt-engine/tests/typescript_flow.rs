@@ -12,11 +12,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 /// `check` for inline scripts.
 struct Fixture {
-    dir: PathBuf,
+    dir: bt_test_support::TestDir,
     /// The server's base URL, as `http://127.0.0.1:port`.
     base: String,
     loaded: bt_plan::load::Loaded,
@@ -26,12 +24,6 @@ struct Fixture {
     custom: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
     /// Requests to `/wait` (answered after 200 ms) in flight now, and the most at once.
     waiting: Arc<[AtomicUsize; 2]>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
@@ -169,12 +161,7 @@ fn fixture_of(
                 }
             })
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-wp6-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("engine-typescript-flow");
     let address = rx.recv().unwrap();
     let loaded = load(&dir, address);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);

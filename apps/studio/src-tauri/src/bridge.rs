@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn discovery_files_are_private_and_symlink_folders_refused() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = std::env::temp_dir().join(format!("bt-bridge-{}", uuid::Uuid::new_v4()));
+        let root = bt_test_support::TestDir::new("bridge");
         private_dir(&root).unwrap();
         let file = root.join("endpoint.json");
         private_file(&file, b"secret").unwrap();
@@ -223,11 +223,10 @@ mod tests {
         let link = root.join("linked");
         symlink(&root, &link).unwrap();
         assert!(private_dir(&link).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn cleanup_only_removes_own_discovery_and_folder_self_ignores() {
-        let root = std::env::temp_dir().join(format!("bt-cleanup-{}", uuid::Uuid::new_v4()));
+        let root = bt_test_support::TestDir::new("cleanup");
         private_dir(&root).unwrap();
         assert_eq!(fs::read_to_string(root.join(".gitignore")).unwrap(), "*\n");
         fs::write(root.join(".gitignore"), "custom\n").unwrap();
@@ -242,6 +241,5 @@ mod tests {
         assert!(endpoint.exists());
         remove_owned_discovery(&endpoint, "new-owner");
         assert!(!endpoint.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 }

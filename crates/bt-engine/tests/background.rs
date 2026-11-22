@@ -8,7 +8,6 @@ use hyper::{Response, StatusCode, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -61,7 +60,14 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 /// A plan whose flow `main` is `flow`, run by test `test` for `loops` iterations of one user.
-fn fixture_flow(flow: Value, loops: u64) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
+fn fixture_flow(
+    flow: Value,
+    loops: u64,
+) -> (
+    bt_test_support::TestDir,
+    bt_plan::Loaded,
+    Arc<Mutex<Vec<String>>>,
+) {
     let (base, seen) = server();
     let dir = common::temp_dir("background");
     let plan = common::plan(
@@ -74,7 +80,14 @@ fn fixture_flow(flow: Value, loops: u64) -> (PathBuf, bt_plan::Loaded, Arc<Mutex
 }
 
 /// As [`fixture_flow`], for a flow with the default `onError: stop` that runs `body`.
-fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
+fn fixture(
+    body: &str,
+    loops: u64,
+) -> (
+    bt_test_support::TestDir,
+    bt_plan::Loaded,
+    Arc<Mutex<Vec<String>>>,
+) {
     fixture_flow(common::flow(body), loops)
 }
 
@@ -100,7 +113,7 @@ fn recorded(s: &Summary, path: &str) -> (u64, u64) {
 #[test]
 fn keep_alive_polls_beside_the_flow_with_shared_variables() {
     // The corpus's fork pattern: poll while the main flow says the player is playing.
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         vu.vars.playing = 'true';
         await vu.background({key: 'Keep alive'}, async bg => {
@@ -125,7 +138,6 @@ fn keep_alive_polls_beside_the_flow_with_shared_variables() {
     // It saw `playing` turn false: no ping after the flow's last request.
     let end = log.iter().position(|p| p == "/end").unwrap();
     assert!(!log[end..].iter().any(|p| p == "/ping"), "{log:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -141,7 +153,7 @@ fn iteration_end_stops_after_the_request_in_flight_or_cancels_it() {
         )
     };
     // stop: the request in flight finishes and is recorded, then the branch ends.
-    let (dir, p, seen) = fixture(&body("stop"), 2);
+    let (_dir, p, seen) = fixture(&body("stop"), 2);
     let s = run(&p);
     let sent = count(&seen, "/slow");
     assert!(
@@ -154,10 +166,9 @@ fn iteration_end_stops_after_the_request_in_flight_or_cancels_it() {
         "every request sent was finished and recorded"
     );
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
-    std::fs::remove_dir_all(dir).unwrap();
     // cancel: the request in flight is dropped; in a TypeScript flow it is recorded once, as
     // failed (a cancelled request that was sent).
-    let (dir, p, seen) = fixture(&body("cancel"), 2);
+    let (_dir, p, seen) = fixture(&body("cancel"), 2);
     let s = run(&p);
     std::thread::sleep(Duration::from_millis(100));
     let sent = count(&seen, "/slow") as u64;
@@ -171,13 +182,12 @@ fn iteration_end_stops_after_the_request_in_flight_or_cancels_it() {
         errors, 2,
         "the one in flight at the end of each iteration was cancelled"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn wait_holds_the_iteration_and_keep_survives_it() {
     // wait: each iteration ends only when its background is done.
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         await vu.background({key: 'Finish first', onIterationEnd: 'wait'}, async bg => {
             for (let i = 0; i < 3; i++) await bg.get('/slow-wait');
@@ -189,9 +199,8 @@ fn wait_holds_the_iteration_and_keep_survives_it() {
     let s = run(&p);
     assert_eq!(count(&seen, "/slow-wait"), 6);
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
-    std::fs::remove_dir_all(dir).unwrap();
     // keep + skip: started once, it runs on through the user's later iterations.
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         await vu.background({key: 'Session', onIterationEnd: 'keep'}, async bg => {
             await bg.get('/begin');
@@ -210,7 +219,6 @@ fn wait_holds_the_iteration_and_keep_survives_it() {
     assert_eq!(count(&seen, "/begin"), 1, "skipped while still running");
     assert!(count(&seen, "/tick") >= 4, "{}", count(&seen, "/tick"));
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -231,18 +239,16 @@ fn if_running_restart_starts_again_and_skip_does_not() {
             "#
         )
     };
-    let (dir, p, seen) = fixture(&body("restart"), 1);
+    let (_dir, p, seen) = fixture(&body("restart"), 1);
     run(&p);
     assert_eq!(
         count(&seen, "/begin"),
         3,
         "restarted each time it was started"
     );
-    std::fs::remove_dir_all(dir).unwrap();
-    let (dir, p, seen) = fixture(&body("skip"), 1);
+    let (_dir, p, seen) = fixture(&body("skip"), 1);
     run(&p);
     assert_eq!(count(&seen, "/begin"), 1, "skipped while running");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -266,7 +272,7 @@ fn on_error_continues_by_default_or_ends_the_branch_or_the_iteration() {
         ("endIterationNow", 0, 0),
     ];
     for (on_error, after_failure, main_end) in cases {
-        let (dir, p, seen) = fixture(&body(on_error), 1);
+        let (_dir, p, seen) = fixture(&body(on_error), 1);
         let s = run(&p);
         assert_eq!(count(&seen, "/after-failure"), after_failure, "{on_error}");
         assert_eq!(count(&seen, "/main-end"), main_end, "{on_error}");
@@ -276,14 +282,13 @@ fn on_error_continues_by_default_or_ends_the_branch_or_the_iteration() {
             "{on_error}: the failure is recorded once: {:?}",
             common::reasons(&s)
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
 #[test]
 fn background_failures_do_not_follow_the_workload_error_policy() {
     // The flow stops the user on errors; a failure in the background does not.
-    let (dir, p, seen) = fixture_flow(
+    let (_dir, p, seen) = fixture_flow(
         common::flow_on_error(
             "stopUser",
             r#"
@@ -297,13 +302,12 @@ fn background_failures_do_not_follow_the_workload_error_policy() {
     let s = run(&p);
     assert_eq!(count(&seen, "/main"), 2);
     assert_eq!(s.errors(), 2, "{:?}", common::reasons(&s));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
     // Validation skips pauses, so a keep-alive loop spins; it still ends with its iteration.
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         vu.vars.playing = 'true';
         await vu.background({key: 'Keep alive'}, async bg => {
@@ -330,5 +334,4 @@ fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
     let pings = count(&seen, "/ping");
     assert!((1..1000).contains(&pings), "{pings}");
-    std::fs::remove_dir_all(dir).unwrap();
 }

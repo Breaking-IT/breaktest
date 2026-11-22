@@ -1,26 +1,6 @@
+use bt_test_support::TestDir;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Folder(PathBuf);
-impl Folder {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "bt-codegen-ts-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+
 #[test]
 fn emitted_large_recording_prepares_resolves_and_preserves_workload() {
     let requests: Vec<Value> = (0..300)
@@ -35,8 +15,8 @@ fn emitted_large_recording_prepares_resolves_and_preserves_workload() {
     });
     let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     assert_eq!(output.matches("vu.get(").count(), 300);
-    let folder = Folder::new();
-    let path = folder.0.join("breaktest.config.ts");
+    let folder = TestDir::new("codegen-ts");
+    let path = folder.join("breaktest.config.ts");
     std::fs::write(&path, output).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
     let script = format!(
@@ -73,8 +53,8 @@ fn inline_after_and_lifecycle_emit_structured_callbacks() {
     assert!(output.contains("teardown: async (vu)"));
     assert!(output.contains("after(received, sample)"));
     assert!(output.contains("sample.fail(message)"));
-    let folder = Folder::new();
-    let path = folder.0.join("flow.ts");
+    let folder = TestDir::new("codegen-ts");
+    let path = folder.join("flow.ts");
     std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
@@ -118,8 +98,8 @@ fn shaped_think_uses_native_seeded_sleep() {
     assert!(output.contains("await vu.sleep({ random"));
     assert!(output.contains("await vu.sleep({ gaussian"));
     assert!(!output.contains("Math.random"));
-    let folder = Folder::new();
-    let path = folder.0.join("flow.ts");
+    let folder = TestDir::new("codegen-ts");
+    let path = folder.join("flow.ts");
     std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
@@ -146,8 +126,8 @@ fn extracted_values_are_read_from_vu_vars_without_after() {
         !output.contains("??") && !output.contains("String("),
         "{output}"
     );
-    let folder = Folder::new();
-    let path = folder.0.join("flow.ts");
+    let folder = TestDir::new("codegen-ts");
+    let path = folder.join("flow.ts");
     std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
@@ -175,8 +155,8 @@ fn plans_with_scripts_keep_their_vars_through_a_shim_over_vu_vars() {
         !output.contains("vu.state") && !output.contains("response.extracted"),
         "{output}"
     );
-    let folder = Folder::new();
-    let path = folder.0.join("flow.ts");
+    let folder = TestDir::new("codegen-ts");
+    let path = folder.join("flow.ts");
     std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
@@ -236,10 +216,10 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
     );
 
     // Imported from a project's configuration, the loader reads it without diagnostics.
-    let folder = Folder::new();
-    std::fs::create_dir_all(folder.0.join("flows")).unwrap();
-    std::fs::write(folder.0.join("flows/recorded-shop.ts"), &module).unwrap();
-    let config = folder.0.join("breaktest.config.ts");
+    let folder = TestDir::new("codegen-ts");
+    std::fs::create_dir_all(folder.join("flows")).unwrap();
+    std::fs::write(folder.join("flows/recorded-shop.ts"), &module).unwrap();
+    let config = folder.join("breaktest.config.ts");
     std::fs::write(&config, "import { defineProject } from \"breaktest\";\nimport { shop } from \"./flows/recorded-shop\";\n\nexport default defineProject({\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] } },\n});\n").unwrap();
     let project = bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(project.files.len(), 2);

@@ -249,8 +249,7 @@ fn a_reused_name_gets_a_suffix_only_while_the_first_value_is_still_needed() {
 
 #[test]
 fn custom_rules_load_from_a_file_and_replace_built_in_ones() {
-    let dir = std::env::temp_dir().join(format!("bt-rules-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("rules");
     let file = dir.join("rules.json");
     std::fs::write(&file, r#"{"rules": [{"id": "shop-cart", "name": "Cart id", "variableName": "cart_id", "extractorType": "REGEX", "responseField": "HEADERS", "expression": "(?i)x-cart: (\\w+)"}]}"#).unwrap();
     let rules = correlate::load_rules(std::slice::from_ref(&file)).unwrap();
@@ -307,8 +306,7 @@ fn values_are_found_encoded_and_decoded() {
 
 #[test]
 fn rule_files_switch_rules_off_and_rules_can_be_tried_on_sample_text() {
-    let dir = std::env::temp_dir().join(format!("bt-rules-off-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("rules-off");
     let user = dir.join("user.json");
     let project = dir.join("project.json");
     // The user switches a built-in rule off and keeps one of their own rules switched off.

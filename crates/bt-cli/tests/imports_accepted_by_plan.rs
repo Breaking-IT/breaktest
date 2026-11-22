@@ -22,9 +22,7 @@ fn accepted(config: &Path) -> usize {
 
 #[test]
 fn imports_make_typescript_projects_that_bt_plan_accepts() {
-    let root = std::env::temp_dir().join(format!("bt-import-accepted-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = bt_test_support::TestDir::new("import-accepted");
     let root = root.canonicalize().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-import/tests/fixtures");
     let entry = |second: u32, url: &str| {
@@ -169,5 +167,4 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
         root.join("open/node_modules/breaktest/index.d.ts")
             .is_file()
     );
-    std::fs::remove_dir_all(root).unwrap();
 }

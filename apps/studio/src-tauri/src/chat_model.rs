@@ -120,7 +120,8 @@ mod tests {
     use super::*;
     #[test]
     fn reports_only_the_current_turn_on_resume() {
-        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = bt_test_support::TestDir::new("chat-model");
+        let path = dir.join("session.jsonl");
         fs::write(&path, concat!(
             "{\"timestamp\":\"2026-11-17T12:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"first\",\"effort\":\"low\"}}\n",
             "{\"timestamp\":\"2026-11-17T12:05:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"second\",\"effort\":\"medium\"}}\n"
@@ -134,6 +135,5 @@ mod tests {
         assert_eq!(value["model"], "second");
         assert_eq!(value["effort"], "medium");
         assert!(context(&mut file, since).is_none());
-        fs::remove_file(path).unwrap();
     }
 }

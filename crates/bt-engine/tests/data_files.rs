@@ -2,7 +2,7 @@
 use bt_engine::Kind;
 use bt_engine::Summary;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 mod common;
 fn server() -> String {
@@ -10,8 +10,12 @@ fn server() -> String {
 }
 /// A plan whose flow `main` runs `body`; `data.csv` holds `csv`; the profile has one variable
 /// that uses a template function. `workloads` are the test's flows.
-fn fixture(body: &str, workloads: Value, csv: &str) -> (PathBuf, bt_plan::load::Loaded) {
-    let dir = common::temp_dir("wp5");
+fn fixture(
+    body: &str,
+    workloads: Value,
+    csv: &str,
+) -> (bt_test_support::TestDir, bt_plan::load::Loaded) {
+    let dir = common::temp_dir("data-files");
     std::fs::write(dir.join("data.csv"), csv).unwrap();
     let mut plan = common::plan(
         &server(),
@@ -43,7 +47,7 @@ fn names(s: &Summary) -> std::collections::BTreeMap<String, u64> {
 }
 #[test]
 fn profile_template_functions_and_loops_reach_the_flow() {
-    let (dir, loaded) = fixture(
+    let (_dir, loaded) = fixture(
         r#"
         vu.vars.token = 'aGVsbG8=';
         if (vu.vars.greeting === 'HELLO') {
@@ -68,11 +72,10 @@ fn profile_template_functions_and_loops_reach_the_flow() {
     let s = run(&loaded);
     assert_eq!(s.requests(), 4);
     assert!(names(&s).keys().any(|n| n.starts_with("configured-")));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn csv_header_quoting_multiline_and_eof_are_native() {
-    let (dir, loaded) = fixture(
+    let (_dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {header: true, quoted: true, sharing: 'user', onEnd: 'stopUser'});\nawait vu.get('/headers', {name: `${row.name}/${row.value.length}`});",
         json!([{"flow": "main", "loops": 4, "stages": [{"users": 2}]}]),
         "name,value\nfirst,\"a\nb\"\nsecond,\"x, y\"\n",
@@ -81,7 +84,6 @@ fn csv_header_quoting_multiline_and_eof_are_native() {
         names(&run(&loaded)),
         [("first/3".into(), 2), ("second/4".into(), 2)].into()
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn csv_cursor_scopes_and_random_permutation() {
@@ -95,7 +97,7 @@ fn csv_cursor_scopes_and_random_permutation() {
             6,
         ),
     ] {
-        let (dir, loaded) = fixture(
+        let (_dir, loaded) = fixture(
             &format!(
                 "const row = vu.csv('data.csv', {{header: true, sharing: '{sharing}', order: 'random', seed: 3, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: row.name}});"
             ),
@@ -107,18 +109,16 @@ fn csv_cursor_scopes_and_random_permutation() {
         for count in names(&s).values() {
             assert_eq!(*count, expected / 3);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 #[test]
 fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
-    let (dir, loaded) = fixture(
+    let (_dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {variables: ['value'], header: true, quoted: false, onEnd: 'stopTest'});\nawait vu.get('/headers', {name: row.value});",
         json!([{"flow": "main", "loops": 9}]),
         "skip\n\"literal\"\n",
     );
     assert_eq!(names(&run(&loaded)), [("\"literal\"".into(), 1)].into());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 /// A ragged file loads: surplus fields are ignored and a missing field is the empty text.
 #[test]
@@ -127,7 +127,7 @@ fn csv_explicit_names_ignore_surplus_columns_and_pad_missing_fields() {
         (false, "alice,one,ignored\nbob,two,ignored\n"),
         (true, "a,b,c\nalice,one,ignored\nbob,two,ignored\n"),
     ] {
-        let (dir, loaded) = fixture(
+        let (_dir, loaded) = fixture(
             &format!(
                 "const row = vu.csv('data.csv', {{variables: ['name', 'value'], header: {header}, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: `${{row.name}}/${{row.value}}`}});"
             ),
@@ -138,21 +138,19 @@ fn csv_explicit_names_ignore_surplus_columns_and_pad_missing_fields() {
             names(&run(&loaded)),
             [("alice/one".into(), 1), ("bob/two".into(), 1)].into()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
-    let (dir, loaded) = fixture(
+    let (_dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {variables: ['a', 'b'], header: false});\nawait vu.get('/headers', {name: `${row.a}/${typeof row.b}`});",
         json!([{"flow": "main", "loops": 1}]),
         "only-one\n",
     );
     assert_eq!(names(&run(&loaded)), [("only-one/string".into(), 1)].into());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Short rows of a file with a header are padded with empty text, blank lines are skipped.
 #[test]
 fn csv_header_short_rows_are_empty_text_and_blank_lines_are_skipped() {
-    let (dir, loaded) = fixture(
+    let (_dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {onEnd: 'stopUser'});\nawait vu.get('/headers', {name: `${row.id}/${row.name}/${row.note.length}`});",
         json!([{"flow": "main", "loops": 5}]),
         "id,name,note\n1,a,x\n\n2,b\n3\n4,d,e,f\n",
@@ -167,13 +165,12 @@ fn csv_header_short_rows_are_empty_text_and_blank_lines_are_skipped() {
         ]
         .into()
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn imported_str_replace_evaluates_nested_uuid() {
     // Profile variables are templates: functions nest and run once when the user starts.
-    let dir = common::temp_dir("wp5-str-replace");
+    let dir = common::temp_dir("str-replace");
     let mut plan = common::plan(
         &server(),
         &[(
@@ -187,5 +184,4 @@ fn imported_str_replace_evaluates_nested_uuid() {
     plan["profiles"]["local"]["variables"] = json!({"trace": "${__strReplace('${uuid()}', '-', '', '')}", "replaced": "${__strReplace('a.b.a', '.', '-', '')}"});
     let loaded = common::load(&dir, &plan);
     assert_eq!(names(&run(&loaded)), [("32/a-b-a".into(), 1)].into());
-    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -12,24 +12,25 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// A new folder with the fixture and the data files it names, and the project imported from it.
-fn import(name: &str) -> (PathBuf, String, bt_import::Imported) {
+fn import(
+    name: &str,
+) -> (
+    bt_test_support::TestDir,
+    PathBuf,
+    String,
+    bt_import::Imported,
+) {
     // Tests run at once and may import the same fixture: each import has a folder of its own.
     static IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = IMPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "bt-import-todo-{}-{}-{n}",
-        std::process::id(),
-        name.replace('.', "-")
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new(&format!("import-todo-{n}"));
     std::fs::copy(fixture(name), dir.join(name)).unwrap();
     std::fs::copy(fixture("customers.csv"), dir.join("customers.csv")).unwrap();
     let out = dir.join("project");
     let imported = bt_import::import_typescript(&dir.join(name), &out)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let source = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
-    (out, source, imported)
+    (dir, out, source, imported)
 }
 
 fn errors(project: &Path) -> Vec<String> {
@@ -43,7 +44,7 @@ fn errors(project: &Path) -> Vec<String> {
 
 #[test]
 fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean() {
-    let (out, source, imported) = import("untranslated.jmx");
+    let (_dir, out, source, imported) = import("untranslated.jmx");
     assert_eq!(errors(&out), Vec::<String>::new(), "{source}");
 
     // The JSR223 sampler keeps its name and place: a transaction that fails, and the flow goes on.
@@ -175,14 +176,13 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
         "{}",
         imported.report.summary()
     );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 /// Studio finds and replaces the script markers by their exact text (script-translate.ts); its
 /// tests run on this import's output, kept as a fixture there.
 #[test]
 fn studios_translation_fixture_is_this_imports_output() {
-    let (out, source, _) = import("untranslated.jmx");
+    let (_dir, out, source, _) = import("untranslated.jmx");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/studio/tests/fixtures/untranslated.config.ts");
     let kept = std::fs::read_to_string(&fixture).unwrap();
@@ -192,7 +192,6 @@ fn studios_translation_fixture_is_this_imports_output() {
         out.join("breaktest.config.ts").display(),
         fixture.display()
     );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 /// Every JMX fixture of the importer becomes a project that checks clean.
@@ -208,17 +207,17 @@ fn every_fixture_imports_into_a_project_without_errors() {
         "workloads.jmx",
         "untranslated.jmx",
     ] {
-        let (out, source, imported) = import(name);
+        let (_dir, out, source, imported) = import(name);
         assert_eq!(errors(&out), Vec::<String>::new(), "{name}\n{source}");
         assert_eq!(
             source.matches("(bt import)").count(),
             imported.report.manual.len(),
             "{name}: one comment per entry\n{source}"
         );
-        let _ = std::fs::remove_dir_all(out.parent().unwrap());
     }
     // An included plan alone has no thread group: nothing to convert, and the error says so.
-    let dir = std::env::temp_dir().join(format!("bt-import-todo-{}-included", std::process::id()));
+    let parent = bt_test_support::TestDir::new("import-todo-included");
+    let dir = parent.join("project");
     let error = bt_import::import_typescript(&fixture("included.jmx"), &dir)
         .err()
         .unwrap();
@@ -263,12 +262,9 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
         bt_codegen::emit_project(&bt_codegen::ir::decode(&plan).unwrap(), &Default::default())
             .unwrap();
     let source = &emitted.source;
-    let dir = std::env::temp_dir().join(format!("bt-import-todo-{}-steps", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("import-todo-steps");
     std::fs::write(dir.join("breaktest.config.ts"), source).unwrap();
     assert_eq!(errors(&dir), Vec::<String>::new(), "{source}");
-    let _ = std::fs::remove_dir_all(&dir);
     for expected in [
         "let nCounter: number | undefined;",
         "const kept = vu.state[\"counter m 1\"] as [number, number] | undefined;",

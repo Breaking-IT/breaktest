@@ -5,8 +5,7 @@ fn converts_async_calls_and_deferred_groups_without_executing_source() {
     let converted = k6::convert(source).unwrap();
     assert!(converted.source.contains("await vu.transaction"));
     assert!(converted.source.contains("await __request(vu, \"GET\""));
-    let dir = std::env::temp_dir().join(format!("bt-k6-convert-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("k6-convert");
     let path = dir.join("flow.ts");
     std::fs::write(&path, &converted.source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
@@ -30,7 +29,6 @@ fn converts_async_calls_and_deferred_groups_without_executing_source() {
             .unwrap()
             .has_errors()
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 #[test]
 fn rejects_post_request_checks_and_shared_mutation() {

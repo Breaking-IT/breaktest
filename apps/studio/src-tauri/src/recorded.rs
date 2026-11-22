@@ -141,11 +141,8 @@ mod tests {
         )
     }
 
-    fn store(name: &str) -> (PathBuf, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn store(name: &str) -> (bt_test_support::TestDir, PathBuf) {
+        let dir = bt_test_support::TestDir::new(&format!("studio-recorded-{name}"));
         let plan = dir.join("shop.ts");
         std::fs::write(
             &plan,
@@ -185,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_recording_is_shown_with_its_body_as_text_or_as_what_is_known() {
-        let (dir, plan) = store("read");
+        let (_dir, plan) = store("read");
         let plan = plan.to_string_lossy().into_owned();
         let text = recorded_read(plan.clone(), "ka1".into()).unwrap();
         assert_eq!(text["response"]["status"], 200);
@@ -208,7 +205,6 @@ mod tests {
         );
         assert_eq!(long["response"]["body"]["size"], SHOWN_LIMIT + 10);
         assert!(recorded_read(plan, "nope".into()).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -246,7 +242,6 @@ mod tests {
             ["ka1", "kb2"]
         );
         assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -258,15 +253,11 @@ mod tests {
         assert!(status.plan_errors);
         assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new()).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_typescript_project_names_its_recordings_by_id() {
-        let dir =
-            std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = bt_test_support::TestDir::new("studio-recorded-ts");
         let plan = dir.join("breaktest.config.ts");
         std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { id: 'kb2' });\n});\n").unwrap();
         let recording = |id: &str| recorded::Recording {
@@ -306,7 +297,6 @@ mod tests {
                 false
             )
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// What a HAR import writes: header sets spread into `headers`. They cannot name a
@@ -346,6 +336,5 @@ mod tests {
             "{refused}"
         );
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 2);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
