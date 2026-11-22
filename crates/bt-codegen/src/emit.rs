@@ -10,6 +10,7 @@
 //! What has no TypeScript form is never dropped silently: it is written as code that runs (a
 //! script sampler fails as a transaction named after it), or left out, with a `TODO(bt import)`
 //! or `REVIEW(bt import)` comment at its place and a [`Manual`] entry for the import report.
+use crate::Error;
 use crate::ir::{self, Step};
 use bt_plan::model::{Body, Request, ScriptRef, StructuredBody, Think};
 use bt_plan::template::Segment;
@@ -26,8 +27,8 @@ const INDENT: &str = "    ";
 /// The flow of a one-flow plan as a module of a project: its header sets and shared
 /// transactions, and the flow exported as `export`; no `defineProject`, which the project's
 /// configuration has. Names in the module cannot clash with the project's: they are its own.
-pub fn flow_module(plan: &ir::Plan, export: &str) -> Result<String, String> {
-    emit_with(plan, Some(export), &Hints::default()).map(|emitted| emitted.source)
+pub fn flow_module(plan: &ir::Plan, export: &str) -> Result<String, Error> {
+    Ok(emit_with(plan, Some(export), &Hints::default())?.source)
 }
 
 /// `name` as an identifier that is not reserved and not in `taken`: `recorded-shop` is
@@ -1886,14 +1887,14 @@ impl RequestCall {
 
 /// A plan as a TypeScript project file (`breaktest.config.ts`). What has no TypeScript form is
 /// written as a marked comment (see [`emit_project`]).
-pub fn emit(plan: &ir::Plan) -> Result<String, String> {
-    emit_with(plan, None, &Hints::default()).map(|emitted| emitted.source)
+pub fn emit(plan: &ir::Plan) -> Result<String, Error> {
+    Ok(emit_with(plan, None, &Hints::default())?.source)
 }
 
 /// A plan as a TypeScript project file, with every place the TypeScript does not say what the
 /// plan said: a `TODO(bt import)` or `REVIEW(bt import)` comment there, and a [`Manual`] entry.
-pub fn emit_project(plan: &ir::Plan, hints: &Hints) -> Result<Emitted, String> {
-    emit_with(plan, None, hints)
+pub fn emit_project(plan: &ir::Plan, hints: &Hints) -> Result<Emitted, Error> {
+    Ok(emit_with(plan, None, hints)?)
 }
 
 /// The project's settings as data: its name first, then the rest as the plan has it, without
@@ -2164,7 +2165,7 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
 /// The configuration of a new project for `plan`: `defineProject` with the plan's name,
 /// profiles and other settings, one per line, and no tests (`tests: {}`), for an import to add
 /// its flows and tests to. The plan's flows and shared parts are not written.
-pub fn project_config(plan: &ir::Plan) -> Result<String, String> {
+pub fn project_config(plan: &ir::Plan) -> Result<String, Error> {
     let mut ordered = settings(plan, &["tests"])?;
     ordered.insert("tests".into(), Value::Object(Map::new()));
     Ok(format!(
@@ -2378,7 +2379,7 @@ mod tests {
 
     /// A plan given as data, as the importers give it, emitted.
     fn emit(plan: &Value) -> Result<String, String> {
-        super::emit(&ir::decode(plan)?)
+        Ok(super::emit(&ir::decode(plan)?)?)
     }
     #[test]
     fn emits_recording_ids_parallel_and_native_checks() {

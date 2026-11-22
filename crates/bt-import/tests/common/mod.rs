@@ -22,14 +22,14 @@ pub fn typescript(plan: &serde_json::Value) -> String {
 pub fn problems(plan: &serde_json::Value) -> Vec<String> {
     let ir = match bt_codegen::ir::decode(plan) {
         Ok(ir) => ir,
-        Err(error) => return vec![error],
+        Err(error) => return vec![error.to_string()],
     };
     let mut found: Vec<String> = bt_codegen::ir::check(&ir)
         .into_iter()
         .map(|p| format!("{}: {}", p.path, p.message))
         .collect();
     if let Err(error) = bt_codegen::emit(&ir) {
-        found.push(error);
+        found.push(error.to_string());
     }
     found
 }

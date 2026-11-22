@@ -45,7 +45,7 @@ fn read_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn create_project(parent: PathBuf, name: String) -> Result<PathBuf, String> {
-    bt_codegen::starter::create(&parent, &name)
+    bt_codegen::starter::create(&parent, &name).map_err(|e| e.to_string())
 }
 
 /// A file or folder beside the plan, for the explorer's file tree.

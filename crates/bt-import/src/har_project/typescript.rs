@@ -142,7 +142,7 @@ fn new_config(plan: &serde_json::Value) -> Result<String, String> {
             profile.shift_remove("variables");
         }
     }
-    bt_codegen::project_config(&bt_codegen::ir::decode(&plan)?)
+    Ok(bt_codegen::project_config(&bt_codegen::ir::decode(&plan)?)?)
 }
 
 /// Checks the flow ID and its module before the recorder starts listening.
