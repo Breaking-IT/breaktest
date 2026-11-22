@@ -1735,11 +1735,33 @@ fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
             assert_eq!(&packet[..count], expected);
             if expected == b"trigger" {
                 server.send_to(b"ready!", peer).unwrap();
-                for _ in 0..60 {
+                // Keep sending noise until the client's short receive actually times out.
+                // A bounded wait detects a deadline that keeps restarting on every ping.
+                server
+                    .set_read_timeout(Some(Duration::from_millis(3)))
+                    .unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
                     server.send_to(b"ping", peer).unwrap();
-                    std::thread::sleep(Duration::from_millis(3));
+                    match server.recv_from(&mut packet) {
+                        Ok((n, sender)) => {
+                            assert_eq!(sender, peer);
+                            assert_eq!(&packet[..n], b"after-timeout");
+                            server.send_to(b"late", peer).unwrap();
+                            break;
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(e) => panic!("waiting for timeout acknowledgement: {e}"),
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "noise extended the receive deadline"
+                    );
                 }
-                server.send_to(b"late", peer).unwrap();
             }
         }
     });
@@ -1751,12 +1773,13 @@ fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
         if ((await reading).text() !== "ready!") throw Error("receiver blocked send");
         const early = await vu.udpReceive({socketId:"one", match:"late", timeout:"30ms"});
         if (early.status !== 204) throw Error("noise extended timeout");
-        const late = await vu.udpReceive({socketId:"one", match:"late", timeout:"1s", closeSocket:true});
+        await vu.udpSend({...options, payload:"after-timeout"});
+        const late = await vu.udpReceive({socketId:"one", match:"late", timeout:"5s", closeSocket:true});
         if (late.text() !== "late") throw Error("later datagram lost");
     "#.replace("PORT", &port.to_string());
     let s = run(&js(&code));
     assert_clean(&s);
-    assert_eq!(s.requests(), 5);
+    assert_eq!(s.requests(), 6);
     echo.join().unwrap();
 }
 
