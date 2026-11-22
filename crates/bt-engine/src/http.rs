@@ -24,7 +24,9 @@ use tokio::net::TcpStream;
 use url::Url;
 
 mod content_encoding;
+mod dns;
 mod event_stream;
+pub(crate) use dns::DnsCache;
 mod ntlm_auth;
 pub(crate) use content_encoding::BODY_LIMIT;
 
@@ -328,7 +330,7 @@ struct Cookie {
 /// HTTP/2, and the read buffers.
 #[derive(Default)]
 pub struct Net {
-    names: RefCell<HashMap<(Box<str>, u16), SocketAddr>>,
+    dns: DnsCache,
     /// Whether an HTTPS server chose HTTP/2 the first time it was asked.
     http2: RefCell<HashMap<Origin, bool>>,
     /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
@@ -345,17 +347,50 @@ pub type Dns = Rc<Net>;
 pub struct Client {
     tls: Arc<Tls>,
     net: Dns,
+    private_dns: DnsCache,
     idle: RefCell<HashMap<Origin, Pool>>,
     /// Origins that rejected coalescing stay on dedicated connections for this user.
     dedicated: RefCell<HashSet<Origin>>,
     cookies: RefCell<Vec<Cookie>>,
     use_cookies: bool,
     connect_timeout: Duration,
-    settings: Arc<HttpSettings>,
+    pub(crate) settings: Arc<HttpSettings>,
     /// Digest challenges this user has seen, by server.
     challenges: RefCell<HashMap<String, Challenge>>,
     /// Keep the request and response heads of every exchange (validation runs).
     pub capture: std::cell::Cell<bool>,
+}
+
+tokio::task_local! {
+    static ATTEMPTED_PEER: std::cell::Cell<Option<SocketAddr>>;
+}
+
+pub(crate) async fn measure_network_operation<F: Future>(
+    capture_peer: bool,
+    operation: F,
+) -> (F::Output, Option<std::net::IpAddr>, Duration) {
+    dns::SETUP_TIME
+        .scope(Default::default(), async {
+            let (result, peer) = if capture_peer {
+                ATTEMPTED_PEER
+                    .scope(Default::default(), async {
+                        let result = operation.await;
+                        (
+                            result,
+                            ATTEMPTED_PEER.with(|peer| peer.get()).map(|addr| addr.ip()),
+                        )
+                    })
+                    .await
+            } else {
+                (operation.await, None)
+            };
+            (result, peer, dns::SETUP_TIME.with(|time| time.get()))
+        })
+        .await
+}
+
+fn attempted_peer(address: SocketAddr) {
+    let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(Some(address)));
 }
 
 pub struct Prepared {
@@ -494,6 +529,14 @@ pub(crate) fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 }
 
 impl Client {
+    pub(crate) fn dns(&self, settings: &HttpSettings) -> &DnsCache {
+        if settings.dns_per_user {
+            &self.private_dns
+        } else {
+            &self.net.dns
+        }
+    }
+
     pub(crate) fn websocket_tls(&self) -> tokio_rustls::TlsConnector {
         self.tls.http11.clone().into()
     }
@@ -507,6 +550,7 @@ impl Client {
         Client {
             tls,
             net: dns,
+            private_dns: DnsCache::default(),
             idle: RefCell::new(HashMap::new()),
             dedicated: RefCell::new(HashSet::new()),
             cookies: RefCell::new(Vec::new()),
@@ -543,6 +587,7 @@ impl Client {
         let mut first_started = None;
         let mut challenged = false;
         for _ in 0..10 {
+            let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(None));
             let mut response = self.once(request, mode, started).await?;
             elapsed += response.elapsed;
             first_started =
@@ -726,6 +771,9 @@ impl Client {
                         }
                     }
                 };
+                if let Some(peer) = conn.info.destination {
+                    attempted_peer(peer);
+                }
                 let mut begin = if connect.is_some() {
                     conn.started
                 } else {
@@ -1152,25 +1200,29 @@ impl Client {
         if candidates.is_empty() {
             return None;
         }
+        let host = settings
+            .hosts
+            .get(origin.host.as_ref())
+            .map_or(origin.host.as_ref(), String::as_str);
         let cached = self
-            .net
+            .dns(settings)
             .names
             .borrow()
-            .get(&(origin.host.clone(), origin.port))
+            .get(&(
+                (settings.dns_server, settings.dns_family),
+                host.into(),
+                origin.port,
+            ))
             .copied();
-        let addresses: Vec<_> = match settings.hosts.get(&*origin.host) {
-            Some(ip) => vec![SocketAddr::new(*ip, origin.port)],
-            None => match cached {
-                Some(address) => vec![address],
-                None => tokio::time::timeout(
-                    connect_timeout,
-                    tokio::net::lookup_host((&*origin.host, origin.port)),
-                )
-                .await
-                .ok()?
-                .ok()?
-                .collect(),
-            },
+        let addresses: Vec<_> = match cached {
+            Some(address) => vec![address],
+            None => tokio::time::timeout(
+                connect_timeout,
+                self.dns(settings).lookup(host, origin.port, settings),
+            )
+            .await
+            .ok()?
+            .ok()?,
         };
         // Another request may have established or rejected an alias while DNS was pending.
         if let Some(conn) = self.checkout(origin) {
@@ -1460,25 +1512,27 @@ impl Client {
         // So each address but the last gets a short time to answer, and the one that does is
         // remembered. `localhost` is the usual case: IPv6 first, server on IPv4 only.
         let mut info = ConnectionInfo::default();
-        let dns_start = Instant::now();
-        let key = (origin.host.clone(), port);
-        let cached = self.net.names.borrow().get(&key).copied();
-        let candidates: Vec<SocketAddr> = match cached {
-            _ if settings.hosts.contains_key(&*origin.host) => {
-                vec![SocketAddr::new(settings.hosts[&*origin.host], port)]
-            }
-            Some(address) => vec![address],
-            None => tokio::net::lookup_host((&*origin.host, port))
+        let host = settings
+            .hosts
+            .get(origin.host.as_ref())
+            .map_or(origin.host.as_ref(), String::as_str);
+        let key = (
+            (settings.dns_server, settings.dns_family),
+            host.into(),
+            port,
+        );
+        let cached = self.dns(settings).names.borrow().get(&key).copied();
+        let (candidates, dns_start) = match cached {
+            Some(address) => (vec![address], None),
+            None => self
+                .dns(settings)
+                .timed_lookup(host, port, settings)
                 .await
-                .map_err(|e| format!("cannot resolve {}: {e}", origin.host))?
-                .collect(),
+                .map_err(|e| format!("cannot resolve {}: {e}", origin.host))?,
         };
-        let resolving = cached.is_none()
-            && origin.host.parse::<std::net::IpAddr>().is_err()
-            && !settings.hosts.contains_key(&*origin.host);
-        info.dns_ms = resolving.then(|| dns_start.elapsed().as_secs_f64() * 1000.0);
         let start = Instant::now();
-        let started = if resolving { dns_start } else { start };
+        info.dns_ms = dns_start.map(|dns| (start - dns).as_secs_f64() * 1000.0);
+        let started = dns_start.unwrap_or(start);
         let mut connection = Err(format!("{} has no address", origin.host));
         for (index, address) in candidates.iter().enumerate() {
             let local: SocketAddr = match settings.source {
@@ -1497,6 +1551,7 @@ impl Client {
                 }
             };
             info.source = endpoint.local_addr().ok();
+            attempted_peer(*address);
             let connecting = endpoint
                 .connect_with(self.tls.quic.clone(), *address, &origin.host)
                 .map_err(|e| format!("cannot start HTTP/3 to {}: {e}", origin.host))?;
@@ -1519,7 +1574,10 @@ impl Client {
                 )),
             };
             if connection.is_ok() {
-                self.net.names.borrow_mut().insert(key.clone(), *address);
+                self.dns(settings)
+                    .names
+                    .borrow_mut()
+                    .insert(key.clone(), *address);
                 break;
             }
         }
@@ -1707,25 +1765,27 @@ impl Client {
             Some(proxy) => (&proxy.host, proxy.port),
             None => (&origin.host, origin.port),
         };
-        let dns_start = Instant::now();
-        let key: (Box<str>, u16) = (host.into(), port);
-        let cached = self.net.names.borrow().get(&key).copied();
-        let candidates: Vec<SocketAddr> = match (cached, settings.hosts.get(host)) {
-            (_, Some(ip)) => vec![SocketAddr::new(*ip, port)],
-            (Some(address), _) => vec![address],
-            (None, None) => tokio::net::lookup_host((host, port))
+        let host = settings.hosts.get(host).map_or(host, String::as_str);
+        let key = (
+            (settings.dns_server, settings.dns_family),
+            host.into(),
+            port,
+        );
+        let cached = self.dns(settings).names.borrow().get(&key).copied();
+        let (candidates, dns_start) = match cached {
+            Some(address) => (vec![address], None),
+            None => self
+                .dns(settings)
+                .timed_lookup(host, port, settings)
                 .await
-                .map_err(|e| format!("cannot resolve {host}: {e}"))?
-                .collect(),
+                .map_err(|e| format!("cannot resolve {host}: {e}"))?,
         };
-        let resolving = cached.is_none()
-            && host.parse::<std::net::IpAddr>().is_err()
-            && !settings.hosts.contains_key(host);
-        info.dns_ms = resolving.then(|| dns_start.elapsed().as_secs_f64() * 1000.0);
         let start = Instant::now();
-        let started = if resolving { dns_start } else { start };
+        info.dns_ms = dns_start.map(|dns| (start - dns).as_secs_f64() * 1000.0);
+        let started = dns_start.unwrap_or(start);
         let mut last = format!("{host} has no address");
         for address in candidates {
+            attempted_peer(address);
             let attempt = match settings.source {
                 // Send from the address the plan names.
                 Some(source) => {
@@ -1749,11 +1809,12 @@ impl Client {
                     info.source = tcp.local_addr().ok();
                     info.destination = tcp.peer_addr().ok();
                     let _ = tcp.set_nodelay(true);
-                    self.net.names.borrow_mut().insert(key, address);
-                    if let Some(proxy) = proxy.filter(|_| origin.https) {
+                    self.dns(settings).names.borrow_mut().insert(key, address);
+                    let mapped = settings.hosts.get(origin.host.as_ref());
+                    if let Some(proxy) = proxy.filter(|_| origin.https || mapped.is_some()) {
                         tunnel(
                             &tcp,
-                            &origin.host,
+                            mapped.map_or(origin.host.as_ref(), String::as_str),
                             origin.port,
                             proxy.authorization.as_deref(),
                         )
@@ -1764,7 +1825,7 @@ impl Client {
                 Err(e) => last = format!("cannot connect to {host}:{port} ({address}): {e}"),
             }
         }
-        self.net.names.borrow_mut().remove(&key);
+        self.dns(settings).names.borrow_mut().remove(&key);
         Err(last)
     }
 
@@ -1813,6 +1874,7 @@ impl Client {
         head.push(b' ');
         // Through a proxy, a plain HTTP request names the whole URL.
         let proxied = !origin.https
+            && !settings.hosts.contains_key(origin.host.as_ref())
             && settings
                 .proxy
                 .as_ref()
@@ -2121,6 +2183,9 @@ async fn tunnel(
     } else {
         format!("{host}:{port}")
     };
+    authority
+        .parse::<http::uri::Authority>()
+        .map_err(|_| "invalid proxy tunnel destination")?;
     let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(authorization) = authorization {
         request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));

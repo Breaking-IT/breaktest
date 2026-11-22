@@ -39,8 +39,10 @@ export type Sample = {
   flowId?:string; flowName?:string;
   responseDiff?: number | null;
   startMs?: number;
+  startEpochMs?: number;
   transactionStartMs?: number | null;
   transactionId?: string | null;
+  attemptedIp?: string | null;
   responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
@@ -143,7 +145,7 @@ export type HistoryEdit =
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
   | {action:"delete"; ids:string[]};
-export type RunRecord = {sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -556,11 +558,12 @@ function previewBackend(): Transport {
       if (validate) {
         const browse = await previewSourcePaths("flows/browse.ts", files.get(`${PREVIEW}/flows/browse.ts`)!);
         const checkout = await previewSourcePaths("flows/checkout.ts", files.get(`${PREVIEW}/flows/checkout.ts`)!);
+        const epoch = Date.now();
         const places = [browse[0] ?? null, browse[1] ?? null, checkout[0] ?? null];
         onEvent({ type: "flow", name: "Browse" });
         names.forEach((name, i) => {
           if (i === 2) onEvent({ type: "flow", name: "Purchase" });
-          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i === 0 ? 'preview-home' : null,
+          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], startEpochMs: epoch + [0, 1, 12][i], transactionId: i === 0 ? 'preview-home' : null,
             responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i === 0 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${["home?lang=en", "cart?user=7", "checkout"][i]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
             rec: i === 0 ? "p3c6" : i === 2 ? "c7d2" : null,
             sourcePath: places[i],

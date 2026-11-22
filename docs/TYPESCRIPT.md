@@ -79,6 +79,12 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
 A **profile** holds how requests are sent (`http`: `baseUrl`, `version` `"auto" | "1.1" | "2" | "3"`,
 timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`, ...), default
 `headers`, `cookies`, `variables` (text, numbers or booleans, read as `vu.vars.name`) and `files`.
+DNS uses the system resolver by default. Set `http.dnsFamily` to `"ipv4"` or `"ipv6"` to restrict connection addresses. The default `"auto"` accepts both families. Set `http.dnsServer` to a resolver IP
+(optionally with a port, such as `127.0.0.1:5353`) to direct queries there.
+Set `http.dnsPerUser: true` to give each VU a separate DNS cache. Each VU resolves
+a hostname on first use and can reuse the result for later requests. With the system resolver, the OS can answer from its own cache. A literal
+IP in `http.hosts` bypasses DNS, while a hostname mapping resolves the mapped name.
+
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
 (`--param-file file.json`); it never sees the process environment and is for the configuration only.

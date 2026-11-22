@@ -155,6 +155,7 @@ impl Run {
             .map_err(ToString::to_string)
             .and_then(|summary| {
                 self.entry["seconds"] = json!(summary.elapsed.as_secs_f64());
+                self.entry["metricsPrecision"] = json!(summary.metrics_precision);
                 self.entry["maxVus"] = json!(summary.max_users);
                 self.entry["scriptErrors"] = json!(summary.script_errors);
                 if !summary.thresholds.baseline.is_empty() {

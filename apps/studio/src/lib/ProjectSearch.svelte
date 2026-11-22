@@ -1,9 +1,9 @@
 <script lang="ts">
-  import Dropdown from "./Dropdown.svelte";
+  const areas: [Scope,string][] = [["all","All text"],["urls","URLs"],["headers","Header values"],["parameters","Query parameter values"],["bodies","Bodies"],["names","Names"]];
   import { onMount, untrack } from "svelte";
   import { replaceMatches, type Match, type Scope } from "./project-search";
   let {revision,read,jump,apply,close,main}:{revision:number;read:(dataFiles:boolean)=>Promise<Record<string,string>>;jump:(m:Match)=>Promise<void>;apply:(file:string,before:string,after:string)=>Promise<void>;close:()=>void;main:string}=$props();
-  let term=$state(""), replacement=$state(""), exact=$state(false), word=$state(false), regex=$state(false), dataFiles=$state(false), scope=$state<Scope>("all");
+  let term=$state(""), replacement=$state(""), exact=$state(false), word=$state(false), regex=$state(false), dataFiles=$state(false), scope=$state<Scope[]>(["all"]);
   let matches=$state.raw<Match[]>([]), active=$state(-1), error=$state(""), busy=$state(false), worker=$state.raw<Worker>(), sources:Record<string,string>={}, ready=$state(0), id=0;
   let queryInput:HTMLInputElement;
   onMount(()=>{
@@ -23,7 +23,7 @@
   });
   let sent=0;
   $effect(()=>{
-    const w=worker, version=ready, query={term,exact,word,regex,scope}, include=dataFiles;
+    const w=worker, version=ready, query={term,exact,word,regex,scope:[...scope]}, include=dataFiles;
     if(!w || !version)return;
     busy=true;const seq=++id;
     const timer=setTimeout(()=>{w.postMessage({id:seq, sources:sent===version?undefined:sources,query,dataFiles:include});sent=version;},75);
@@ -46,10 +46,16 @@
   <header><strong>Project search</strong><button onclick={close} aria-label="Close project search">×</button></header>
   <label class="field">Find<input bind:this={queryInput} bind:value={term} placeholder="Find in project" aria-label="Find in project" onkeydown={(e)=>{if(["Enter","ArrowDown","ArrowUp"].includes(e.key)){e.preventDefault();void step(e.key==="ArrowUp"||e.shiftKey?-1:1);}}}/></label>
   <div><label><input type="checkbox" bind:checked={exact}/> Match case</label> <label><input type="checkbox" bind:checked={word}/> Whole word</label> <label><input type="checkbox" bind:checked={regex}/> Regex</label> <label><input type="checkbox" bind:checked={dataFiles}/> CSV / JSON</label></div>
-  <label class="field">Search in<Dropdown aria-label="Search scope" value={scope} onchange={v=>scope=v as Scope} options={Object.entries({all:"All text",urls:"In URLs",headers:"In header values",bodies:"In bodies",names:"In names"}).map(([value,label])=>({value,label}))} /></label>
+  <fieldset><legend>Search in</legend>
+    {#each areas as [area,label]}
+      <label><input type="checkbox" checked={scope.includes(area)} onchange={e => {
+        scope = e.currentTarget.checked ? (area === "all" ? ["all"] : [...scope.filter(s=>s!=="all"),area]) : scope.filter(s=>s!==area);
+      }}/> {label}</label>
+    {/each}
+  </fieldset>
   <label class="field">Replace with<input bind:value={replacement} aria-label="Replacement"/></label>
   <div><button disabled={busy||active<0} onclick={()=>replace("one")}>Replace one</button> <button disabled={busy||active<0} onclick={()=>replace("file")}>Replace in file ({matches.filter(m=>m.file===matches[active]?.file).length})</button> <button disabled={busy||active<0} onclick={()=>replace("all")}>Replace all ({matches.length})</button></div>
-  {#if term}<small aria-live="polite">{busy ? "Searching…" : matches.length+" matches"}</small>{/if}
+  {#if !scope.length}<small role="status">Select a search area.</small>{:else if term}<small aria-live="polite">{busy ? "Searching…" : matches.length+" matches"}</small>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#each matches.slice(0,limit) as m,i}
     {#if i===0||matches[i-1].file!==m.file}<strong>{m.file||main}</strong>{/if}

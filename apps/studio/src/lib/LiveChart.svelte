@@ -5,8 +5,8 @@
   import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, niceStep, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {title,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    title:string; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
+  let {title,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    title:string; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
@@ -17,12 +17,13 @@
     if(anyZoom)onReset();else if(expanded)closeLarge();else expanded=true;
   }
   let selected = $state<string[] | null>(null);
+  const group = (s:Series) => s.comparison?.group ?? s.name;
   const visible = (name:string) => selected === null || selected.includes(name);
   function select(name:string, toggle:boolean) {
     if (!toggle) { selected=[name]; return; }
-    const current=selected ?? series.map(s=>s.name);
+    const current=selected ?? series.map(group);
     const next=current.includes(name) ? current.filter(n=>n!==name) : [...current,name];
-    selected=series.every(s=>next.includes(s.name)) ? null : next;
+    selected=series.every(s=>next.includes(group(s))) ? null : next;
   }
   let expanded = $state(false);
   let card:HTMLElement;
@@ -83,7 +84,8 @@
   const ticks=$derived(timeAxis(zoom ?? [0,tickEnd],startMs,absolute));
   const units = $derived([...new Set(series.map(s => s.unit))]);
   const showMin = $derived(units.includes("ms"));
-  const showAvg = $derived(!units.includes("VU"));
+  const showMax = $derived(units.some(unit => unit !== "errors"));
+  const showAvg = $derived(showMax && !units.includes("VU"));
   const showTotal = $derived(units.includes("errors"));
   const peak = (s: Series) => s.values.reduce<number | null>((m,v) => v === null ? m : Math.max(m ?? v, v), null);
   const legendByName = $derived(legendSeries ? new Map(legendSeries.map(s => [s.name, s])) : null);
@@ -100,14 +102,30 @@
       total: row.unit === "errors" ? sum : null,
     };
   }));
+  const pairs = $derived.by(() => {
+    const groups = new Map<string, (typeof legend[number] | undefined)[]>();
+    for (const row of legend) {
+      if (!row.comparison) continue;
+      const name = group(row);
+      const pair = groups.get(name) ?? [];
+      pair[row.comparison.side] = row;
+      groups.set(name, pair);
+    }
+    return groups;
+  });
+  const stats = $derived([
+    ...(showMin ? ["min" as const] : []), ...(showAvg ? ["mean" as const] : []),
+    ...(showMax ? ["max" as const] : []), ...(showTotal ? ["total" as const] : []),
+  ]);
   const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
+  const unitLabel = (unit:Unit) => unit === "samples/s" ? "RPS" : unit;
   const metric = (value:number|null|undefined, unit:Unit) => formatChartMetric(value, unit, timingDecimals);
   const scales = new Map<Unit, ChartScale>();
   const axes = $derived(units.map(unit => {
     let scale = scales.get(unit);
     if (!scale) { scale = new ChartScale(); scales.set(unit,scale); }
     const measured = rows.filter(r => r.unit === unit && r.peak !== null);
-    const max = measured.reduce((m,r) => visible(r.name) ? Math.max(m,r.peak ?? 0) : m, 0);
+    const max = measured.reduce((m,r) => visible(group(r)) ? Math.max(m,r.peak ?? 0) : m, 0);
     const minStep = unit === "ms" ? 10 ** -timingDecimals : unit === "RPS" ? 0.1 : unit === "VU" || unit === "errors" ? 1 : 0;
     const step = Math.max(minStep, niceStep(max/4));
     const labels = [0,1,2,3,4].map(i => labelWidth(metric(i*step,unit)));
@@ -143,22 +161,23 @@
     let lo=0,hi=times.length-1;
     while(lo<hi){const mid=(lo+hi)>>1;if(sampleTime(mid)<at)lo=mid+1;else hi=mid;}
     const bucketIndex=lo && at-sampleTime(lo-1)<sampleTime(lo)-at ? lo-1 : lo;
-    const ranked=rows.filter(r=>visible(r.name)).flatMap(r=>{
+    const ranked=rows.filter(r=>visible(group(r))).flatMap(r=>{
       let i=bucketIndex;
       if(r.times?.length) {
+        if(r.comparison && at > r.times.at(-1)!) return [];
         let left=0,right=r.times.length-1;
         while(left<right) {const mid=(left+right)>>1;if(r.times[mid]<at)left=mid+1;else right=mid;}
-        i=left && at-r.times[left-1]<r.times[left]-at ? left-1 : left;
+        i=left && !(r.comparison && r.unit==="errors") && at-r.times[left-1]<r.times[left]-at ? left-1 : left;
       }
       const time=r.times?.[i] ?? times[i];
       const value=r.values[i];
-      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, color:r.color, distance:Math.abs(untrack(() => y(value,r.unit))-py)}];
+      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, comparison:r.comparison, distance:Math.abs(untrack(() => y(value,r.unit))-py)}];
     }).sort((a,b)=>b.value-a.value);
     if(!ranked.length) return null;
     const closest=ranked.reduce((a,b)=>a.distance<=b.distance?a:b);
     const shown=ranked.slice(0,10);
     if(!shown.includes(closest)) shown.push(closest);
-    return {shown,closest,at:closest.time,last:closest.time===times.at(-1)};
+    return {shown,closest,at:closest.comparison ? at : closest.time,last:!closest.comparison && closest.time===times.at(-1)};
   });
   let tipWidth=$state(0),tipHeight=$state(0);
   function showTip(el: HTMLElement) {
@@ -191,7 +210,9 @@
     s.values.forEach((v,i) => {
       if (!s.times && i === s.values.length-1) return;
       if (v === null) { start = true; return; }
-      d += (start ? "M" : "L") + measuredX(s.times?.[i] ?? times[i]).toFixed(2) + " " + v;
+      const x = measuredX(s.times?.[i] ?? times[i]).toFixed(2);
+      if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v;
+      else d += (start ? "M" : "L") + x + " " + v;
       if (start) d += "h0";
       start = false;
     });
@@ -202,12 +223,12 @@
 <svelte:window onkeydown={shortcut} />
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
-  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
+  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
   {#if times.length && rows.length}
     <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
       {#each axes as {unit, scale},i}
         {@const labelX = i ? width - labelInset : labelInset}
-        <text x={labelX} y={axisMidpoint} transform={`rotate(${i ? 90 : -90} ${labelX} ${axisMidpoint})`} text-anchor="middle" dominant-baseline="central">{unit}</text>
+        <text x={labelX} y={axisMidpoint} transform={`rotate(${i ? 90 : -90} ${labelX} ${axisMidpoint})`} text-anchor="middle" dominant-baseline="central">{unitLabel(unit)}</text>
         <g clip-path={"url(#"+clip+"-axis)"}>
         {#each scale.current.ticks as {value, opacity} (value)}
           {#if !i}<line x1={left} x2={right} y1={y(value,unit)} y2={y(value,unit)} {opacity}/>{/if}
@@ -223,9 +244,17 @@
       <g clip-path={"url(#"+clip+")"}>
       <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}
-        {#if visible(row.name)}
+        {#if visible(group(row))}
           <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)})`}>
-          {#if row.unit==="errors"}
+          {#if row.unit==="errors" && row.comparison && row.times}
+            {#each row.values as value,i}
+              {#if value != null && value > 0}
+                {@const from = measuredX(row.comparison.starts[i])}
+                {@const half = (measuredX(row.times[i]) - from) / 2}
+                <rect x={from + half * (row.comparison.side + .06)} y="0" width={half * .88} height={value} fill={row.color}/>
+              {/if}
+            {/each}
+          {:else if row.unit==="errors"}
             {#each row.values as value,i}
               {@const to=measuredX(starts[i+1] ?? reportedEnd)}
               {@const from=measuredX(starts[i])}
@@ -233,7 +262,7 @@
             {/each}
           {:else}
           <path d={isolatedPoints(row)} fill="none" stroke={row.color} stroke-width="2.8" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
-          <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+          <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           {/if}
           </g>
         {/if}
@@ -244,7 +273,7 @@
         {@const prior = row.values.at(-2)}
         {@const before = times.at(-2)}
         {@const cx = x(endpoint.current.time)}
-        {#if visible(row.name) && !row.times && last != null}
+        {#if visible(group(row)) && !row.times && last != null}
           {#if row.unit === "errors"}
             {@const from = x(starts.at(-1) ?? 0)}
             {#if row.last && row.last > 0}<rect x={from+.5} y={y(row.last,row.unit)} width={Math.max(.6,x(reportedEnd)-from-1)} height={bottom-y(row.last,row.unit)} fill={row.color}/>{/if}
@@ -264,23 +293,38 @@
     {#if hovered && pointer}<aside popover="manual" use:showTip bind:offsetWidth={tipWidth} bind:offsetHeight={tipHeight}
       style:left={Math.max(4,Math.min(pointer.cx+12,innerWidth-tipWidth-6))+"px"}
       style:top={(pointer.cy+tipHeight+18<innerHeight ? pointer.cy+14 : Math.max(4,pointer.cy-tipHeight-12))+"px"}>
-      <small>{timeLabel(hovered.at,startMs,absolute)}</small>
-      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {item.unit}</span></div>{/each}
+      <small>{timeLabel(hovered.at,startMs,absolute,!!hovered.closest.comparison && range[1]-range[0]<4)}</small>
+      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {unitLabel(item.unit)}</span></div>{/each}
     </aside>{/if}</div>
-    <div class="legend"><table><thead><tr><th>Series</th>{#if showMin}<th>Min{units.length===1 ? " ("+units[0]+")" : ""}</th>{/if}{#if showAvg}<th>Avg{units.length===1 ? " ("+units[0]+")" : ""}</th>{/if}<th>Max{units.length===1 ? " ("+units[0]+")" : ""}</th>{#if showTotal}<th>Total</th>{/if}</tr></thead><tbody>
+    {#if pairs.size}
+    <div class="legend"><table><thead><tr><th>Series</th>
+      {#each stats as stat}{#each ["A","B"] as side}<th>{({min:"Min",mean:"Avg",max:"Max",total:"Total"})[stat]} ({unitLabel(units[0])})<br/>{side}</th>{/each}{/each}
+    </tr></thead><tbody>
+      {#each pairs as [name,pair] (name)}
+        <tr class:muted={!visible(name)}><td><button class="series" aria-pressed={visible(name)}
+          title="Click to isolate. Shift-click to toggle. Double-click to show all."
+          onclick={e=>select(name,e.shiftKey)} ondblclick={()=>selected=null}>
+          <i style:--series-color={(pair[0] ?? pair[1])?.color}></i><span class="metric-label">{name}</span>
+        </button></td>
+        {#each stats as stat}{#each [0,1] as side}<td>{formatChartMetric(pair[side]?.[stat],units[0],comparisonDigits?.[side] ?? timingDecimals)}</td>{/each}{/each}</tr>
+      {/each}
+    </tbody></table></div>
+    {:else}
+    <div class="legend"><table><thead><tr><th>Series</th>{#if showMin}<th>Min{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showAvg}<th>Avg{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showMax}<th>Max{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showTotal}<th>Total</th>{/if}</tr></thead><tbody>
       {#each legend as row (row.name)}
         <!-- svelte-ignore a11y_click_events_have_key_events (the series button handles keyboard activation) -->
-        <tr ondblclick={()=>selected=null} class:muted={!visible(row.name)} onclick={e=>select(row.name,e.shiftKey)}>
-          <td><button class="series" aria-pressed={visible(row.name)} title={row.name+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
+        <tr ondblclick={()=>selected=null} class:muted={!visible(group(row))} onclick={e=>select(row.name,e.shiftKey)}>
+          <td><button class="series" aria-pressed={visible(group(row))} title={row.name+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
             if(e.shiftKey && (e.key==="Enter" || e.key===" ")) { e.preventDefault();select(row.name,true); }
-          }}><i style:background={row.color}></i><span class="metric-label">{row.name}</span>{#if units.length>1}<small>({row.unit})</small>{/if}</button></td>
+          }}><i class:dashed={row.comparison?.side === 1 && row.unit !== "errors"} style:--series-color={row.color}></i><span class="metric-label">{row.name}</span>{#if units.length>1}<small>({unitLabel(row.unit)})</small>{/if}</button></td>
           {#if showMin}<td>{row.unit === "errors" ? "" : metric(row.min,row.unit)}</td>{/if}
           {#if showAvg}<td>{row.unit === "errors" ? "" : metric(row.mean,row.unit)}</td>{/if}
-          <td>{row.unit === "errors" ? "" : metric(row.max,row.unit)}</td>
+          {#if showMax}<td>{row.unit === "errors" ? "" : metric(row.max,row.unit)}</td>{/if}
           {#if showTotal}<td>{row.unit === "errors" ? metric(row.total,row.unit) : ""}</td>{/if}
         </tr>
       {/each}
     </tbody></table></div>
+    {/if}
   {:else}<div class="empty-plot"><span class="dim">{loading ? "Loading chart…" : running ? "Waiting for samples…" : "No samples"}</span></div>{/if}
 {/snippet}
 <figure bind:this={card} ondblclick={doubleClick}>
@@ -309,5 +353,5 @@
   figcaption{font-weight:600;font-size:12px}svg{touch-action:none;user-select:none;width:100%;height:100%;display:block}svg text{fill:var(--dim);font:11px var(--mono)}line{stroke:var(--line);vector-effect:non-scaling-stroke}
   .legend{max-height:150px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim);position:sticky;top:0;z-index:1;background:var(--raised)}td:not(:first-child){font-family:var(--mono)}td:not(:first-child),th:not(:first-child){width:1%;min-width:5ch;white-space:nowrap}td:first-child,th:first-child{text-align:left;width:100%;max-width:0}
   .metric-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.series small{flex:none}
-  .series{max-width:100%;min-height:0;padding:0;line-height:1.2;font:inherit;background:transparent;border:0;color:inherit;display:flex;align-items:center;gap:5px}.series[aria-pressed="true"]{color:var(--accent)}i{width:12px;height:3px;flex:none}
+  .series{max-width:100%;min-height:0;padding:0;line-height:1.2;font:inherit;background:transparent;border:0;color:inherit;display:flex;align-items:center;gap:5px}.series[aria-pressed="true"]{color:var(--accent)}i{width:12px;flex:none;border-top:3px solid var(--series-color)}i.dashed{border-top-style:dashed}
 </style>

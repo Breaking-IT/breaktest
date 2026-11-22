@@ -12,13 +12,13 @@
   import { newSingleFileProject } from "./lib/new-project";
   import { canInsert, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
-  import { createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
   import { indexSource, search, type Match } from "./lib/project-search";
   import FlagPanel from "./lib/FlagPanel.svelte";
-  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, type FlagSet } from "./lib/plan-flags";
+  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -35,6 +35,8 @@
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
   import { addProfileFile, freeName } from "./lib/profile-edit";
+  import ExtractorReview from "./lib/ExtractorReview.svelte";
+  import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
@@ -371,7 +373,7 @@
    * editor hides the panel, which is in front of it. */
   async function editFromPanel(edit: RequestEdit): Promise<RequestEditResult> {
     const result = await editRequest(edit);
-    if (result.ok && edit.show) closeValidation();
+    if (result.ok && (edit.show || edit.add?.kind === "extract")) closeValidation();
     return result;
   }
   /** What the detached window sends: only of the session that is open. The browser preview's
@@ -425,7 +427,7 @@
         void editRequest(edit).catch((error): RequestEditResult => ({ ok: false, message: String(error) })).then((result) => {
           void validationLink?.send({ kind: "reply", id, result });
           // The request shows in the editor: that is in this window.
-          if (result.ok && edit.show) void focusMainWindow().catch(() => {});
+          if (result.ok && (edit.show || edit.add?.kind === "extract")) void focusMainWindow().catch(() => {});
         });
         break;
       }
@@ -578,6 +580,20 @@
     let disposed = false;
     const removers: (() => void)[] = [];
     const keep = (off: () => void) => { if (disposed) off(); else removers.push(off); };
+    void import("@tauri-apps/api/webview").then(({getCurrentWebview})=>getCurrentWebview().onDragDropEvent(async ({payload})=>{
+      if(payload.type!=="drop" || !base) return;
+      const el=document.elementFromPoint(payload.position.x/devicePixelRatio,payload.position.y/devicePixelRatio);
+      const folder=el?.closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder;
+      if(folder===undefined)return;
+      const root=base, failures:string[]=[];
+      for(const source of payload.paths) {
+        const name=source.split(/[\\/]/).pop();
+        try {await invoke("add_project_entry",{root,folder,name,source});}
+        catch(e){failures.push(String(e));}
+      }
+      await refreshFiles(); clearTimeout(checkTimer); await recheck();
+      message=failures.length ? failures.join("\n") : "Imported "+payload.paths.length+" file(s)";
+    })).then(keep).catch(e=>message=String(e));
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
       if (payload.path !== plan) return;
       const result = payload.result;
@@ -988,6 +1004,14 @@
    * edit as the editor does, in the file of the last explorer edit, then selects the element
    * that came back and leaves the keyboard in the explorer. */
   let entitySection = $state<Entity | null>(null);
+  let newFolderParent=$state<string|null>(null), newFolderName=$state(""), folderError=$state("");
+  async function createDirectory() {
+    if (newFolderParent===null || !newFolderName.trim()) return;
+    try {
+      await invoke("add_project_entry",{root:base,folder:newFolderParent,name:newFolderName.trim(),source:null});
+      await refreshFiles(); newFolderParent=null;
+    } catch(e) {folderError=String(e);}
+  }
   let entityName = $state("");
   async function projectSources() {
     const project = editorProject!;
@@ -1277,6 +1301,13 @@
 
   /** The explorer's actions on a step that a script marker is about: one per marker and agent. */
   function scriptActions(node: OutlineNode): { label: string; run: () => void }[] {
+    if (node.kind==="fragment" && node.file!==functionsFile) return [{label:"Move to functions file",run:()=>void queued(async()=>{
+      try {
+        await editIn(node.file ?? "",node);
+        await editEntities(moveFunctionFile(await projectSources(),activeFile,node,nameOf(plan!)),nodeKey(node));
+        message="Moved "+node.label+" to "+functionsFile;
+      } catch(e){message=errorText(e);}
+    })}];
     if (!agents.length || (node.file ?? "") !== activeFile || !["request", "transaction"].includes(node.kind)) return [];
     return findMarkers(text).filter((m) => m.intact && m.targetLine === node.line)
       .flatMap((m) => agents.map((agent) => ({ label: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, run: () => void translateHere(m, agent) })));
@@ -1727,12 +1758,17 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const extracted = extractTypeScriptTransaction(text, outlineText!, node);
-        await showEdit(extracted.text, null, undefined, nodeKey(node));
-        clearTimeout(checkTimer); await recheck();
-        const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
-        if (call) await select(call, "scroll");
-        message = `Extracted ${node.label} to a function`;
+        const file=activeFile, before=text;
+        const sources=file===functionsFile ? {} : await projectSources();
+        const extracted = extractTypeScriptTransaction(text, outlineText!, node, sources[functionsFile]);
+        if(file===functionsFile) await showEdit(extracted.text,null,undefined,nodeKey(node));
+        else {
+          const fragment=typescriptOutline(extracted.text,file).outline.find(n=>n.kind==="fragment" && n.label===extracted.name)!;
+          const patches=moveFunctionFile({...sources,[file]:extracted.text},file,fragment,nameOf(plan!));
+          for(const patch of patches) if(patch.file===file) patch.before=before;
+          await editEntities(patches,nodeKey(node));
+        }
+        message = `Extracted ${node.label} to ${functionsFile}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }
@@ -1804,7 +1840,12 @@
       if (file !== activeFile) await switchFile(file);
       const request = await locateTypeScriptCall(text, target.sourcePath);
       if (!request) return { ok: false, message: PLAN_CHANGED };
-      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); await showEdit(result.text,null,request,nodeKey(request)); return { ok: true, message: result.message }; }
+      if (edit.add) {
+        const result = addTypeScriptResponseRule(text, text, request, edit.add);
+        await showEdit(result.text,null,request,nodeKey(request));
+        if (edit.add.kind === "extract" && result.name) reviewExtractor(request, result.name, edit.add.matcher ?? "");
+        return { ok: true, message: result.message };
+      }
       await select({ ...request, file }); view = "ui";
       if (edit.show) showRequestTab(edit.show);
       return { ok: true, message: "Selected request" };
@@ -1812,36 +1853,85 @@
   }
 
   // The elements each pattern flag matches, again whenever the plan's outline changes.
+  // Recording IDs are scoped to the current project snapshot. Keep a bounded cache while typing.
+  const flagRecordingCache = $derived.by(() => {
+    tree; plan;
+    return { records: new Map<string, FlagRecording>(), size: 0 };
+  });
   let flagRound = 0;
   $effect(() => {
     const sets = $state.snapshot(flagSets) as FlagSet[];
     const outline = tree;
+    const project = plan, backend = api, cache = flagRecordingCache;
     const round = ++flagRound;
     const timer = setTimeout(async () => {
       if (round !== flagRound) return;
       const next: Record<number, { keys: string[]; error?: string }> = {};
       let indexed: ReturnType<typeof indexSource>[] | undefined;
+      const nodes = flatten(outline).map(entry => entry.node);
+      const recorded = new Map<string, string[]>();
+      const scans: {set: FlagSet; re: RegExp; keys: Set<string>}[] = [];
       for (const set of sets) {
         try {
-          if (!set.query || set.mode === "types" || set.mode === "names") {
-            next[set.id] = { keys: flagKeys(set, outline) };
-            continue;
-          }
-          indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
           const keys = new Set<string>();
-          for (const index of indexed) {
-            const matches = search(index,{scope:set.mode, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
-            const nodes = outline.flatMap(function collect(n): TypeScriptNode[] {
-              return [...(n.file === index.file && "source" in n && !n.path.includes("@caller") ? [n as TypeScriptNode] : []), ...n.children.flatMap(collect)];
-            }).sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
-            for (const match of matches) {
-              const node = nodes.find(n=>n.source.start<=match.from && n.source.end>=match.to);
-              if(node) keys.add(nodeKey(node));
+          next[set.id] = {keys: []};
+          if (!set.query.trim()) continue;
+          if (set.mode === "types" || set.sources.includes("names"))
+            for (const key of flagKeys(set, outline)) keys.add(key);
+          if (set.mode !== "types") {
+            const re = pattern(set);
+            for (const scope of set.sources) {
+              if (scope === "names" || isRecordedField(scope)) continue;
+              indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
+              for (const index of indexed) {
+                const matches = search(index,{scope, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
+                const spans = nodes.filter((n): n is TypeScriptNode => (n.file ?? "") === index.file && "source" in n && !n.path.includes("@caller"))
+                  .sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
+                for (const match of matches) {
+                  const node = spans.find(n=>n.source.start<=match.from && n.source.end>=match.to);
+                  if (node) keys.add(nodeKey(node));
+                }
+              }
             }
+            if (set.sources.some(isRecordedField)) scans.push({set,re,keys});
           }
-          next[set.id] = {keys:[...keys]};
+          next[set.id].keys = nodes.map(nodeKey).filter(key=>keys.has(key));
+        } catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message : String(error) }; }
+      }
+      if (project && backend && scans.length) {
+        for (const node of nodes) {
+          if (!("rec" in node) || typeof node.rec !== "string" || !node.rec || node.path.includes("@caller")) continue;
+          const keys = recorded.get(node.rec) ?? [];
+          keys.push(nodeKey(node));
+          recorded.set(node.rec, keys);
         }
-        catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message.replace(/^Invalid regular expression: /, "") : String(error) }; }
+        const entries = [...recorded];
+        let unavailable = 0;
+        for (let i=0; i<entries.length; i+=8) {
+          if (round !== flagRound) return;
+          await Promise.all(entries.slice(i,i+8).map(async ([id,keys]) => {
+            try {
+              let record = cache.records.get(id);
+              if (!record) {
+                const {request,response} = await backend.recordedRead(project,id);
+                record = {request,response};
+                const size = 512 + [record.request,record.response].reduce((n,side) =>
+                  n + 2*((side.body?.text?.length ?? 0) + side.headers.join("").length),0);
+                if (!cache.records.has(id) && cache.size + size <= 32*1024*1024) {
+                  cache.records.set(id,record);
+                  cache.size += size;
+                }
+              }
+              for (const scan of scans)
+                if (matchesRecording(record,scan.set.sources.filter(isRecordedField),scan.re))
+                  for (const key of keys) scan.keys.add(key);
+            } catch { unavailable++; }
+          }));
+        }
+        for (const {set,keys} of scans) {
+          next[set.id].keys = nodes.map(nodeKey).filter(key=>keys.has(key));
+          if (unavailable) next[set.id].error = `${unavailable} recording(s) could not be read.`;
+        }
       }
       if (round === flagRound) flagResults = next;
     }, 120);
@@ -1911,6 +2001,22 @@
     if (node) void select(node, "scroll");
   }
 
+  let extractorReview = $state.raw<{ file: string; source: OutlineNode; name: string; initial: string; index?: number } | null>(null);
+  function reviewExtractor(node: OutlineNode, name: string, initial: string, index?: number) {
+    // Adding the rule changes the end of its sampler. Anchor the review in the updated text.
+    const start = (node as TypeScriptNode).source.start;
+    const source = nodeFrom(typescriptOutline(text, activeFile).outline, "", start, node.kind) as TypeScriptNode | null;
+    if (source?.source.start !== start) { message = "The sampler moved. Select the extractor again."; return; }
+    extractorReview = { file: activeFile, source, name, initial, index };
+  }
+  async function finishExtractorReview(range?: TextRange) {
+    extractorReview = null;
+    if (!range) return;
+    section = "design";
+    view = "code";
+    await tick();
+    codeEditor?.selectRange(range.from, range.to);
+  }
   let searchOpen=$state(false);
   function findInCode(){if(path){flagsOpen=false;searchOpen=true;}}
   const searchDisk=new Map<string,{stamp:string,text:string}>();
@@ -2195,21 +2301,24 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><TypeScriptInspector onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
+        {#if !textView}<div class="pane"><TypeScriptInspector onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
       <main class="run-screen" aria-label="Run">
         {#if activeRun || reviewLast}
-          <Results {api} {plan} runName={lastRun} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
+          <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
+            window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
+            section="results";
+          } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
@@ -2288,6 +2397,16 @@
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
 {/if}
+{#if newFolderParent!==null}
+  <dialog class="preferences" use:openDialog oncancel={()=>newFolderParent=null}>
+    <h2>New directory</h2>
+    <form onsubmit={e=>{e.preventDefault();void createDirectory();}}>
+      <label>Name <input required bind:value={newFolderName}/></label>
+      {#if folderError}<p role="alert">{folderError}</p>{/if}
+      <div class="actions"><button type="button" onclick={()=>newFolderParent=null}>Cancel</button><button class="primary">Create</button></div>
+    </form>
+  </dialog>
+{/if}
 {#if entitySection}
   <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
     <h2>Add to {entitySection}</h2>
@@ -2312,6 +2431,15 @@
   </dialog>
 {/if}
 
+{#if extractorReview && extractorReview.file === activeFile}
+  {#key extractorReview}
+    <ExtractorReview {text} source={extractorReview.source} name={extractorReview.name} initial={extractorReview.initial} index={extractorReview.index}
+      onApply={async (before, after) => {
+        if (!extractorReview || extractorReview.file !== activeFile || before !== text) throw new Error("The file changed. Review the matches again.");
+        await showEdit(after, null);
+      }} onClose={finishExtractorReview}/>
+  {/key}
+{/if}
 {#if validationOpen && !validationDetached && path}
   <ValidationPanel onClose={closeValidation}>
     <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>

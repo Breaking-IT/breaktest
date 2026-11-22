@@ -426,6 +426,23 @@ fn negotiated_https_h1_preserves_casing_on_the_first_request() {
 }
 
 #[test]
+fn profile_dns_alias_keeps_the_original_http_host() {
+    let s = server(Duration::ZERO, "ok", 200);
+    let port = s.url.rsplit(':').next().unwrap();
+    let p = plan(
+        &format!("http://benchmark.test:{port}"),
+        json!({"hosts":{"benchmark.test":"localhost"}}),
+        "await vu.get('/');",
+    );
+    let result = run(&p);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert!(
+        s.heads.lock().unwrap()[0]
+            .to_lowercase()
+            .contains(&format!("host: benchmark.test:{port}"))
+    );
+}
+#[test]
 fn scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests() {
     let s = server(Duration::ZERO, "ok", 200);
     let port = s.url.rsplit(':').next().unwrap();

@@ -2,7 +2,7 @@ import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 
 export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors";
-export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
+export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
 const rateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -95,7 +95,8 @@ export function latestRequestValues(ticks:Tick[]) {
   return {rate:count/Math.max(1,last.seconds-start),avgMs:count ? totalMs/count : 0};
 }
 
-export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1, alreadyBucketed = false) {
+export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1,
+  {alreadyBucketed = false, measuredIntervals = alreadyBucketed}: {alreadyBucketed?:boolean; measuredIntervals?:boolean} = {}) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
   const metricNames = new Set<string>();
@@ -135,10 +136,10 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   const rates = (name?: string, group:Group="requests"): Series => {
     return {
       name: name ?? "Requests per second", unit: group === "custom" ? "samples/s" : group === "transactions" ? "TPS" : "RPS",
-      avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(alreadyBucketed ? .000001 : 1,end-start) : null,
+      avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(measuredIntervals ? .000001 : 1,end-start) : null,
       values: buckets.map(b => {
         const count = name === undefined ? b.count : b[group].get(name)?.count ?? 0;
-        return b.vuOnly ? null : count / Math.max(alreadyBucketed ? .000001 : 1,b.end - b.start);
+        return b.vuOnly ? null : count / Math.max(measuredIntervals ? .000001 : 1,b.end - b.start);
       }),
     };
   };
@@ -171,15 +172,15 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   const latency=times();
   return { width, autoWidth, end, averageMs:latency.avg, starts: buckets.map(b => b.start),
     times: buckets.map((b,i) => i === 0 ? b.start : b.end), charts: [
-    { title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
-    { title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
-    { title: "Response time per request", series: requests.map(n=>times(n)) },
-    { title: "RPS per request", series: requests.map(n=>rates(n)) },
-    { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
-    { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
+    { key: "request-overview", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
+    { key: "load-overview", title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
+    { key: "request-duration", title: "Response time per request", series: requests.map(n=>times(n)) },
+    { key: "request-rate", title: "RPS per request", series: requests.map(n=>rates(n)) },
+    { key: "transaction-duration", title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
+    { key: "transaction-rate", title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
     ...(custom.length ? [
-      { title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
-      { title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
+      { key: "custom-duration", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
+      { key: "custom-rate", title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
     ] : []),
   ] };
 }

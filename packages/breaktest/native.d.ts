@@ -149,7 +149,13 @@ declare module "breaktest/native" {
         "sourceAddress"?: string | null;
         /** Send requests through a proxy. */
         "proxy"?: (Proxy) | (null);
-        /** Host names resolved to a fixed address instead of through DNS. */
+        /** Address family for connections. Auto accepts both IPv4 and IPv6. */
+        "dnsFamily"?: (DnsFamily) | (null);
+        /** Resolve names independently for each virtual user. Default false. */
+        "dnsPerUser"?: boolean | null;
+        /** DNS server IP address, optionally with a port. Omitted uses the system resolver. */
+        "dnsServer"?: string | null;
+        /** Map a hostname to an IP address or another hostname when connecting. */
         "hosts"?: {
         [key: string]: string
     };
@@ -170,6 +176,7 @@ declare module "breaktest/native" {
         /** Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`. */
         "exclude"?: ReadonlyArray<string>
     };
+    export type DnsFamily = "auto" | "ipv4" | "ipv6";
     export type Auth = {
         /** Requests whose URL starts with this get the credentials. */
         "url": string;

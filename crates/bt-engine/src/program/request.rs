@@ -199,10 +199,13 @@ impl Compiler<'_> {
                 }),
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
+            dns_family: http.dns_family.unwrap_or_default(),
+            dns_per_user: http.dns_per_user.unwrap_or(false),
+            dns_server: http.dns_endpoint(),
             hosts: http
                 .hosts
                 .iter()
-                .filter_map(|(name, address)| address.parse().ok().map(|ip| (name.clone(), ip)))
+                .map(|(name, address)| (name.to_ascii_lowercase(), address.clone()))
                 .collect(),
         }
     }

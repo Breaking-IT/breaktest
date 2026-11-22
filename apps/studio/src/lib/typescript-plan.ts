@@ -827,7 +827,7 @@ export function camelCase(label: string): string {
  *  right before the flow's statement, and `await login(vu);` in the transaction's place.
  *  Refuses a transaction that uses a variable the flow declares outside it. `at` is where the
  *  call starts in the new text. */
-export function extractTypeScriptTransaction(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+export function extractTypeScriptTransaction(current: string, expected: string, node: OutlineNode, destination?: string): { text: string; at: number; name:string } {
   if (current !== expected) throw new Error(STALE);
   if (node.kind !== "transaction" || node.path[0] !== "@ts") throw new Error("Only a transaction of a flow can be extracted.");
   const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
@@ -854,7 +854,8 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   if (hit) throw new Error(`The transaction uses \`${hit}\`, which the flow declares outside it. Pass it in by editing the code.`);
   // The function's name: unique among the file's names and those of the flow.
   const taken = new Set([...RESERVED, ...outside]);
-  for (const s of root.statements) {
+  const destinationStatements = destination ? parse(destination, "functions.ts").statements : [];
+  for (const s of [...root.statements, ...destinationStatements]) {
     declared(s).forEach((n) => taken.add(n));
     if ((ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isEnumDeclaration(s)) && s.name) taken.add(s.name.text);
     const clause = ts.isImportDeclaration(s) ? s.importClause : undefined, bindings = clause?.namedBindings;
@@ -893,7 +894,7 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   edits.push({ start, end: item.end, text: `await ${fn}(${receiver});` });
   const text = applyEdits(current, edits);
   if (invalid(text)) throw new Error("The extraction would produce invalid TypeScript.");
-  return { text, at: start + shift };
+  return { text, at: start + shift, name:fn };
 }
 
 /** The node that starts first at or after a place in the text, in any kind: the step that
@@ -919,7 +920,7 @@ export async function locateTypeScriptCall(text: string, sourcePath: string[]): 
   return candidates.sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start))[0]??null;
 }
 
-export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string} {
+export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string;name?:string} {
   if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
   const {root,syntax}=selected(text,node),call=callOf(syntax);
   if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
@@ -946,6 +947,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
   const p=options && property(options,key);
   if(p && (!ts.isPropertyAssignment(p)||options!.properties.slice(options!.properties.indexOf(p)+1).some(ts.isSpreadAssignment)))throw new Error("This option may be overridden by code.");
   let expression=literal(addition.value);
+  let extractorName: string | undefined;
   if(addition.kind==="assert"){
     if(current && ts.isArrayLiteralExpression(current))expression=append(current,expression);
     else if(current && ts.isObjectLiteralExpression(current))expression="["+current.getText(root)+", "+expression+"]";
@@ -954,6 +956,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
     if(current && !ts.isObjectLiteralExpression(current))throw new Error("Computed extractors must be edited as code.");
     let chosen=addition.name;
     if(current){let i=2;while(property(current,chosen))chosen=addition.name+i++;}
+    extractorName=chosen;
     const entry=field(chosen)+": "+expression;
     expression=current?append(current,entry):"{ "+entry+" }";
   }
@@ -966,7 +969,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
     next=text.slice(0,at)+", { "+key+": "+expression+" }"+text.slice(at);
   }
   if(invalid(next))throw new Error("This edit would produce invalid TypeScript.");
-  return {text:next,message:"Added "+addition.label};
+  return {text:next,message:"Added "+addition.label,name:extractorName};
 }
 
 type ControlField={name:string; value:string; from:number; to:number; type:"code"|"number"|"string"|"boolean"; choices?:string[]; add?:string; suffix?:string; optional?:boolean};

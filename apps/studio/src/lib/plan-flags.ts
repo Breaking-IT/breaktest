@@ -1,14 +1,35 @@
 // Flags: temporary marks on the plan explorer's elements that match a pattern. They change
 // nothing in the plan and are never written to its files. Several flags, each in its own
 // colour, can be up at once.
+import type { Recorded } from "./recorded";
+import type { Scope } from "./project-search";
 import type { OutlineNode } from "./backend";
 
 /** As `nodeKey` in backend.ts, which this module does not load so it runs under the tests. */
 const nodeKey = (node: { file?: string; path: string[] }) => (node.file ? `${node.file}:` : "") + node.path.join("/");
 
 /** What a flag matches: element names, or the element's type. */
-export type FlagMode = "names" | "types" | "urls" | "headers" | "bodies" | "all";
-export type FlagSet = { id: number; query: string; mode: FlagMode; caseSensitive: boolean; regex: boolean; wholeWord: boolean; color: string };
+export const recordedFields = {
+  requestHeaders: "Recorded request headers",
+  requestBody: "Recorded request body",
+  responseHeaders: "Recorded response headers",
+  responseBody: "Recorded response body",
+} as const;
+export type RecordedField = keyof typeof recordedFields;
+export type FlagSource = Scope | RecordedField;
+export function isRecordedField(source: FlagSource): source is RecordedField {
+  return Object.hasOwn(recordedFields, source);
+}
+export type FlagRecording = Pick<Recorded, "request" | "response">;
+export function matchesRecording(record: FlagRecording, fields: RecordedField[], re: RegExp): boolean {
+  const test = (value: string) => { re.lastIndex = 0; return re.test(value); };
+  return fields.some(field => {
+    const side = field.startsWith("request") ? record.request : record.response;
+    if (field.endsWith("Headers")) return side.headers.some(test);
+    return side.body?.text !== undefined && !side.body.binary && test(side.body.text);
+  });
+}
+export type FlagSet = { id: number; query: string; mode: "names" | "types"; sources: FlagSource[]; caseSensitive: boolean; regex: boolean; wholeWord: boolean; color: string };
 export const FLAG_COLORS = ["amber", "green", "violet", "rose", "cyan"];
 export const flagColor = (name: string) => `var(--flag-${name})`;
 
@@ -16,7 +37,7 @@ export const flagColor = (name: string) => `var(--flag-${name})`;
 export function newFlag(sets: FlagSet[]): FlagSet {
   const id = Math.max(0, ...sets.map((s) => s.id)) + 1;
   const color = FLAG_COLORS.find((c) => !sets.some((s) => s.color === c)) ?? FLAG_COLORS[(id - 1) % FLAG_COLORS.length];
-  return { id, query: "", mode: "names", caseSensitive: false, regex: false, wholeWord: false, color };
+  return { id, query: "", mode: "names", sources: ["names"], caseSensitive: false, regex: false, wholeWord: false, color };
 }
 
 function flatten(nodes: OutlineNode[], out: OutlineNode[] = []): OutlineNode[] {

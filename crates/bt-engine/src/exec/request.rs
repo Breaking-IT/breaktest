@@ -329,6 +329,7 @@ impl<'p> User<'p> {
         } else {
             crate::http::BodyMode::Discard
         };
+        let mut attempted_ip = None;
         let mut failed_elapsed = Duration::ZERO;
         let outcome = match self.prepare(request) {
             Ok(mut prepared) => {
@@ -341,11 +342,15 @@ impl<'p> User<'p> {
                 if flow_request {
                     cancellation.started = Some(sending);
                 }
-                let result = self
+                let send = self
                     .client
-                    .send(&mut prepared, mode, request.follow_redirects)
-                    .await;
-                failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get());
+                    .send(&mut prepared, mode, request.follow_redirects);
+                let (result, destination, resolver_setup) =
+                    crate::http::measure_network_operation(capture || run_details, send).await;
+                attempted_ip = destination;
+                failed_elapsed = sending
+                    .elapsed()
+                    .saturating_sub(prepared.queued.get() + resolver_setup);
                 if wire {
                     self.client.capture.set(false);
                 }
@@ -534,6 +539,7 @@ impl<'p> User<'p> {
             self.recorder.borrow_mut().record(&Sample {
                 recording_id: request.id.as_deref(),
                 flow: self.validation_flow,
+                attempted_ip,
                 response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
                 source_path: Some(&request.source_path),
                 detail: detail.as_ref(),

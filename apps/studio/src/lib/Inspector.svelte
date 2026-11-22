@@ -105,6 +105,7 @@
       try {
         const done = applyAddition(data, base, addition);
         if (done.data !== data) onEdit(done.data);
+        if (addition.kind === "extract" && done.name) literals?.review?.(done.name, addition.matcher ?? "");
         return { ok: true, message: done.message };
       } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
     },
@@ -408,7 +409,7 @@
         <SchemaForm {data} path={[...base,"assert"]} {onEdit} label="Assertion"/>
         <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
       {:else if requestTab === "Assertions"}
-        <ResponseRules kind="assert" {checks} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
+        <ResponseRules kind="assert" {checks} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Extractors" aria-labelledby="request-tab-Extractors" hidden={requestTab !== "Extractors"}>
@@ -417,7 +418,7 @@
         <SchemaForm {data} path={[...base,"extract"]} {onEdit} label="Extractor"/>
         <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
       {:else if requestTab === "Extractors"}
-        <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
+        <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>

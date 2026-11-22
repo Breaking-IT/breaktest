@@ -1282,12 +1282,7 @@ impl<'p> User<'p> {
             let mut route = t.route.as_deref().unwrap_or(&self.program.http).clone();
             if let Some(hosts) = o.get("hosts").and_then(Value::as_object) {
                 for (k, v) in hosts {
-                    route.hosts.insert(
-                        k.clone(),
-                        scalar(v)
-                            .parse()
-                            .map_err(|e| format!("invalid host address: {e}"))?,
-                    );
+                    route.hosts.insert(k.to_ascii_lowercase(), scalar(v));
                 }
             }
             if let Some(proxy) = o.get("proxy") {

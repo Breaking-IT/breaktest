@@ -126,6 +126,53 @@ fn list_files(dir: String) -> Vec<FileEntry> {
     list_dir(root, root, 0, &mut 5000)
 }
 
+/// Add one directory or copy one dropped file without replacing an existing entry.
+#[tauri::command]
+fn add_project_entry(
+    root: String,
+    folder: String,
+    name: String,
+    source: Option<String>,
+) -> Result<(), String> {
+    let root = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    let dir = root
+        .join(folder)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !dir.starts_with(&root)
+        || Path::new(&name).file_name().and_then(|s| s.to_str()) != Some(name.as_str())
+    {
+        return Err("Choose a name inside the project folder".into());
+    }
+    let target = dir.join(name);
+    if let Some(source) = source {
+        let mut file = std::fs::File::open(source).map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
+            return Err("Drop individual files".into());
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        std::io::copy(&mut file, &mut staged).map_err(|e| e.to_string())?;
+        // Preserve executable and ordinary access bits, excluding privileged mode bits.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions =
+                std::fs::Permissions::from_mode(metadata.permissions().mode() & 0o777);
+            staged
+                .as_file()
+                .set_permissions(permissions)
+                .map_err(|e| e.to_string())?;
+        }
+        staged
+            .persist_noclobber(&target)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+    } else {
+        std::fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    Ok(())
+}
+
 /// Deletes one file of the project; the interface asks first.
 #[tauri::command]
 fn delete_file(path: String) -> Result<(), String> {
@@ -817,6 +864,7 @@ fn main() {
             create_project,
             list_files,
             enable_editor_support,
+            add_project_entry,
             delete_file,
             save_plan,
             initial_path,
@@ -999,6 +1047,40 @@ mod jmx_tests {
 #[cfg(test)]
 mod project_tests {
     use super::*;
+    #[test]
+    fn explorer_creates_directories_and_imports_binary_files_without_overwriting() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().to_string_lossy().into_owned();
+        let source = project.path().join("original.bin");
+        std::fs::write(&source, [0xff, 0, 1]).unwrap();
+        add_project_entry(root.clone(), String::new(), "nested".into(), None).unwrap();
+        let copy = || {
+            add_project_entry(
+                root.clone(),
+                "nested".into(),
+                "copy.bin".into(),
+                Some(source.to_string_lossy().into_owned()),
+            )
+        };
+        copy().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let copied = project.path().join("nested/copy.bin").metadata().unwrap();
+            assert_eq!(
+                copied.permissions().mode() & 0o777,
+                source.metadata().unwrap().permissions().mode() & 0o777
+            );
+        }
+        std::fs::write(&source, [3]).unwrap();
+        assert!(copy().is_err());
+        assert_eq!(
+            std::fs::read(project.path().join("nested/copy.bin")).unwrap(),
+            [0xff, 0, 1]
+        );
+        assert!(add_project_entry(root, "..".into(), "outside".into(), None).is_err());
+    }
+
     #[test]
     fn the_file_tree_lists_folders_first_and_skips_hidden_files() {
         let dir = std::env::temp_dir().join(format!("bt-studio-files-{}", std::process::id()));

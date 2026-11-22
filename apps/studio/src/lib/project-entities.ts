@@ -1,4 +1,5 @@
 import ts from "typescript";
+import {createTsService, virtualName, PROJECT, applyEdits} from "./ts-service.ts";
 import { indentWidth } from "./editor-files.ts";
 import {
   parseSource, selected, withoutRecordings,
@@ -198,7 +199,7 @@ export function createEntity(
     const file =
       section === "flows"
         ? "flows/" + slug + ".ts"
-        : "shared/" + section + ".ts";
+        : section === "transactions" ? functionsFile : "shared/" + section + ".ts";
     const before = sources[file] ?? null;
     if (section === "flows" && before !== null)
       throw new Error(file + " already exists.");
@@ -529,4 +530,27 @@ export function duplicateEntity(sources: Sources, outline: OutlineNode[], node: 
     after = source.trimEnd() + "\n\nexport const " + binding + " = " + code + ";\n";
   }
   return { label, patches: [valid(file,source,after)] };
+}
+
+export const functionsFile = "shared/functions.ts";
+
+/** Let TypeScript relocate imports, exports and call sites across all project buffers. */
+export function moveFunctionFile(sources:Sources, file:string, node:OutlineNode, configName:string):Patch[] {
+  if (file===functionsFile) throw new Error("This function is already in "+functionsFile);
+  const {syntax} = selected(sources[file],node);
+  if (!ts.isFunctionDeclaration(syntax) || !syntax.name) throw new Error("Select a top-level function.");
+  const dest = sources[functionsFile];
+  if (dest && parseSource(dest,functionsFile).statements.some(s=>ts.isFunctionDeclaration(s) && s.name?.text===syntax.name!.text))
+    throw new Error(syntax.name.text+" already exists in "+functionsFile);
+  const service=createTsService({libs:{},breaktest:"export interface VU {}",native:""});
+  try {
+    for(const [path,code] of Object.entries(sources)) if(path!==configName) service.setFile(virtualName(path || configName),code);
+    const edits=service.moveFunction(virtualName(file || configName),syntax.getStart(),syntax.end,virtualName(functionsFile));
+    return edits.map(edit=>{
+      const path=edit.fileName.slice(PROJECT.length+1);
+      const key=path===configName ? "" : path;
+      const before=sources[key] ?? null;
+      return valid(key,before,applyEdits(before ?? "",edit.textChanges.map(({span,newText})=>({from:span.start,to:span.start+span.length,insert:newText}))));
+    });
+  } finally {service.dispose();}
 }

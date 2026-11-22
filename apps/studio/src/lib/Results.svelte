@@ -1,6 +1,7 @@
 <script lang="ts">
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
+  import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
   import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
@@ -25,7 +26,7 @@
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
 
   let {
-    onNavigate, onScatter, savedRun=null, runName, onNewRun, historyHeading, historyAction, history, scatterMessage,
+    onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
     pending,
     phase,
     mode,
@@ -49,6 +50,7 @@
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
+    onCompare?: () => void;
     onNewRun?: () => void;
     runPrecision?: MetricsPrecision;
     workload?: {start:number; duration:number};
@@ -127,6 +129,10 @@
   const timingDecimals = $derived(timingDigits(precision));
   const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
+  const timestamp = new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, timeZoneName: "short",
+  });
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
@@ -209,6 +215,7 @@
   let sharedZoom=$state<TimeRange|null>(null);
   const anyZoom=$derived(sharedZoom!==null || Object.keys(zooms).length>0);
   function zoomAll(range:TimeRange|null){zooms={};sharedZoom=range;}
+  let errorSection=$state<HTMLElement>();
   let granularity = $state(0);
   let selectedSeries = $state.raw<MetricRow|null>(null);
   const metricKey=(r:MetricRow)=>JSON.stringify([r.kind,r.name,r.parent]);
@@ -297,7 +304,7 @@
   function graphsInRange(range: TimeRange) {
     const data=chartWindows[rangeKey(range)];
     if(data) {
-      const view=runSeries(data.ticks,data.width,precision,data.start,data.width,true);
+      const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true});
       const titles:Record<string,string>={request:"Response time per request",transaction:"Duration per transaction",custom:"Custom sample response time"};
       for(const [kind,name,points] of data.observed ?? []) {
         const series=view.charts.find(c=>c.title===titles[kind])?.series.find(s=>s.name===name);
@@ -355,8 +362,10 @@
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
       {#if summary?.thresholds?.length || history?.status === "failed" || (!running && exitCode != null && exitCode !== 0)}<ResultStatus status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds} name={runName} showLabel />{/if}
+      {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
+      <GraphColumns />
       <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedGraphs?.width ?? graphs.autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
@@ -399,11 +408,14 @@
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
               {#if tab === 'metadata'}
+                {#if detail.startEpochMs != null}
+                  <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
+                {/if}
                 <div class="response-heading"><h5>Response timing</h5><strong>{ms(detail.ms)}</strong></div>
                 <TimingBar segments={phases(detail)} total={detail.ms} />
                 <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
-                {#if detail.kind === "request"}<table class="response-stats"><tbody><tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
+                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -415,7 +427,7 @@
                 <tr title="Time between the measured setup phases and starting request transmission; included in response time"><th scope="row">Setup gaps</th><td>{ms(stats.gapMs ?? 0)}</td></tr>
                 {#if stats.priorMs}<tr title="Network time spent on earlier redirect, authentication or retry exchanges"><th scope="row">Earlier exchanges</th><td>{ms(stats.priorMs)}</td></tr>{/if}
                 <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
-                <tr title="Request preparation, before scripts, pool lookup and decoding after receiving the body. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
+                <tr title="Includes request preparation, before scripts, resolver initialization, pool lookup and response decoding. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
                 <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</td></tr>
                 <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
                 <tr><th scope="row">TLS version</th><td>{tlsLabel(stats.tlsVersion)}</td></tr>
@@ -444,7 +456,7 @@
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : (summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? (summary?.requests ?? 0)/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
-        <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
+        <button class="tile failed-link" title="Show latest errors" onclick={()=>{errorSection?.focus({preventScroll:true});errorSection?.scrollIntoView({block:"start"});}} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
         <div class="tile time-tile">
           {#if running && !summary && !last?.finished}
@@ -458,7 +470,7 @@
         </div>
       </div>
 
-      <div class="charts">
+      <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
         {#if chartError}<p class="bad">{chartError}</p>{/if}
         {#each graphs.charts as chart (chart.title)}
           {@const localZoom = zooms[chart.title]}
@@ -492,7 +504,7 @@
           {/each}
         </tbody>
       </table>
-      <RunErrors errors={runErrors} {plan} {api}/>
+      <div bind:this={errorSection} tabindex="-1"><RunErrors errors={runErrors} {plan} {api}/></div>
       {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
@@ -518,6 +530,8 @@
   .timing-note { font-size:11px; line-height:1.5; }
   h4 { overflow-wrap:anywhere; }
 
+  .sample-timestamp { margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .sample-timestamp span { margin-right: 6px; }
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
@@ -656,6 +670,9 @@
     display: flex;
     flex-direction: column;
   }
+
+  .failed-link { text-align: left; cursor: pointer; }
+  .failed-link:hover .dim, .failed-link:focus-visible .dim { text-decoration: underline; }
 
   .run-toolbar{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
   .run-toolbar h2{flex:1 1 12ch;min-width:0;margin:0;padding-inline-start:14px;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

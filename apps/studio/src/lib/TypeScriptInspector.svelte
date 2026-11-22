@@ -18,7 +18,8 @@
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+  let { onReviewExtractor, onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+    onReviewExtractor: (node: OutlineNode, name: string, matcher: string, index?: number) => void;
     node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
     /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
     config?: string;
@@ -180,10 +181,12 @@
     return lastSampleFor(validationSamples, id ? { id } : { span: { start: bytes(start), end: bytes(end) } });
   });
   // Later requests that send an extracted value, and the edit that sends the variable instead.
-  const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name) => {
+  const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name, index) => {
     if (!node || !current) throw new Error("Wait a moment: the outline is updating.");
-    return tsUseVariable(current_, text, node, literal, name);
+    return tsUseVariable(current_, text, node, literal, name, index);
   });
+
+  literals.review = (name, matcher, index) => { if (node) onReviewExtractor(node, name, matcher, index); };
 
   let inherited = $state.raw<Record<string,[string,string][]>>({});
   $effect(() => {

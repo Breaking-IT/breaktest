@@ -7,13 +7,13 @@ import {
   type TypeScriptNode,
 } from "./typescript-plan.ts";
 
-export type Scope = "all" | "urls" | "headers" | "bodies" | "names";
+export type Scope = "all" | "urls" | "headers" | "bodies" | "names" | "parameters";
 export type Query = {
   term: string;
   regex: boolean;
   exact: boolean;
   word: boolean;
-  scope: Scope;
+  scope: Scope | Scope[];
 };
 export type Match = {
   file: string;
@@ -79,6 +79,7 @@ function classify(literal: ts.Node, root: ts.SourceFile): Scope {
       if (index !== url + 1) return "all";
       const option = keys.at(-1);
       if (option === "headers") return "headers";
+      if (option === "query") return "parameters";
       if (option === "name") return "names";
       return option && bodyOptions.has(option)
         ? "bodies"
@@ -185,6 +186,7 @@ export function search(
       : pattern,
     "gu" + (q.exact ? "" : "i"),
   );
+  const selected = new Set(Array.isArray(q.scope) ? q.scope : [q.scope]);
   const out: Match[] = [],
     active: Span[] = [];
   let line = 0,
@@ -196,8 +198,8 @@ export function search(
     while (index.spans[span] && index.spans[span].end < from) span++;
     const scope = index.spans[span];
     if (
-      q.scope !== "all" &&
-      !(scope?.scope === q.scope && from >= scope.start && to <= scope.end)
+      !selected.has("all") &&
+      !(scope && selected.has(scope.scope) && from >= scope.start && to <= scope.end)
     )
       continue;
     while (index.labels[label] && index.labels[label].start <= from)

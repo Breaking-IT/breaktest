@@ -2,7 +2,7 @@
   // Flags: a pattern per flag, and every element of the plan explorer that matches it gets
   // the flag's colour. Nothing in the plan changes and nothing is saved.
   import Dropdown from "./Dropdown.svelte";
-  import { newFlag, flagColor, FLAG_COLORS, type FlagSet } from "./plan-flags";
+  import { newFlag, flagColor, FLAG_COLORS, recordedFields, type FlagSource, type FlagSet } from "./plan-flags";
 
   let { sets = $bindable(), results, selectedKey, kinds, manual, onStep, onClearManual, onRemoveFlagged, count, onClose }: {
     sets: FlagSet[];
@@ -17,13 +17,9 @@
     onClose: () => void;
   } = $props();
 
-  const modes = [
-    { value: "names", label: "Names", hint: "element names" },
-    { value: "types", label: "Element type" },
-    { value: "urls", label: "Request URLs" },
-    { value: "headers", label: "Header values" },
-    { value: "bodies", label: "Request bodies" },
-    { value: "all", label: "Source text" },
+  const sources: [FlagSource,string][] = [
+    ["names","Element names"], ["urls","Request URLs"], ["headers","Header values"],
+    ["parameters","Query parameter values"], ["bodies","Request bodies"], ["all","Source text"], ...Object.entries(recordedFields) as [FlagSource,string][],
   ];
   function update(id: number, change: Partial<FlagSet>) { sets = sets.map((s) => (s.id === id ? { ...s, ...change } : s)); }
   function add() {
@@ -63,7 +59,7 @@
         <button class="ghost icon" aria-label="Remove this flag" title="Remove this flag" onclick={() => (sets = sets.filter((s) => s.id !== set.id))}>✕</button>
       </div>
       <div class="line">
-        <Dropdown aria-label="What the flag matches" value={set.mode} unset={set.mode === "names"} options={modes} onchange={(v) => update(set.id, { mode: v as FlagSet["mode"], query: v === "types" || set.mode === "types" ? "" : set.query })} />
+        <Dropdown aria-label="What the flag matches" value={set.mode} unset={set.mode === "names"} options={[{value:"names",label:"Text"},{value:"types",label:"Element type"}]} onchange={(v) => update(set.id, { mode: v as FlagSet["mode"], query: v === "types" || set.mode === "types" ? "" : set.query })} />
         {#if set.mode !== "types"}
           <button class="toggle" aria-pressed={set.caseSensitive} title="Match case" onclick={() => update(set.id, { caseSensitive: !set.caseSensitive })}>Aa</button>
           <button class="toggle word" aria-pressed={set.wholeWord} title="Whole word" onclick={() => update(set.id, { wholeWord: !set.wholeWord })}>ab</button>
@@ -73,6 +69,18 @@
         <button class="ghost icon" disabled={!found.length} aria-label="Previous flagged element" title="Previous (Shift+Enter)" onclick={() => onStep(found, -1)}>‹</button>
         <button class="ghost icon" disabled={!found.length} aria-label="Next flagged element" title="Next (Enter)" onclick={() => onStep(found, 1)}>›</button>
       </div>
+      {#if set.mode !== "types"}
+        <details><summary>Sources ({set.sources.length})</summary>
+          <fieldset><legend>Match any selected source</legend>
+            {#each sources as [key,label]}
+              <label><input type="checkbox" checked={set.sources.includes(key)} onchange={e => update(set.id, {sources:e.currentTarget.checked ? [...set.sources,key] : set.sources.filter(s=>s!==key)})}/> {label}</label>
+            {/each}
+            <button onclick={() => update(set.id,{sources:sources.map(([key])=>key)})}>Select all</button>
+            <button onclick={() => update(set.id,{sources:[]})}>Clear selection</button>
+          </fieldset>
+        </details>
+        {#if !set.sources.length}<small role="status">Select a source to flag matching elements.</small>{/if}
+      {/if}
       {#if results[set.id]?.error}<p class="error" role="alert">{results[set.id].error}</p>{/if}
     </div>
   {/each}

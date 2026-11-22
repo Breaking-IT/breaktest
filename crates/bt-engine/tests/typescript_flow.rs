@@ -1639,7 +1639,7 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
             name: "UDP",
             setup: async vu => {
                 const payload = "héllo " + vu.id;
-                const sent = await vu.udpSend({host:"localhost", port:PORT, bindAddress:"127.0.0.1",
+                const sent = await vu.udpSend({host:"datagram.test", port:PORT, bindAddress:"127.0.0.1",
                     socketId:"same", payload, waitForResponse:false});
                 if (!sent.ok || sent.status !== 204) throw Error("send");
                 const reply = await vu.udpReceive({socketId:"same", match:"éll", timeout:"1s"});
@@ -1656,7 +1656,7 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
                     || reply.bytes()[0] !== 0 || reply.bytes()[1] !== 255) throw Error("damaged datagram");
             });
         });
-        export default defineProject({tests:{test:{duration:"8s",flows:[{flow:main,stages:[{users:2}],loops:2}]}}});
+        export default defineProject({profiles:{local:{default:true,http:{hosts:{"datagram.test":"localhost"}}}},tests:{test:{duration:"8s",flows:[{flow:main,stages:[{users:2}],loops:2}]}}});
     "#.replace("PORT", &port.to_string());
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();

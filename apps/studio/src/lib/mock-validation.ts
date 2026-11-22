@@ -11,11 +11,12 @@ export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime:
 export function validationEvents(options: StreamOptions): EngineEvent[] {
   const events: EngineEvent[] = [{ type: "phase", message: "Connecting…" }];
   const flows = ["Browse", "Checkout"];
+  const epoch = Date.now();
   let clock = 0, made = 0, transaction = 0, errors = 0;
   const request = (name: string, ok: boolean, group: { id: string; name: string; start: number } | null): Sample => {
     const ms = 4 + ((made * 7) % 23);
     const sample: Sample = {
-      type: "sample", kind: "request", name, ok, status: ok ? 200 : 500, ms, startMs: clock, sent: 120, received: 300 + (made % 9) * 40,
+      type: "sample", kind: "request", name, ok, status: ok ? 200 : 500, ms, startMs: clock, startEpochMs: epoch + clock, sent: 120, received: 300 + (made % 9) * 40,
       transaction: group?.name ?? null, transactionId: group?.id ?? null, transactionStartMs: group?.start ?? null, error: ok ? null : "status 500",
       url: `http://localhost:8080/api/${name.toLowerCase().replace(/\s+/g, "-")}`, protocol: "HTTP/1.1",
       requestHeaders: `GET /api/${made} HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n`, requestBody: null,
@@ -46,7 +47,7 @@ export function validationEvents(options: StreamOptions): EngineEvent[] {
         events.push(request(name, passes, group));
         if (!passes) { ok = false; errors++; if (options.stopOnError) break; }
       }
-      events.push({ type: "sample", kind: "transaction", name: group.name, ok, status: 0, ms: clock - group.start, startMs: group.start, sent: 0, received: 0, transaction: null, transactionId: group.id, error: ok ? null : "a request failed", url: null, requestHeaders: null, responseHeaders: null, responseBody: null });
+      events.push({ type: "sample", kind: "transaction", name: group.name, ok, status: 0, ms: clock - group.start, startMs: group.start, startEpochMs: epoch + group.start, sent: 0, received: 0, transaction: null, transactionId: group.id, error: ok ? null : "a request failed", url: null, requestHeaders: null, responseHeaders: null, responseBody: null });
     }
     for (let i = 0; i < 2 && !done(); i++) {
       const name = `Request ${made + 1}`;

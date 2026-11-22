@@ -681,6 +681,40 @@ fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
 }
 
 #[test]
+fn validation_reports_destination_ip_when_tls_connect_times_out() {
+    // TCP accepts the connection, but no server completes the TLS handshake.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(
+        dir.path(),
+        address,
+        &format!(
+            "await vu.get('https://target.test:{}/', {{hosts: {{'target.test': '127.0.0.1'}}, connectTimeout: '200ms'}});",
+            address.port()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(plan)
+        .arg("--events")
+        .output()
+        .unwrap();
+    let records = events(output.stdout);
+    let sample = records
+        .iter()
+        .find(|event| event["type"] == "sample")
+        .unwrap();
+    assert!(
+        sample["error"].as_str().unwrap().contains("timed out"),
+        "{sample}"
+    );
+    assert_eq!(sample["attemptedIp"], "127.0.0.1");
+    assert!(sample["responseStats"].is_null());
+}
+
+#[test]
 fn validation_reports_compressed_body_timings_and_reused_socket() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -758,6 +792,7 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     assert!(second["connectionMs"].is_null());
     assert_eq!(first["source"], second["source"]);
     for (event, row) in events.iter().zip(&csv_rows) {
+        assert_eq!(event["attemptedIp"], "127.0.0.1");
         let csv_us: u64 = row[6].parse().unwrap();
         assert!((csv_us as f64 / 1000.0 - event["ms"].as_f64().unwrap()).abs() < 0.001);
         let aggregate = summary["rows"]

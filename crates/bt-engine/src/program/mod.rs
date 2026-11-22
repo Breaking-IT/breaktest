@@ -97,6 +97,7 @@ pub struct Flow {
     /// Variables the flow's overrides set, after the profile's.
     pub variables: Vec<(usize, Tpl)>,
     pub cookies: bool,
+    pub route: Arc<crate::settings::HttpSettings>,
     /// What a failed request does to the iteration.
     pub on_error: OnError,
 }
@@ -334,6 +335,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
                 profile: profile.map(str::to_owned),
                 variables,
                 cookies,
+                route: c.contexts[c.context].route.clone(),
                 on_error,
             },
         );

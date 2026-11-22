@@ -17,6 +17,7 @@ pub struct Sample<'a> {
     pub flow: Option<(&'a str, &'a str)>,
     pub transaction_id: Option<&'a str>,
     pub transaction_started: Option<std::time::Instant>,
+    pub attempted_ip: Option<std::net::IpAddr>,
     pub response_stats: Option<&'a crate::http::ResponseStats>,
     pub source_path: Option<&'a [String]>,
     pub kind: Kind,
@@ -47,6 +48,7 @@ impl<'a> Sample<'a> {
             flow: None,
             transaction_id: None,
             transaction_started: None,
+            attempted_ip: None,
             response_stats: None,
             source_path: None,
             kind,
@@ -308,6 +310,7 @@ impl Progress {
 /// One worker thread's results.
 pub struct Recorder {
     origin: std::time::Instant,
+    wall_origin: std::time::SystemTime,
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
     pub(crate) track_rpm: bool,
@@ -368,6 +371,7 @@ impl Recorder {
     ) -> Recorder {
         Recorder {
             origin: std::time::Instant::now(),
+            wall_origin: std::time::SystemTime::now(),
             precision,
             retain_summary: true,
             track_rpm: false,
@@ -542,6 +546,23 @@ impl Recorder {
             MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as f64,
             MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
         };
+        let measured_start = sample
+            .response_stats
+            .and_then(|stats| stats.started)
+            .or_else(|| {
+                (sample.kind == Kind::Transaction)
+                    .then_some(sample.transaction_started)
+                    .flatten()
+            });
+        let wall_start = measured_start
+            .map(|start| self.wall_origin + start.saturating_duration_since(self.origin))
+            .unwrap_or_else(|| {
+                end.checked_sub(sample.elapsed)
+                    .unwrap_or(std::time::UNIX_EPOCH)
+            });
+        let since_origin = wall_start
+            .duration_since(self.wall_origin)
+            .unwrap_or_default();
         let mut event = serde_json::json!({
             "type": "sample",
             "kind": sample.kind.as_str(),
@@ -555,10 +576,8 @@ impl Recorder {
             "transaction": sample.parent,
             "transactionId": sample.transaction_id,
             "transactionStartMs": sample.transaction_started.map(|start| start.saturating_duration_since(self.origin).as_secs_f64() * 1000.0),
-            "startMs": sample.response_stats.and_then(|stats| stats.started)
-                .or_else(|| (sample.kind == Kind::Transaction).then_some(sample.transaction_started).flatten())
-                .unwrap_or_else(|| std::time::Instant::now().checked_sub(sample.elapsed).unwrap_or(self.origin))
-                .saturating_duration_since(self.origin).as_secs_f64() * 1000.0,
+            "startMs": since_origin.as_secs_f64() * 1000.0,
+            "startEpochMs": wall_start.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
             "error": sample.error,
             "url": sample.detail.map(|d| d.url),
             "requestHeaders": sample.detail.map(|d| d.request_headers),
@@ -566,6 +585,7 @@ impl Recorder {
             "responseBody": sample.detail.and_then(|d| d.response_body),
             "requestBody": sample.detail.and_then(|d| d.request_body),
             "protocol": sample.detail.map(|d| d.protocol),
+            "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
         if sample.kind == Kind::Custom {
@@ -576,11 +596,6 @@ impl Recorder {
                 .unwrap_or_default()
                 .as_millis() as u64)
                 .into();
-            let origin = std::time::SystemTime::now() - self.origin.elapsed();
-            event["startMs"] =
-                (end.duration_since(origin).unwrap_or_default().as_secs_f64() * 1000.0 - ms)
-                    .max(0.0)
-                    .into();
         }
         if let Some((id, name)) = sample.flow {
             event["flowId"] = id.into();

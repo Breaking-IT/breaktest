@@ -1247,7 +1247,7 @@ impl Worker {
         let client = Client::new(
             self.tls.clone(),
             self.dns.clone(),
-            self.program.http.clone(),
+            flow.route.clone(),
             flow.cookies,
             self.program.connect_timeout,
         );
