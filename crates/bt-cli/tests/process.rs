@@ -256,19 +256,15 @@ fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second(
 
 #[test]
 fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
-    let (plan, _) = fixture();
-    edit_config(
-        &plan,
-        "{ flow: main, pacing: '10ms' }",
-        "{ flow: main, loops: 1 }",
-    );
-    write_flow(
-        &plan,
+    let dir = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let plan = project(
+        dir.path(),
+        listener.local_addr().unwrap(),
         r#"
       await vu.transaction("First", async () => {
         vu.sample("Shared", 12);
         await vu.get("/", { name: "HTTP smoke" });
-        await vu.sleep("1100ms");
         vu.sample("Shared", 60);
       });
       await vu.transaction("Second", async () => {
@@ -276,20 +272,45 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
       });
       vu.sample("Shared", 150);
     "#,
+        "{ flow: main, loops: 1 }",
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .env("BT_STUDIO_RUN_DETAILS", "1")
         .arg("run")
         .arg(&plan)
         .args(["--test", "load", "--events", "--workers", "2"])
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut events = Vec::new();
+    let mut released = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if !released
+            && event["type"] == "tick"
+            && event["finished"] == false
+            && event["rows"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["name"] == "Shared" && row["parent"] == "First")
+            })
+        {
+            // The two samples belong in different reporting intervals. Complete the HTTP
+            // request only once the CLI has actually published the first sample.
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            released = true;
+        }
+        events.push(event);
+    }
+    assert!(child.wait().unwrap().success());
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        released,
+        "no live percentile was published during the first transaction"
     );
-    let events = events(output.stdout);
     let summary = events.last().unwrap();
     let first_tick = events
         .iter()
@@ -332,7 +353,6 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
             assert_eq!(row[percentile], ticks[count - 1][percentile], "{row}");
         }
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
