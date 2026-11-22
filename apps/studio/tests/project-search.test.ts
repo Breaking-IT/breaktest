@@ -41,3 +41,9 @@ test("body flags include nested JSON keys and expressions, excluding other reque
   assert.deepEqual(matches.map(m => m.value), ["ticket","ticket","Ticket","ticket"]);
   assert.equal(search(indexSource(text, "flow.ts"), query).length, 0);
 });
+
+test("searching headers and query parameters visits each value once in source order", () => {
+  const text = 'await vu.post("/needle", {headers: {needle:"needle"}, query: {needle:"needle"}, json: {value:"needle"}});';
+  const matches = search(indexSource(text,"flow.ts"), {scope:["headers","parameters"], term:"needle", word:false, exact:true, regex:false});
+  assert.equal(replaceMatches(text,matches,"new",false),text.replaceAll('needle:"needle"','needle:"new"'));
+});

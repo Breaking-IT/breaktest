@@ -71,7 +71,7 @@ export function stagesOf(entry: any): { stages: any[]; written: boolean } {
   return { stages: modelOf(entry) === "open" ? [{}] : [{}], written: false };
 }
 
-const closedOnly = ["loops", "duration", "pacing"];
+const closedOnly = ["newUserEachIteration", "loops", "duration", "pacing"];
 const openOnly = ["arrivals", "maxUsers"];
 
 /** Switches a flow entry between the closed and the open model. Closed is the default and is
@@ -332,7 +332,7 @@ function openPoints(stages: any[], start: number): { points: [number, number][];
 }
 
 /** The users (closed) or new users per second (open) of each flow entry over time, as the
- * engine runs them: stages one after the other from `startAfter`, the last one holding until
+ * engine runs them: stages one after the other, the last one holding until
  * the test's duration unless it ends on 0. With `order: sequence` an entry starts when the
  * one before it has ended. An entry whose users stop after `loops` ends when they finish: it
  * is drawn up to the end of its stages, with the most it can still run as a dashed tail, and
@@ -347,7 +347,7 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
   const series = entries.map((entry, index): Series => {
     const model = modelOf(entry);
     const name = String(entry?.name ?? flowName(String(entry?.flow ?? "")) ?? "") || `Entry ${index + 1}`;
-    const start = (sequence && index > 0 ? previousEnd : 0) + (parseDuration(entry?.startAfter) ?? 0);
+    const start = sequence && index > 0 ? previousEnd : 0;
     const uncertain = sequence && waitsFor !== null;
     const before = uncertain ? `starts when ${waitsFor}'s users finish` : null;
     const { stages, written } = stagesOf(entry);

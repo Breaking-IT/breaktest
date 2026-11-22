@@ -151,6 +151,13 @@
             "null"
           ]
         },
+        "transaction": {
+          "description": "Enclosing transaction of the named request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "metric": {
           "$ref": "#/$defs/ThresholdMetric"
         },
@@ -320,35 +327,6 @@
             "boolean",
             "null"
           ]
-        },
-        "startAfter": {
-          "description": "Wait this long before this entry starts: after the run starts, or with\n`order: sequence` after the entry before it has finished. Stages count from here.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "maxRate": {
-          "description": "Most requests per time for this entry, for example `600/min`; requests wait for\ntheir turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "rateScope": {
-          "description": "Who shares `maxRate`: `workload` (default, all its users together) or `user` (each\nuser on its own).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RateScope"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "additionalProperties": false,
@@ -497,20 +475,6 @@
         "random"
       ]
     },
-    "RateScope": {
-      "oneOf": [
-        {
-          "description": "Shared by every user of the workload.",
-          "type": "string",
-          "const": "workload"
-        },
-        {
-          "description": "Each user keeps to the rate on its own.",
-          "type": "string",
-          "const": "user"
-        }
-      ]
-    },
     "Profile": {
       "description": "An environment: where requests go and with what. Profiles stand alone; one does not\ninherit from another.",
       "type": "object",
@@ -656,8 +620,33 @@
             }
           ]
         },
+        "dnsFamily": {
+          "description": "Address family for connections. Auto accepts both IPv4 and IPv6.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DnsFamily"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dnsPerUser": {
+          "description": "Resolve names independently for each virtual user. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "dnsServer": {
+          "description": "DNS server IP address, optionally with a port. Omitted uses the system resolver.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "hosts": {
-          "description": "Host names resolved to a fixed address instead of through DNS.",
+          "description": "Map a hostname to an IP address or another hostname when connecting.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -734,6 +723,14 @@
       "additionalProperties": false,
       "required": [
         "url"
+      ]
+    },
+    "DnsFamily": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "ipv4",
+        "ipv6"
       ]
     },
     "Auth": {
@@ -1037,6 +1034,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "newUserEachIteration": {
+          "description": "Start each closed-model iteration with a fresh virtual user.",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "overrides": {

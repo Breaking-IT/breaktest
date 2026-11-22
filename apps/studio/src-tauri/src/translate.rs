@@ -446,6 +446,7 @@ pub fn validate(kind: Kind, reply: &str) -> Result<Reply, String> {
             "put",
             "patch",
             "delete",
+            "head",
             "request",
             "sleep",
             "transaction",
@@ -891,6 +892,10 @@ mod tests {
                 .contains("must not call `vu.get`")
         );
         assert!(
+            refused(Kind::PostProcessor, "{\"after\": \"vu.head(\\\"/x\\\");\"}")
+                .contains("must not call `vu.head`")
+        );
+        assert!(
             refused(
                 Kind::PostProcessor,
                 "{\"statements\": \"vu.vars.a = \\\"1\\\";\"}"
@@ -940,7 +945,7 @@ mod tests {
 
     #[test]
     fn only_files_under_the_projects_scripts_folder_are_read() {
-        let dir = std::env::temp_dir().join(format!("bt-translate-paths-{}", uuid::Uuid::new_v4()));
+        let dir = bt_test_support::TestDir::new("translate-paths");
         std::fs::create_dir_all(dir.join("project/scripts")).unwrap();
         std::fs::write(dir.join("project/breaktest.config.ts"), "").unwrap();
         std::fs::write(dir.join("project/scripts/a-1.groovy"), "log.info('a')").unwrap();
@@ -988,12 +993,11 @@ mod tests {
         })
         .unwrap_err();
         assert!(refused.contains("not an imported script"), "{refused}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_large_script_or_an_unknown_agent_is_refused_before_anything_runs() {
-        let dir = std::env::temp_dir().join(format!("bt-translate-size-{}", uuid::Uuid::new_v4()));
+        let dir = bt_test_support::TestDir::new("translate-size");
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::write(
             dir.join("scripts/big.groovy"),
@@ -1034,12 +1038,12 @@ mod tests {
             .unwrap_err()
             .contains("too large to send")
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_agent_runs_without_tools_or_mcp_servers() {
-        let folder = Path::new("/tmp/bt-translate-x");
+        let temp = bt_test_support::TestDir::new("translate-x");
+        let folder: &Path = &temp;
         let claude = arguments("claude", folder, &folder.join("answer.txt"));
         assert_eq!(
             claude,
@@ -1061,11 +1065,14 @@ mod tests {
         let codex = arguments("codex", folder, &folder.join("answer.txt")).join(" ");
         for part in [
             "--sandbox read-only",
-            "-C /tmp/bt-translate-x",
+            &format!("-C {}", folder.display()),
             "-c mcp_servers={}",
             "--disable shell_tool",
             "--ephemeral",
-            "--output-last-message /tmp/bt-translate-x/answer.txt -",
+            &format!(
+                "--output-last-message {} -",
+                folder.join("answer.txt").display()
+            ),
         ] {
             assert!(codex.contains(part), "{part} in {codex}");
         }

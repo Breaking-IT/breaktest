@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   import type { Mode, UdpField } from "./udp-form";
   let { field, change, horizontal = false }: { field: UdpField; change: (mode: Mode, value?: string) => void; horizontal?: boolean } = $props();
   let mode: Mode = $derived(field.mode);
@@ -48,10 +49,10 @@
         <option value="keep">Keep</option><option value="discard">Discard after matching</option>
       </select>
     {:else if field.type === "data" || mode === "expression" || field.key === "url"}
-      <textarea data-variable-hints={mode === "hex" ? "off" : undefined} id={'udp-' + field.key} class:code={mode !== "text" || field.key === "url"} class:url={field.key === "url"}
+      <LocalFind editable label={field.label}><textarea data-variable-hints={mode === "hex" ? "off" : undefined} id={'udp-' + field.key} class:code={mode !== "text" || field.key === "url"} class:url={field.key === "url"}
         aria-describedby={field.help ? 'udp-help-' + field.key : undefined} bind:value={input} rows={field.type === "data" || field.key === "url" ? 3 : 1}
         spellcheck="false" placeholder={mode === "expression" ? hint || "TypeScript expression" : mode === "hex" ? "00 ff" : hint}
-        onchange={() => change(mode, input)}></textarea>
+        onchange={() => change(mode, input)}></textarea></LocalFind>
     {:else}
       <input id={'udp-' + field.key} type="text" placeholder={hint}
         value={input}

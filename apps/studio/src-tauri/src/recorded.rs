@@ -117,10 +117,14 @@ pub fn recorded_status(plan: String, buffers: HashMap<String, String>) -> Status
 pub fn recorded_clean(
     plan: String,
     buffers: HashMap<String, String>,
+    only: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
-    let status = status(&plan, buffers);
+    let mut status = status(&plan, buffers);
     if let Some(refusal) = status.refusal {
         return Err(refusal);
+    }
+    if let Some(ids) = only {
+        status.store.orphaned.retain(|id| ids.contains(id));
     }
     recorded::remove(Path::new(&status.store.dir), &status.store.orphaned)?;
     Ok(status.store.orphaned)
@@ -141,11 +145,8 @@ mod tests {
         )
     }
 
-    fn store(name: &str) -> (PathBuf, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn store(name: &str) -> (bt_test_support::TestDir, PathBuf) {
+        let dir = bt_test_support::TestDir::new(&format!("studio-recorded-{name}"));
         let plan = dir.join("shop.ts");
         std::fs::write(
             &plan,
@@ -185,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_recording_is_shown_with_its_body_as_text_or_as_what_is_known() {
-        let (dir, plan) = store("read");
+        let (_dir, plan) = store("read");
         let plan = plan.to_string_lossy().into_owned();
         let text = recorded_read(plan.clone(), "ka1".into()).unwrap();
         assert_eq!(text["response"]["status"], 200);
@@ -208,7 +209,21 @@ mod tests {
         );
         assert_eq!(long["response"]["body"]["size"], SHOWN_LIMIT + 10);
         assert!(recorded_read(plan, "nope".into()).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_request_cleans_only_its_unused_recording() {
+        let (_dir, plan) = store("targeted");
+        std::fs::write(&plan, flow(&["vu.get('/', { id: 'kb2' })"])).unwrap();
+        let removed = recorded_clean(
+            plan.display().to_string(),
+            HashMap::new(),
+            Some(vec!["ka1".into(), "kb2".into()]),
+        )
+        .unwrap();
+        assert_eq!(removed, ["ka1"]);
+        assert!(recorded_read(plan.display().to_string(), "kc3".into()).is_ok());
+        assert!(recorded_read(plan.display().to_string(), "kb2".into()).is_ok());
     }
 
     #[test]
@@ -233,10 +248,10 @@ mod tests {
         // A project that cannot be read names no recording: nothing may be removed then.
         let broken = HashMap::from([(path.clone(), "export default flow({".to_owned())]);
         assert!(recorded_status(path.clone(), broken.clone()).plan_errors);
-        assert!(recorded_clean(path.clone(), broken).is_err());
+        assert!(recorded_clean(path.clone(), broken, None).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
         assert_eq!(
-            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            recorded_clean(path.clone(), HashMap::new(), None).unwrap(),
             ["kc3"]
         );
         assert_eq!(
@@ -245,8 +260,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["ka1", "kb2"]
         );
-        assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            recorded_clean(path, HashMap::new(), None)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -256,17 +274,13 @@ mod tests {
         std::fs::write(&old, "version: 3\n").unwrap();
         let status = recorded_status(old.to_string_lossy().into_owned(), HashMap::new());
         assert!(status.plan_errors);
-        assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new()).is_err());
+        assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new(), None).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_typescript_project_names_its_recordings_by_id() {
-        let dir =
-            std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = bt_test_support::TestDir::new("studio-recorded-ts");
         let plan = dir.join("breaktest.config.ts");
         std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { id: 'kb2' });\n});\n").unwrap();
         let recording = |id: &str| recorded::Recording {
@@ -306,7 +320,6 @@ mod tests {
                 false
             )
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// What a HAR import writes: header sets spread into `headers`. They cannot name a
@@ -328,7 +341,7 @@ mod tests {
             (vec!["kc3".to_owned()], false, vec![])
         );
         assert_eq!(
-            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            recorded_clean(path.clone(), HashMap::new(), None).unwrap(),
             ["kc3"]
         );
         // An id only a run can know: nothing is removed, and the message says where.
@@ -339,13 +352,12 @@ mod tests {
         );
         assert!(status.plan_errors);
         assert_eq!(status.uncertain.len(), 1, "{:?}", status.uncertain);
-        let refused =
-            recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)])).unwrap_err();
+        let refused = recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)]), None)
+            .unwrap_err();
         assert!(
             refused.contains("shop.ts:5:11") && refused.contains("id: vu.vars.which"),
             "{refused}"
         );
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 2);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

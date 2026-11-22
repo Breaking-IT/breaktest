@@ -13,11 +13,11 @@
     type AssertDraft, type ExtractDraft, type PickedPart,
   } from "./rule-builder";
   import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, previewExtractor, splitHeader, type Assertion, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
-  import type { LiteralAccess } from "./literal-use";
+  import { variableReference, type LiteralAccess } from "./literal-use";
 
   let {
     kind, checks = [], extractors = [], responses, onAddCheck, onSetCheck, onRemoveCheck, onSetExtractor, onRemoveExtractor,
-    literals, confirm, pending = null, onPendingDone = () => {}, onEditAsForm,
+    literals, pending = null, onPendingDone = () => {}, onEditAsForm,
   }: {
     kind: "assert" | "extract";
     checks?: unknown[];
@@ -31,7 +31,6 @@
     onSetExtractor: (from: string | null, name: string, value: Extractor) => void;
     onRemoveExtractor: (name: string) => void;
     literals?: LiteralAccess;
-    confirm: (message: string) => Promise<boolean>;
     /** A pick handed over by the right-click menu; `n` counts the hand-overs. */
     pending?: { tab: "Assertions" | "Extractors"; pick: PickedPart; n: number } | null;
     /** The pending pick was taken: it is not taken again. */
@@ -64,7 +63,11 @@
     return [];
   });
   /** The value an extractor takes, when it is one a later request could send. */
-  const literal = $derived(xPreview && !xPreview.usedDefault && xPreview.value && xPreview.which !== "all" && xPreview.which !== "random" ? xPreview.value : null);
+  let searchOverride = $state<string | null>(null);
+  let listIndex = $state(0);
+  const index = $derived(xdraft.which === "all" ? listIndex : undefined);
+  const extracted = $derived(index !== undefined ? xPreview?.list?.[index] : xPreview?.value);
+  const literal = $derived(searchOverride ?? extracted ?? "");
   const uses = $derived(literal && literals ? literals.find(literal) : []);
   const useCount = $derived(uses.reduce((n, u) => n + u.count, 0));
   const savedName = $derived(open?.name ?? null);
@@ -76,7 +79,7 @@
 
   function focusBuilder() { queueMicrotask(() => builder?.querySelector<HTMLElement>("[data-first]")?.focus()); }
   function newRule() {
-    notice = null; lastPick = null;
+    notice = null; lastPick = null; searchOverride = null; listIndex = 0;
     if (kind === "assert") { adraft = emptyAssertDraft("status"); if (response) adraft.value = String(response.status); open = { index: null, name: null }; }
     else { xdraft = emptyExtractDraft(uniqueVariable("value")); open = { index: null, name: null }; }
     focusBuilder();
@@ -84,20 +87,20 @@
   function uniqueVariable(base: string) { let name = base; for (let n = 2; names.includes(name); n++) name = `${base}${n}`; return name; }
   function editCheck(index: number) {
     const draft = draftFromAssertion(checks[index]);
-    notice = null; lastPick = null;
+    notice = null; lastPick = null; searchOverride = null; listIndex = 0;
     if (!draft) { notice = { ok: false, text: "This check has more than one condition; edit it as a form." }; return; }
     adraft = draft; open = { index, name: null }; focusBuilder();
   }
   function editExtractor(name: string) {
     const found = extractors.find(([n]) => n === name);
     if (!found) return;
-    notice = null; lastPick = null;
+    notice = null; lastPick = null; searchOverride = null; listIndex = 0;
     xdraft = draftFromExtractor(name, found[1]); open = { index: null, name }; focusBuilder();
   }
   function close() { open = null; lastPick = null; }
 
   function onPick(pick: PickedPart) {
-    lastPick = pick; notice = null;
+    lastPick = pick; notice = null; searchOverride = null; listIndex = 0;
     if (kind === "assert") {
       const proposal = proposeAssertion(pick);
       if (!proposal) { notice = { ok: false, text: "Nothing to check in that selection." }; return; }
@@ -134,10 +137,12 @@
       open = null;
     } else {
       if (xProblem) return;
+      const added = open.name === null;
       onSetExtractor(open.name, xdraft.name, extractorFromDraft(xdraft));
       notice = { ok: true, text: open.name === null ? `Extractor ${xdraft.name} added.` : "Saved." };
       // Stays open on the saved extractor: its value can now be used in later requests.
       open = { index: null, name: xdraft.name };
+      if (added) literals?.review?.(xdraft.name, literal, index);
     }
   }
   function remove() {
@@ -147,12 +152,9 @@
     notice = { ok: true, text: "Removed." };
     open = null;
   }
-  async function useVariable() {
-    if (!literals || !literal || !savedName) return;
-    const list = uses.map((u) => `• ${u.label} (line ${u.line}): ${u.count}×`).join("\n");
-    const ref = `vu.vars.${savedName}`;
-    if (!(await confirm(`Send ${ref} instead of “${literal}” in ${uses.length} later request${uses.length === 1 ? "" : "s"}?\n\n${list}\n\nOne undo step takes it back.`))) return;
-    const done = literals.replace(literal, savedName);
+  function useVariable() {
+    if (!literals || !literal || !savedName || !savedUnchanged) return;
+    const done = literals.replace(literal, savedName, index);
     notice = { ok: done.ok, text: done.message, undo: done.ok };
   }
   function undoUse() { if (!literals) return; const done = literals.undo(); notice = { ok: done.ok, text: done.message }; }
@@ -263,6 +265,23 @@
       <form class="builder" bind:this={builder} onsubmit={save} onkeydown={keys} aria-label="Extractor builder">
         <h5>{open.name === null ? "New extractor" : `Extractor ${open.name}`}</h5>
         <div class="step"><span class="label">Variable</span><input data-first class="mono grow" bind:value={xdraft.name} spellcheck="false" aria-label="Variable name" /></div>
+        {#if literals && open.name !== null}
+          <div class="uses" role="group" aria-label="Search and replace in later samplers">
+            <h5>Search later samplers</h5>
+            {#if xdraft.which === "all"}
+              <label class="step">List index <input type="number" min="0" step="1" class="small" bind:value={listIndex} oninput={() => searchOverride = null} /></label>
+            {/if}
+            <label class="step">Find <input class="mono grow" placeholder="Value sent by later samplers" value={literal} oninput={e => { searchOverride = e.currentTarget.value; notice = null; }} onkeydown={e => { if (e.key === "Enter") e.preventDefault(); }} /></label>
+            {#if literal}
+              <div role="status">{useCount} {useCount === 1 ? "match" : "matches"} in {uses.length} later {uses.length === 1 ? "sampler" : "samplers"}</div>
+              {#if uses.length}
+                <details><summary>Matching samplers</summary><ul>{#each uses as u}<li>{u.label} <span class="dim">line {u.line} · {u.count}×</span></li>{/each}</ul></details>
+              {/if}
+            {/if}
+            {#if literals.review}<button type="button" disabled={!savedUnchanged} onclick={() => literals?.review?.(xdraft.name, literal, index)}>Review matches…</button>{/if}
+            <button type="button" disabled={!savedUnchanged || !useCount || (xdraft.which === "all" && (!Number.isSafeInteger(index) || listIndex < 0))} title={savedUnchanged ? undefined : "Save the extractor first"} onclick={useVariable}>Replace with {variableReference(open.name, index)}</button>
+          </div>
+        {/if}
         <div class="step"><span class="label">From</span>
           <Dropdown aria-label="Source" value={xdraft.from} options={EXTRACT_FROM} onchange={(v) => { xdraft = { ...xdraft, from: v as ExtractDraft["from"] }; }} />
           {#if xdraft.from === "variable"}<input class="mono" bind:value={xdraft.variable} placeholder="variable" aria-label="Variable to read" />{/if}
@@ -319,16 +338,6 @@
               {/if}
             {/if}
             {#each xPreview.notes as note}<div class="note">{note}</div>{/each}
-          </div>
-        {/if}
-        {#if literal && literals}
-          <div class="uses">
-            {#if uses.length}
-              <div>“{short(literal, 40)}” is sent literally by {uses.length} later request{uses.length === 1 ? "" : "s"}:</div>
-              <ul>{#each uses as u}<li><span class="mono">{u.label}</span> <span class="dim">line {u.line} · {u.count}×</span></li>{/each}</ul>
-              <button type="button" disabled={!savedUnchanged} title={savedUnchanged ? undefined : "Add or save the extractor first"} onclick={useVariable}>Use the variable in {uses.length} later request{uses.length === 1 ? "" : "s"} ({useCount}×)</button>
-              {#if literal.length < 4}<p class="dim">A short value may also match text that is not this value; check the list.</p>{/if}
-            {:else}<span class="dim">No later request in this flow sends “{short(literal, 40)}” literally.</span>{/if}
           </div>
         {/if}
         <div class="buttons">

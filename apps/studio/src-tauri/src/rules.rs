@@ -89,7 +89,9 @@ fn strip_enabled(data: &mut Value) {
 fn validate(data: &Value) -> Result<(), String> {
     let mut all = data.clone();
     strip_enabled(&mut all);
-    bt_import::correlate::parse_rules(&all.to_string()).map(|_| ())
+    bt_import::correlate::parse_rules(&all.to_string())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Writes the user's (`scope` = `user`) or the project's rule file, after checking it.
@@ -144,9 +146,7 @@ mod tests {
 
     #[test]
     fn project_rules_are_checked_saved_listed_and_tried() {
-        let root = std::env::temp_dir().join(format!("bt-studio-rules-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = bt_test_support::TestDir::new("studio-rules");
         let project = Some(root.to_string_lossy().into_owned());
         assert!(
             rules_load(project.clone())
@@ -181,15 +181,11 @@ mod tests {
             )
             .is_err()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_broken_file_opens_with_its_error_and_can_be_saved_over() {
-        let root =
-            std::env::temp_dir().join(format!("bt-studio-rules-broken-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = bt_test_support::TestDir::new("studio-rules-broken");
         std::fs::write(root.join("correlation-rules.json"), "{ not json").unwrap();
         let project = Some(root.to_string_lossy().into_owned());
         let file = rules_load(project.clone()).unwrap().project.unwrap();
@@ -203,7 +199,6 @@ mod tests {
                 .error
                 .is_none()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

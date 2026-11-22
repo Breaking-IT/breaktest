@@ -19,8 +19,18 @@
   const clip = $props.id();
   const scale = new ChartScale();
   $effect.pre(() => scale.update(step,0,points.length > 0));
-  const pixelsPerUs = $derived(220/(4000*scale.current.step));
-  const y = (us:number) => 252 - us*pixelsPerUs;
+  let yZoom = $state<TimeRange|null>(null);
+  const yRange = $derived<TimeRange>(yZoom ?? [0,4000*scale.current.step]);
+  const pixelsPerUs = $derived(220/(yRange[1]-yRange[0]));
+  const y = (us:number) => 252 - (us-yRange[0])*pixelsPerUs;
+  const yTicks = $derived.by(() => {
+    if (!yZoom) return scale.current.ticks;
+    const step=niceStep((yZoom[1]-yZoom[0])/4000);
+    const result=[];
+    for(let n=Math.ceil(yZoom[0]/1000/step); n*step<=yZoom[1]/1000; n++) result.push({value:n*step,opacity:1});
+    return result;
+  });
+  function reset(){yZoom=null;onReset();}
   let pointer = $state.raw<DOMPoint | null>(null);
   function hover(event:PointerEvent) {
     const transform = (event.currentTarget as SVGSVGElement).getScreenCTM();
@@ -34,10 +44,11 @@
     const from = startMs + lo*1000, to = startMs + hi*1000;
     const scaleX = 640/(to-from), scaleY = untrack(() => pixelsPerUs);
     const px = pointer.x-65, py = 252-pointer.y;
+    const [bottom,top]=yRange;
     let best: RawPoint | null = null, distance = Infinity;
     for (const sample of points) {
-      if (sample[0] < from || sample[0] > to) continue;
-      const dx = (sample[0]-from)*scaleX - px, dy = sample[1]*scaleY - py;
+      if (sample[0] < from || sample[0] > to || sample[1] < bottom || sample[1] > top) continue;
+      const dx = (sample[0]-from)*scaleX - px, dy = (sample[1]-bottom)*scaleY - py;
       const d = dx*dx + dy*dy;
       if (d < distance) { best = sample; distance = d; }
     }
@@ -56,23 +67,23 @@
   });
 </script>
 <dialog aria-label={"Raw response times for "+name} use:modal oncancel={onClose}>
-  <header><h2>{name}</h2><ChartClock {absolute} onChange={onTimeChange}/>{#if zoom}<button onclick={()=>onZoomAll(zoom!)}>Zoom All</button>{/if}<button onclick={onClose}>Close</button></header>
+  <header><h2>{name}</h2><ChartClock {absolute} onChange={onTimeChange}/>{#if zoom || yZoom}<button onclick={reset}>Reset zoom</button>{/if}{#if zoom}<button onclick={()=>onZoomAll(zoom!)}>Zoom All</button>{/if}<button onclick={onClose}>Close</button></header>
   <p>Raw response times · {points.length.toLocaleString()} of {Math.max(points.length,total).toLocaleString()} samples · <span class="ok">Success</span> / <span class="bad">Error</span></p>
-    <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} ondblclick={onReset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
+    <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom,vertical:{range:yRange,select:r=>{if(r[1]-r[0]>=1)yZoom=r;}}}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} ondblclick={reset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
       <text x="65" y="19">Response time (ms)</text>
       <defs>
         <clipPath id={clip}><rect x="63" y="30" width="644" height="224"/></clipPath>
         <clipPath id={clip+"-axis"}><rect x="0" y="23" width="705" height="238"/></clipPath>
       </defs>
       <g clip-path={"url(#"+clip+"-axis)"}>
-      {#each scale.current.ticks as {value,opacity} (value)}
+      {#each yTicks as {value,opacity} (value)}
         {@const pos = y(value*1000)}
         <line x1="65" x2="705" y1={pos} y2={pos} {opacity}/>
-        <text x="59" y={pos+4} text-anchor="end" {opacity}>{formatChartMetric(value,"ms",timingDecimals)}</text>
+        <text x="59" y={pos+4} text-anchor="end" {opacity}>{yZoom ? Number(value.toFixed(3)) : formatChartMetric(value,"ms",timingDecimals)}</text>
       {/each}
       </g>
       <g clip-path={"url(#"+clip+")"}>
-        <g transform={`translate(${x(0)},252) scale(${640/(range[1]-range[0])},${-pixelsPerUs})`}>
+        <g transform={`translate(${x(0)},${y(0)}) scale(${640/(range[1]-range[0])},${-pixelsPerUs})`}>
           <path d={dots.ok} fill="none" stroke="#41ae86" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           <path d={dots.error} fill="none" stroke="#e35f61" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
         </g>

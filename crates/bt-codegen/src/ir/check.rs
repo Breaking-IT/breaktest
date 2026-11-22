@@ -599,7 +599,7 @@ mod tests {
                 .into_iter()
                 .map(|p| format!("{}: {}", p.path, p.message))
                 .collect(),
-            Err(error) => vec![error],
+            Err(error) => vec![error.to_string()],
         }
     }
 

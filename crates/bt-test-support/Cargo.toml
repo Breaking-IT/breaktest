@@ -1,0 +1,15 @@
+[package]
+name = "bt-test-support"
+description = "Local servers and temporary folders shared by the workspace's tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+repository.workspace = true
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tempfile.workspace = true

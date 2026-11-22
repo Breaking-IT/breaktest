@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-curl-requests"
+description = "Enables the curl_requests command without any pre-configured scope."
+commands.allow = ["curl_requests"]
+
+[[permission]]
+identifier = "deny-curl-requests"
+description = "Denies the curl_requests command without any pre-configured scope."
+commands.deny = ["curl_requests"]

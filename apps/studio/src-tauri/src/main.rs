@@ -45,7 +45,7 @@ fn read_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn create_project(parent: PathBuf, name: String) -> Result<PathBuf, String> {
-    bt_codegen::starter::create(&parent, &name)
+    bt_codegen::starter::create(&parent, &name).map_err(|e| e.to_string())
 }
 
 /// A file or folder beside the plan, for the explorer's file tree.
@@ -116,7 +116,7 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 
 #[tauri::command]
 fn enable_editor_support(dir: String) -> Result<String, String> {
-    bt_plan::editor_support::enable(Path::new(&dir))
+    bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
 /// The files and folders under `dir` (the project folder, or the folder of a plan file).
@@ -124,6 +124,53 @@ fn enable_editor_support(dir: String) -> Result<String, String> {
 fn list_files(dir: String) -> Vec<FileEntry> {
     let root = Path::new(&dir);
     list_dir(root, root, 0, &mut 5000)
+}
+
+/// Add one directory or copy one dropped file without replacing an existing entry.
+#[tauri::command]
+fn add_project_entry(
+    root: String,
+    folder: String,
+    name: String,
+    source: Option<String>,
+) -> Result<(), String> {
+    let root = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    let dir = root
+        .join(folder)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !dir.starts_with(&root)
+        || Path::new(&name).file_name().and_then(|s| s.to_str()) != Some(name.as_str())
+    {
+        return Err("Choose a name inside the project folder".into());
+    }
+    let target = dir.join(name);
+    if let Some(source) = source {
+        let mut file = std::fs::File::open(source).map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
+            return Err("Drop individual files".into());
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        std::io::copy(&mut file, &mut staged).map_err(|e| e.to_string())?;
+        // Preserve executable and ordinary access bits, excluding privileged mode bits.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions =
+                std::fs::Permissions::from_mode(metadata.permissions().mode() & 0o777);
+            staged
+                .as_file()
+                .set_permissions(permissions)
+                .map_err(|e| e.to_string())?;
+        }
+        staged
+            .persist_noclobber(&target)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+    } else {
+        std::fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    Ok(())
 }
 
 /// Deletes one file of the project; the interface asks first.
@@ -221,7 +268,7 @@ fn har_correlations(
     options: bt_import::har::Options,
 ) -> Result<Vec<bt_import::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options)
+    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options).map_err(|e| e.to_string())
 }
 
 /// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its
@@ -240,6 +287,78 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
         &folder,
         &flow,
     )
+}
+
+/// Import into an existing editor buffer without writing a project or performing a request.
+#[tauri::command]
+fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String> {
+    use serde_json::{Map, Value, json};
+    let parsed = bt_import::curl::parse(
+        &text,
+        Path::new(&plan).parent().ok_or("Missing project folder")?,
+    )?;
+    let http = &parsed.har.connection;
+    let mut notes = parsed.notes;
+    if http.proxy.is_some()
+        || !http.auth.is_empty()
+        || !http.hosts.is_empty()
+        || http.client_certificate.is_some()
+    {
+        notes.push("Configure the curl authentication, proxy, host mappings or client certificate on the active profile.".into());
+    }
+    let mut calls = Vec::new();
+    for entry in parsed.har.entries {
+        let mut options = Map::new();
+        let headers: Map<_, _> = entry
+            .headers
+            .into_iter()
+            .map(|(k, v)| (k.to_lowercase(), Value::String(v)))
+            .collect();
+        if !headers.is_empty() {
+            options.insert("headers".into(), headers.into());
+        }
+        if let Some(post) = entry.post {
+            if let Some(text) = post.text {
+                options.insert("body".into(), text.into());
+            } else if !post.params.is_empty() {
+                let mut fields = Map::new();
+                let mut files = Vec::new();
+                for p in post.params {
+                    if let Some(file) = p.source_file {
+                        files.push(json!({"name":p.name,"file":file,"filename":p.file_name,"contentType":p.content_type}));
+                    } else {
+                        fields.insert(p.name, p.value.into());
+                    }
+                }
+                options.insert(
+                    "body".into(),
+                    json!({"multipart":{"fields":fields,"files":files}}),
+                );
+            }
+        }
+        if http.follow_redirects {
+            options.insert("followRedirects".into(), true.into());
+        }
+        if let Some(ms) = http.connect_timeout_ms {
+            options.insert("connectTimeout".into(), format!("{ms}ms").into());
+        }
+        if let Some(ms) = http.response_timeout_ms {
+            options.insert("timeout".into(), format!("{ms}ms").into());
+        }
+        if let Some(version) = &http.version {
+            options.insert("version".into(), json!(version));
+        }
+        calls.push(format!(
+            "vu.request({}, {}, {})",
+            json!(entry.method),
+            json!(entry.url),
+            Value::Object(options)
+        ));
+    }
+    if calls.is_empty() {
+        return Err("No requests found in the curl commands.".into());
+    }
+    Ok(json!({"calls":calls,"notes":notes}))
 }
 
 #[derive(Serialize)]
@@ -532,12 +651,27 @@ fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
     Ok(())
 }
 
+fn result_size(path: &Path) -> Option<u64> {
+    let meta = path.symlink_metadata().ok()?;
+    if meta.is_symlink() {
+        return Some(0);
+    }
+    if meta.is_file() {
+        return Some(meta.len());
+    }
+    std::fs::read_dir(path).ok()?.try_fold(0u64, |size, entry| {
+        size.checked_add(result_size(&entry.ok()?.path())?)
+    })
+}
+
 /// The saved runs of the project at `path` (its results directory), or what Studio's results
 /// view reads of one of them: its dashboard, the samples of one `series`, or the statistics or
 /// chart of a time `range`.
 #[tauri::command]
 async fn result_history(
     path: String,
+    sizes: Option<bool>,
+    log_offset: Option<u64>,
     id: Option<String>,
     series: Option<bt_results::Series>,
     range: Option<[f64; 2]>,
@@ -545,7 +679,22 @@ async fn result_history(
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
+        if let (Some(offset), Some(id)) = (log_offset, id.as_deref()) {
+            return Ok(tauri::ipc::Response::new(json(&bt_results::log_page(
+                &root, id, offset,
+            )?)?));
+        }
         let text = match (id, series, range, chart_width) {
+            (None, ..) if sizes == Some(true) => {
+                let mut rows = Vec::new();
+                for record in bt_results::list(&root)? {
+                    let bytes = result_size(&root.join(record.id()));
+                    let mut row = serde_json::to_value(record).map_err(|e| e.to_string())?;
+                    row["sizeBytes"] = bytes.into();
+                    rows.push(row);
+                }
+                json(&rows)?
+            }
             (None, ..) => json(&bt_results::list(&root)?)?,
             (Some(id), Some(series), range, _) => {
                 json(&bt_results::scatter(&root, &id, &series, range)?)?
@@ -715,6 +864,7 @@ fn main() {
             create_project,
             list_files,
             enable_editor_support,
+            add_project_entry,
             delete_file,
             save_plan,
             initial_path,
@@ -731,6 +881,7 @@ fn main() {
             har_analyze,
             har_import,
             curl_import,
+            curl_requests,
             har_correlations,
             recorder_settings::recorder_settings_load,
             recorder_settings::recorder_settings_save,
@@ -754,6 +905,7 @@ fn main() {
             rules::rules_files,
             menu::menu_recent,
             menu::menu_state,
+            menu::license_text,
             validation_window::validation_window,
             validation_window::validation_window_title,
             validation_window::validation_window_close,
@@ -776,8 +928,7 @@ mod script_file_tests {
     use super::*;
     #[test]
     fn a_save_over_a_file_changed_on_disk_is_refused() {
-        let dir = std::env::temp_dir().join(format!("bt-save-plan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bt_test_support::TestDir::new("save-plan");
         let path = dir.join("flows/a.ts").to_string_lossy().into_owned();
         // A new file, in a folder that does not exist yet.
         save_plan(path.clone(), "one".into(), None).unwrap();
@@ -795,7 +946,6 @@ mod script_file_tests {
         std::fs::write(&path, "agent").unwrap();
         save_plan(path.clone(), "mine".into(), Some("agent".into())).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -832,9 +982,7 @@ mod jmx_tests {
     use super::*;
     #[test]
     fn opening_a_jmx_converts_it_beside_itself_and_opens_the_plan() {
-        let dir = std::env::temp_dir().join(format!("bt-studio-jmx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = bt_test_support::TestDir::new("studio-jmx");
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
@@ -889,7 +1037,6 @@ mod jmx_tests {
         .unwrap();
         assert!(error.contains("has no enabled thread group"), "{error}");
         assert!(!dir.join("included-plan").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -897,9 +1044,42 @@ mod jmx_tests {
 mod project_tests {
     use super::*;
     #[test]
+    fn explorer_creates_directories_and_imports_binary_files_without_overwriting() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().to_string_lossy().into_owned();
+        let source = project.path().join("original.bin");
+        std::fs::write(&source, [0xff, 0, 1]).unwrap();
+        add_project_entry(root.clone(), String::new(), "nested".into(), None).unwrap();
+        let copy = || {
+            add_project_entry(
+                root.clone(),
+                "nested".into(),
+                "copy.bin".into(),
+                Some(source.to_string_lossy().into_owned()),
+            )
+        };
+        copy().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let copied = project.path().join("nested/copy.bin").metadata().unwrap();
+            assert_eq!(
+                copied.permissions().mode() & 0o777,
+                source.metadata().unwrap().permissions().mode() & 0o777
+            );
+        }
+        std::fs::write(&source, [3]).unwrap();
+        assert!(copy().is_err());
+        assert_eq!(
+            std::fs::read(project.path().join("nested/copy.bin")).unwrap(),
+            [0xff, 0, 1]
+        );
+        assert!(add_project_entry(root, "..".into(), "outside".into(), None).is_err());
+    }
+
+    #[test]
     fn the_file_tree_lists_folders_first_and_skips_hidden_files() {
-        let dir = std::env::temp_dir().join(format!("bt-studio-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bt_test_support::TestDir::new("studio-files");
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join("breaktest.config.ts"), "export default {};\n").unwrap();
@@ -918,7 +1098,6 @@ mod project_tests {
                 .children
                 .is_empty()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -926,11 +1105,8 @@ mod project_tests {
 mod typescript_import_tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("bt-studio-ts-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> bt_test_support::TestDir {
+        bt_test_support::TestDir::new(&format!("studio-ts-{name}"))
     }
 
     fn har(dir: &Path) -> String {
@@ -1030,7 +1206,22 @@ mod typescript_import_tests {
         .unwrap();
         assert!(error.contains("an import makes a project"), "{error}");
         assert!(!dir.join("shop.json").exists());
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn curl_paste_returns_only_request_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = dir.path().join("breaktest.config.ts");
+        let result = curl_requests(
+            "curl --max-time 2 -H 'X-Test: yes' --data-raw hello https://example.test/a".into(),
+            plan.display().to_string(),
+        )
+        .unwrap();
+        let call = result["calls"][0].as_str().unwrap();
+        assert!(call.contains(r#""POST", "https://example.test/a""#));
+        assert!(call.contains(r#""timeout":"2000ms""#));
+        assert!(call.contains(r#""body":"hello""#));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -1055,6 +1246,5 @@ mod typescript_import_tests {
             "{text}"
         );
         assert!(bt_plan::typescript::prepare(&config).is_ok());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

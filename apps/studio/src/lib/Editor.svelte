@@ -9,7 +9,7 @@
   import { keymap, runScopeHandlers } from "@codemirror/view";
   import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
   import { indentUnit } from "@codemirror/language";
-  import { SearchQuery, search, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from "@codemirror/search";
+  import { search, openSearchPanel } from "@codemirror/search";
   import { typescriptEditing, nameOf, type EditorProject } from "./ts-editor";
   import { tsClient } from "./ts-client";
   import type { Problem } from "./ts-service";
@@ -73,19 +73,6 @@
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "var(--select)" },
     ".cm-tooltip": { backgroundColor: "var(--raised)", border: "1px solid var(--line)", color: "var(--text)", borderRadius: "6px" },
     ".cm-foldPlaceholder": { backgroundColor: "var(--select)", color: "var(--accent)", border: "1px solid var(--line)", fontFamily: "var(--mono)", padding: "0 6px", marginLeft: "6px", cursor: "pointer" },
-    ".cm-search": { display: "grid", gridTemplateColumns: "minmax(140px, 1fr) repeat(6, auto)", alignItems: "center", gap: "8px", padding: "12px 36px 12px 12px !important", fontFamily: "var(--sans)", borderTop: "1px solid var(--line)" },
-    ".cm-search .cm-textfield": { background: "var(--panel)", color: "var(--text)", border: "1px solid var(--line)", borderRadius: "6px", padding: "7px 9px", fontSize: "12px", minWidth: "180px", outline: "none" },
-    ".cm-search .cm-textfield:focus": { borderColor: "var(--accent)", boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent)" },
-    ".cm-search .cm-button": { background: "var(--panel)", color: "var(--text)", border: "1px solid var(--line)", borderRadius: "6px", padding: "6px 10px", fontSize: "12px", textTransform: "capitalize", cursor: "pointer" },
-    ".cm-search .cm-button:hover": { background: "var(--select)" },
-    ".cm-search .cm-button:disabled": { opacity: "0.4", cursor: "default" },
-    ".cm-search label": { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "var(--dim)" },
-    ".cm-search input[type=checkbox]": { accentColor: "var(--accent)" },
-    ".cm-search input[name=replace]": { gridColumn: "1", gridRow: "2" },
-    ".cm-search button[name=replace]": { gridColumn: "2 / span 2", gridRow: "2" },
-    ".cm-search button[name=replaceAll]": { gridColumn: "4 / span 2", gridRow: "2" },
-    ".cm-search br": { display: "none" },
-    ".cm-search button[name=close]": { color: "var(--dim)", padding: "6px", fontSize: "18px", top: "5px", right: "6px" },
     ".cm-panels": { backgroundColor: "var(--raised)", color: "var(--text)" },
   });
 
@@ -103,8 +90,7 @@
       state: EditorState.create({
         doc: text,
         extensions: [
-          basicSetup, search(),
-          Prec.highest(keymap.of([{key:"Mod-f",run:()=>{find();return true;}}])),
+          basicSetup, search({top:true}),
           language.of(syntaxFor()),
           assist.of(assistFor()),
           indentUnit.of("  "), idPreference.of(showRequestIds.of(idsShown)),
@@ -240,35 +226,13 @@
   }
 
   /** Opens Find / Replace in the file in the editor. */
-  let searching = $state(false);
-  let term = $state(""), replacement = $state("");
-  let caseSensitive = $state(false), regexp = $state(false), wholeWord = $state(false);
-  let matches = $state(0);
-  let valid = $state(false);
   export function find() {
-    if (!view) return;
-    const selection = view.state.selection.main;
-    if (!selection.empty) term = view.state.sliceDoc(selection.from,selection.to);
-    searching = true;
+    if (view) openSearchPanel(view);
   }
-  function openFind(dialog:HTMLDialogElement) {
-    dialog.showModal();
-    dialog.querySelector("input")?.select();
+  function localFind(node:HTMLElement) {
+    node.addEventListener("studio-find",find);
+    return {destroy(){node.removeEventListener("studio-find",find);}};
   }
-  function closeFind() { searching=false; view?.focus(); }
-  $effect(()=>{
-    if(!searching || !view) return;
-    void text;
-    const query = new SearchQuery({search:term, replace:replacement, caseSensitive, regexp, wholeWord});
-    view.dispatch({effects:setSearchQuery.of(query)});
-    valid=query.valid;
-    let count=0;
-    if(query.valid){
-      const cursor=query.getCursor(view.state);
-      while(!cursor.next().done) count++;
-    }
-    matches=count;
-  });
 
   /** Undoes the last edit of the file in the editor, as ⌘Z in the editor does; false when
    * there is nothing to undo. */
@@ -287,7 +251,7 @@
   }
 </script>
 
-<div class="code-editor">
+<div class="code-editor" data-local-find use:localFind>
   <div class="tools" aria-label="Code tools">
     {#if isTypeScript(file)}<label><input type="checkbox" checked={idsShown} onchange={toggleIds} /> Show request ids</label>{/if}
     <button class="ghost" onclick={find}>Find / Replace</button>
@@ -295,25 +259,45 @@
   <div class="editor" bind:this={host}></div>
 </div>
 
-{#if searching}
-  <dialog aria-label="Find / Replace in file" use:openFind oncancel={closeFind}>
-    <header><strong>Find / Replace in file</strong><button aria-label="Close" onclick={closeFind}>×</button></header>
-    <label>Find <input bind:value={term} onkeydown={e=>{if(e.key==="Enter" && matches && view){e.preventDefault();(e.shiftKey?findPrevious:findNext)(view);}}} /></label>
-    <span role="status">{term && !valid ? "Invalid pattern" : matches+" match"+(matches===1?"":"es")}</span>
-    <label>Replace with <input bind:value={replacement} /></label>
-    <div class="find-options"><label><input type="checkbox" bind:checked={caseSensitive}/> Match case</label><label><input type="checkbox" bind:checked={wholeWord}/> Whole word</label><label><input type="checkbox" bind:checked={regexp}/> Regex</label></div>
-    <div class="find-options"><button disabled={!matches} onclick={()=>view && findPrevious(view)}>Previous</button><button disabled={!matches} onclick={()=>view && findNext(view)}>Next</button><button disabled={!matches} onclick={()=>view && replaceNext(view)}>Replace</button><button disabled={!matches} onclick={()=>view && replaceAll(view)}>Replace all</button></div>
-  </dialog>
-{/if}
 <style>
-  dialog { width:min(420px,90vw); padding:16px; border:1px solid var(--line); border-radius:10px; color:var(--text); background:var(--panel) }
-  dialog header, .find-options { display:flex; align-items:center; gap:8px; margin:8px 0 }
-  dialog header { justify-content:space-between }
-  dialog > label { display:grid; gap:4px; margin:8px 0 }
-  dialog [role=status] { font-size:12px; color:var(--dim) }
-  dialog::backdrop { background:#0004 }
-
   .code-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .editor { container-type:inline-size; }
+  .editor :global(.cm-panel.cm-search) {
+    display:grid; align-items:center; justify-content:start;
+    grid-template-columns:minmax(110px, 260px) repeat(6,max-content);
+    grid-template-areas:"find next prev all case regex word" "with one bulk bulk . . .";
+    gap:4px 6px; padding:6px 30px 6px 8px; font:12px var(--sans);
+  }
+  .editor :global(.cm-search [name=search]) { grid-area:find; }
+  .editor :global(.cm-search input[name=replace]) { grid-area:with; }
+  .editor :global(.cm-search [name=next]) { grid-area:next; }
+  .editor :global(.cm-search [name=prev]) { grid-area:prev; }
+  .editor :global(.cm-search [name=select]) { grid-area:all; }
+  .editor :global(.cm-search button[name=replace]) { grid-area:one; }
+  .editor :global(.cm-search [name=replaceAll]) { grid-area:bulk; justify-self:start; }
+  .editor :global(.cm-search label:has([name=case])) { grid-area:case; }
+  .editor :global(.cm-search label:has([name=re])) { grid-area:regex; }
+  .editor :global(.cm-search label:has([name=word])) { grid-area:word; }
+  .editor :global(.cm-panel.cm-search .cm-textfield), .editor :global(.cm-panel.cm-search .cm-button) {
+    box-sizing:border-box; margin:0; height:25px; padding:2px 8px; border:1px solid var(--line); border-radius:4px; font:inherit; color:var(--text);
+  }
+  .editor :global(.cm-search .cm-textfield) { min-width:0; width:100%; background:var(--bg); }
+  .editor :global(.cm-search .cm-button) { background:var(--panel); text-transform:capitalize; }
+  .editor :global(.cm-panel.cm-search label) { display:flex; align-items:center; gap:4px; margin:0; font:inherit; color:var(--dim); }
+  .editor :global(.cm-panel.cm-search input[type=checkbox]) { margin:0; }
+  .editor :global(.cm-search br) { display:none; }
+  @container (max-width:620px) {
+    .editor :global(.cm-panel.cm-search) {
+      grid-template-columns:minmax(90px,220px) repeat(3,max-content);
+      grid-template-areas:"find next prev all" "with one bulk bulk" "case regex word word";
+    }
+  }
+  @container (max-width:335px) {
+    .editor :global(.cm-panel.cm-search) {
+      grid-template-columns:repeat(3,minmax(0,1fr)); justify-content:stretch;
+      grid-template-areas:"find find find" "next prev all" "with with with" "one bulk bulk" "case regex word";
+    }
+  }
   .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .tools label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; }
   .tools button { font-size: 11px; padding: 3px 6px; }

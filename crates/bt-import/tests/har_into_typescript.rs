@@ -31,10 +31,8 @@ fn recording(base: &str) -> String {
     json!({"log": {"entries": [entry(0, &format!("{base}/api/home")), entry(11, &format!("{base}/api/products?page=1"))]}}).to_string()
 }
 
-fn project(name: &str, config: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-import-har-ts-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn project(name: &str, config: &str) -> bt_test_support::TestDir {
+    let dir = bt_test_support::TestDir::new(&format!("import-har-ts-{name}"));
     std::fs::write(dir.join("breaktest.config.ts"), config).unwrap();
     dir
 }
@@ -232,7 +230,9 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
 
     // The same flow id again: refused, and the project is as it was.
     let before = snapshot(&dir);
-    let error = import(&har, &config, "recorded-shop", think()).unwrap_err();
+    let error = import(&har, &config, "recorded-shop", think())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("flows/recorded-shop.ts"), "{error}");
     assert_eq!(snapshot(&dir), before);
     // Another id: its own export, test and recordings; the variables the profile has are kept.
@@ -264,7 +264,6 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
             && status.shared.is_empty(),
         "{status:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -295,7 +294,6 @@ fn requests_keep_their_address_when_the_project_goes_elsewhere() {
     // A test of its own, in the layout of the tests around it.
     assert!(std::fs::read_to_string(&config).unwrap().contains("        load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] },\n        shop: {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: shop,\n                    loops: 1,\n                },\n            ],\n        },\n    },"));
     resolved(&config);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -333,7 +331,6 @@ fn a_computed_project_gets_the_module_and_import_and_a_note_of_what_to_add() {
     );
     assert!(dir.join("flows/shop.ts").is_file());
     bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -346,10 +343,10 @@ fn a_configuration_that_does_not_parse_is_refused_before_anything_is_written() {
     assert!(
         import(&har, &config, "shop", Default::default())
             .unwrap_err()
+            .to_string()
             .contains("does not parse")
     );
     assert_eq!(snapshot(&dir), before);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -364,11 +361,12 @@ fn a_project_that_would_not_read_afterwards_is_put_back_as_it_was() {
     let har = dir.join("shop.har");
     std::fs::write(&har, recording("http://localhost")).unwrap();
     let before = snapshot(&dir);
-    let error = import(&har, &config, "shop", think()).unwrap_err();
+    let error = import(&har, &config, "shop", think())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("nothing was imported"), "{error}");
     assert_eq!(snapshot(&dir), before);
     assert!(!dir.join("flows").exists() && !dir.join("recorded").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -402,7 +400,6 @@ fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address
         imported.notes
     );
     resolved(&config);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -446,6 +443,5 @@ fn only_an_untouched_studio_starter_is_replaced() {
                 "https://shop.example"
             })
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

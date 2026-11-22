@@ -4,7 +4,10 @@
   import EditRun from "./EditRun.svelte";
   import Dropdown from "./Dropdown.svelte";
   import ResultStatus from "./ResultStatus.svelte";
+  import RunLog from "./RunLog.svelte";
   import Results from "./Results.svelte";
+  import {formatChartMetric,timingDigits} from "./live-chart";
+  import RunComparison from "./RunComparison.svelte";
   import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
   let {api, plan, tests, revision}: {api:Backend; plan:string; tests:string[]; revision:number} = $props();
   let transferring = $state(false), transferError = $state("");
@@ -18,12 +21,32 @@
     finally { transferring = false; }
   }
   let refresh = $state(0), selected = $state<RunRecord|null>(null);
+  let comparing = $state(false), testA = $state<RunRecord|null>(null);
+  let comparison = $state<[RunRecord, RunRecord] | null>(null);
   let testFilter = $state("");
   let checked = $state<string[]>([]), editing = $state<RunRecord[]>([]), deleting = $state(false);
   let notice = $state("");
   function edit(runs: RunRecord[], remove = false) { editing = runs; deleting = remove; notice = ""; }
   function saved(message: string) { editing = []; checked = []; notice = message; refresh++; }
   function editable(run: RunRecord) { return run.status !== "unfinalized" && run.status !== "unreadable"; }
+  function comparable(run: RunRecord) { return editable(run) && run.status !== "interrupted" && !!run.totals; }
+  function chooseForComparison(run: RunRecord) {
+    if (!comparable(run) || run.id === testA?.id) return;
+    if (!testA) { testA = run; return; }
+    comparison = [testA, run];
+    window.history.pushState({
+      ...window.history.state, studioResult: { plan, compare: [testA.id, run.id] },
+    }, "");
+    comparing = false; testA = null;
+  }
+  function swapTests() {
+    if (!comparison) return;
+    const [a, b] = comparison;
+    window.history.replaceState({
+      ...window.history.state, studioResult: { plan, compare: [b.id, a.id] },
+    }, "");
+    comparison = [b, a];
+  }
   function filterOptions(runs: RunRecord[]) {
     const counts = new Map(tests.map(test => [test, 0]));
     for (const {test} of runs) if (test) counts.set(test, (counts.get(test) ?? 0) + 1);
@@ -31,9 +54,9 @@
       ...Array.from(counts, ([value,count]) => ({value,label:`${value} (${count})`}))];
   }
   const list = $derived.by(() => { void revision; void refresh; return api.history(plan); });
-  function currentRunId(): string | null {
-    const entry = window.history.state?.studioResult;
-    return entry?.plan === plan ? entry.id : null;
+  function currentEntry() {
+    const entry = window.history.state?.studioResult as {plan:string; id?:string; baseline?:string; compare?:[string,string]} | undefined;
+    return entry?.plan === plan ? entry : null;
   }
 
   function openRun(run: RunRecord) {
@@ -42,20 +65,36 @@
   }
 
   function restoreSelection() {
-    const id = currentRunId();
+    const entry = currentEntry();
     selected = null;
-    if (id) list.then(runs => {
-      if (currentRunId() === id) selected = runs.find(run => run.id === id) ?? null;
+    comparison = null;
+    comparing = false; testA = null;
+    if (entry) list.then(runs => {
+      const active = currentEntry();
+      if (entry.compare) {
+        const [aId, bId] = entry.compare;
+        if (active?.compare?.[0] !== aId || active.compare[1] !== bId) return;
+        const a = runs.find(run => run.id === aId && comparable(run));
+        const b = runs.find(run => run.id === bId && comparable(run));
+        if (a && b && a.id !== b.id) comparison = [a, b];
+        else notice = "One of the compared runs is no longer available.";
+      } else if (entry.baseline && active?.baseline === entry.baseline) {
+        testA = runs.find(run => run.id === entry.baseline && comparable(run)) ?? null;
+        comparing = !!testA;
+      } else if (entry.id && active?.id === entry.id) {
+        selected = runs.find(run => run.id === entry.id) ?? null;
+      }
     }).catch(() => {}); // The list view displays history lookup errors.
   }
   onMount(restoreSelection);
 
   function backToList() {
-    if (selected && currentRunId() === selected.id) window.history.back();
+    const entry = currentEntry();
+    if ((selected && entry?.id === selected.id) || (comparison && entry?.compare)) window.history.back();
   }
 
   function handleBackKey(event: KeyboardEvent) {
-    if (!selected || event.defaultPrevented || event.shiftKey || event.ctrlKey) return;
+    if ((!selected && !comparison) || event.defaultPrevented || event.shiftKey || event.ctrlKey) return;
     if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]")) return;
     const back = event.altKey ? event.key === "ArrowLeft"
       : event.metaKey ? event.key === "[" || event.code === "BracketLeft" || event.key === "ArrowLeft"
@@ -69,7 +108,7 @@
   let mouseBackPressed = false;
   function handleBackMouse(event: MouseEvent) {
     if (event.button !== 3) return;
-    if (event.type === "mousedown") mouseBackPressed = selected !== null;
+    if (event.type === "mousedown") mouseBackPressed = selected !== null || comparison !== null;
     if (!mouseBackPressed) return;
     event.preventDefault();
     if (event.type === "mouseup") backToList();
@@ -94,9 +133,6 @@
     const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
     return seconds != null && Number.isFinite(seconds) && seconds >= 0 ? formatDuration(seconds) : "—";
   }
-  const fields = [["count","Count"],["errors","Errors"],["min","Min"],["avg","Avg"],["p50","P50"],["p75","P75"],
-    ["p90","P90"],["p95","P95"],["p99","P99"],["max","Max"]] as const;
-  const groups = ["requests","transactions"] as const;
   let rawPoints = $state.raw(new Map<string,RawPoint[]>());
   let scatterMessage = $state("");
   let scatterVersion = 0;
@@ -124,10 +160,18 @@
       {#if run.description}<p>{run.description}</p>{/if}
     </div>
   {/snippet}
-  {#snippet allRuns()}<button onclick={backToList}>All runs</button>{/snippet}
+  {#snippet allRuns()}
+    {#if selected && comparable(selected)}
+      <button onclick={()=>{
+        testA=selected; comparing=true; selected=null; testFilter="";
+        window.history.pushState({...window.history.state,studioResult:{plan,baseline:testA!.id}}, "");
+      }}>Compare</button>
+    {/if}<button onclick={backToList}>All runs</button>{/snippet}
   {#if transferError}<p class="bad" role="alert">{transferError}</p>{/if}
-  {#if selected}
-    {#if !selected.totals || loadError}<header>{@render heading(selected)}{@render allRuns()}</header>{/if}
+  {#if comparison}
+    <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={backToList} />
+  {:else if selected}
+    {#if !selected.totals || loadError}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
     {#if selected.error}<p class="bad">{selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError}</p>
     {:else if selected.totals}
@@ -139,29 +183,13 @@
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>
             {#snippet historyHeading()}{#if selected}{@render heading(selected)}{/if}{/snippet}
             {#snippet historyAction()}{@render allRuns()}{/snippet}
-            {#snippet finalStatistics()}
-              {#if data}<details class="final-stats"><summary>Final statistics</summary>
-                {#each groups as group}
-                  {#if data.finalStatistics[group].length}
-                    <h3>{group==="requests" ? "Requests" : "Transactions"}</h3>
-                    <p class="dim">Response times in milliseconds · {number(selected?.totals?.[group].maxRpm)} peak passed per minute</p>
-                    <div class="scroll"><table>
-                      <thead><tr><th>Name</th>{#each fields as [,label]}<th>{label}</th>{/each}</tr></thead>
-                      <tbody><tr><th>Overall</th>{#each fields as [field]}<td>{number(selected?.totals?.[group][field])}</td>{/each}</tr>
-                        {#each data.finalStatistics[group] as row}<tr><th>{row.parent ? row.parent+" / " : ""}{row.name}</th>{#each fields as [field]}<td>{number(row[field])}</td>{/each}</tr>{/each}
-                      </tbody>
-                    </table></div>
-                  {/if}
-                {/each}
-              </details>{/if}
-            {/snippet}
           </Results>
         </div>
       {/key}
     {:else}<p>Final statistics are unavailable for this run.</p>{/if}
   {:else}
     <header><h1>Results</h1><div class="actions">
-      <button onclick={importRun} disabled={transferring}>{transferring ? "Importing…" : "Import result…"}</button>
+      <button onclick={importRun} disabled={transferring || comparing}>{transferring ? "Importing…" : "Import result…"}</button>
       <button onclick={() => refresh++}>Refresh</button>
     </div></header>
     {#await list}<p>Loading runs…</p>
@@ -170,15 +198,27 @@
       {@const available = filtered.filter(editable)}
       {@const chosen = available.filter(run => checked.includes(run.id))}
       <div class="tools"><label class="filter">Test <Dropdown aria-label="Filter by test" value={testFilter} onchange={v=>{testFilter=v;checked=[];notice="";}} options={filterOptions(runs)} /></label>
-        {#if chosen.length}<button onclick={()=>edit(chosen,true)}>Delete selected ({chosen.length})…</button>{/if}
+        {#if comparing}
+          <button onclick={()=>{comparing=false;testA=null;window.history.replaceState({...window.history.state,studioResult:null},"");}}>Cancel comparison</button>
+        {:else}
+          <button onclick={()=>{comparing=true;notice="";}} disabled={transferring || runs.filter(comparable).length < 2}>Compare</button>
+          {#if chosen.length}<button onclick={()=>edit(chosen,true)}>Delete selected ({chosen.length})…</button>{/if}
+        {/if}
         {#if notice}<span role="status">{notice}</span>{/if}
       </div>
-      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th><input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/></th><th>Run</th><th>Status</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th><th aria-label="Actions"></th></tr></thead>
-        <tbody>{#each filtered as run (run.id)}<tr>
-          <td><input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/></td>
-          <th><button class="name" onclick={()=>openRun(run)}>{run.name}</button>{#if run.description}<small>{run.description}</small>{/if}</th>
+      {#if comparing}
+        <p class="compare-prompt" role="status">
+          {#if testA}<span><strong>Test A</strong> · {testA.name} · {date(testA.startedMs)}</span>{/if}
+          <span>Select a run for <strong>Test {testA ? "B" : "A"}</strong>.</span>
+        </p>
+      {/if}
+      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th aria-label="Selection">{#if !comparing}<input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/>{/if}</th><th>Run</th><th>Status</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th>{#if !comparing}<th aria-label="Actions"></th>{/if}</tr></thead>
+        <tbody>{#each filtered as run (run.id)}<tr class:baseline={comparing && testA?.id === run.id}>
+          <td>{#if comparing}{#if testA?.id === run.id}<strong>A</strong>{/if}{:else}<input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/>{/if}</td>
+          <th>{#if comparing}<button class="name pick" aria-label={`Select ${run.name} as Test ${testA ? "B" : "A"}`} disabled={!comparable(run) || run.id === testA?.id} onclick={()=>chooseForComparison(run)}>{run.name}</button>{:else}<button class="name" onclick={()=>openRun(run)}>{run.name}</button>{/if}{#if run.description}<small>{run.description}</small>{/if}</th>
           <td><ResultStatus status={run.status} rules={run.thresholds} name={run.name} /></td>
-          <td>{date(run.startedMs)}</td><td>{runTime(run)}</td><td>{number(run.maxVus)}</td><td>{number(run.totals?.requests.count)}</td><td>{number(run.totals?.requests.errors)}</td><td>{number(run.totals?.requests.avg)}</td><td>{number(run.totals?.requests.p95)}</td><td><button aria-label={"Edit "+run.name} disabled={!editable(run)} onclick={()=>edit([run],run.status==="interrupted")}>{run.status==="interrupted" ? "Delete interrupted run…" : "Edit…"}</button></td>
+          <td>{date(run.startedMs)}</td><td>{runTime(run)}</td><td>{number(run.maxVus)}</td><td>{number(run.totals?.requests.count)}</td><td>{number(run.totals?.requests.errors)}</td><td>{formatChartMetric(run.totals?.requests.avg,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td><td>{formatChartMetric(run.totals?.requests.p95,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td>
+          {#if !comparing}<td><button aria-label={"Edit "+run.name} disabled={!editable(run)} onclick={()=>edit([run],run.status==="interrupted")}>{run.status==="interrupted" ? "Delete interrupted run…" : "Edit…"}</button></td>{/if}
         </tr>{/each}</tbody></table></div>
       {:else if testFilter}<p>No stored runs for {testFilter}.</p>
       {:else}<p>No stored runs yet. Import a result to view it here.</p>{/if}
@@ -189,6 +229,8 @@
 <style>
   .actions {display:flex;gap:8px}
   .tools {display:flex;gap:14px;align-items:center;flex-wrap:wrap}.tools [role=status]{color:var(--dim)}
+  .compare-prompt {display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 12px;margin:0 0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+  .runs tr.baseline,.runs tr.baseline:hover {background:var(--select)}
   .runs th:nth-child(2){text-align:left}.runs td:first-child,.runs th:first-child{width:1%;text-align:center}
   .filter { display:flex; align-items:center; gap:8px; margin:12px 0; }
   .history { overflow:auto; padding:24px clamp(16px,4vw,64px); background:var(--panel); min-width:0 }
@@ -206,7 +248,11 @@
   .scroll { overflow-x:auto } table { border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums }
   th,td { text-align:right;padding:10px;border-bottom:1px solid var(--line);white-space:nowrap }
   th:first-child {text-align:left} thead th,small {color:var(--dim)} small {display:block;white-space:normal;font-weight:normal}
-  .final-stats {margin:14px 0;font-size:12px;}
-  .final-stats summary {cursor:pointer;}
+  .runs tbody tr {position:relative}
+  .runs tbody tr:hover {background:var(--bg)}
+  .runs .name::after {content:"";position:absolute;inset:0;cursor:pointer}
+  .runs tbody td :global(button), .runs tbody input {position:relative;z-index:1}
+  .runs th:nth-child(3),.runs td:nth-child(3) {text-align:center}
+  .pick::after {z-index:2}.pick:disabled::after {cursor:default}
   .name {border:none;color:var(--accent);background:none;padding:0}
 </style>

@@ -44,6 +44,9 @@ pub struct Threshold {
     /// Optional exact sample name. Omit to pool all samples of this scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Enclosing transaction of the named request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction: Option<String>,
     pub metric: ThresholdMetric,
     #[serde(default)]
     pub condition: ThresholdCondition,
@@ -175,18 +178,6 @@ pub struct Workload {
     /// Start every iteration as a new user: no cookies, connections or TLS sessions kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_user_each_iteration: Option<bool>,
-    /// Wait this long before this entry starts: after the run starts, or with
-    /// `order: sequence` after the entry before it has finished. Stages count from here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_after: Option<Dur>,
-    /// Most requests per time for this entry, for example `600/min`; requests wait for
-    /// their turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_rate: Option<String>,
-    /// Who shares `maxRate`: `workload` (default, all its users together) or `user` (each
-    /// user on its own).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate_scope: Option<RateScope>,
 }
 
 impl Workload {

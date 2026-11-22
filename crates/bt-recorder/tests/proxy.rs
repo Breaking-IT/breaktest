@@ -10,11 +10,8 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-proxy-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> bt_test_support::TestDir {
+    bt_test_support::TestDir::new(&format!("proxy-{name}"))
 }
 
 /// Plain HTTP: a form with a fresh token, and a POST that needs it.
@@ -142,7 +139,7 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     let plain = plain_server();
     let ca_dir = temp("ca");
     let mut options = proxy::ProxyOptions::new(0);
-    options.ca_dir = ca_dir.clone();
+    options.ca_dir = ca_dir.to_path_buf();
     options.insecure_upstream = true;
     options.exclude = vec!["ignored.invalid".into()];
     let authority = proxy::Authority::load_or_create(&options.ca_dir, options.ca_days).unwrap();
@@ -151,7 +148,7 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     let recording = proxy::start(options).unwrap();
     let address = recording.address;
     assert_eq!(ca_path, recording.ca_path());
-    assert_eq!(ca_path.parent(), Some(ca_dir.as_path()));
+    assert_eq!(ca_path.parent(), Some(&*ca_dir));
 
     // A transaction marker, as Studio sends it.
     let marked = via_proxy(
@@ -271,7 +268,7 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap();
 
     let mut next = proxy::ProxyOptions::new(0);
-    next.ca_dir = ca_dir;
+    next.ca_dir = ca_dir.to_path_buf();
     let again = proxy::start(next).unwrap();
     assert_eq!(again.ca_path(), ca_path);
     assert_eq!(std::fs::read(again.ca_path()).unwrap(), der);

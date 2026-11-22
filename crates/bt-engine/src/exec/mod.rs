@@ -24,7 +24,6 @@ mod jsflow;
 mod request;
 mod retry;
 pub(crate) mod socket_sample;
-mod workload;
 pub(crate) use jsflow::{reset_flow_caches, site_known};
 
 pub use background::{Backgrounds, Held};
@@ -123,10 +122,6 @@ pub struct User<'p> {
     pub id: u64,
     pub iteration: Cell<u64>,
     pub verbose: bool,
-    /// The workload's `maxRate`, waited for before every request.
-    pub max_rate: Option<Throttle>,
-    /// Next turn per per-user rate limit; empty when the plan has none.
-    pub turns: Box<[Cell<u64>]>,
     /// What scripts keep per user (`vu.*`, `stop.*`); `None` when the plan has no script.
     pub script: Option<Box<crate::script::UserState>>,
     /// The user itself, for background branches to hold; set by [`Held`].
@@ -218,8 +213,6 @@ impl<'p> User<'p> {
             id,
             iteration: Cell::new(0),
             verbose,
-            max_rate: None,
-            turns: (0..program.user_turns).map(|_| Cell::new(0)).collect(),
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
             me: std::rc::Weak::new(),

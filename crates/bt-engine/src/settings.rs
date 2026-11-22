@@ -17,8 +17,11 @@ pub struct HttpSettings {
     /// Local address to send from.
     pub source: Option<IpAddr>,
     pub proxy: Option<ProxySetting>,
-    /// Host names with a fixed address instead of a DNS lookup.
-    pub hosts: HashMap<String, IpAddr>,
+    pub dns_family: bt_plan::model::DnsFamily,
+    pub dns_per_user: bool,
+    pub dns_server: Option<std::net::SocketAddr>,
+    /// Hostnames mapped to an IP or another hostname before DNS resolution.
+    pub hosts: HashMap<String, String>,
 }
 
 impl Default for HttpSettings {
@@ -28,6 +31,9 @@ impl Default for HttpSettings {
             max_connections_per_host: DEFAULT_MAX_CONNECTIONS_PER_HOST,
             source: None,
             proxy: None,
+            dns_family: Default::default(),
+            dns_per_user: false,
+            dns_server: None,
             hosts: HashMap::new(),
         }
     }

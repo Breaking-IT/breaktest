@@ -563,8 +563,15 @@ function diffInto(ctx: Ctx, node: ts.Expression, was: Value, now: Value) {
 }
 /** The members of an object that differ; members the form does not know (code) are not touched. */
 function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: Fields, now: Fields, quoteNames = false) {
+  // A renamed map key keeps its value and comments. Removing and inserting the
+  // last property as separate edits would leave a leading comma in a one-entry map.
+  const removed = Object.keys(was).filter(k=>!Object.hasOwn(now,k));
+  const added = Object.keys(now).filter(k=>!Object.hasOwn(was,k));
+  const renamed = removed.length===1 && added.length===1 && same(was[removed[0]],now[added[0]])
+    ? object.properties.find(p=>ts.isPropertyAssignment(p) && keyOf(p.name)===removed[0]) : undefined;
+  if (renamed?.name) ctx.edits.push({start:renamed.name.getStart(ctx.root),end:renamed.name.end,text:identifier(added[0]) && !quoteNames ? added[0] : JSON.stringify(added[0])});
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
-    if (same(was[key], now[key])) continue;
+    if (same(was[key], now[key]) || (renamed && (key===removed[0] || key===added[0]))) continue;
     const existing = object.properties.find((p) => p.name && keyOf(p.name) === key);
     const headers = object === ctx.headerOwner && key === "headers";
     const write = (_key: string, value: Value, indent: string) =>

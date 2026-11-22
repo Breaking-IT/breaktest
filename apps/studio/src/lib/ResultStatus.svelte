@@ -1,15 +1,16 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { Summary } from "./backend";
-  import { metricLabels } from "./thresholds";
+  import { metricLabels, savedVerdict } from "./thresholds";
 
   let { status, rules, name = "", showLabel = false }: {
     status?: string; rules?: Summary["thresholds"]; name?: string; showLabel?: boolean;
   } = $props();
-  const failed = $derived(rules?.filter(rule => !rule.passed).length ?? 0);
-  const outcome = $derived(status ?? (failed ? "failed" : "finished"));
+  const verdicts = $derived(rules?.map(savedVerdict));
+  const failed = $derived(verdicts?.filter(rule => !rule.passed).length ?? 0);
+  const outcome = $derived(failed || status === "failed" ? "failed" : status === "stopped" && verdicts?.length ? "finished" : status ?? "finished");
   const label = $derived(outcome === "finished" ? "Passed" : outcome.charAt(0).toUpperCase() + outcome.slice(1));
-  const description = $derived((name ? name + " · " : "") + label + (rules?.length ? " · View thresholds" : ""));
+  const description = $derived((name ? name + " · " : "") + label + (status === "stopped" && outcome !== status ? " · Stopped early" : "") + (rules?.length ? " · View thresholds" : ""));
   let opened = $state(false);
   let dialog = $state<HTMLDialogElement>();
   async function open() {
@@ -29,15 +30,15 @@
 {:else}
   <span class="static" role="img" aria-label={description} title={description}>{@render icon()}</span>
 {/if}
-{#if opened && rules?.length}
+{#if opened && verdicts?.length}
   <dialog bind:this={dialog} onclose={() => opened = false} aria-label="Threshold results">
-    <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{rules.length - failed} passed · {failed} failed</small></div>
+    <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{verdicts.length - failed} passed · {failed} failed</small></div>
       <form method="dialog"><button aria-label="Close threshold results">Close</button></form>
     </header>
     <div class="scroll"><table>
       <thead><tr><th>Scope / metric</th><th>Required</th><th>Observed</th><th>Result</th></tr></thead>
-      <tbody>{#each rules as rule}
-        <tr><th scope="row">{rule.name ?? (rule.scope === "request" ? "All requests" : "All transactions")}<small>{rule.aggregation === "individual" ? "All Individual · " : !rule.name ? "All Combined · " : ""}{rule.name ? rule.scope + " · " : ""}{metricLabels[rule.metric]}</small></th>
+      <tbody>{#each verdicts as rule}
+        <tr><th scope="row">{rule.transaction ? rule.transaction + " › " : ""}{rule.name ?? (rule.scope === "request" ? "All requests" : "All transactions")}<small>{rule.aggregation === "individual" ? "All Individual · " : !rule.name ? "All Combined · " : ""}{rule.name ? rule.scope + " · " : ""}{metricLabels[rule.metric]}</small></th>
           <td>{rule.condition ?? "<="} {rule.limit}</td><td>{rule.observed ?? "—"}</td>
           <td><span class:passed={rule.passed} class:failed={!rule.passed}>{rule.passed ? "✓ Pass" : "× Fail"}</span>{#if rule.reason}<small>{rule.reason}</small>{/if}</td></tr>
       {/each}</tbody>

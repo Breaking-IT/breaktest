@@ -272,7 +272,7 @@ export type ResponseSelection =
 export type Assertion = Record<string, unknown>;
 export type Extractor = Record<string, unknown>;
 /** What to add to a request: one assertion, or one extractor under a variable name. */
-export type RequestAddition = { kind: "assert"; value: Assertion; label: string } | { kind: "extract"; name: string; value: Extractor; label: string };
+export type RequestAddition = { kind: "assert"; value: Assertion; label: string } | { kind: "extract"; name: string; value: Extractor; label: string; matcher?: string };
 /** What a validation run knew of a request: the name in the results, the method and URL as
  * sent, and its `id` (a sample calls it `rec`). Enough to tell whether the request at a place is still that one. */
 export type RequestIdentity = { name: string; method?: string | null; url?: string | null; rec?: string | null };

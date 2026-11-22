@@ -1,24 +1,25 @@
 <script lang="ts">
+  import { isFindShortcut, openLocalFind } from "./lib/local-find";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import { compactLiveTicks, mergeScatterSamples } from "./lib/live-chart";
+  import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newSingleFileProject } from "./lib/new-project";
-  import { tsContainer, type Placement } from "./lib/outline-rules";
+  import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
-  import { createEntity, deleteEntity, renameProfile, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
-  import { typescriptOutline } from "./lib/typescript-plan";
+  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
+  import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
   import { indexSource, search, type Match } from "./lib/project-search";
   import FlagPanel from "./lib/FlagPanel.svelte";
-  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, type FlagSet } from "./lib/plan-flags";
+  import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -35,6 +36,8 @@
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
   import { addProfileFile, freeName } from "./lib/profile-edit";
+  import ExtractorReview from "./lib/ExtractorReview.svelte";
+  import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
@@ -109,7 +112,8 @@
   let lastShown = $state.raw<OutlineNode[]>([]);
   // Not deeply reactive: a check replaces it whole, and its tree can be large.
   let checked = $state.raw<Checked>({ name: null, diagnostics: [], outline: [], tests: [] });
-  let view = $state<"code" | "ui">("code");
+  let view = $state<"code" | "ui">(localStorage.getItem("bt-editor-view") === "ui" ? "ui" : "code");
+  $effect(() => { localStorage.setItem("bt-editor-view", view); });
   let onError = $state("plan");
   // The files beside the plan, for the explorer's file tree.
   let files = $state<FileEntry[]>([]);
@@ -191,7 +195,9 @@
     if(!pendingPoints.length || pointFrame) return;
     pointFrame=requestAnimationFrame(()=>{
       const points = pendingPoints.flatMap(row=>row.points ?? []);
-      liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(-4096);
+      if (liveScatter.length < scatterLimit || points.some(p=>p[0] < liveScatter[liveScatter.length-1][0])) {
+        liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(0,scatterLimit);
+      } else { pendingPoints=[]; pointFrame=0; return; }
       if (scatterKey) rawPoints = new Map([[scatterKey, mergeScatterSamples(historyScatter, liveScatter)]]);
       pendingPoints=[]; pointFrame=0;
     });
@@ -221,7 +227,7 @@
     }
   });
   function rememberRun(result: Summary) {
-    if (!baselineKey || stopping || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
+    if (!baselineKey || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
     const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
     recentRuns = { ...recentRuns, [baselineKey]: recent };
     try { localStorage.setItem(baselineKey, JSON.stringify(recent)); } catch { /* Still available for this session. */ }
@@ -368,7 +374,7 @@
    * editor hides the panel, which is in front of it. */
   async function editFromPanel(edit: RequestEdit): Promise<RequestEditResult> {
     const result = await editRequest(edit);
-    if (result.ok && edit.show) closeValidation();
+    if (result.ok && (edit.show || edit.add?.kind === "extract")) closeValidation();
     return result;
   }
   /** What the detached window sends: only of the session that is open. The browser preview's
@@ -422,7 +428,7 @@
         void editRequest(edit).catch((error): RequestEditResult => ({ ok: false, message: String(error) })).then((result) => {
           void validationLink?.send({ kind: "reply", id, result });
           // The request shows in the editor: that is in this window.
-          if (result.ok && edit.show) void focusMainWindow().catch(() => {});
+          if (result.ok && (edit.show || edit.add?.kind === "extract")) void focusMainWindow().catch(() => {});
         });
         break;
       }
@@ -575,6 +581,20 @@
     let disposed = false;
     const removers: (() => void)[] = [];
     const keep = (off: () => void) => { if (disposed) off(); else removers.push(off); };
+    void import("@tauri-apps/api/webview").then(({getCurrentWebview})=>getCurrentWebview().onDragDropEvent(async ({payload})=>{
+      if(payload.type!=="drop" || !base) return;
+      const el=document.elementFromPoint(payload.position.x/devicePixelRatio,payload.position.y/devicePixelRatio);
+      const folder=el?.closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder;
+      if(folder===undefined)return;
+      const root=base, failures:string[]=[];
+      for(const source of payload.paths) {
+        const name=source.split(/[\\/]/).pop();
+        try {await invoke("add_project_entry",{root,folder,name,source});}
+        catch(e){failures.push(String(e));}
+      }
+      await refreshFiles(); clearTimeout(checkTimer); await recheck();
+      message=failures.length ? failures.join("\n") : "Imported "+payload.paths.length+" file(s)";
+    })).then(keep).catch(e=>message=String(e));
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
       if (payload.path !== plan) return;
       const result = payload.result;
@@ -666,23 +686,6 @@
     theme = appearance; settingsOpen = false;
   }
   let section = $state<"design"|"run"|"results">("design");
-  let library = $state<string|null>(null), openingResult = $state(false);
-  async function openSavedResults(pickFile:boolean) {
-    if (!api || openingResult) return;
-    openingResult=true; message="";
-    try {
-      const dir=await api.resultLibrary();
-      if (pickFile) {
-        const run=await api.importResult(dir);
-        if (!run) return;
-        window.history.pushState({...window.history.state,studioResult:{plan:dir,id:run.id}},"");
-      } else {
-        window.history.replaceState({...window.history.state,studioResult:null},"");
-      }
-      library=dir;
-    } catch (e) {message=String(e);}
-    finally {openingResult=false;}
-  }
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : checked.tests[0]?.[0] ?? "");
@@ -740,13 +743,45 @@
   let translateFailure = $state<{ title: string; error: string } | null>(null);
   let ready = $state(false);
   let help = $state(false);
+  let license = $state<string | null>(null);
+  async function showLicense() { license = isDesktop ? await invoke<string>("license_text") : "The licence is shown in the desktop app."; }
 
   const dirty = $derived(text !== savedText || Object.values(others).some((o) => o.text !== o.saved));
   const root = $derived(checked.root ?? null);
   /** The folder files are named from: the project folder, or the folder of a plan file. */
   const base = $derived(root ?? (plan?.replace(/[\\/]?[^\\/]*$/, "") ?? ""));
   /** The explorer's tree: the plan's outline, then the files beside it. */
-  const fileTree = $derived(fileNodes(files));
+  let resultNodes = $state.raw<OutlineNode[]>([]);
+  $effect(() => {
+    void historyRevision;
+    const project = plan;
+    const backend = api;
+    let current = true;
+    resultNodes = [];
+    if (project && backend && section === "design") backend.history(project,true).then(runs => {
+      if (current) resultNodes = runs.map(run => ({
+        kind: "result", label: run.name || run.test || run.id, detail: run.sizeBytes == null ? "" :
+          run.sizeBytes < 1048576 ? Math.ceil(run.sizeBytes / 1024) + " KB" : Math.round(run.sizeBytes / 1048576) + " MB",
+        path: ["@result",run.id], section: "files", line: 0, children: [],
+      }));
+    }).catch(error => { if (current) message = String(error); });
+    return () => { current = false; };
+  });
+  const fileTree = $derived.by(() => {
+    const nodes = fileNodes(files);
+    if (!resultNodes.length) return nodes;
+    let folder = nodes.find(node => node.kind === "folder" && node.file === "results");
+    if (!folder) {
+      [folder] = fileNodes([{name:"results", path:"results", dir:true, children:[], size:0}]);
+      nodes.push(folder);
+    }
+    folder.children = [...resultNodes, ...folder.children];
+    return nodes;
+  });
+  function openExplorerResult(node: OutlineNode) {
+    window.history.pushState({...window.history.state,studioResult:{plan,id:node.path[1]}}, "");
+    section = "results";
+  }
   const tree = $derived([...checked.outline.filter((n) => n.kind !== "file"), ...fileTree]);
   /** Absolute path of a file of the open plan: relative to its folder, empty for the plan. */
   function absOf(file: string): string {
@@ -972,6 +1007,14 @@
    * edit as the editor does, in the file of the last explorer edit, then selects the element
    * that came back and leaves the keyboard in the explorer. */
   let entitySection = $state<Entity | null>(null);
+  let newFolderParent=$state<string|null>(null), newFolderName=$state(""), folderError=$state("");
+  async function createDirectory() {
+    if (newFolderParent===null || !newFolderName.trim()) return;
+    try {
+      await invoke("add_project_entry",{root:base,folder:newFolderParent,name:newFolderName.trim(),source:null});
+      await refreshFiles(); newFolderParent=null;
+    } catch(e) {folderError=String(e);}
+  }
   let entityName = $state("");
   async function projectSources() {
     const project = editorProject!;
@@ -1016,11 +1059,11 @@
     explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches });
     explorerRedos.length=0;
   }
-  function renameSelectedProfile(from: string, to: string) {
+  function renameSelectedEntity(kind: "test" | "profile", from: string, to: string) {
     return queued(async () => {
       try {
-        await editEntities(renameProfile(await projectSources(), from, to));
-        const renamed = checked.outline.find(n => n.kind === "profile" && n.label === to.trim());
+        await editEntities((kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to));
+        const renamed = checked.outline.find(n => n.kind === kind && n.label === to.trim());
         if (renamed) await select(renamed, "scroll");
       } catch (error) { message = String(error); }
     });
@@ -1089,7 +1132,8 @@
       const opened = await api.open(target);
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
-      section="design"; library=null; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = opened.path;
+      if (plan) pendingRecordings.delete(plan);
+      section="design"; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = opened.path;
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       activeFile = "";
       others = {};
@@ -1260,6 +1304,13 @@
 
   /** The explorer's actions on a step that a script marker is about: one per marker and agent. */
   function scriptActions(node: OutlineNode): { label: string; run: () => void }[] {
+    if (node.kind==="fragment" && node.file!==functionsFile) return [{label:"Move to functions file",run:()=>void queued(async()=>{
+      try {
+        await editIn(node.file ?? "",node);
+        await editEntities(moveFunctionFile(await projectSources(),activeFile,node,nameOf(plan!)),nodeKey(node));
+        message="Moved "+node.label+" to "+functionsFile;
+      } catch(e){message=errorText(e);}
+    })}];
     if (!agents.length || (node.file ?? "") !== activeFile || !["request", "transaction"].includes(node.kind)) return [];
     return findMarkers(text).filter((m) => m.intact && m.targetLine === node.line)
       .flatMap((m) => agents.map((agent) => ({ label: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, run: () => void translateHere(m, agent) })));
@@ -1268,6 +1319,29 @@
   const scriptMarkers = $derived(agents.length && checkedText ? findMarkers(checkedText).filter((m) => m.intact) : []);
 
   /** Saves one file; a file changed on disk since it was read is only replaced after asking. */
+  const pendingRecordings = new Map<string, Set<string>>();
+  function queueDeletedRecordings(nodes: OutlineNode[]) {
+    if (!plan) return false;
+    const linked = flatten(nodes).map(({node}) => (node as TypeScriptNode).rec).filter((id): id is string => !!id);
+    if (!linked.length) return false;
+    const ids = pendingRecordings.get(plan) ?? new Set<string>();
+    for (const id of linked) ids.add(id);
+    pendingRecordings.set(plan, ids);
+    return true;
+  }
+  async function cleanupSavedRecordings() {
+    if (!plan || !api) return;
+    const ids = pendingRecordings.get(plan);
+    if (!ids?.size) return;
+    // Both the saved project and any other open buffers must have released this id.
+    const status = await api.recordedStatus(plan, currentBuffers());
+    if (status.planErrors) return;
+    const candidates = status.orphaned.filter(id => ids.has(id));
+    if (candidates.length) {
+      const removed = await api.recordedClean(plan, {}, candidates);
+      for (const id of removed) ids.delete(id);
+    }
+  }
   async function saveFile(file: string, next: string): Promise<boolean> {
     const saved = await saveChecked(file, nameOf(file), next, { save: (f, t) => api!.save(f, t), read: (f) => api!.readFile(f), confirm: (q) => api!.confirm(q) });
     if (!saved) message = `Not saved: ${nameOf(file)} changed on disk. Your edits are still in the editor.`;
@@ -1286,6 +1360,7 @@
       const next = text;
       if (!(await saveFile(path, next))) return false;
       savedText = next;
+      await cleanupSavedRecordings();
       message = "Saved";
       void refreshFiles();
       return true;
@@ -1301,6 +1376,7 @@
       const next = text;
       if (!(await saveFile(path, next))) return;
       savedText = next;
+      await cleanupSavedRecordings();
       message = `Saved ${fileName}`;
       void refreshFiles();
     } catch (error) { message = String(error); }
@@ -1311,11 +1387,12 @@
     if (!api || plan === null) return;
     if (running) { message = "Stop the run before closing"; return; }
     if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
-    section="design"; library=null; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = null;
+    pendingRecordings.delete(plan);
+    section="design"; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
+    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
@@ -1327,7 +1404,7 @@
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
-    shortcuts: () => (help = true),
+    shortcuts: () => (help = true), license: showLicense,
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
   });
   function menuAction(id: string) {
@@ -1619,6 +1696,17 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
+        if (node.kind === "test" || node.kind === "flow") {
+          const current = checked.outline.find(n => n.kind === node.kind && n.file === node.file &&
+            (node.kind === "flow" ? n.detail === node.detail : n.label === node.label));
+          if (!current) throw new Error("Select the item again.");
+          const copy = duplicateEntity({[activeFile]:text}, checked.outline, current);
+          await editEntities(copy.patches,nodeKey(node));
+          const added = checked.outline.find(n => n.kind === node.kind && n.label === copy.label);
+          if (added) await select(added,"scroll");
+          message = `Duplicated ${node.label}`;
+          return;
+        }
         const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, outlineText!, node) : duplicateTypeScriptStep(text, outlineText!, node);
         await showStep(copied,node,node.kind);
         message = `Duplicated ${node.label}`;
@@ -1664,7 +1752,7 @@
       await editIn(node.file ?? "", node);
       const removed = removeTypeScriptStep(text, outlineText!, node);
       await showStep(removed,node);
-      offerUndo(`Removed ${node.label}`, await orphanNote());
+      offerUndo(`Removed ${node.label}`, queueDeletedRecordings([node]) ? " · Unused recording will be removed on save" : await orphanNote());
     } catch (error) { message = String(error); entityError=message; }
   }
 
@@ -1673,12 +1761,17 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const extracted = extractTypeScriptTransaction(text, outlineText!, node);
-        await showEdit(extracted.text, null, undefined, nodeKey(node));
-        clearTimeout(checkTimer); await recheck();
-        const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
-        if (call) await select(call, "scroll");
-        message = `Extracted ${node.label} to a function`;
+        const file=activeFile, before=text;
+        const sources=file===functionsFile ? {} : await projectSources();
+        const extracted = extractTypeScriptTransaction(text, outlineText!, node, sources[functionsFile]);
+        if(file===functionsFile) await showEdit(extracted.text,null,undefined,nodeKey(node));
+        else {
+          const fragment=typescriptOutline(extracted.text,file).outline.find(n=>n.kind==="fragment" && n.label===extracted.name)!;
+          const patches=moveFunctionFile({...sources,[file]:extracted.text},file,fragment,nameOf(plan!));
+          for(const patch of patches) if(patch.file===file) patch.before=before;
+          await editEntities(patches,nodeKey(node));
+        }
+        message = `Extracted ${node.label} to ${functionsFile}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }
@@ -1707,7 +1800,7 @@
   /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
   let selectSeq = 0;
   async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
-    if (node.kind === "folder" || node.kind === "sharedGroup") return;
+    if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
@@ -1750,7 +1843,12 @@
       if (file !== activeFile) await switchFile(file);
       const request = await locateTypeScriptCall(text, target.sourcePath);
       if (!request) return { ok: false, message: PLAN_CHANGED };
-      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); await showEdit(result.text,null,request,nodeKey(request)); return { ok: true, message: result.message }; }
+      if (edit.add) {
+        const result = addTypeScriptResponseRule(text, text, request, edit.add);
+        await showEdit(result.text,null,request,nodeKey(request));
+        if (edit.add.kind === "extract" && result.name) reviewExtractor(request, result.name, edit.add.matcher ?? "");
+        return { ok: true, message: result.message };
+      }
       await select({ ...request, file }); view = "ui";
       if (edit.show) showRequestTab(edit.show);
       return { ok: true, message: "Selected request" };
@@ -1758,51 +1856,106 @@
   }
 
   // The elements each pattern flag matches, again whenever the plan's outline changes.
+  // Recording IDs are scoped to the current project snapshot. Keep a bounded cache while typing.
+  const flagRecordingCache = $derived.by(() => {
+    tree; plan;
+    return { records: new Map<string, FlagRecording>(), size: 0 };
+  });
+  let flagSearching = $state(false);
   let flagRound = 0;
   $effect(() => {
     const sets = $state.snapshot(flagSets) as FlagSet[];
     const outline = tree;
+    const project = plan, backend = api, cache = flagRecordingCache;
     const round = ++flagRound;
+    flagSearching = sets.some(set => set.query.trim());
     const timer = setTimeout(async () => {
       if (round !== flagRound) return;
       const next: Record<number, { keys: string[]; error?: string }> = {};
       let indexed: ReturnType<typeof indexSource>[] | undefined;
+      const nodes = flatten(outline).map(entry => entry.node);
+      const recorded = new Map<string, string[]>();
+      const scans: {set: FlagSet; re: RegExp; keys: Set<string>}[] = [];
       for (const set of sets) {
         try {
-          if (!set.query || set.mode === "types" || set.mode === "names") {
-            next[set.id] = { keys: flagKeys(set, outline) };
-            continue;
-          }
-          indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
           const keys = new Set<string>();
-          for (const index of indexed) {
-            const matches = search(index,{scope:set.mode, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
-            const nodes = outline.flatMap(function collect(n): TypeScriptNode[] {
-              return [...(n.file === index.file && "source" in n && !n.path.includes("@caller") ? [n as TypeScriptNode] : []), ...n.children.flatMap(collect)];
-            }).sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
-            for (const match of matches) {
-              const node = nodes.find(n=>n.source.start<=match.from && n.source.end>=match.to);
-              if(node) keys.add(nodeKey(node));
+          next[set.id] = {keys: []};
+          if (!set.query.trim()) continue;
+          if (set.mode === "types" || set.sources.includes("names"))
+            for (const key of flagKeys(set, outline)) keys.add(key);
+          if (set.mode !== "types") {
+            const re = pattern(set);
+            const scopes = set.sources.filter(scope => scope !== "names").filter(scope => !isRecordedField(scope));
+            if (scopes.length) {
+              indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
+              for (const index of indexed) {
+                const matches = search(index,{scope:scopes, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
+                const spans = nodes.filter((n): n is TypeScriptNode => (n.file ?? "") === index.file && "source" in n && !n.path.includes("@caller"))
+                  .sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
+                for (const match of matches) {
+                  const node = spans.find(n=>n.source.start<=match.from && n.source.end>=match.to);
+                  if (node) keys.add(nodeKey(node));
+                }
+              }
             }
+            if (set.sources.some(isRecordedField)) scans.push({set,re,keys});
           }
-          next[set.id] = {keys:[...keys]};
-        }
-        catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message.replace(/^Invalid regular expression: /, "") : String(error) }; }
+          next[set.id].keys = nodes.map(nodeKey).filter(key=>keys.has(key));
+        } catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message : String(error) }; }
       }
-      if (round === flagRound) flagResults = next;
+      if (project && backend && scans.length) {
+        for (const node of nodes) {
+          if (!("rec" in node) || typeof node.rec !== "string" || !node.rec || node.path.includes("@caller")) continue;
+          const keys = recorded.get(node.rec) ?? [];
+          keys.push(nodeKey(node));
+          recorded.set(node.rec, keys);
+        }
+        const entries = [...recorded];
+        let unavailable = 0;
+        for (let i=0; i<entries.length; i+=8) {
+          if (round !== flagRound) return;
+          await Promise.all(entries.slice(i,i+8).map(async ([id,keys]) => {
+            try {
+              let record = cache.records.get(id);
+              if (!record) {
+                const {request,response} = await backend.recordedRead(project,id);
+                record = {request,response};
+                const size = 512 + [record.request,record.response].reduce((n,side) =>
+                  n + 2*((side.body?.text?.length ?? 0) + side.headers.join("").length),0);
+                if (!cache.records.has(id) && cache.size + size <= 32*1024*1024) {
+                  cache.records.set(id,record);
+                  cache.size += size;
+                }
+              }
+              for (const scan of scans)
+                if (matchesRecording(record,scan.set.sources.filter(isRecordedField),scan.re))
+                  for (const key of keys) scan.keys.add(key);
+            } catch { unavailable++; }
+          }));
+        }
+        for (const {set,keys} of scans) {
+          next[set.id].keys = nodes.map(nodeKey).filter(key=>keys.has(key));
+          if (unavailable) next[set.id].error = `${unavailable} recording(s) could not be read.`;
+        }
+      }
+      if (round === flagRound) { flagResults = next; flagSearching = false; }
     }, 120);
     return () => {++flagRound;clearTimeout(timer);};
   });
   const flagMarksByKey = $derived(flagMarks(tree, [
-    ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: flagColor(set.color), keys: flagResults[set.id]?.keys ?? [] })),
-    { color: "var(--accent)", keys: flags },
+    ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: "var(--flag-amber)", keys: flagResults[set.id]?.keys ?? [] })),
+    { color: "var(--flag-amber)", keys: flags },
   ]));
-  /** The kinds of element in the plan, for the flag panel: once per outline. */
-  const flagKinds = $derived(flagsOpen ? elementKinds(checked.outline) : []);
   const flagCount = $derived(Object.values(flagMarksByKey).filter((mark) => mark.colors.length).length);
   async function removeTargets(targets:TypeScriptNode[],before:Record<string,string>){
     const after={...before};
     if(targets.some(n=>!n.source || n.path.includes("@caller"))) throw new Error("Select the elements in their defining TypeScript file.");
+    const revisions = new Map<string,string>();
+    for (const node of targets) {
+      const file = node.file ?? "";
+      if (before[file] !== undefined && !revisions.has(file)) revisions.set(file,sourceRevision(before[file]));
+      if (node.source.revision !== revisions.get(file)) throw new Error("The file changed. Review the selected elements again.");
+    }
     for (const n of targets.sort((a,b)=>b.source.start-a.source.start)) {
       const file=n.file ?? "", source=after[file];
       const current=nodeFrom(typescriptOutline(source,file).outline,"",n.source.start,n.kind) as TypeScriptNode|null;
@@ -1816,6 +1969,7 @@
     const patches = Object.keys(before).filter(f=>before[f]!==after[f]).map(file=>({file,before:before[file],after:after[file]??null}));
     if(!patches.length) throw new Error("No removable plan elements matched.");
     await editEntities(patches);
+    queueDeletedRecordings(targets);
   }
   function removeSelected(nodes:OutlineNode[]){
     return queued(async()=>{
@@ -1829,21 +1983,98 @@
       }catch(error){message=String(error);entityError=message;}
     });
   }
-  async function removeFlagged() {
-    if (!api || !await api.confirm(`Remove ${flagCount} flagged elements from the project?`)) return;
-    try {
-      const before = await projectSources();
-      const targets: TypeScriptNode[] = [];
-      function visit(node:OutlineNode) {
-        if (flagMarksByKey[nodeKey(node)]?.colors.length) targets.push(node as TypeScriptNode);
-        else node.children.forEach(visit);
+  type RemovalRow = {key:string; node:OutlineNode; trail:string; parents:string[]; removable:boolean};
+  let removal = $state.raw<{rows:RemovalRow[]; revision:number; project:string|null} | null>(null);
+  let removalKeys = $state<string[]>([]);
+  const selectedRemovalKeys = $derived(new Set(removalKeys));
+  let removingFlags = $state(false);
+  let flagError = $state("");
+  function previewFlagRemoval() {
+    const rows:RemovalRow[] = [];
+    function visit(node:OutlineNode, trail:string, parents:string[]) {
+      const key = nodeKey(node);
+      if (flagMarksByKey[key]?.colors.length) {
+        const removable = "source" in node && !node.path.includes("@caller") &&
+          (canRemove(node) || ["test","profile","flow","headerProfile"].includes(node.kind));
+        rows.push({key,node,trail,parents,removable});
+        if (removable) parents = [...parents,key];
       }
-      checked.outline.forEach(visit);
-      await removeTargets(targets,before); flags=[];flagSets=[newFlag([])];flagsOpen=false;
-      offerUndo("Removed flagged elements","");
-    } catch(error){message=String(error);flagError=message;}
+      for (const child of node.children) visit(child, trail ? trail+" › "+node.label : node.label, parents);
+    }
+    for (const node of tree) visit(node, "", []);
+    removal = {rows,revision,project:plan};
+    removalKeys = rows.filter(row=>row.removable).map(row=>row.key);
+    flagError = "";
   }
-  let flagError=$state("");
+  function chooseRemoval(row:RemovalRow, checked:boolean) {
+    if (!removal) return;
+    const keys = new Set(removalKeys);
+    for (const other of removal.rows) {
+      if (!other.removable) continue;
+      if (other.key === row.key || other.parents.includes(row.key)) {
+        if (checked) keys.add(other.key); else keys.delete(other.key);
+      }
+    }
+    if (!checked) for (const parent of row.parents) keys.delete(parent);
+    removalKeys = [...keys];
+  }
+  async function removeFlagged() {
+    if (!removal || removingFlags || !removalKeys.length) return;
+    const preview = removal, chosen = new Set(removalKeys);
+    removingFlags = true;
+    try {
+      await queued(async () => {
+        const before = await projectSources();
+        if (plan !== preview.project || revision !== preview.revision) throw new Error("The plan changed. Open the removal preview again.");
+        const targets = preview.rows.filter(row=>chosen.has(row.key) && !row.parents.some(key=>chosen.has(key)));
+        await removeTargets(targets.map(row=>row.node as TypeScriptNode),before);
+      });
+      removal = null;
+      flagError = "";
+      offerUndo("Removed selected flagged elements","");
+    } catch (error) { flagError = String(error); }
+    finally { removingFlags = false; }
+  }
+  function movableTools(handle: HTMLElement) {
+    const dialog = handle.closest("dialog")!;
+    let position: {x:number; y:number} | undefined;
+    let drag: {id:number; offsetX:number; offsetY:number} | undefined;
+    function place(x:number, y:number) {
+      position = {
+        x: Math.max(0, Math.min(x, window.innerWidth - dialog.offsetWidth)),
+        y: Math.max(0, Math.min(y, window.innerHeight - dialog.offsetHeight)),
+      };
+      dialog.style.margin = "0";
+      dialog.style.inset = `${position.y}px auto auto ${position.x}px`;
+    }
+    function start(e:PointerEvent) {
+      if (!e.isPrimary || e.button !== 0 || (e.target instanceof Element && e.target.closest("button"))) return;
+      const box = dialog.getBoundingClientRect();
+      drag = {id:e.pointerId, offsetX:e.clientX-box.left, offsetY:e.clientY-box.top};
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
+    function move(e:PointerEvent) {
+      if (drag?.id === e.pointerId) place(e.clientX-drag.offsetX,e.clientY-drag.offsetY);
+    }
+    function finish(e:PointerEvent) {
+      if (drag?.id === e.pointerId) drag = undefined;
+    }
+    function fit() { if (position) place(position.x, position.y); }
+    const resize = new ResizeObserver(fit);
+    resize.observe(dialog);
+    window.addEventListener("resize",fit);
+    handle.addEventListener("pointerdown",start);
+    handle.addEventListener("pointermove",move);
+    handle.addEventListener("lostpointercapture",finish);
+    return {destroy() {
+      resize.disconnect();
+      window.removeEventListener("resize",fit);
+      handle.removeEventListener("pointerdown",start);
+      handle.removeEventListener("pointermove",move);
+      handle.removeEventListener("lostpointercapture",finish);
+    }};
+  }
   function openDialog(el: HTMLDialogElement) { el.showModal(); }
   function openFlags() {
     if (!flagSets.length) flagSets = [newFlag([])];
@@ -1856,6 +2087,22 @@
     if (node) void select(node, "scroll");
   }
 
+  let extractorReview = $state.raw<{ file: string; source: OutlineNode; name: string; initial: string; index?: number } | null>(null);
+  function reviewExtractor(node: OutlineNode, name: string, initial: string, index?: number) {
+    // Adding the rule changes the end of its sampler. Anchor the review in the updated text.
+    const start = (node as TypeScriptNode).source.start;
+    const source = nodeFrom(typescriptOutline(text, activeFile).outline, "", start, node.kind) as TypeScriptNode | null;
+    if (source?.source.start !== start) { message = "The sampler moved. Select the extractor again."; return; }
+    extractorReview = { file: activeFile, source, name, initial, index };
+  }
+  async function finishExtractorReview(range?: TextRange) {
+    extractorReview = null;
+    if (!range) return;
+    section = "design";
+    view = "code";
+    await tick();
+    codeEditor?.selectRange(range.from, range.to);
+  }
   let searchOpen=$state(false);
   function findInCode(){if(path){flagsOpen=false;searchOpen=true;}}
   const searchDisk=new Map<string,{stamp:string,text:string}>();
@@ -1930,7 +2177,7 @@
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
     ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
-    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
@@ -1951,6 +2198,7 @@
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
+    { id: "license", title: "License", hint: "the beta licence of BreakTest", run: showLicense },
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
     { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
     { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
@@ -1958,12 +2206,17 @@
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
 
+  function flagsShortcut(event: KeyboardEvent) {
+    if (!isFindShortcut(event) || openLocalFind(event) || !path) return;
+    if (event.target instanceof Element && event.target.closest("dialog")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openFlags();
+  }
+
   function keydown(event: KeyboardEvent) {
     // A key can come from something that is no element (the window, the document).
     const origin = event.target instanceof Element ? event.target : null;
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase()==="f" && !origin?.closest("dialog, .cm-editor")) {
-      if(path){event.preventDefault();findInCode();} return;
-    }
     if (origin?.closest(".agent-chat, dialog")) return;
     const command = event.metaKey || event.ctrlKey;
     const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
@@ -2029,7 +2282,7 @@
     api.onLog(appendRunLog);
     api.onExit((code) => {
       const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
-      const stoppedCleanly = stopping && (code === 0 || (thresholdsFailed && summary?.thresholds?.every(rule => rule.reason === "run stopped early")));
+      const stoppedCleanly = stopping && code === 0;
       appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
         : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
         : `[error] Engine ended (exit ${code ?? "unknown"})`);
@@ -2067,7 +2320,7 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} onfocus={() => void refreshFiles()} />
+<svelte:window onkeydowncapture={flagsShortcut} onkeydown={keydown} onfocus={() => void refreshFiles()} />
 
 
 <div class="app" class:has-plan={path !== null}>
@@ -2086,7 +2339,6 @@
       </nav>
     {/if}
     <div class="bar-actions">
-    {#if !path && library}<button onclick={()=>library=null}>Back to Studio</button>{/if}
     {#if path && section==="design"}
       <button onclick={() => runMenu("import-har")} title={`Import (${mod}I)`}>Import</button>
       <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
@@ -2105,9 +2357,7 @@
     </div>
   </header>
 
-  {#if !path && library && api}
-    <RunHistory {api} plan={library} tests={[]} revision={0}/>
-  {:else if path === null}
+  {#if path === null}
     <main class="welcome">
       <Backdrop />
       <h1>BreakTest Studio</h1>
@@ -2115,8 +2365,6 @@
       <div class="start">
         <button class="primary" onclick={newPlan}>Create new project</button>
         <button onclick={openFolder}>Open project</button>
-        <button onclick={()=>openSavedResults(true)} disabled={!ready || openingResult}>{openingResult ? "Opening…" : "Import test result…"}</button>
-        <button onclick={()=>openSavedResults(false)} disabled={!ready || openingResult}>Saved results</button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -2145,21 +2393,24 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><TypeScriptInspector onRenameProfile={renameSelectedProfile} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
+        {#if !textView}<div class="pane"><TypeScriptInspector onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
       <main class="run-screen" aria-label="Run">
         {#if activeRun || reviewLast}
-          <Results {api} {plan} runName={lastRun} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
+          <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
+            window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
+            section="results";
+          } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
@@ -2172,7 +2423,9 @@
             <label>Description<textarea rows="3" bind:value={description}></textarea></label>
             {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button class="primary" disabled={running || !selectedRunTest}>Start test</button>
+            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
+              <span class="play-icon" aria-hidden="true"></span>Start test
+            </button>
           </form>
         {/if}
       </main>
@@ -2236,6 +2489,16 @@
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
 {/if}
+{#if newFolderParent!==null}
+  <dialog class="preferences" use:openDialog oncancel={()=>newFolderParent=null}>
+    <h2>New directory</h2>
+    <form onsubmit={e=>{e.preventDefault();void createDirectory();}}>
+      <label>Name <input required bind:value={newFolderName}/></label>
+      {#if folderError}<p role="alert">{folderError}</p>{/if}
+      <div class="actions"><button type="button" onclick={()=>newFolderParent=null}>Cancel</button><button class="primary">Create</button></div>
+    </form>
+  </dialog>
+{/if}
 {#if entitySection}
   <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
     <h2>Add to {entitySection}</h2>
@@ -2250,16 +2513,47 @@
 {/if}
 {#if path && (flagsOpen || searchOpen)}
   <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>
-    <nav aria-label="Project tools">
-      <button class:on={flagsOpen} onclick={openFlags}>Flag</button>
-      <button class:on={searchOpen} onclick={findInCode}>Search / Replace</button>
+    <nav aria-label="Project tools" use:movableTools>
+      <span class="tool-grip" aria-hidden="true" title="Drag to move">⠿</span>
+      <button aria-pressed={flagsOpen} onclick={openFlags}>Flags</button>
+      <button aria-pressed={searchOpen} onclick={findInCode}>Search / Replace</button>
+      <button class="ghost close-tools" aria-label={flagsOpen ? "Close flags" : "Close project search"} onclick={()=>{flagsOpen=false;searchOpen=false;}}>×</button>
     </nav>
-        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} close={()=>searchOpen=false}/>{/if}
-        {#if flagsOpen}<FlagPanel count={flagCount} onRemoveFlagged={removeFlagged} bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-    {#if flagsOpen && flagError}<p role="alert">{flagError}</p>{/if}
+        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} />{/if}
+        {#if flagsOpen}<FlagPanel count={flagCount} onRemoveFlagged={previewFlagRemoval} searching={flagSearching} bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
+    {#if flagsOpen && !removal && flagError}<p role="alert">{flagError}</p>{/if}
   </dialog>
+  {#if flagsOpen && removal}
+    <dialog class="project-tools removal" aria-labelledby="remove-flags-title" use:openDialog oncancel={e=>{e.preventDefault();if (!removingFlags) removal=null;}}>
+      <h3 id="remove-flags-title">Remove flagged elements</h3>
+      <p>Removing a parent also removes its children. Saving deletes recordings that have no remaining references.</p>
+      <div class="actions">
+        <button disabled={removingFlags} onclick={()=>removalKeys=removal!.rows.filter(r=>r.removable).map(r=>r.key)}>Select all</button>
+        <button disabled={removingFlags} onclick={()=>removalKeys=[]}>Deselect all</button>
+      </div>
+      <div class="removal-list">
+        {#each removal.rows as row (row.key)}
+          <label><input type="checkbox" checked={selectedRemovalKeys.has(row.key)} disabled={!row.removable || removingFlags} onchange={e=>chooseRemoval(row,e.currentTarget.checked)}/>
+            <span>{row.node.label}<small>{[row.node.file || (plan && nameOf(plan)), row.trail, row.node.kind].filter(Boolean).join(" · ")}{row.removable ? "" : " · Read-only"}</small></span>
+          </label>
+        {/each}
+      </div>
+      {#if flagError}<p role="alert">{flagError}</p>{/if}
+      <div class="actions"><button disabled={removingFlags} onclick={()=>removal=null}>Cancel</button>
+        <button class="danger" disabled={!removalKeys.length || removingFlags} onclick={removeFlagged}>Remove selected ({removalKeys.length})</button></div>
+    </dialog>
+  {/if}
 {/if}
 
+{#if extractorReview && extractorReview.file === activeFile}
+  {#key extractorReview}
+    <ExtractorReview {text} source={extractorReview.source} name={extractorReview.name} initial={extractorReview.initial} index={extractorReview.index}
+      onApply={async (before, after) => {
+        if (!extractorReview || extractorReview.file !== activeFile || before !== text) throw new Error("The file changed. Review the matches again.");
+        await showEdit(after, null);
+      }} onClose={finishExtractorReview}/>
+  {/key}
+{/if}
 {#if validationOpen && !validationDetached && path}
   <ValidationPanel onClose={closeValidation}>
     <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>
@@ -2276,6 +2570,19 @@
 {#if importing && ready && api}
   <HarWizard
     {api}
+    onCurl={plan ? async (source) => {
+      const target = selected && canInsert(selected) ? selected : checked.outline.find(n => n.kind === "flow" && n.file === activeFile) ?? checked.outline.find(n => n.kind === "flow");
+      if (!target) throw new Error("Add a flow before importing requests.");
+      const result = await invoke<{calls:string[];notes:string[]}>("curl_requests",{text:source,plan});
+      await queued(async () => {
+        await editIn(target.file ?? "", target);
+        const edit = addTypeScriptStep(text,outlineText!,target,"request",tsContainer(target) ? "inside" : "after",result.calls);
+        await showStep(edit,target,"request");
+      });
+      importing = false;
+      notes = result.notes;
+      message = `Imported ${result.calls.length} request(s) into ${target.label}`;
+    } : undefined}
     onJmx={openJmx}
     initial={importFrom}
     newProject={importing === "new-project"}
@@ -2438,6 +2745,17 @@
   </div>
 {/if}
 
+{#if license !== null}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => (license = null)}>
+    <div class="sheet license" onclick={(event) => event.stopPropagation()}>
+      <h3>License</h3>
+      <pre>{license}</pre>
+      <div class="sheet-actions"><button class="primary" onclick={() => (license = null)}>Close</button></div>
+    </div>
+  </div>
+{/if}
+
 {#if help}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => (help = false)}>
@@ -2456,7 +2774,16 @@
 <style>
   .project-tools { width: min(580px, 90vw); max-height: 80vh; padding: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
   .project-tools::backdrop { background: #0007; }
-  .project-tools nav { display: flex; gap: 6px; margin-bottom: 14px; }
+  .removal h3 {margin-top:0}
+  .removal-list {margin:12px 0;max-height:45vh;overflow:auto;border-block:1px solid var(--line)}
+  .removal-list label {display:flex;align-items:center;gap:10px;padding:7px}
+  .removal-list small {display:block;color:var(--dim)}
+  .tool-grip { color:var(--dim); font-size:18px; }
+  .project-tools nav { cursor:grab; user-select:none; touch-action:none; display:flex; align-items:center; gap:6px; padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+  .project-tools nav:active { cursor:grabbing; }
+  .project-tools nav button[aria-pressed="true"] { background:var(--select); border-color:var(--accent); color:var(--accent); }
+  .project-tools .close-tools { margin-left:auto; font-size:18px; line-height:1; }
+
 
   .app {
     height: 100%;
@@ -2476,6 +2803,17 @@
   .bar-actions { max-width:100%; overflow-x:auto; scrollbar-width:none; }
   .bar-actions > * { flex-shrink:0; }
   .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
+  .start-test {
+    width:100%; min-height:44px; margin-top:6px; justify-content:center; gap:10px;
+    border-radius:8px; font-size:15px; font-weight:700;
+  }
+  .start-test:not(:disabled) {
+    background:linear-gradient(170deg,color-mix(in srgb,var(--accent) 94%,white),var(--accent));
+    box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 22%,transparent);
+  }
+  .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 36%,transparent); }
+  .start-test:active:not(:disabled) { box-shadow:inset 0 2px 3px #0002; }
+  .play-icon { width:12px; height:14px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%); }
   .run-setup h1 {font-size:1.45rem}
   .run-setup > label {display:grid;gap:5px;margin:14px 0}
   .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}
@@ -2683,6 +3021,8 @@
   .translation .jmx-error { max-height: 240px; overflow: auto; }
   .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
   .jmx-report .link:hover { text-decoration: underline; }
+  .license { width: min(720px, calc(100vw - 48px)); }
+  .license pre { max-height: calc(100vh - 200px); overflow: auto; margin: 0; white-space: pre-wrap; font-size: 12px; line-height: 1.5; user-select: text; }
   .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
   dl {

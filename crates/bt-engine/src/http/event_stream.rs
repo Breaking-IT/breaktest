@@ -83,11 +83,11 @@ impl Client {
         headers
             .entry("accept-encoding")
             .or_insert(HeaderValue::from_static("gzip, deflate"));
-        let proxy = self
-            .settings
-            .proxy
-            .as_ref()
-            .filter(|p| !secure && p.applies(&origin.host));
+        let proxy = self.settings.proxy.as_ref().filter(|p| {
+            !secure
+                && !self.settings.hosts.contains_key(origin.host.as_ref())
+                && p.applies(&origin.host)
+        });
         if let Some(auth) = proxy.and_then(|p| p.authorization.as_ref()) {
             headers.insert(
                 "proxy-authorization",

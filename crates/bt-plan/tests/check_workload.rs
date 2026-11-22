@@ -24,12 +24,6 @@ fn workload_rules_point_at_the_mistake() {
             "a stage needs `users`",
         ),
         (
-            "workload",
-            "tests.wrong.flows[2].rateScope",
-            "`rateScope` needs `maxRate`",
-        ),
-        ("rate", "tests.wrong.flows[3].maxRate", "not a rate"),
-        (
             "stages",
             "tests.wrong.flows[4].stages[0].users",
             "`users` belongs to the closed model",
@@ -80,12 +74,13 @@ fn workload_rules_point_at_the_mistake() {
         );
     }
     // The well-formed flow entry adds nothing else.
-    assert_eq!(found.len(), 14, "{found:#?}");
+    assert_eq!(found.len(), 12, "{found:#?}");
 }
 
 /// Checks a plan given as JSON text; returns (severity is error, code, path, message).
 fn problems(plan: &str) -> Vec<(bool, &'static str, String, String)> {
-    let loaded = from_json_text(Path::new("/tmp/bt-check-workload.json"), plan);
+    let dir = bt_test_support::TestDir::new("check-workload");
+    let loaded = from_json_text(&dir.join("plan.json"), plan);
     loaded
         .diagnostics
         .iter()
@@ -322,8 +317,7 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
         },
         {
           "flow": "main",
-          "name": "limit",
-          "maxRate": "inf/s"
+          "name": "limit"
         },
         {
           "flow": "main",
@@ -355,7 +349,6 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
             ("rate", "tests.load.flows[1].stages[0].rate"),
             ("rate", "tests.load.flows[2].stages[0].rampTo"),
             ("rate", "tests.load.flows[3].stages[0].rate"),
-            ("rate", "tests.load.flows[4].maxRate"),
         ],
         "{found:#?}"
     );

@@ -22,7 +22,15 @@
   });
   const names = $derived.by(() => {
     const result = scriptSampleNames(outline);
-    for (const run of runs) for (const row of run.observations) if (row.name !== null) result[row.scope].add(row.name);
+    for (const run of runs) for (const row of run.observations) if (row.name !== null) {
+      result[row.scope].add(row.name);
+      if (row.transaction) {
+        result.transaction.add(row.transaction);
+        const children = result.children.get(row.transaction) ?? new Set<string>();
+        children.add(row.name);
+        result.children.set(row.transaction, children);
+      }
+    }
     return result;
   });
   let customIndex = $state(-1);
@@ -38,13 +46,14 @@
   {#each rules as source, i}
     {@const rule = comparisonOf(source)}
     <div class="rule">
-      <select aria-label="Sample type" value={rule.scope} onchange={e => patch(i, {scope: e.currentTarget.value as Rule["scope"], name: undefined})}>
+      <select aria-label="Sample type" value={rule.scope} onchange={e => patch(i, {scope: e.currentTarget.value as Rule["scope"], name: undefined, transaction: undefined})}>
         <option value="request">Requests</option><option value="transaction">Transactions</option>
       </select>
+      {#if rule.transaction}<span>{rule.transaction} ›</span>{/if}
       <select aria-label="Threshold target" value={customIndex === i ? "custom" : rule.name != null ? "name:" + rule.name : rule.aggregation ?? "combined"} onchange={e => {
         const target = e.currentTarget.value;
         customIndex = target === "custom" ? i : -1;
-        if (target !== "custom") patch(i, {name: target.startsWith("name:") ? target.slice(5) : undefined, aggregation: target === "individual" ? "individual" : undefined});
+        if (target !== "custom") patch(i, {transaction: undefined, name: target.startsWith("name:") ? target.slice(5) : undefined, aggregation: target === "individual" ? "individual" : undefined});
       }}>
         <option value="combined">All Combined</option><option value="individual">All Individual</option>
         {#each [...new Set([...(names[rule.scope] ?? []), ...(rule.name ? [rule.name] : [])])].sort() as name}

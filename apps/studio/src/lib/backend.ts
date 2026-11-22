@@ -12,7 +12,7 @@ import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlo
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
@@ -39,8 +39,10 @@ export type Sample = {
   flowId?:string; flowName?:string;
   responseDiff?: number | null;
   startMs?: number;
+  startEpochMs?: number;
   transactionStartMs?: number | null;
   transactionId?: string | null;
+  attemptedIp?: string | null;
   responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
@@ -143,7 +145,7 @@ export type HistoryEdit =
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
   | {action:"delete"; ids:string[]};
-export type RunRecord = {scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -193,7 +195,7 @@ export interface Backend {
   /** The store of recordings against the plan as it is in the editor (`buffers` as for `check`). */
   recordedStatus(plan: string, buffers: Record<string, string>): Promise<RecordedStatus>;
   /** Removes the recordings no request names; returns their ids. */
-  recordedClean(plan: string, buffers: Record<string, string>): Promise<string[]>;
+  recordedClean(plan: string, buffers: Record<string, string>, only?: string[]): Promise<string[]>;
   /** The user's and the project's rule files that exist, read after the built-in rules. */
   ruleFiles(project: string | null): Promise<string[]>;
   rulesLoad(project: string | null): Promise<RuleSet>;
@@ -237,7 +239,8 @@ export interface Backend {
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   importResult(path:string):Promise<RunRecord|null>;
-  history(path:string):Promise<RunRecord[]>;
+  history(path:string, sizes?:boolean):Promise<RunRecord[]>;
+  runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
   historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
@@ -307,7 +310,7 @@ async function tauriBackend(): Promise<Transport> {
     harImportProject: (path, manifest, flow, options) => invoke("har_import_project", { path, manifest, flow, options }),
     recordedRead: (plan, id) => invoke("recorded_read", { plan, id }),
     recordedStatus: (plan, buffers) => invoke("recorded_status", { plan, buffers }),
-    recordedClean: (plan, buffers) => invoke("recorded_clean", { plan, buffers }),
+    recordedClean: (plan, buffers, only) => invoke("recorded_clean", { plan, buffers, only }),
     ruleFiles: (project) => invoke("rules_files", { project }),
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
@@ -331,7 +334,8 @@ async function tauriBackend(): Promise<Transport> {
       const file = await dialog.open({multiple:false,filters:archiveFilter});
       return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
     },
-    history: path => invoke("result_history", {path}),
+    history: (path,sizes) => invoke("result_history", {path,sizes}),
+    runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
     historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
@@ -466,6 +470,7 @@ function previewBackend(): Transport {
     importResult: async () => {throw new Error("Open Studio to import a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
     history: async () => [],
+    runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
     historicalScatter: async () => [],
     historicalChart: async () => ({ticks:[],start:0,width:1}),
@@ -521,7 +526,7 @@ function previewBackend(): Transport {
     pickRules: async () => "my-rules.json",
     recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
     recordedStatus: async (_plan, buffers) => previewStatus(buffers),
-    recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
+    recordedClean: async (_plan, buffers, only) => { const orphaned = previewStatus(buffers).orphaned.filter(id => !only || only.includes(id)); orphaned.forEach((id) => store.delete(id)); return orphaned; },
     harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}${projectFlowFile(flow)}`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
@@ -553,11 +558,12 @@ function previewBackend(): Transport {
       if (validate) {
         const browse = await previewSourcePaths("flows/browse.ts", files.get(`${PREVIEW}/flows/browse.ts`)!);
         const checkout = await previewSourcePaths("flows/checkout.ts", files.get(`${PREVIEW}/flows/checkout.ts`)!);
+        const epoch = Date.now();
         const places = [browse[0] ?? null, browse[1] ?? null, checkout[0] ?? null];
         onEvent({ type: "flow", name: "Browse" });
         names.forEach((name, i) => {
           if (i === 2) onEvent({ type: "flow", name: "Purchase" });
-          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i === 0 ? 'preview-home' : null,
+          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], startEpochMs: epoch + [0, 1, 12][i], transactionId: i === 0 ? 'preview-home' : null,
             responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i === 0 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${["home?lang=en", "cart?user=7", "checkout"][i]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
             rec: i === 0 ? "p3c6" : i === 2 ? "c7d2" : null,
             sourcePath: places[i],

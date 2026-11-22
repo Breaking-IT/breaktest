@@ -54,7 +54,7 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
 }
 /// Runs test `test` of the plan, loaded from a new folder.
 fn run(plan: &Value) -> Summary {
-    let loaded = common::load(&common::temp_dir("wp1"), plan);
+    let loaded = common::load(&common::temp_dir("http-connections"), plan);
     bt_engine::run(
         Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
         &Options::new()
@@ -72,7 +72,7 @@ fn plan(url: &str, http: Value, body: &str) -> Value {
 }
 fn plan_with(url: &str, mut http: Value, main: Value, loops: u32) -> Value {
     http["baseUrl"] = json!(url);
-    json!({"version":3,"name":"WP1","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
+    json!({"version":3,"name":"Connections","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
 }
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
@@ -192,7 +192,7 @@ fn an_invalid_connection_limit_is_rejected_before_running() {
         common::flow("await vu.get('/');"),
         1,
     );
-    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"), &plan);
+    let loaded = bt_plan::from_json(&common::temp_dir("invalid").join("plan.json"), &plan);
     assert!(
         loaded
             .diagnostics
@@ -425,6 +425,23 @@ fn negotiated_https_h1_preserves_casing_on_the_first_request() {
     );
 }
 
+#[test]
+fn profile_dns_alias_keeps_the_original_http_host() {
+    let s = server(Duration::ZERO, "ok", 200);
+    let port = s.url.rsplit(':').next().unwrap();
+    let p = plan(
+        &format!("http://benchmark.test:{port}"),
+        json!({"hosts":{"benchmark.test":"localhost"}}),
+        "await vu.get('/');",
+    );
+    let result = run(&p);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert!(
+        s.heads.lock().unwrap()[0]
+            .to_lowercase()
+            .contains(&format!("host: benchmark.test:{port}"))
+    );
+}
 #[test]
 fn scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests() {
     let s = server(Duration::ZERO, "ok", 200);

@@ -5,6 +5,7 @@
 //! its options are read as curl reads them, and the requests go through the HAR converter, so
 //! the plan has the same shape as a HAR import.
 
+use crate::Error;
 use crate::har::{AuthSetting, Connection, Entry, Har, Options, Param, Post, ProxySetting};
 use std::path::{Path, PathBuf};
 
@@ -154,7 +155,7 @@ const QUIET_SWITCHES: &[&str] = &[
 ];
 
 /// The words of each command in `text`.
-pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, String> {
+pub fn split_commands(text: &str) -> Result<Vec<Vec<String>>, Error> {
     let chars: Vec<char> = text.chars().collect();
     let mut commands: Vec<Vec<String>> = Vec::new();
     let mut words: Vec<String> = Vec::new();
@@ -355,13 +356,13 @@ pub struct Parsed {
 }
 
 /// Reads the curl commands in `text`. Files named with `@file` are read relative to `dir`.
-pub fn parse(text: &str, dir: &Path) -> Result<Parsed, String> {
+pub fn parse(text: &str, dir: &Path) -> Result<Parsed, Error> {
     parse_words(split_commands(text)?, Some(dir))
 }
 
 /// Reads commands that are already split into words. Without `dir`, `@file` references are
 /// not read (reported instead), for callers that must not touch the file system.
-pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Parsed, String> {
+pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Parsed, Error> {
     let mut notes: Vec<String> = Vec::new();
     let mut connection = Connection {
         keep_cookie_headers: true,
@@ -393,7 +394,7 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
                 if !url.username().is_empty() || url.password().is_some() {
                     return Err(format!(
                         "curl command {found}: remove credentials embedded in the URL before importing unsupported authentication"
-                    ));
+                    ).into());
                 }
                 unresolved_origins.push(format!("{}/", url.origin().ascii_serialization()));
             }
@@ -739,16 +740,16 @@ fn apply(
                 }
                 let content = read_file(dir, &file, notes).unwrap_or_default();
                 if rest.starts_with('<') {
-                    command.form.push(Param { name: field.to_owned(), value: content, file_name: None, content_type });
+                    command.form.push(Param { source_file: None, name: field.to_owned(), value: content, file_name: None, content_type });
                 } else {
-                    command.form.push(Param { name: field.to_owned(), value: content, file_name: Some(file_name), content_type });
+                    command.form.push(Param { source_file: Some(file.to_owned()), name: field.to_owned(), value: content, file_name: Some(file_name), content_type });
                 }
             } else {
                 let (text, content_type) = match rest.split_once(";type=") {
                     Some((t, ct)) if name == "form" => (t.to_owned(), Some(ct.to_owned())),
                     _ => (rest.to_owned(), None),
                 };
-                command.form.push(Param { name: field.to_owned(), value: text.trim_matches('"').to_owned(), file_name: None, content_type });
+                command.form.push(Param { source_file: None, name: field.to_owned(), value: text.trim_matches('"').to_owned(), file_name: None, content_type });
             }
         }
         "get" => command.get = true,
@@ -982,14 +983,14 @@ fn entry(
 
 /// Converts curl commands to a plan: the plan as data, files to write beside it, and notes.
 /// [`convert`] without reading any file the command names.
-pub fn convert_without_files(text: &str, name: &str) -> Result<crate::har::Converted, String> {
+pub fn convert_without_files(text: &str, name: &str) -> Result<crate::har::Converted, Error> {
     Ok(convert_parsed(
         parse_words(split_commands(text)?, None)?,
         name,
     ))
 }
 
-pub fn convert(text: &str, dir: &Path, name: &str) -> Result<crate::har::Converted, String> {
+pub fn convert(text: &str, dir: &Path, name: &str) -> Result<crate::har::Converted, Error> {
     let parsed = parse(text, dir)?;
     Ok(convert_parsed(parsed, name))
 }

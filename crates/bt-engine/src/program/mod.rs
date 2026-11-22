@@ -53,8 +53,6 @@ pub struct Program {
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
     pub csv_sources: usize,
-    /// Number of per-user rate limits, for each user's next turn.
-    pub user_turns: usize,
     /// Proxy, fixed host addresses, source address and keep-alive.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -99,6 +97,7 @@ pub struct Flow {
     /// Variables the flow's overrides set, after the profile's.
     pub variables: Vec<(usize, Tpl)>,
     pub cookies: bool,
+    pub route: Arc<crate::settings::HttpSettings>,
     /// What a failed request does to the iteration.
     pub on_error: OnError,
 }
@@ -210,8 +209,6 @@ struct Compiler<'a> {
     csv_sources: usize,
     scripts: Vec<crate::script::Source>,
     errors: Vec<String>,
-    /// Per-user rate limits handed out so far.
-    user_turns: usize,
     /// The proxy for plans that name none.
     default_proxy: Option<&'a str>,
 }
@@ -288,7 +285,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         csv_sources: 0,
         scripts: Vec::new(),
         errors: Vec::new(),
-        user_turns: 0,
         default_proxy: target.proxy,
     };
     c.context_for(plan.effective(run_profile, None));
@@ -339,6 +335,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
                 profile: profile.map(str::to_owned),
                 variables,
                 cookies,
+                route: c.contexts[c.context].route.clone(),
                 on_error,
             },
         );
@@ -418,7 +415,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         } else {
             c.csv_sources + 1
         },
-        user_turns: c.user_turns,
     })
 }
 

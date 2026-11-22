@@ -360,6 +360,10 @@ impl Converter<'_> {
             self.record(element, Outcome::Converted);
             return None;
         }
+        if self.at_group_top {
+            self.record(element, Outcome::Review("Workload request rate limits are no longer supported. Configure iteration pacing or arrival stages in the test.".into()));
+            return None;
+        }
         let mut per_minute = value;
         let mut scope = "workload";
         if element.class == "PreciseThroughputTimer" {
@@ -389,12 +393,10 @@ impl Converter<'_> {
                 _ => {}
             }
         }
-        if !self.at_group_top {
-            let count = samplers(siblings);
-            if count > 1 {
-                notes.push(format!("the {count} samplers here share the rate: one throttle at the start lets each pass at 1/{count} of it"));
-                per_minute /= count as f64;
-            }
+        let count = samplers(siblings);
+        if count > 1 {
+            notes.push(format!("the {count} samplers here share the rate: one throttle at the start lets each pass at 1/{count} of it"));
+            per_minute /= count as f64;
         }
         self.record(
             element,
@@ -887,7 +889,7 @@ impl Converter<'_> {
             None => Err(format!(
                 "`{raw}` cannot be found without the folder of the plan"
             )),
-            Some(path) => crate::jmx::read(&path),
+            Some(path) => crate::jmx::read(&path).map_err(|e| e.to_string()),
         };
         let source = match read {
             Ok(source) => source,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createEntity, deleteEntity, planFlowDeletion } from "../src/lib/project-entities.ts";
+import { moveFunctionFile, createEntity, deleteEntity, duplicateEntity, renameTest, planFlowDeletion } from "../src/lib/project-entities.ts";
 import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 test("add project entities, refuse deleting a used flow and remove only the selected profile", () => {
@@ -80,4 +80,32 @@ test('renaming a profile updates test and flow references without changing reque
   assert.match(edits[0].after!, /profile:"staging"/);
   assert.match(edits[1].after!, /flow\(\{profile:"staging"/);
   assert.match(edits[1].after!, /json:\{profile:"local"/);
+});
+
+test("test renames and copies preserve expressions, flow copies keep helpers and get independent requests", () => {
+  const config = 'export default defineProject({tests:{smoke:{duration:time, flows:[{flow:main}]}}});';
+  const original = typescriptOutline(config).outline.find(n => n.kind === "test")!;
+  const copied = duplicateEntity({"":config}, [original], original).patches[0].after!;
+  assert.match(copied, /"smoke copy": \{duration:time, flows:\[\{flow:main/);
+  assert.throws(() => renameTest({"":copied}, "smoke", "smoke copy"), /already exists/);
+  assert.match(renameTest({"":copied}, "smoke", "Stress test")[0].after!, /"Stress test":\{duration:time/);
+  const file = "flows/main.ts";
+  const source = 'import {helper} from "./helpers";\nexport default flow({name:"Main"}, async vu=>{await vu.get(helper(), {id:"recorded"})});';
+  const node = {...typescriptOutline(source,file).outline.find(n => n.kind === "flow")!, file};
+  const next = duplicateEntity({[file]:source}, [node], node).patches[0].after!;
+  assert.deepEqual(typescriptOutline(next,file).outline.filter(n=>n.kind==="flow").map(n=>n.label), ["Main","Main copy"]);
+  assert.equal(next.match(/id:"recorded"/g)?.length, 1);
+  assert.equal(next.match(/vu.get\(helper\(\)/g)?.length, 2);
+});
+
+test("moving a function into the shared module rewrites its dependencies and callers",()=>{
+  const file="flows/shop.ts";
+  const code='import {flow,type VU} from "breaktest";\nimport {endpoint} from "./urls";\nasync function cart(vu:VU){await vu.get(endpoint); }\nexport default flow({},async vu=>{await cart(vu)});';
+  const sources={"":"import './flows/shop';",[file]:code,"flows/urls.ts":"export const endpoint='/cart';"};
+  const fn=typescriptOutline(code,file).outline.find(n=>n.kind==="fragment")!;
+  const changes=moveFunctionFile(sources,file,fn,"breaktest.config.ts");
+  assert.match(changes.find(p=>p.file===file)!.after!,/from ["']\.\.\/shared\/functions["']/);
+  const shared=changes.find(p=>p.file==="shared/functions.ts")!.after!;
+  assert.match(shared,/export async function cart/);
+  assert.match(shared,/from ["']\.\.\/flows\/urls["']/);
 });

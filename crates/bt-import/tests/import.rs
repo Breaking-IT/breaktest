@@ -13,9 +13,8 @@ fn fixture(name: &str) -> PathBuf {
 
 /// Converts a fixture and writes the files the plan names into a new folder, where the plan
 /// (`plan.json`, not written) is checked.
-fn import(name: &str, test: &str) -> (PathBuf, bt_import::Imported) {
-    let out = std::env::temp_dir().join(format!("bt-import-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&out);
+fn import(name: &str, test: &str) -> (bt_test_support::TestDir, bt_import::Imported) {
+    let out = bt_test_support::TestDir::new(&format!("import-{test}"));
     let source = fixture(name);
     let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
     let imported = bt_import::convert(
@@ -196,7 +195,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
     assert_eq!(
         plan["tests"],
-        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true, "maxRate": "60/min"}]}})
+        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true}]}})
     );
     lacks("onError");
     // The disabled sampler, and the UDP sampler and the unknown element, which are not converted.
@@ -249,13 +248,7 @@ fn the_report_accounts_for_every_element() {
     );
     assert_eq!(tally("GenericController").converted, 1);
     assert_eq!(tally("ResultCollector").ignored, 1);
-    // At the top of the thread group the Constant Throughput Timer limits the whole workload.
-    assert_eq!(tally("ConstantThroughputTimer").converted, 1);
-    assert_eq!(
-        imported.plan["tests"]["load"]["flows"][0]["maxRate"], "60/min",
-        "{:#}",
-        imported.plan
-    );
+    assert_eq!(tally("ConstantThroughputTimer").review, 1);
     assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);
@@ -323,19 +316,25 @@ fn a_breaktest_archive_is_read_like_a_plain_file() {
 
 #[test]
 fn files_that_are_not_test_plans_are_refused_with_a_reason() {
+    let error = bt_import::jmx::read_bytes(b"<html></html>").unwrap_err();
     assert!(
-        bt_import::jmx::read_bytes(b"<html></html>")
-            .unwrap_err()
-            .contains("not a JMeter test plan")
+        matches!(&error, bt_import::Error::NotAJmeterPlan { root } if root == "html"),
+        "{error}"
     );
     assert!(
-        bt_import::jmx::read_bytes(b"not xml at all")
-            .unwrap_err()
-            .contains("not valid XML")
+        error.to_string().contains("not a JMeter test plan"),
+        "{error}"
     );
+    let error = bt_import::jmx::read_bytes(b"not xml at all").unwrap_err();
+    assert!(
+        matches!(error, bt_import::Error::Xml { line: 1, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("not valid XML"), "{error}");
     assert!(
         bt_import::jmx::read_bytes(b"PK\x03\x04broken")
             .unwrap_err()
+            .to_string()
             .contains("archive")
     );
 }
@@ -369,7 +368,7 @@ fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
 }
 
 #[test]
-fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
+fn fragments_loop_indices_actions_and_lifecycle_are_native() {
     let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
 <TestFragmentController testclass="TestFragmentController" testname="Login"/><hashTree>
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Login request"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/login</stringProp></HTTPSamplerProxy><hashTree/>
@@ -383,7 +382,7 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
 <TestAction testclass="TestAction" testname="Next"><stringProp name="ActionProcessor.action">4</stringProp></TestAction><hashTree/>
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
-    let imported = bt_import::convert(&source, None, "wp2");
+    let imported = bt_import::convert(&source, None, "fragments");
     let p = common::imported(&imported.plan);
     // Shared transactions sit between the profiles and the flows.
     let keys: Vec<&String> = imported.plan.as_object().unwrap().keys().collect();
@@ -472,15 +471,15 @@ fn module_targets_inherit_call_site_headers_and_cycles_are_left_out() {
 }
 
 #[test]
-fn wp1_transport_managers_and_reporting_keep_their_scope() {
-    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="WP1"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+fn transport_managers_and_reporting_keep_their_scope() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Transport"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <DNSCacheManager testclass="DNSCacheManager" testname="DNS"><collectionProp name="DNSCacheManager.hosts"><elementProp name="host" elementType="StaticHost"><stringProp name="StaticHost.Name">app.test</stringProp><stringProp name="StaticHost.Address">127.0.0.1</stringProp></elementProp></collectionProp></DNSCacheManager><hashTree/>
 <AuthManager testclass="AuthManager" testname="Auth"><collectionProp name="AuthManager.auth_list"><elementProp name="entry" elementType="Authorization"><stringProp name="Authorization.url">http://app.test</stringProp><stringProp name="Authorization.username">demo</stringProp><stringProp name="Authorization.password">example-only</stringProp><stringProp name="Authorization.mechanism">DIGEST</stringProp></elementProp></collectionProp></AuthManager><hashTree/>
 <CacheManager testclass="CacheManager" testname="Cache"><boolProp name="useExpires">true</boolProp></CacheManager><hashTree/>
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree><ThreadGroup testclass="ThreadGroup" testname="Other"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="B"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
-    let imported = bt_import::convert(&source, None, "wp1");
+    let imported = bt_import::convert(&source, None, "transport");
     let plan = imported.plan.clone();
     let a = &plan["flows"]["users"]["steps"][0]["request"];
     let b = &plan["flows"]["other"]["steps"][0]["request"];
@@ -522,9 +521,7 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
 
 #[test]
 fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
-    let dir = std::env::temp_dir().join(format!("bt-import-beside-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("import-beside");
     let source = dir.join("Shop test.jmx");
     std::fs::copy(fixture("classic.jmx"), &source).unwrap();
     let original = std::fs::read(&source).unwrap();
@@ -543,7 +540,6 @@ fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
         original,
         "the JMX is left as it was"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -805,12 +801,7 @@ fn the_error_action_of_a_thread_group_becomes_the_flows_on_error() {
         );
         common::imported(&imported.plan);
         // The TypeScript project says it on the flow, and the loader accepts it.
-        let dir = std::env::temp_dir().join(format!(
-            "bt-import-on-error-{action}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = bt_test_support::TestDir::new(&format!("import-on-error-{action}"));
         std::fs::write(dir.join("stop.jmx"), &xml).unwrap();
         bt_import::import_typescript(&dir.join("stop.jmx"), &dir.join("project")).unwrap();
         let config = dir.join("project").join(bt_plan::typescript::MANIFEST);
@@ -830,7 +821,6 @@ fn the_error_action_of_a_thread_group_becomes_the_flows_on_error() {
             None => assert!(!source.contains("onError"), "{source}"),
         }
         bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -142,20 +142,13 @@ pub(super) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Fixture(PathBuf);
+    struct Fixture(bt_test_support::TestDir);
     impl Fixture {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("bt-chat-history-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&p).unwrap();
-            Self(p)
+            Self(bt_test_support::TestDir::new("chat-history"))
         }
         fn plan(&self, name: &str) -> String {
             self.0.join(name).to_string_lossy().into_owned()
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
     fn turn(status: &str) -> Value {

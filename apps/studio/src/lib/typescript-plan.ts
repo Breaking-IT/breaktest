@@ -1,3 +1,4 @@
+import { HTTP_METHODS } from "./http-methods.ts";
 import { isStreamKind, streamLabels } from "./stream-steps.ts";
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
@@ -11,8 +12,7 @@ export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
 export type TypeScriptNode = OutlineNode & { source: SourceSpan; sampleName?: string | null; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
-/** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
-export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
+export { HTTP_METHODS };
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
 export function sourceRevision(text: string): string {
   let a = 2166136261;
@@ -42,6 +42,18 @@ function property(object: ts.Node | undefined, key: string): ts.ObjectLiteralEle
 }
 function value(object: ts.Node | undefined, key: string): ts.Expression | undefined {
   const p = property(object, key); return p && ts.isPropertyAssignment(p) ? p.initializer : undefined;
+}
+
+function hasResponseRule(options: ts.Node | undefined, key: "check" | "extract"): boolean {
+  const prop = property(options, key);
+  if (!prop) return false;
+  if (ts.isShorthandPropertyAssignment(prop)) return true;
+  if (!ts.isPropertyAssignment(prop)) return false;
+  let rule = prop.initializer;
+  while (ts.isParenthesizedExpression(rule) || ts.isAsExpression(rule) || ts.isSatisfiesExpression(rule)) rule = rule.expression;
+  if (ts.isObjectLiteralExpression(rule)) return rule.properties.length > 0;
+  if (ts.isArrayLiteralExpression(rule)) return rule.elements.length > 0;
+  return rule.kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(rule) && rule.text === "undefined");
 }
 
 export function typeScriptProjectName(text: string, file: string): string | null {
@@ -219,6 +231,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         if(hidden?.length===1){
           const copy=(n:OutlineNode,child:boolean):TypeScriptNode=>({
             ...make(node,n.kind,n.label,n.children.map(c=>copy(c,true)),n.detail),
+            ...(n.hasAssertions && {hasAssertions:true}), ...(n.hasExtractors && {hasExtractors:true}),
             disabled:child?"child":"step",
           });
           return copy(hidden[0],false);
@@ -232,6 +245,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
         const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
         const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
+        if (hasResponseRule(options, "check")) result.hasAssertions = true;
+        if (hasResponseRule(options, "extract")) result.hasExtractors = true;
         const sampleName = value(options, "name") ?? target;
         result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
         result.rec = name(value(options, "id")) || undefined; // the field keeps its old name `rec`
@@ -536,19 +551,24 @@ function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: 
 }
 /** The text of a step as a copy of it: without the `id` of its requests, as a recording
  *  belongs to the request it was made from. */
-function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): string {
-  const base = item.getStart(root), cuts: { start: number; end: number }[] = [];
+export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node, edits: {start:number; end:number; text:string}[] = []): string {
+  const base = item.getStart(root), cuts: { start: number; end: number; text?: string }[] = [...edits];
   const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
-      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
-        argument.properties.forEach((p, index) => { if (p.name && name(p.name) === "id") cuts.push(propertyRange(text, argument, index)); });
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
+      const method = n.expression.name.text;
+      const options = method === "request" ? n.arguments[2] : HTTP_METHODS.includes(method) ? n.arguments[1]
+        : method === "wsConnect" || method === "sseConnect" ? n.arguments[0] : undefined;
+      if (options && ts.isObjectLiteralExpression(options)) {
+        options.properties.forEach((property, index) => {
+          if (property.name && name(property.name) === "id") cuts.push(propertyRange(text, options, index));
+        });
       }
     }
     ts.forEachChild(n, visit);
   };
   visit(item);
   let code = text.slice(base, item.end);
-  for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
+  for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + (cut.text ?? "") + code.slice(cut.end - base);
   return code;
 }
 /** Each `id` property written as a literal on a request call (`vu.get(…, { id })`),
@@ -666,7 +686,7 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
  *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
  *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
-export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; cursor: number; kind: string } {
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside", requestCalls?: string[]): { text: string; at: number; cursor: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
   if (kind === "wsMatch" && placement === "inside") return addWebSocketMatch(current, target);
@@ -683,7 +703,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
   const wrapped = statement && to.array;
-  const template = statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
+  const template = requestCalls ? requestCalls.map(call => to.array ? call : `await ${call};`).join(to.array ? ",\n" : "\n") : statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
     : !to.array ? `await ${code};` : (isStreamKind(kind) || ["request", "udpSend", "udpReceive"].includes(kind)) ? code : `() => ${code}`;
   const unit = indent.includes("\t") ? "\t" : " ".repeat(indentWidth(current));
   // An indented blank line marks the first place to type inside a new block.
@@ -822,7 +842,7 @@ export function camelCase(label: string): string {
  *  right before the flow's statement, and `await login(vu);` in the transaction's place.
  *  Refuses a transaction that uses a variable the flow declares outside it. `at` is where the
  *  call starts in the new text. */
-export function extractTypeScriptTransaction(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+export function extractTypeScriptTransaction(current: string, expected: string, node: OutlineNode, destination?: string): { text: string; at: number; name:string } {
   if (current !== expected) throw new Error(STALE);
   if (node.kind !== "transaction" || node.path[0] !== "@ts") throw new Error("Only a transaction of a flow can be extracted.");
   const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
@@ -849,7 +869,8 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   if (hit) throw new Error(`The transaction uses \`${hit}\`, which the flow declares outside it. Pass it in by editing the code.`);
   // The function's name: unique among the file's names and those of the flow.
   const taken = new Set([...RESERVED, ...outside]);
-  for (const s of root.statements) {
+  const destinationStatements = destination ? parse(destination, "functions.ts").statements : [];
+  for (const s of [...root.statements, ...destinationStatements]) {
     declared(s).forEach((n) => taken.add(n));
     if ((ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isEnumDeclaration(s)) && s.name) taken.add(s.name.text);
     const clause = ts.isImportDeclaration(s) ? s.importClause : undefined, bindings = clause?.namedBindings;
@@ -888,7 +909,7 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   edits.push({ start, end: item.end, text: `await ${fn}(${receiver});` });
   const text = applyEdits(current, edits);
   if (invalid(text)) throw new Error("The extraction would produce invalid TypeScript.");
-  return { text, at: start + shift };
+  return { text, at: start + shift, name:fn };
 }
 
 /** The node that starts first at or after a place in the text, in any kind: the step that
@@ -914,7 +935,7 @@ export async function locateTypeScriptCall(text: string, sourcePath: string[]): 
   return candidates.sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start))[0]??null;
 }
 
-export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string} {
+export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string;name?:string} {
   if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
   const {root,syntax}=selected(text,node),call=callOf(syntax);
   if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
@@ -941,6 +962,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
   const p=options && property(options,key);
   if(p && (!ts.isPropertyAssignment(p)||options!.properties.slice(options!.properties.indexOf(p)+1).some(ts.isSpreadAssignment)))throw new Error("This option may be overridden by code.");
   let expression=literal(addition.value);
+  let extractorName: string | undefined;
   if(addition.kind==="assert"){
     if(current && ts.isArrayLiteralExpression(current))expression=append(current,expression);
     else if(current && ts.isObjectLiteralExpression(current))expression="["+current.getText(root)+", "+expression+"]";
@@ -949,6 +971,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
     if(current && !ts.isObjectLiteralExpression(current))throw new Error("Computed extractors must be edited as code.");
     let chosen=addition.name;
     if(current){let i=2;while(property(current,chosen))chosen=addition.name+i++;}
+    extractorName=chosen;
     const entry=field(chosen)+": "+expression;
     expression=current?append(current,entry):"{ "+entry+" }";
   }
@@ -961,7 +984,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
     next=text.slice(0,at)+", { "+key+": "+expression+" }"+text.slice(at);
   }
   if(invalid(next))throw new Error("This edit would produce invalid TypeScript.");
-  return {text:next,message:"Added "+addition.label};
+  return {text:next,message:"Added "+addition.label,name:extractorName};
 }
 
 type ControlField={name:string; value:string; from:number; to:number; type:"code"|"number"|"string"|"boolean"; choices?:string[]; add?:string; suffix?:string; optional?:boolean};

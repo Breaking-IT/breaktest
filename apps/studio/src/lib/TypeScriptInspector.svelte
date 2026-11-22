@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LocalFind from "./LocalFind.svelte";
   import Dropdown from "./Dropdown.svelte";
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
@@ -18,7 +19,8 @@
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+  let { onReviewExtractor, onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+    onReviewExtractor: (node: OutlineNode, name: string, matcher: string, index?: number) => void;
     node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
     /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
     config?: string;
@@ -28,6 +30,7 @@
     onOpenFile?: (file: string) => void;
     /** Files were added to the project. */
     onFilesChanged?: () => void;
+    onRenameTest?: (from:string, to:string)=>void;
     onRenameProfile?: (from:string, to:string)=>void;
   } = $props();
 
@@ -179,10 +182,12 @@
     return lastSampleFor(validationSamples, id ? { id } : { span: { start: bytes(start), end: bytes(end) } });
   });
   // Later requests that send an extracted value, and the edit that sends the variable instead.
-  const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name) => {
+  const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name, index) => {
     if (!node || !current) throw new Error("Wait a moment: the outline is updating.");
-    return tsUseVariable(current_, text, node, literal, name);
+    return tsUseVariable(current_, text, node, literal, name, index);
   });
+
+  literals.review = (name, matcher, index) => { if (node) onReviewExtractor(node, name, matcher, index); };
 
   let inherited = $state.raw<Record<string,[string,string][]>>({});
   $effect(() => {
@@ -267,7 +272,7 @@
           <div role="tabpanel" id={`${socketTabsId}-panel-recorded`} aria-labelledby={`${socketTabsId}-tab-recorded`} hidden={socketTab !== "recorded"}>
             {#if socketTab === "recorded"}
               {#if trail}
-                <RecordedStreamTrail recorded={trail} standalone={node.kind === "sseConnect" ? "sse" : "websocket"} />
+                <LocalFind label="recorded messages"><RecordedStreamTrail recorded={trail} standalone={node.kind === "sseConnect" ? "sse" : "websocket"} /></LocalFind>
               {:else if !recordingId}
                 <p class="dim">This connection has no linked recording.</p>
               {:else if trailFailed}
@@ -306,19 +311,19 @@
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>
       <summary>Code of this step</summary>
-      <textarea aria-label="Code of this step" bind:value={code} spellcheck="false" rows={Math.min(24, Math.max(4, code.split("\n").length + 1))}></textarea>
+      <LocalFind editable label="code block"><textarea aria-label="Code of this step" bind:value={code} spellcheck="false" rows={Math.min(24, Math.max(4, code.split("\n").length + 1))}></textarea></LocalFind>
       <button onclick={applyCode} disabled={!changed}>Apply code</button>
     </details>
   {:else}
     <div class="pad">
       <header><span class="kind">{node.kind}</span><span class="title">{node.label}</span><span class="dim">line {node.line}</span></header>
       <p class="dim">{node.kind === "code" ? "This is code: Studio shows it and leaves what it does to you." : "This step is written with computed values, so it is edited as code."} Only this part of the file changes; comments and layout around it stay.</p>
-      <textarea aria-label="Code" bind:value={code} spellcheck="false" rows={Math.min(30, Math.max(6, code.split("\n").length + 1))}></textarea>
+      <LocalFind editable label="code block"><textarea aria-label="Code" bind:value={code} spellcheck="false" rows={Math.min(30, Math.max(6, code.split("\n").length + 1))}></textarea></LocalFind>
       <button onclick={applyCode} disabled={!changed}>Apply code</button>
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>

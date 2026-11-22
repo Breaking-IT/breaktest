@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openLocalFind } from "./local-find";
   // The validation window on its own, detached from the Studio window. It holds a copy of the
   // main window's validation state (validation-state.ts): a snapshot when it says hello, then
   // the main window's actions. The copy has the results as light rows; the details of the one
@@ -95,7 +96,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydowncapture={openLocalFind} onkeydown={keydown} />
 
 <div class="window">
   {#if ended}

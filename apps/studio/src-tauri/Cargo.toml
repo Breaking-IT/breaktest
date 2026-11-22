@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,6 +28,9 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+bt-test-support.workspace = true
 
 [lints]
 workspace = true

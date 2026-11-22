@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { parseSource, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { formModel } from "../src/lib/typescript-forms.ts";
+import { requestIds } from "../src/lib/request-ids.ts";
+import { scanVars } from "../src/lib/list-vars.ts";
 const source = `import { flow } from "breaktest";
 export default flow({name: "Recorded"}, async vu => {
   // First request comment
@@ -71,4 +74,21 @@ test("try catch finally and switch expose nested native requests", () => {
   const result=typescriptOutline(`export default flow({},async vu=>{try{await vu.get('/a')}catch(error){await vu.get('/b')}finally{switch(vu.iteration){case 1: await vu.get('/c');break;default:{await vu.get('/d')}}}})`);
   const all=(nodes:any[]):any[]=>nodes.flatMap(n=>[n,...all(n.children)]);
   assert.equal(all(result.outline).filter(n=>n.kind==='request').length,4);
+});
+
+test("HEAD is an editable request with a recording ID and a header extractor", () => {
+  const text = `export default flow({}, async vu => {
+    await vu.head("/health", {
+      id: "health",
+      extract: { tag: { header: "etag" } },
+    });
+  });`;
+  const node = typescriptOutline(text).outline[0].children[0];
+  assert.equal(node.kind, "request");
+  assert.equal(formModel(text, node)?.kind, "request");
+  const file = parseSource(text, "flow.ts");
+  assert.deepEqual(requestIds(file).map(id => text.slice(id.from, id.to).trim()), ['id: "health",']);
+  const [tag] = scanVars(file, "flow.ts");
+  assert.equal(tag.name, "tag");
+  assert.match(tag.detail, /extracted by HEAD \/health/);
 });

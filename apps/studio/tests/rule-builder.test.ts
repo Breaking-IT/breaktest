@@ -4,7 +4,7 @@ import { allMatches, engineRegex } from '../src/lib/engine-regex.ts';
 import { jsonText, numberText, parseJson, queryJson } from '../src/lib/json-path.ts';
 import { defaultStatusProblem, describeCheck, describeExtractor, headersText, lastSampleFor, listUse, previewCheck, previewExtractor, responseFromRecorded, responseFromSample, type PreviewResponse } from '../src/lib/rule-preview.ts';
 import { assertionFromDraft, boundaryFor, draftFromAssertion, draftFromExtractor, emptyAssertDraft, expressionFor, extractorFromDraft, fixDraft, proposeAssertion, proposeExtractor, type PickedPart } from '../src/lib/rule-builder.ts';
-import { literalAccess, tsLiteralUses, tsUseVariable } from '../src/lib/literal-use.ts';
+import { literalAccess, tsLiteralMatches, tsLiteralUses, tsUseVariable } from '../src/lib/literal-use.ts';
 import { clickInHead, clickInJson, headText, marksFor, segments, toShown } from '../src/lib/pick-view.ts';
 import { bodySelection, menuHeadSelection } from '../src/lib/response-actions.ts';
 import { prettyJson } from '../src/lib/format-body.ts';
@@ -383,4 +383,38 @@ test('the builder keeps which: all, also written as match: all', () => {
     assert.equal(extractorFromDraft(draft).which, 'all');
   }
   assert.match(describeExtractor('items', { jsonpath: '$.a[*]', which: 'all' }), /all matches/);
+});
+
+test('extractor replacement matches escaped values only in subsequent sampler inputs', () => {
+  const text = `export const main = flow({}, async vu => {
+    await vu.get("/before", {headers: {x: "a'b"}});
+    await vu.get("/source", {query: {x: "a'b"}});
+    await vu.wsSend({socketId: "a'b", payload: "prefix a'b suffix", match: "a'b"});
+    await vu.post("/after", {json: {value: 'a\\'b'}, check: {contains: "a'b"}});
+  });
+  export const other = flow({}, async vu => { await vu.get("a'b"); });`;
+  const node = requestNode(text, 1);
+  assert.deepEqual(tsLiteralUses(text, node, "a'b").map(x => x.count), [1, 1]);
+  const result = tsUseVariable(text, text, node, "a'b", "items", 1);
+  assert.equal(result.replaced, 2);
+  assert.ok(result.text.includes('payload: `prefix ${vu.vars.items[1]} suffix`'));
+  assert.ok(result.text.includes('value: vu.vars.items[1]'));
+  assert.deepEqual(tsLiteralUses(result.text, node, "a'b"), []);
+});
+
+test('review targets a single occurrence within a sampler and selects the inserted reference', () => {
+  const text = 'export const main = flow({}, async vu => { await vu.get("/source"); await vu.get("/token/token"); });';
+  const source = requestNode(text, 0);
+  const matches = tsLiteralMatches(text, source, 'token');
+  assert.deepEqual(matches.map(m => text.slice(m.from, m.to)), ['token', 'token']);
+  const update = tsUseVariable(text, text, source, 'token', 'id', undefined, 1);
+  assert.ok(update.text.includes('`/token/${vu.vars.id}`'));
+  assert.equal(update.text.slice(update.selection!.from, update.selection!.to), 'vu.vars.id');
+  assert.equal(tsLiteralMatches(update.text, source, 'token').length, 1);
+});
+
+test('later authentication fields can use the extracted value', () => {
+  const text = 'export const main = flow({}, async vu => { await vu.get("/source"); await vu.get("/", {auth:[{password:"ticket"}]}); });';
+  const edit = tsUseVariable(text, text, requestNode(text, 0), 'ticket', 'password');
+  assert.ok(edit.text.includes('password:vu.vars.password'));
 });

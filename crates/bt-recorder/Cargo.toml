@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 bt-plan.workspace = true
@@ -30,6 +31,7 @@ webpki-roots.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+bt-test-support.workspace = true
 # The proxy's recordings go through the HAR import in the tests, as they do in `bt record`.
 bt-codegen.workspace = true
 bt-import.workspace = true

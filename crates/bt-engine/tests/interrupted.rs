@@ -64,9 +64,7 @@ fn server() -> String {
 fn run(flow: Value, test: Value) -> Summary {
     let dir = common::temp_dir("interrupted");
     let plan = common::plan(&server(), &[("main", flow)], test);
-    let summary = common::run(&common::load(&dir, &plan), "test");
-    std::fs::remove_dir_all(dir).unwrap();
-    summary
+    common::run(&common::load(&dir, &plan), "test")
 }
 
 /// Samples and failures recorded under `name`.

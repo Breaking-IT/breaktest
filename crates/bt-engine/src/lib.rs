@@ -12,6 +12,7 @@ mod http;
 mod lean;
 mod metrics;
 mod program;
+pub mod run_log;
 mod runner;
 mod script;
 mod settings;

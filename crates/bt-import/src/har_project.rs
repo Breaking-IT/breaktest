@@ -9,6 +9,7 @@
 //! steps as [`add`]). The import works on the converted plan as data, so it follows whatever
 //! the converters make.
 
+use crate::Error;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -129,13 +130,13 @@ impl Written {
 /// already there nothing is written. When one write fails, the files and folders created so
 /// far are removed again and the error is returned; a file that was there before is never
 /// written or removed.
-pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, String> {
+pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, Error> {
     use std::io::Write;
     if let Some((file, _)) = files.iter().find(|(file, _)| file.exists()) {
-        return Err(format!(
-            "{} already exists; the import would overwrite it",
-            file.display()
-        ));
+        return Err(Error::AlreadyExists {
+            path: file.clone(),
+            detail: "already exists; the import would overwrite it",
+        });
     }
     let mut written = Written::default();
     let result = (|| {
@@ -146,8 +147,7 @@ pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, String> {
                     .take_while(|d| !d.exists())
                     .map(Path::to_path_buf)
                     .collect();
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                std::fs::create_dir_all(dir).map_err(crate::error::io("cannot create", dir))?;
                 missing.reverse();
                 written.dirs.extend(missing);
             }
@@ -157,11 +157,11 @@ pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, String> {
                 .write(true)
                 .create_new(true)
                 .open(file)
-                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+                .map_err(crate::error::io("cannot write", file))?;
             written.files.push(file.clone());
             out.write_all(bytes)
                 .and_then(|()| out.sync_all())
-                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+                .map_err(crate::error::io("cannot write", file))?;
         }
         Ok(())
     })();
@@ -196,12 +196,12 @@ fn record(
     source: Source,
     store: &Path,
     used: impl IntoIterator<Item = String>,
-) -> Result<Recording, String> {
+) -> Result<Recording, Error> {
     let (har, converted, source, origin) = match source {
         Source::Har { path, mut options } => {
             crate::har::check_think_variables(&options)?;
-            let json = std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let json =
+                std::fs::read_to_string(path).map_err(crate::error::io("cannot read", path))?;
             options.used_ids.extend(used);
             options.used_ids.extend(crate::recorded::taken(store));
             let har = crate::har::root(&json)?;
@@ -289,17 +289,17 @@ impl Recording {
         root: &Path,
         flow: &str,
         writes: &mut Vec<(PathBuf, Vec<u8>)>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let mut moved = Vec::new();
         for (relative, bytes) in &self.converted.files {
             let name = relative.strip_prefix("files/").unwrap_or(relative);
             let target = format!("files/{flow}/{name}");
             let full = root.join(&target);
             if full.exists() {
-                return Err(format!(
-                    "{} already exists; the import would overwrite it. Choose another flow id or remove the file",
-                    full.display()
-                ));
+                return Err(Error::AlreadyExists {
+                    path: full,
+                    detail: "already exists; the import would overwrite it. Choose another flow id or remove the file",
+                });
             }
             writes.push((full, bytes.clone()));
             moved.push((relative.clone(), target));
@@ -310,7 +310,7 @@ impl Recording {
 
     /// What was recorded, by request id: the ids are new to the project and its store, and
     /// `write_all` refuses to replace a file, so no recording is replaced.
-    fn recordings(&self, store: &Path, writes: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
+    fn recordings(&self, store: &Path, writes: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), Error> {
         for (name, bytes) in crate::recorded::files(&crate::recorded::from_har(
             &self.har,
             &self.converted.recorded,
@@ -329,20 +329,18 @@ pub fn import(
     manifest: &Path,
     flow: &str,
     options: crate::har::Options,
-) -> Result<ProjectImported, String> {
+) -> Result<ProjectImported, Error> {
     add(Source::Har { path, options }, manifest, flow)
 }
 
 /// Converts a recording and adds it to the TypeScript project whose configuration
 /// (`breaktest.config.ts`) is `manifest` as the flow `flow`.
-pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImported, String> {
+pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImported, Error> {
     let flow = flow_id(flow)?;
     if !bt_plan::typescript::is_typescript(manifest) {
-        return Err(format!(
-            "{} is not the {} of a TypeScript project",
-            manifest.display(),
-            bt_plan::typescript::MANIFEST
-        ));
+        return Err(Error::NotAProject {
+            path: manifest.to_owned(),
+        });
     }
     let mut imported = typescript::import(source, manifest, &flow, false)?;
     editor_support(manifest, &mut imported);
@@ -354,14 +352,13 @@ pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImporte
 /// that runs the flow, laid out as [`add`] adds a flow. Returns the flow module; the
 /// configuration is `folder/breaktest.config.ts`. A folder that already has a project is
 /// refused: add the recording to it instead.
-pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImported, String> {
+pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImported, Error> {
     let flow = flow_id(flow)?;
     let manifest = folder.join(bt_plan::typescript::MANIFEST);
     if manifest.exists() {
-        return Err(format!(
-            "{} is already a project; add the recording to it instead",
-            folder.display()
-        ));
+        return Err(Error::AlreadyAProject {
+            path: folder.to_owned(),
+        });
     }
     let mut imported = typescript::import(source, &manifest, &flow, true)?;
     editor_support(&manifest, &mut imported);
@@ -370,7 +367,7 @@ pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImport
 
 /// The folder of a new project given as `out`: the folder, or its `breaktest.config.ts`. A plan
 /// file's name (`shop.ts`, `plan.yaml`) is refused: an import makes a project folder.
-pub fn project_folder(out: &Path) -> Result<PathBuf, String> {
+pub fn project_folder(out: &Path) -> Result<PathBuf, Error> {
     if out
         .file_name()
         .is_some_and(|n| n == bt_plan::typescript::MANIFEST)
@@ -388,19 +385,18 @@ pub fn project_folder(out: &Path) -> Result<PathBuf, String> {
             "an import makes a project: give its folder or its {}, not {}",
             bt_plan::typescript::MANIFEST,
             out.display()
-        ));
+        )
+        .into());
     }
     Ok(out.to_path_buf())
 }
 
-fn flow_id(flow: &str) -> Result<String, String> {
+fn flow_id(flow: &str) -> Result<String, Error> {
     let flow = flow.trim().to_owned();
     if valid_id(&flow) {
         Ok(flow)
     } else {
-        Err(format!(
-            "`{flow}` cannot be a flow id: use letters, digits, - and _"
-        ))
+        Err(Error::InvalidFlowId { id: flow })
     }
 }
 
@@ -441,7 +437,7 @@ mod tests {
         flow: String,
         options: crate::har::Options,
     ) -> Result<ProjectImported, String> {
-        import(Path::new(&path), Path::new(&manifest), &flow, options)
+        import(Path::new(&path), Path::new(&manifest), &flow, options).map_err(|e| e.to_string())
     }
 
     fn recording(base: &str) -> String {
@@ -468,7 +464,8 @@ mod tests {
             (dir.join("blocker/flow.ts"), b"f".to_vec()),
         ];
         let error = write_all(&files).unwrap_err();
-        assert!(error.contains("blocker"), "{error}");
+        assert!(matches!(error, Error::Io { .. }), "{error}");
+        assert!(error.to_string().contains("blocker"), "{error}");
         assert!(
             !dir.join("files").exists() && !dir.join("shared").exists(),
             "folders it made are gone"
@@ -570,7 +567,8 @@ mod tests {
             (dir.join("recorded/ka1.json"), b"theirs".to_vec()),
         ];
         let error = write_all(&files).unwrap_err();
-        assert!(error.contains("already exists"), "{error}");
+        assert!(matches!(error, Error::AlreadyExists { .. }), "{error}");
+        assert!(error.to_string().contains("already exists"), "{error}");
         assert_eq!(
             std::fs::read_to_string(dir.join("recorded/ka1.json")).unwrap(),
             "mine",

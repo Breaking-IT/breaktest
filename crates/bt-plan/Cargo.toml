@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 flate2.workspace = true
@@ -30,6 +31,9 @@ oxc_codegen = "0.159"
 oxc_semantic = "0.159"
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
+
+[dev-dependencies]
+bt-test-support.workspace = true
 
 [lints]
 workspace = true

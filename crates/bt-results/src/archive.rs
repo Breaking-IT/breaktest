@@ -99,6 +99,20 @@ fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
         archive.start_file(name, options(0)).map_err(err)?;
         serde_json::to_writer(&mut archive, &data).map_err(err)?;
     }
+    let log = root.join(id).join(bt_engine::run_log::FILE);
+    if let Ok(meta) = fs::symlink_metadata(&log)
+        && meta.is_file()
+    {
+        archive
+            .start_file(
+                bt_engine::run_log::FILE,
+                options(meta.len())
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .compression_level(None),
+            )
+            .map_err(err)?;
+        io::copy(&mut File::open(log).map_err(err)?, &mut archive).map_err(err)?;
+    }
     let dashboard = dashboard_cache::get(root, id)?;
     archive
         .start_file(DASHBOARD, options(dashboard.get().len() as u64))
@@ -178,7 +192,10 @@ pub(super) fn import(root: &Path, file: File) -> Result<Value> {
     }
     let marker = metadata(&mut zip, "data/bundle.json")?;
     let entries = inventory(&marker, id)?;
-    if zip.len() != entries.len() + 3 {
+    let has_log = zip
+        .file_names()
+        .any(|name| name == bt_engine::run_log::FILE);
+    if zip.len() != entries.len() + 3 + usize::from(has_log) {
         return Err("Unexpected files in result archive".into());
     }
     fs::create_dir_all(root).map_err(err)?;
@@ -194,6 +211,18 @@ pub(super) fn import(root: &Path, file: File) -> Result<Value> {
     let staged = tmp.path().join(id);
     let data = staged.join("data");
     fs::create_dir_all(&data).map_err(err)?;
+    if has_log {
+        let input = zip.by_name(bt_engine::run_log::FILE).map_err(err)?;
+        let size = input.size();
+        if size.saturating_add(expanded) >= bt_local_db::Embedded::available_bytes(root)? {
+            return Err("Insufficient disk space for the run log".into());
+        }
+        let mut file = File::create_new(staged.join(bt_engine::run_log::FILE)).map_err(err)?;
+        if io::copy(&mut input.take(size.saturating_add(1)), &mut file).map_err(err)? != size {
+            return Err("Incomplete run log".into());
+        }
+        file.sync_all().map_err(err)?;
+    }
     atomic_json(&data.join("bundle.json"), &marker)?;
     for (name, size, hash) in entries {
         let mut input = zip.by_name(&format!("data/{name}")).map_err(err)?;
@@ -239,6 +268,13 @@ pub(super) fn import(root: &Path, file: File) -> Result<Value> {
         if edit::record(root, id)? == *record
             && read(&bundle_dir(root, id).join("bundle.json"))? == marker
         {
+            let log = bt_engine::run_log::FILE;
+            if has_log
+                && fs::symlink_metadata(dest.join(log))
+                    .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            {
+                fs::rename(staged.join(log), dest.join(log)).map_err(err)?;
+            }
             return Ok(record.clone());
         }
         return Err("A different version of this run already exists in these results".into());

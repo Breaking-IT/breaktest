@@ -216,6 +216,7 @@ fn open_stages(schedule: &str, notes: &mut Vec<String>) -> Option<(Vec<Value>, b
 /// A flow entry of a test, and how long its own schedule takes when it says so.
 struct Entry {
     body: Map<String, Value>,
+    delay: u64,
     /// Seconds from the entry's start to the end its thread group asked for.
     end: Option<u64>,
 }
@@ -223,8 +224,7 @@ struct Entry {
 impl Entry {
     /// Seconds from the test's start until this entry is done, when known.
     fn ends_at(&self) -> Option<u64> {
-        self.end
-            .map(|end| end + self.body.get("startAfter").map_or(0, length))
+        self.end.map(|end| end + self.delay)
     }
 
     /// The entry as written in a test that lasts `total` seconds: the last stage holds until
@@ -264,6 +264,21 @@ impl Entry {
             }
             self.body.insert("stages".into(), Value::Array(stages));
         }
+        if self.delay > 0 {
+            let idle = if self.body.get("model") == Some(&json!("open")) {
+                json!({"rate": 0, "hold": seconds(self.delay)})
+            } else {
+                json!({"users": 0, "hold": seconds(self.delay)})
+            };
+            let stages = self
+                .body
+                .entry("stages")
+                .or_insert_with(|| json!([{"users": 1}]));
+            stages
+                .as_array_mut()
+                .expect("converted stages")
+                .insert(0, idle);
+        }
         // `flow`, `name`, `model`, `stages` first, then the rest as it was gathered.
         let mut ordered = Map::new();
         for key in ["flow", "name", "model", "stages"] {
@@ -302,12 +317,11 @@ impl Converter<'_> {
         let scheduler = settings.flag("ThreadGroup.scheduler", false)
             || settings.prop("ThreadGroup.scheduler").is_none();
         // The start delay counts only with the scheduler on, as in JMeter.
-        if scheduler
-            && let Some(delay) =
-                number(settings.text("ThreadGroup.delay"), &mut Vec::new(), "").filter(|d| *d > 0)
-        {
-            workload.insert("startAfter".into(), json!(seconds(delay)));
-        }
+        let delay = if scheduler {
+            number(settings.text("ThreadGroup.delay"), &mut Vec::new(), "").unwrap_or(0)
+        } else {
+            0
+        };
         if open {
             match open_stages(settings.text("OpenModelThreadGroup.schedule"), notes) {
                 Some((stages, random)) => {
@@ -329,6 +343,7 @@ impl Converter<'_> {
                     self.workload_common(settings, flow, &mut workload, notes);
                     return Entry {
                         body: workload,
+                        delay,
                         end: Some(end),
                     };
                 }
@@ -350,6 +365,7 @@ impl Converter<'_> {
                 self.workload_common(settings, flow, &mut workload, notes);
                 return Entry {
                     body: workload,
+                    delay,
                     end: Some(end),
                 };
             }
@@ -423,11 +439,12 @@ impl Converter<'_> {
         self.workload_common(settings, flow, &mut workload, notes);
         Entry {
             body: workload,
+            delay,
             end: duration,
         }
     }
 
-    /// Settings every kind of flow entry has: error handling, new users, the rate limit.
+    /// The thread group’s error policy and closed-model user lifecycle.
     fn workload_common(
         &mut self,
         settings: &Element,
@@ -458,14 +475,10 @@ impl Converter<'_> {
         {
             notes.push(format!("the flow `{flow}` is used with different error actions; `onError: {on_error}` is written on the flow"));
         }
-        if !settings.flag("ThreadGroup.same_user_on_next_iteration", true) {
+        if workload.get("model") != Some(&json!("open"))
+            && !settings.flag("ThreadGroup.same_user_on_next_iteration", true)
+        {
             workload.insert("newUserEachIteration".into(), json!(true));
-        }
-        if let Some(limit) = self.flow_rates.get(flow) {
-            workload.insert("maxRate".into(), limit["rate"].clone());
-            if limit["scope"] == "user" {
-                workload.insert("rateScope".into(), json!("user"));
-            }
         }
     }
 

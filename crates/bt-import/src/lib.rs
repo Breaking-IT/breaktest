@@ -11,6 +11,7 @@
 pub mod convert;
 pub mod correlate;
 pub mod curl;
+mod error;
 pub mod har;
 pub mod har_project;
 pub mod jmx;
@@ -21,6 +22,7 @@ pub mod registry;
 pub mod report;
 
 pub use convert::{Imported, convert};
+pub use error::Error;
 pub use har_project::import_typescript_into;
 pub use report::Report;
 
@@ -48,7 +50,7 @@ pub fn free_folder(dir: &Path, name: &str) -> PathBuf {
 
 /// Converts `source` into a new folder beside it (`folder_beside`) as a TypeScript project;
 /// returns the project's `breaktest.config.ts` with what was imported.
-pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), String> {
+pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), Error> {
     let out = folder_beside(source);
     let imported = import_typescript(source, &out)?;
     Ok((out.join("breaktest.config.ts"), imported))
@@ -58,9 +60,12 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), St
 /// cannot say as the JMX did is written as code that runs, or left out, with a `TODO(bt import)`
 /// or `REVIEW(bt import)` comment at its place and an entry in the report's `manual`; the import
 /// fails only for a JMX it cannot read.
-pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> {
+pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, Error> {
     if out.exists() {
-        return Err(format!("{} exists; give a new folder", out.display()));
+        return Err(Error::AlreadyExists {
+            path: out.to_owned(),
+            detail: "exists; give a new folder",
+        });
     }
     let mut imported = read_jmx(source)?;
     let hints = hints(&imported);
@@ -88,7 +93,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
     Ok(imported)
 }
 
-fn read_jmx(source: &Path) -> Result<Imported, String> {
+fn read_jmx(source: &Path) -> Result<Imported, Error> {
     let read = jmx::read(source)?;
     let name = source
         .file_stem()
@@ -99,7 +104,8 @@ fn read_jmx(source: &Path) -> Result<Imported, String> {
         return Err(format!(
             "{} has no enabled thread group: there is no flow to convert",
             source.display()
-        ));
+        )
+        .into());
     }
     Ok(imported)
 }

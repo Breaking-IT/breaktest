@@ -107,13 +107,38 @@ impl Checker<'_> {
                 format!("`{address}` is not an IP address"),
             );
         }
+        if http.dns_server.is_some() && http.dns_endpoint().is_none() {
+            self.error(
+                0,
+                &at(base, &["dnsServer"]),
+                "address",
+                "DNS server must be an IP address, optionally with a nonzero port",
+            );
+        }
         for (host, address) in &http.hosts {
-            if address.parse::<std::net::IpAddr>().is_err() {
+            let hostname = address
+                .strip_suffix('.')
+                .unwrap_or(address)
+                .split('.')
+                .all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                });
+            if address.parse::<std::net::IpAddr>().is_err()
+                && (!hostname
+                    || address.len() > 254
+                    || address.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            {
                 self.error(
                     0,
                     &at(base, &["hosts", host]),
                     "address",
-                    format!("`{address}` is not an IP address; `hosts` maps a name to an address"),
+                    format!("`{address}` is not an IP address or hostname"),
                 );
             }
         }

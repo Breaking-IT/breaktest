@@ -79,6 +79,12 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
 A **profile** holds how requests are sent (`http`: `baseUrl`, `version` `"auto" | "1.1" | "2" | "3"`,
 timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`, ...), default
 `headers`, `cookies`, `variables` (text, numbers or booleans, read as `vu.vars.name`) and `files`.
+DNS uses the system resolver by default. Set `http.dnsFamily` to `"ipv4"` or `"ipv6"` to restrict connection addresses. The default `"auto"` accepts both families. Set `http.dnsServer` to a resolver IP
+(optionally with a port, such as `127.0.0.1:5353`) to direct queries there.
+Set `http.dnsPerUser: true` to give each VU a separate DNS cache. Each VU resolves
+a hostname on first use and can reuse the result for later requests. With the system resolver, the OS can answer from its own cache. A literal
+IP in `http.hosts` bypasses DNS, while a hostname mapping resolves the mapped name.
+
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
 (`--param-file file.json`); it never sees the process environment and is for the configuration only.
@@ -113,8 +119,14 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
   (the shortest time of an iteration, so each user starts one every 5 s), or `loops: 1`;
 - open (arrivals): `model: "open", stages: [{ rate: "6/min", ramp: "10m" }], arrivals: "random",
   maxUsers: 20`;
-- also `name`, `startAfter`, `maxRate`; a test can run its flows `order: "sequence"` and has
+- also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
+
+Set `newUserEachIteration: true` on a flow to give each closed-model iteration a new virtual user.
+Each user runs setup and teardown and starts with its configured variables, fresh script state,
+and new connections. A closed test entry can override the flow setting. Open arrivals already
+create one user per arrival. To delay a flow, start its stages with zero users (or zero arrivals)
+and a `hold`. Use iteration pacing for closed workloads.
 
 `bt run --test peak --users 100 --ramp-up 30s --duration 5m` replaces the closed flows'
 stages and the duration for one run.
@@ -481,6 +493,22 @@ that names it, which usually means the extractor that should have set it found n
 `vu.state` is a mutable object of the user's own (give `state: () => ({...})` in the flow's options
 for a typed one). `vu.id` and `vu.iteration` identify the user and the loop.
 
+### Helpers
+
+Besides `vu`, flows have these globals (declared in `packages/breaktest/index.d.ts`, so they
+type-check). `atob`, `btoa`, `crypto`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`,
+`structuredClone` and `console` are the standard ones.
+
+- `hash(algorithm, data, encoding?)` and `hmac(algorithm, key, data, encoding?)`: MD5, SHA-1,
+  SHA-256, SHA-384, SHA-512; `data` is text or bytes; `encoding` is `"hex"` (default), `"base64"`
+  or `"bytes"`.
+- `format(date, pattern)` and `parseDate(text, pattern)`: Java pattern letters (`yyyy-MM-dd HH:mm`).
+- `cookies` (also `vu.cookies`): `get(name, url?)`, `set({ name, value, domain, path?, secure? })`, `clear()`.
+- `files`: `read(path)`, `lines(path)`, `append(path, text)`, relative to the project.
+- `xml.parse(text)`: nodes with `find(xpath)`, `first(xpath)`, `attr(name)`, `text`, `xml`.
+- `shared`: `get`, `set`, `remove` text values across all users.
+- `fail(message)` stops the flow with an error; `vars` is the older spelling of `vu.vars`.
+
 ## Control flow
 
 ```ts
@@ -503,7 +531,7 @@ export default flow({ name: "Control" }, async (vu) => {
   });
 
   // vu.sleep pauses; during `bt validate` it is skipped, as are the waits of vu.retry
-  // (unless --think-time). A workload's pacing and maxRate never apply to validation.
+  // (unless --think-time). Pacing applies only to load runs.
   await vu.sleep("2s");
   await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } });
   await vu.sleep({ gaussian: { min: "1s", max: "5s" } });
@@ -626,6 +654,10 @@ and verdict, and any failed member fails the test. For example,
 checks each named request independently. Percentiles use the merged histogram in the
 test's configured precision. Response-time metrics (milliseconds) are `minMs`,
 `avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
+A named request threshold can also specify its enclosing transaction. For example,
+`{ scope: "request", transaction: "Checkout", name: "Submit", metric: "p95Ms", lte: 300 }`
+evaluates only Submit requests inside Checkout.
+
 Use `failedCount` for a count or `errorPct` for failed samples divided by all
 matching samples times 100. Specify one comparison: `lt`, `lte`, `gt`, `gte`, `eq`, or `neq`.
 Existing `condition` and `limit` rules still work.
@@ -637,13 +669,13 @@ suggests a minimum with downward headroom (1,600 observed at 25% suggests
 `gte: 1200`). Older runs without RPM data require a new observation.
 
 `bt run` exits with code 1 when any threshold fails, including a rule with no
-matching samples or a stopped run. Existing engine, script and output failures
+matching samples. Stopping early evaluates the completed samples. Existing engine, script and output failures
 still fail the command. `bt validate` skips load thresholds. The final text
 summary and the `--events` JSON summary report the limit, observation and verdict.
 
 In Studio, select the test and open **Thresholds → Open threshold grid**.
 Choose a saved CLI or Studio run and adjust the headroom (default 25%).
-Each row targets a named request or transaction, All Combined, or All Individual.
+Expand a transaction to set limits on its individual requests. The transaction row sets limits on the transaction itself. The combined and individual rows apply across all transactions or all requests.
 Click a grey limit to accept it, or enter a custom limit. **Apply thresholds**
 adds the selected cells together, updating an existing rule with the same target,
 metric and comparison. A zero-error baseline suggests zero errors.

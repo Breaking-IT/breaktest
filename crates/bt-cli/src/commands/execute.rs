@@ -12,7 +12,7 @@ pub struct Validate {
     target: Target,
     /// Wait for `vu.sleep` pauses and the waits between `vu.retry` attempts as a load run
     /// would. By default a validation run skips them and runs as fast as possible. A
-    /// workload's `pacing` and `maxRate` never apply to a validation run.
+    /// workload's `pacing` never applies to a validation run.
     #[arg(long)]
     think_time: bool,
     /// Validate only this flow ID.
@@ -504,6 +504,26 @@ fn execute(
             return ExitCode::FAILURE;
         }
     };
+    let capture = match local_run
+        .as_ref()
+        .map(|run| bt_engine::run_log::Capture::start(&run.directory()))
+        .transpose()
+    {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("Cannot create run log: {error}");
+            None
+        }
+    };
+    if capture.is_some() {
+        bt_engine::run_log::record(format_args!(
+            "[info] Starting load test {}",
+            target.test.as_deref().unwrap_or("default")
+        ));
+        for diagnostic in &loaded.diagnostics {
+            bt_engine::run_log::record(format_args!("{diagnostic}"));
+        }
+    }
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(unix)]
     if local_run.is_some() {
@@ -591,6 +611,51 @@ fn execute(
         parallel,
         target.control.then_some(subscription),
     );
+    if let Some(log) = capture {
+        use bt_engine::run_log::record;
+        match &outcome {
+            Ok(summary) => {
+                record(format_args!(
+                    "[info] {} requests completed, {} failed",
+                    summary.requests(),
+                    summary.errors()
+                ));
+                for ((kind, name), stats) in &summary.entries {
+                    if *kind == bt_engine::Kind::Request {
+                        for (reason, count) in &stats.reasons {
+                            record(format_args!("[error] {name}: {reason} (×{count})"));
+                        }
+                    }
+                }
+                if summary.dropped_arrivals > 0 {
+                    record(format_args!(
+                        "[warn] {} arrivals dropped at the user limit",
+                        summary.dropped_arrivals
+                    ));
+                }
+                if let Some(error) = &summary.failure {
+                    record(format_args!("[error] {error}"));
+                }
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    record(format_args!("[info] Test stopped"));
+                }
+                let failed = summary
+                    .thresholds
+                    .results
+                    .iter()
+                    .filter(|r| !r.passed)
+                    .count();
+                if failed > 0 {
+                    record(format_args!("[error] {failed} threshold(s) failed"));
+                }
+                record(format_args!("[info] Engine finished"));
+            }
+            Err(error) => record(format_args!("[error] {error}")),
+        }
+        if let Err(error) = log.finish() {
+            eprintln!("Cannot finalize run log: {error}");
+        }
+    }
     let mut unfinalized = false;
     if let Some(run) = local_run {
         let saved = events.then(

@@ -1,29 +1,14 @@
 use bt_plan::typescript;
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
+use bt_test_support::TestDir;
+struct Fixture(TestDir);
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bt-typescript-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(TestDir::new("typescript"))
     }
     fn write(&self, path: &str, text: &str) {
         let path = self.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 fn evaluate(project: &typescript::Project) -> String {
@@ -518,6 +503,16 @@ export default flow({}, async (user) => {
             .contains(&format!("\"breaktest.config.ts\",\"{start}\",\"{end}\"")),
         "{code}"
     );
+}
+
+#[test]
+fn head_extractor_names_its_request_in_generated_declarations() {
+    let text = bt_plan::typescript::vars_declaration([(
+        "flow.ts",
+        r#"vu.head("/health", { extract: { tag: { header: "etag" } } });"#,
+    )]);
+    assert!(text.contains("extracted by HEAD /health"));
+    assert!(text.contains("tag"));
 }
 
 /// The declaration of the project's variables: all-match extractors are `string[]` (or

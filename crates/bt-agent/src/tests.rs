@@ -1,30 +1,20 @@
 use super::*;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+use std::sync::atomic::Ordering;
 struct Fixture {
-    path: PathBuf,
+    path: bt_test_support::TestDir,
 }
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bt-agent-tests-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
+        Self {
+            path: bt_test_support::TestDir::new("agent-tests"),
+        }
     }
     fn server(&self) -> Server {
         Server::new(&self.path, PathBuf::from("unused-engine"), false).unwrap()
     }
     fn write(&self, name: &str, text: &str) {
         fs::write(self.path.join(name), text).unwrap();
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
     }
 }
 fn initialize() -> Value {

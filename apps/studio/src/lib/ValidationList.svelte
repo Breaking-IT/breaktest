@@ -53,6 +53,61 @@
   }
 
   let scroller = $state<HTMLDivElement>();
+  function heading(group: Element) {
+    return group.querySelector<HTMLButtonElement>(".group-name:enabled") ?? group.querySelector<HTMLButtonElement>(".twist")!;
+  }
+
+  function selectRow(row: HTMLButtonElement) {
+    row.focus({ preventScroll: true });
+    if (!row.classList.contains("twist")) row.click();
+    row.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function navigateRows(event: KeyboardEvent) {
+    if (!scroller || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const panel = scroller.closest(".validation-panel");
+    const view = scroller.closest(".validation");
+    if (!(view?.contains(target) || target === panel || (!panel && target === document.body))) return;
+    if (target.closest('input, textarea, select, [contenteditable="true"], [role="tablist"], [role="combobox"], [role="listbox"], .split-divider, [role="dialog"]:not(.validation-panel)')) return;
+
+    const focused = target.closest<HTMLButtonElement>(".waterfall-group button");
+    const current = focused ?? scroller.querySelector<HTMLButtonElement>(".sample.picked, .group-heading.picked .group-name");
+    const group = current?.closest(".waterfall-group") ?? scroller.querySelector(".waterfall-group");
+    if (!group) return;
+    event.preventDefault();
+    const parent = heading(group);
+    const leaf = current?.classList.contains("sample") ?? false;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const expand = event.key === "ArrowRight";
+      const closed = group.classList.contains("collapsed");
+      if (expand && leaf) return;
+      if (expand && !closed) {
+        selectRow(group.querySelector<HTMLButtonElement>(".sample") ?? parent);
+      } else {
+        selectRow(parent);
+        const twist = group.querySelector<HTMLButtonElement>(".twist")!;
+        if (expand || !closed) twist.click();
+      }
+      return;
+    }
+    if (!current) { selectRow(parent); return; }
+    const down = event.key === "ArrowDown";
+    const sibling = leaf ? (down ? current.nextElementSibling : current.previousElementSibling) : null;
+    let next = sibling?.matches(".sample") ? sibling as HTMLButtonElement : null;
+    if (!next && leaf && !down) next = parent;
+    if (!next && !leaf && down) next = group.querySelector<HTMLButtonElement>(".sample");
+    if (!next) {
+      const adjacent = down ? group.nextElementSibling : group.previousElementSibling;
+      if (adjacent?.matches(".waterfall-group")) {
+        next = down ? heading(adjacent) : adjacent.querySelector<HTMLButtonElement>(".sample:last-child") ?? heading(adjacent);
+      }
+    }
+    selectRow(next ?? (leaf ? current : parent));
+  }
+
   let follow = $state.raw<Follow>({ paused: false, top: 0 });
   function toBottom() {
     if (!scroller) return;
@@ -97,6 +152,8 @@
   $effect(() => { run; untrack(() => { follow = { paused: false, top: 0 }; }); });
   const away = $derived(autoScroll && follow.paused && running);
 </script>
+
+<svelte:window onkeydown={navigateRows} />
 
 <div class="vlist">
   {#if groups.length}

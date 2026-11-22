@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -49,6 +49,7 @@
     folder?: string; files?: string[];
     onOpenFile?: (file: string) => void;
     onFilesChanged?: () => void;
+    onRenameTest?: (from:string, to:string)=>void;
     onRenameProfile?: (from:string, to:string)=>void;
     /** The flows a test can choose, by the name its entries write (testFlowChoices); else the outline's. */
     flowChoices?: { id: string; name: string }[];
@@ -104,6 +105,7 @@
       try {
         const done = applyAddition(data, base, addition);
         if (done.data !== data) onEdit(done.data);
+        if (addition.kind === "extract" && done.name) literals?.review?.(done.name, addition.matcher ?? "");
         return { ok: true, message: done.message };
       } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
     },
@@ -407,7 +409,7 @@
         <SchemaForm {data} path={[...base,"assert"]} {onEdit} label="Assertion"/>
         <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
       {:else if requestTab === "Assertions"}
-        <ResponseRules kind="assert" {checks} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
+        <ResponseRules kind="assert" {checks} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Extractors" aria-labelledby="request-tab-Extractors" hidden={requestTab !== "Extractors"}>
@@ -416,7 +418,7 @@
         <SchemaForm {data} path={[...base,"extract"]} {onEdit} label="Extractor"/>
         <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
       {:else if requestTab === "Extractors"}
-        <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
+        <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
@@ -437,7 +439,7 @@
     {:else if node.kind === "flow"}
       <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles}/>
     {:else if node.kind === "test"}
-      <TestEditor {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
+      <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
     {:else if node.kind === "think"}

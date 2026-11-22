@@ -68,7 +68,7 @@
   function addDraft() {
     if (!draft || !validName || busy) return;
     const value: Record<string, unknown> = draft.kind === "regex" ? { ...(draft.from ? { from: draft.from } : {}), regex: draft.expression } : { jsonpath: draft.expression };
-    void run({ kind: "extract", name: draft.name, value, label: "" }, "Extractors");
+    void run({ kind: "extract", name: draft.name, value, label: "", matcher: text }, "Extractors");
   }
   function menuKeys(event: KeyboardEvent) {
     if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;

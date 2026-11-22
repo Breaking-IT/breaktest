@@ -22,6 +22,8 @@ pub struct ThresholdResult {
 pub struct Baseline {
     scope: ThresholdScope,
     name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaction: Option<String>,
     count: u64,
     values: BTreeMap<ThresholdMetric, f64>,
 }
@@ -70,9 +72,40 @@ fn baseline(scope: ThresholdScope, name: Option<String>, stats: &Stats) -> Basel
     Baseline {
         scope,
         name,
+        transaction: None,
         count: stats.count,
         values,
     }
+}
+
+pub(crate) fn scoped_requests(
+    entries: &crate::metrics::SeriesEntries,
+    rules: &[Threshold],
+    capture: bool,
+    incomplete: Option<&'static str>,
+) -> ThresholdReport {
+    let mut report = ThresholdReport::default();
+    if capture {
+        for ((kind, name, parent), stats) in entries {
+            if *kind == Kind::Request
+                && let Some(transaction) = parent
+            {
+                let mut row = baseline(ThresholdScope::Request, Some(name.clone()), stats);
+                row.transaction = Some(transaction.clone());
+                report.baseline.push(row);
+            }
+        }
+    }
+    for rule in rules.iter().filter(|r| r.transaction.is_some()) {
+        let stats = rule
+            .name
+            .as_ref()
+            .and_then(|name| entries.get(&(Kind::Request, name.clone(), rule.transaction.clone())));
+        report
+            .results
+            .push(evaluate_one(rule.clone(), stats, incomplete));
+    }
+    report
 }
 
 pub(crate) fn evaluate(
@@ -110,7 +143,10 @@ pub(crate) fn evaluate(
         if include_baseline && total.count > 0 {
             report.baseline.push(baseline(scope, None, &total));
         }
-        for rule in rules.iter().filter(|r| r.scope == scope) {
+        for rule in rules
+            .iter()
+            .filter(|r| r.scope == scope && r.transaction.is_none())
+        {
             if rule.aggregation == Some(ThresholdAggregation::Individual) {
                 let mut matches = entries.iter().filter(|((k, _), _)| *k == kind).peekable();
                 if matches.peek().is_none() {

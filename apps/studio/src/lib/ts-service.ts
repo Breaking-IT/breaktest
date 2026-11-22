@@ -221,6 +221,12 @@ export function createTsService(decl: Declarations) {
     return source && tokenAt(source, pos);
   }
   return {
+    moveFunction(file:string, pos:number, end:number, targetFile:string) {
+      const result = service.getEditsForRefactor(file,{indentSize:4,tabSize:4,convertTabsToSpaces:true,newLineCharacter:"\n"},{pos,end},
+        "Move to file","Move to file",{allowTextChangesInNewFiles:true},{targetFile});
+      if (!result?.edits.length) throw new Error(result?.notApplicableReason ?? "TypeScript could not move this function.");
+      return result.edits;
+    },
     /** Replaces (or adds) a file's text. */
     setFile: (file: string, text: string) => touch(file, text),
     /** Applies the editor's changes to a file; false when the service does not know the file. */

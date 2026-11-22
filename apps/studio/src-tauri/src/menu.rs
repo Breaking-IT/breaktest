@@ -85,7 +85,10 @@ const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("correlation-rules", "Correlation Rules…", None),
     ("jmx-report", "Show JMX Import Report", None),
 ];
-const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
+const HELP: &[(&str, &str, Option<&str>)] = &[
+    ("shortcuts", "Keyboard Shortcuts", None),
+    ("license", "License", None),
+];
 
 fn items(
     app: &AppHandle,
@@ -247,6 +250,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The licence Studio is distributed under, as shipped in this build.
+#[tauri::command]
+pub fn license_text() -> &'static str {
+    include_str!("../../../../LICENSE")
+}
+
 #[derive(serde::Deserialize)]
 pub struct Recent {
     name: String,
@@ -355,6 +364,7 @@ mod tests {
             "import-har",
             "find-replace",
             "shortcuts",
+            "license",
             "close-project",
             "export-pack",
             "recent:0",

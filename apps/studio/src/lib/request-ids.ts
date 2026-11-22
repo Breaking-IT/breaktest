@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { REQUEST_METHODS } from "./http-methods.ts";
 export type HiddenId = { from: number; to: number; requestFrom: number; requestTo: number };
 
 /** Only whole, uncommented property lines can disappear. Keep compact objects fully editable. */
@@ -12,7 +13,7 @@ export function requestIds(file: ts.SourceFile): HiddenId[] {
       if (
         ts.isIdentifier(receiver) &&
         ["vu", "bg"].includes(receiver.text) &&
-        ["get", "post", "put", "patch", "delete", "request"].includes(name.text) &&
+        REQUEST_METHODS.has(name.text) &&
         options &&
         ts.isObjectLiteralExpression(options)
       ) {

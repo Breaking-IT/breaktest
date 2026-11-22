@@ -1,57 +1,27 @@
 //! Profiles with files: value files (JSON, XML) set variables when a user starts, CSV
 //! files give every iteration its next row. The plans are TypeScript projects.
 use bt_engine::Options;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use bt_test_support::{HttpServer, TestDir};
+use std::path::Path;
+use std::sync::Arc;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-/// An HTTP/1.1 server that records the request line and the `X-Key` header of every request
-/// and answers `ok`.
-fn server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            let mut data = Vec::new();
-            let mut buf = [0; 8192];
-            while !data.windows(4).any(|w| w == b"\r\n\r\n") {
-                match socket.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => data.extend_from_slice(&buf[..n]),
-                }
-            }
-            let text = String::from_utf8_lossy(&data).into_owned();
-            let path = text.split(' ').nth(1).unwrap_or("").to_owned();
-            let key = text
-                .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("x-key:")
-                        .map(|v| v.trim().to_owned())
-                })
-                .unwrap_or_default();
-            log.lock().unwrap().push(format!("{path} {key}"));
-            let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-        }
-    });
-    (format!("http://{address}"), seen)
+/// An HTTP/1.1 server that answers `ok`. [`seen`] lists what it saw.
+fn server() -> (String, HttpServer) {
+    let server = HttpServer::ok();
+    (server.base_url(), server)
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "bt-profile-files-{}-{}-{name}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// The target and the `X-Key` header of every request the server received.
+fn seen(server: &HttpServer) -> Vec<String> {
+    server
+        .requests()
+        .iter()
+        .map(|r| format!("{} {}", r.target, r.header("x-key").unwrap_or("")))
+        .collect()
+}
+
+fn folder(name: &str) -> TestDir {
+    TestDir::new(&format!("profile-files-{name}"))
 }
 
 fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
@@ -106,7 +76,7 @@ export default defineProject({
 
 /// A TypeScript project whose default profile takes its names from value files and
 /// its users and orders from CSV files; the profile `plain` has no files. Returns its folder.
-fn plan(base: &str) -> PathBuf {
+fn plan(base: &str) -> TestDir {
     let dir = folder("plan");
     write(&dir, "env/acceptance.json", serde_json::json!({"baseUrl": base, "env": "from-file", "db": {"host": "db1", "port": 5432}, "raw": "${env}"}).to_string());
     write(&dir, "env/more.json", r#"{"limits": {"orders": 3}}"#);
@@ -166,9 +136,9 @@ const WITH_FILES: [&str; 5] = [
 
 #[test]
 fn value_files_set_variables_and_csv_files_give_rows() {
-    let (base, seen) = server();
+    let (base, srv) = server();
     run(&plan(&base), None);
-    let seen = seen.lock().unwrap().clone();
+    let seen = seen(&srv);
     let expected: Vec<String> = WITH_FILES
         .iter()
         .map(|line| line.replace("$%7Benv%7D", "${env}"))
@@ -183,9 +153,9 @@ fn value_files_set_variables_and_csv_files_give_rows() {
 
 #[test]
 fn a_profile_without_files_reads_none() {
-    let (base, seen) = server();
+    let (base, srv) = server();
     run(&plan(&base), Some("plain"));
-    let seen = seen.lock().unwrap().clone();
+    let seen = seen(&srv);
     let mut expected = vec![
         "/prepare/nobody/none ".to_owned(),
         "/login/nobody/none ".to_owned(),
@@ -199,9 +169,10 @@ fn a_profile_without_files_reads_none() {
 
 #[test]
 fn profile_files_are_packed_and_run_from_the_archive() {
-    let (base, seen) = server();
+    let (base, srv) = server();
     let plan = plan(&base);
-    let archive = folder("out").join("plan.btz");
+    let out = folder("out");
+    let archive = out.join("plan.btz");
     let project = bt_plan::typescript::prepare(&plan).unwrap_or_else(|e| panic!("{e:?}"));
     let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     let packed = project
@@ -225,7 +196,7 @@ fn profile_files_are_packed_and_run_from_the_archive() {
     let loaded = bt_plan::check(&archive);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     run_loaded(&loaded, None);
-    assert_eq!(seen.lock().unwrap().len(), WITH_FILES.len());
+    assert_eq!(seen(&srv).len(), WITH_FILES.len());
 }
 
 #[test]
@@ -238,7 +209,7 @@ fn structured_records_share_iteration_cursors_and_pack_custom_files() {
             "<users><row><name>ann</name></row><row><name>bob</name></row></users>",
         ),
     ] {
-        let (base, seen) = server();
+        let (base, srv) = server();
         let dir = plan(&base);
         let path = format!("data/users.{ext}");
         write(&dir, &path, records);
@@ -253,12 +224,13 @@ fn structured_records_share_iteration_cursors_and_pack_custom_files() {
         write(&dir, "breaktest.config.ts", manifest);
         let project = bt_plan::typescript::prepare(&dir).unwrap();
         let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
-        let archive = folder("packed-rows").join("test.btz");
+        let out = folder("packed-rows");
+        let archive = out.join("test.btz");
         let packed = project.pack(&json, &archive).unwrap();
         assert!(packed.files.contains(&path) && packed.files.iter().any(|p| p == "payload.bin"));
         std::fs::remove_dir_all(dir).unwrap();
         run_loaded(&bt_plan::check(&archive), None);
-        let paths = seen.lock().unwrap();
+        let paths = seen(&srv);
         assert_eq!(paths[0], "/prepare/ann/o1 ");
         assert_eq!(paths[1], "/login/bob/o1 ");
         assert!(paths[3].contains("/ann/o2/"), "{paths:?}");

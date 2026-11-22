@@ -24,9 +24,7 @@ fn ok(output: &Output) {
 
 #[test]
 fn har_curl_and_jmx_imports_make_projects_that_check_passes() {
-    let dir = std::env::temp_dir().join(format!("bt-cli-ts-import-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("cli-ts-import");
     let entry = |second: u32, url: &str| {
         serde_json::json!({
             "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
@@ -93,7 +91,6 @@ fn har_curl_and_jmx_imports_make_projects_that_check_passes() {
     ok(&bt(&dir, &["import-jmx", "shop.jmx"]));
     assert!(dir.join("shop/breaktest.config.ts").is_file());
     ok(&bt(&dir, &["check", "shop"]));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

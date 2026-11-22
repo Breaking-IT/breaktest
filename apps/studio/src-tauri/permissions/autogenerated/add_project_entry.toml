@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-project-entry"
+description = "Enables the add_project_entry command without any pre-configured scope."
+commands.allow = ["add_project_entry"]
+
+[[permission]]
+identifier = "deny-add-project-entry"
+description = "Denies the add_project_entry command without any pre-configured scope."
+commands.deny = ["add_project_entry"]

@@ -77,10 +77,10 @@
   </nav>
   {#if tab === 'HTTP Settings'}
   <section>
-    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={Object.values(httpFields)} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
-      <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
+      <Dropdown aria-label="Cookies per virtual user" unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Enabled (default)' }, { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]} />
     </div>
     <HeaderTable {data} path={[...path, 'headers']} title="Headers" {onEdit} />
     <p class="hint">Sent with every request. A flow's overrides, the request's header sets and its own headers come on top.</p>
@@ -152,6 +152,22 @@
       {/if}
     </div>
   </section>
+  {:else if tab === 'DNS'}
+    <section>
+      <div class="row">
+        <span>Address family</span>
+        <Dropdown aria-label="DNS address family" value={profile.http?.dnsFamily ?? 'auto'}
+          options={[{value: 'auto', label: 'Auto'}, {value: 'ipv4', label: 'IPv4 only'}, {value: 'ipv6', label: 'IPv6 only'}]}
+          onchange={value => act(() => placeKey(data, [...path, 'http'], 'dnsFamily', value))}/>
+      </div>
+      <label class="row"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
+      <label class="row">DNS server <input class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
+        const value = e.currentTarget.value.trim();
+        act(() => value ? placeKey(data, [...path, 'http'], 'dnsServer', value) : deleteIn(data, [...path, 'http', 'dnsServer']));
+      }}/></label>
+      <p class="hint">Map a request hostname to an IP address or another hostname.</p>
+      <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
+    </section>
   {:else}
     <section><SchemaForm {data} path={[...path,'http',httpFields[tab]]} {onEdit} label={tab}/></section>
   {/if}

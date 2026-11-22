@@ -80,7 +80,7 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | Command | What it does |
 |---|---|
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
-| `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing and `maxRate` never apply |
+| `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
 | `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
@@ -219,7 +219,7 @@ bt run my-test --test load --no-db
 
 In Studio, **Design** opens the script editor. **Run** lets you choose a test, edit its run
 name and description, and start recording to BreakTest DB with live metrics. Return
-to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains up to 4,096 points for the selected series and coarsens older chart
+to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains the first 100,000 points for the selected series and time range and coarsens older chart
 intervals. Open a stored run in **Results** to see the same dashboard with its saved time series, final statistics, and captured errors. Selecting a metric or zooming the table queries the sealed database for that series or time range.
 
 In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
@@ -266,7 +266,7 @@ It writes requests, transactions, error details, and VU counts. On Linux and mac
 writes process CPU time and peak resident memory to `runtime_metrics`. Each lane registers,
 acknowledges its numbered batches, advances a watermark, and acknowledges a final barrier.
 Undelivered results queue in memory (1 GiB by default; `--db-queue-mb` or `BT_DB_QUEUE_MB` sets it in MiB). A full writer queue or failed delivery makes the command exit unsuccessfully. Shutdown progress
-is reported on stderr using the Enterprise generator’s `BREAKTEST_DB_SHUTDOWN` format.
+is reported on stderr for remote stores using the Enterprise generator’s `BREAKTEST_DB_SHUTDOWN` format. Set `BT_DEBUG_DB_SHUTDOWN=1` to include those diagnostics for local runs.
 
 With no thresholds configured and BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
 reports run totals and the writer status. Per-request and per-transaction statistics and

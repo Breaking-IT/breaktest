@@ -49,13 +49,11 @@
         },
         {
           "flow": "main",
-          "name": "scope",
-          "rateScope": "user"
+          "name": "scope"
         },
         {
           "flow": "main",
-          "name": "max",
-          "maxRate": "lots"
+          "name": "max"
         },
         {
           "flow": "main",
@@ -126,7 +124,6 @@
       "flows": [
         {
           "flow": "main",
-          "startAfter": "10s",
           "stages": [
             {
               "users": 2,
@@ -142,9 +139,7 @@
             "min": "1s",
             "max": "3s",
             "distribution": "gaussian"
-          },
-          "maxRate": "600/min",
-          "rateScope": "workload"
+          }
         }
       ]
     }

@@ -237,3 +237,11 @@ test("request defaults use the flow's validation profile and HTTP overrides with
   assert.equal(getIn(model.data, [...model.path, "timeout"]), undefined);
   assert.equal(applyForm(text, text, request, model.data), text);
 });
+
+test("renaming a DNS override writes a quoted hostname and preserves the literal target", () => {
+  const text='export default defineProject({profiles:{local:{http:{hosts:{host:"1.2.3.4"}}}}});';
+  const node=typescriptOutline(text).outline.find(n=>n.kind==="profile")!;
+  const form=formModel(text,node)!;
+  const result=applyForm(text,text,node,setIn(form.data,[...form.path,"http","hosts"],{"benchmark.example":"1.2.3.4"}));
+  assert.match(result,/"benchmark\.example":"1\.2\.3\.4"/);
+});

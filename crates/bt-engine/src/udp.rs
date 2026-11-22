@@ -1,4 +1,5 @@
 //! Connected UDP sockets owned by a single virtual user.
+use crate::{http::DnsCache, settings::HttpSettings};
 use bt_plan::duration::Dur;
 use bytes::Bytes;
 use std::cell::{Cell, RefCell};
@@ -7,7 +8,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout_at};
 
@@ -186,7 +187,7 @@ fn refusal(error: &io::Error) -> bool {
 }
 
 impl Connected {
-    async fn open(op: &Operation) -> io::Result<Self> {
+    async fn open(op: &Operation, settings: &HttpSettings, dns: &DnsCache) -> io::Result<Self> {
         let (Some(host), Some(port)) = (&op.host, op.port) else {
             return Err(io::Error::other(format!(
                 "UDP socket {:?} is not open; supply host and port to open it",
@@ -198,8 +199,14 @@ impl Connected {
                 "UDP requires a hostname or IP and a nonzero port",
             ));
         }
-        let peers = lookup_host((host.as_str(), port))
+        let target = settings
+            .hosts
+            .get(&host.to_ascii_lowercase())
+            .unwrap_or(host);
+        let peers = dns
+            .lookup(target, port, settings)
             .await?
+            .into_iter()
             .filter(|peer| {
                 op.bind_address
                     .is_none_or(|ip| ip.is_ipv4() == peer.is_ipv4())
@@ -508,11 +515,29 @@ pub(crate) struct Transfer {
 }
 
 impl Sockets {
+    #[cfg(test)]
     pub async fn exchange(
         &self,
         op: &Operation,
         transfer: &mut Transfer,
         inspect_body: bool,
+    ) -> io::Result<Option<Datagram>> {
+        self.exchange_routed(
+            op,
+            transfer,
+            inspect_body,
+            &HttpSettings::default(),
+            &DnsCache::default(),
+        )
+        .await
+    }
+    pub async fn exchange_routed(
+        &self,
+        op: &Operation,
+        transfer: &mut Transfer,
+        inspect_body: bool,
+        settings: &HttpSettings,
+        dns: &DnsCache,
     ) -> io::Result<Option<Datagram>> {
         if let Some(message) = &op.invalid {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message.clone()));
@@ -581,7 +606,7 @@ impl Sockets {
                 connection
             }
             None => {
-                let opened = timeout_at(end, Connected::open(op))
+                let opened = timeout_at(end, Connected::open(op, settings, dns))
                     .await
                     .map_err(|_| late("UDP socket could not be opened before the timeout"))??;
                 let opened = Rc::new(opened);

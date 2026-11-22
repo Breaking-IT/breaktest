@@ -1,0 +1,198 @@
+//! Putting a request together: its headers, the HTTP/1.1 head and the hyper request.
+
+use super::*;
+
+impl Client {
+    pub(super) fn build(
+        &self,
+        request: &Prepared,
+        origin: &Origin,
+        http2: bool,
+    ) -> Result<(Request<Full<Bytes>>, u64), String> {
+        let path = match request.url.query() {
+            Some(query) => format!("{}?{query}", request.url.path()),
+            None => request.url.path().to_owned(),
+        };
+        // HTTP/2 carries scheme and authority in the request; HTTP/1.1 sends the path and a Host header.
+        let target = if http2 {
+            request.url.as_str().to_owned()
+        } else {
+            path.clone()
+        };
+        let mut builder = Request::builder()
+            .method(request.method.clone())
+            .uri(target);
+        let mut sent =
+            (request.method.as_str().len() + path.len() + 12) as u64 + request.body.len() as u64;
+        let headers = self.headers(request, origin, !http2, true)?;
+        sent += header_bytes(&headers);
+        *builder.headers_mut().ok_or("invalid request")? = headers;
+        let built = builder
+            .body(Full::new(request.body.clone()))
+            .map_err(|e| format!("invalid request: {e}"))?;
+        Ok((built, sent))
+    }
+
+    pub(super) fn http11_head(
+        request: &Prepared,
+        origin: &Origin,
+        settings: &HttpSettings,
+        headers: &HeaderMap,
+        body_len: usize,
+    ) -> Vec<u8> {
+        let mut head = Vec::with_capacity(512);
+        head.extend_from_slice(request.method.as_str().as_bytes());
+        head.push(b' ');
+        // Through a proxy, a plain HTTP request names the whole URL.
+        let proxied = !origin.https
+            && !settings.hosts.contains_key(origin.host.as_ref())
+            && proxied(settings, &origin.host);
+        if proxied {
+            head.extend_from_slice(request.url[..url::Position::BeforePath].as_bytes());
+        }
+        head.extend_from_slice(request.url.path().as_bytes());
+        if let Some(query) = request.url.query() {
+            head.push(b'?');
+            head.extend_from_slice(query.as_bytes());
+        }
+        head.extend_from_slice(b" HTTP/1.1\r\n");
+        for (name, value) in headers {
+            head.extend_from_slice(
+                request
+                    .header_names
+                    .as_ref()
+                    .and_then(|names| names.get(name))
+                    .map(String::as_str)
+                    .unwrap_or(name.as_str())
+                    .as_bytes(),
+            );
+            head.extend_from_slice(b": ");
+            head.extend_from_slice(value.as_bytes());
+            head.extend_from_slice(b"\r\n");
+        }
+        if let Some(authorization) = settings
+            .proxy
+            .as_ref()
+            .filter(|_| proxied)
+            .and_then(|p| p.authorization.as_deref())
+        {
+            head.extend_from_slice(format!("proxy-authorization: {authorization}\r\n").as_bytes());
+        }
+        if !headers.contains_key(http::header::CONTENT_LENGTH)
+            && (body_len > 0
+                || matches!(request.method, Method::POST | Method::PUT | Method::PATCH))
+        {
+            head.extend_from_slice(format!("content-length: {}\r\n", body_len).as_bytes());
+        }
+        head.extend_from_slice(b"\r\n");
+        head
+    }
+
+    /// The request line and headers of a request that failed, put together again only then so
+    /// that requests that pass pay nothing for it. Cookies are the jar as it is now, so they
+    /// include any the failed response set; a digest answer is not computed again.
+    pub fn describe_request(&self, request: &Prepared) -> String {
+        let mut out = format!("{} {}\n", request.method, request.url);
+        let origin = Origin {
+            ntlm: None,
+            https: request.url.scheme() == "https",
+            host: request.url.host_str().unwrap_or("").into(),
+            port: request.url.port_or_known_default().unwrap_or(80),
+            version: request.version.unwrap_or(self.tls.versions),
+            route: 0,
+        };
+        let headers = self
+            .headers(request, &origin, true, false)
+            .unwrap_or_else(|_| request.headers.iter().cloned().collect());
+        for (name, value) in &headers {
+            let name = request
+                .header_names
+                .as_ref()
+                .and_then(|names| names.get(name))
+                .map(String::as_str)
+                .unwrap_or(name.as_str());
+            out.push_str(&format!("{name}: {}\n", value.to_str().unwrap_or("")));
+        }
+        out
+    }
+
+    /// The headers to send: the request's own, plus Host, Accept-Encoding and cookies.
+    /// `answer` computes a digest answer; it changes the challenge's nonce count.
+    pub(super) fn headers(
+        &self,
+        request: &Prepared,
+        origin: &Origin,
+        host: bool,
+        answer: bool,
+    ) -> Result<HeaderMap, String> {
+        let mut headers = HeaderMap::with_capacity(request.headers.len() + 3);
+        for (name, value) in &request.headers {
+            headers.append(name.clone(), value.clone());
+        }
+        if host && !headers.contains_key(HOST) {
+            let default_port = if origin.https { 443 } else { 80 };
+            let host = if origin.port == default_port {
+                origin.host.to_string()
+            } else {
+                format!("{}:{}", origin.host, origin.port)
+            };
+            headers.insert(
+                HOST,
+                HeaderValue::from_str(&host).map_err(|_| "invalid host")?,
+            );
+        }
+        if !headers.contains_key(ACCEPT_ENCODING) {
+            headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        if !request.keep_alive && host {
+            headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        if let Some(credentials) = request
+            .credentials
+            .as_ref()
+            .filter(|_| !headers.contains_key(http::header::AUTHORIZATION))
+        {
+            let value = if credentials.mechanism == AuthMechanism::Ntlm {
+                None
+            } else if credentials.mechanism == AuthMechanism::Digest && !answer {
+                Some("Digest (answer to the server's challenge)".to_owned())
+            } else if credentials.mechanism == AuthMechanism::Digest {
+                // Answer the challenge this server gave earlier, if it gave one.
+                let target = &request.url[url::Position::BeforePath..];
+                self.challenges
+                    .borrow_mut()
+                    .get_mut(request.url.authority())
+                    .map(|challenge| {
+                        challenge.answer(
+                            credentials,
+                            request.method.as_str(),
+                            target,
+                            fastrand::u64(..),
+                        )
+                    })
+            } else {
+                Some(crate::settings::basic(
+                    &credentials.username,
+                    &credentials.password,
+                ))
+            };
+            if let Some(value) = value {
+                headers.insert(
+                    http::header::AUTHORIZATION,
+                    HeaderValue::from_str(&value)
+                        .map_err(|_| "the credentials contain characters that cannot be sent")?,
+                );
+            }
+        }
+        if self.use_cookies
+            && !headers.contains_key(COOKIE)
+            && let Some(cookies) = self.cookie_header(origin, request.url.path())
+        {
+            headers.insert(
+                COOKIE,
+                HeaderValue::from_str(&cookies).map_err(|_| "invalid cookie value")?,
+            );
+        }
+        Ok(headers)
+    }
+}

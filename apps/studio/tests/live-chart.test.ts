@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Tick } from "../src/lib/backend.ts";
+import type { RunDetail, Tick } from "../src/lib/backend.ts";
 import { formatChartMetric, rangePercentiles, runSeries, selectTicks, timingDigits } from "../src/lib/live-chart.ts";
+import { comparisonGraphs } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
   rows:[{kind:"request", name:"Cart", count, avgMs, maxMs:avgMs, errors:0}],
@@ -150,6 +151,43 @@ test("custom timings have their own series even with the same request name", () 
   const {charts} = runSeries([first]);
   assert.deepEqual(charts[0].series.map(s => s.values), [[1], [10]]);
   assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
+  assert.deepEqual(charts.find(c => c.title === "Custom samples per second")?.series,
+    [{name:"Cart", unit:"samples/s", avg:2, values:[2]}]);
+});
+
+const savedRun = (ticks: Tick[], intervalSeconds = 1, startMs = 0): RunDetail => ({
+  ticks, intervalSeconds, startMs, runErrors:[], finalStatistics:{requests:[],transactions:[]},
+  summary:{type:"summary", seconds:ticks.at(-1)?.seconds ?? 0, requests:0, errors:0, rows:[], startupMs:null},
+});
+
+test("comparison pairs matching names by elapsed time and preserves one-sided metrics", () => {
+  const first = tick(1, 4, 100), second = tick(1, 6, 70), later = tick(2, 5, 35);
+  later.rows[0].name = "Checkout";
+  const a = savedRun([first], 1, 1_000);
+  const b = savedRun([second, later], 1, 60_000);
+  const {charts, end} = comparisonGraphs([a, b]);
+  assert.equal(end, 2);
+  assert.deepEqual(charts.find(chart => chart.title === "Response time per request")?.series.map(s => [s.name, s.times, s.values]), [
+    ["Cart (Test A)", [1], [100]],
+    ["Cart (Test B)", [1, 2], [70, null]],
+    ["Checkout (Test B)", [1, 2], [null, 35]],
+  ]);
+  const swapped = comparisonGraphs([b, a]);
+  assert.deepEqual(swapped.charts.find(chart => chart.title === "Requests per second")?.series.map(s => s.values), [[6, 5], [4]]);
+});
+
+test("comparison uses a common interval and keeps each run's error bucket boundaries", () => {
+  const first = tick(1, 4, 100), second = tick(2, 6, 50), coarse = tick(1.5, 9, 80);
+  first.rows[0].errors = 1;
+  second.rows[0].errors = 2;
+  coarse.rows[0].errors = 4;
+  const {charts, width} = comparisonGraphs([savedRun([first, second]), savedRun([coarse], 2)], 1);
+  assert.equal(width, 2);
+  assert.deepEqual(charts.find(chart => chart.title === "Requests per second")?.series.map(s => s.values), [[5], [6]]);
+  assert.deepEqual(charts.find(chart => chart.title === "Failed samples")?.series.map(s => [s.comparison, s.times, s.values]), [
+    [{side:0,starts:[0],group:"Failed samples"}, [2], [3]],
+    [{side:1,starts:[0],group:"Failed samples"}, [1.5], [4]],
+  ]);
 });
 
 test("compacting a long live run preserves totals and weighted latency while bounding history", async () => {

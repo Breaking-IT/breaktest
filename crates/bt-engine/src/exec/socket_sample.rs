@@ -19,6 +19,7 @@ struct SocketSample<'a, 'p> {
     started: Instant,
     transfer: Transfer,
     finished: bool,
+    attempted_ip: Option<std::net::IpAddr>,
 }
 
 impl SocketSample<'_, '_> {
@@ -66,6 +67,11 @@ impl SocketSample<'_, '_> {
         });
         recorder.record(&Sample {
             elapsed,
+            attempted_ip: self
+                .transfer
+                .peer
+                .map(|peer| peer.ip())
+                .or(self.attempted_ip),
             ok: error.is_none(),
             status,
             error,
@@ -118,9 +124,6 @@ impl User<'_> {
         op: &SocketOperation,
         tx: Option<&Tx>,
     ) -> Option<(NativeResponse, Option<String>)> {
-        if let Some(limit) = &self.max_rate {
-            self.throttle(limit).await;
-        }
         if self.run_stopped() {
             return None;
         }
@@ -192,6 +195,7 @@ impl User<'_> {
             started: Instant::now(),
             transfer: Transfer::default(),
             finished: false,
+            attempted_ip: None,
         };
         let mut status_code = 0;
         let mut headers = ::http::HeaderMap::new();
@@ -199,7 +203,15 @@ impl User<'_> {
         let exchange = async {
             match op {
                 SocketOperation::Udp(u) => {
-                    self.udp.exchange(u, &mut sample.transfer, inspect).await
+                    self.udp
+                        .exchange_routed(
+                            u,
+                            &mut sample.transfer,
+                            inspect,
+                            &self.client.settings,
+                            self.client.dns(&self.client.settings),
+                        )
+                        .await
                 }
                 SocketOperation::Sse(s) => self
                     .sse
@@ -240,12 +252,14 @@ impl User<'_> {
                 }
             }
         };
-        let result = match self.run_stop {
+        let exchange = crate::http::measure_network_operation(capture_handshake, exchange);
+        let (result, destination, resolver_setup) = match self.run_stop {
             Some(stop) => {
                 tokio::select! { result = exchange => result, _ = stop.wait() => return None }
             }
             None => exchange.await,
         };
+        sample.attempted_ip = destination;
         if let Some(handshake) = sample.handshake.as_mut() {
             status_code = handshake.status;
             headers = std::mem::take(&mut handshake.headers);
@@ -254,7 +268,7 @@ impl User<'_> {
             // The stream opening request received HTTP response headers.
             sample.transfer.sent = payload.map_or(0, <[u8]>::len);
         }
-        let elapsed = sample.started.elapsed();
+        let elapsed = sample.started.elapsed().saturating_sub(resolver_setup);
         let (packet, status, error) = match result {
             Ok(Some(packet)) => (Some(packet), 200, None),
             Ok(None) => (None, empty_status, None),

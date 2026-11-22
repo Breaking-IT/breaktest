@@ -37,7 +37,16 @@ pub struct HttpSettings {
     /// Send requests through a proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
-    /// Host names resolved to a fixed address instead of through DNS.
+    /// Address family for connections. Auto accepts both IPv4 and IPv6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_family: Option<DnsFamily>,
+    /// Resolve names independently for each virtual user. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_per_user: Option<bool>,
+    /// DNS server IP address, optionally with a port. Omitted uses the system resolver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server: Option<String>,
+    /// Map a hostname to an IP address or another hostname when connecting.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
     /// Credentials sent to servers that ask for them.
@@ -48,7 +57,30 @@ pub struct HttpSettings {
     pub client_certificate: Option<ClientCertificate>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsFamily {
+    #[default]
+    Auto,
+    Ipv4,
+    Ipv6,
+}
+
 impl HttpSettings {
+    pub fn dns_endpoint(&self) -> Option<std::net::SocketAddr> {
+        let server = self.dns_server.as_deref()?;
+        server
+            .parse::<std::net::IpAddr>()
+            .map(|ip| std::net::SocketAddr::new(ip, 53))
+            .ok()
+            .or_else(|| {
+                server
+                    .parse::<std::net::SocketAddr>()
+                    .ok()
+                    .filter(|addr| addr.port() != 0)
+            })
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == HttpSettings::default()
     }
@@ -73,6 +105,9 @@ impl HttpSettings {
                 .clone()
                 .or_else(|| base.source_address.clone()),
             proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
+            dns_family: self.dns_family.or(base.dns_family),
+            dns_per_user: self.dns_per_user.or(base.dns_per_user),
+            dns_server: self.dns_server.clone().or_else(|| base.dns_server.clone()),
             hosts,
             auth: if self.auth.is_empty() {
                 base.auth.clone()

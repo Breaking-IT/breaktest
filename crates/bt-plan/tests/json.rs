@@ -3,11 +3,9 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-plan-json-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn folder(name: &str) -> bt_test_support::TestDir {
+    let dir = bt_test_support::TestDir::new(&format!("plan-json-{name}"));
     std::fs::create_dir_all(dir.join("data")).unwrap();
     std::fs::write(dir.join("data/users.csv"), "name\nann\n").unwrap();
     dir
@@ -64,14 +62,14 @@ fn a_plan_given_as_data_is_decoded_and_checked() {
     let found = errors(&bt_plan::from_json(&dir.join("plan.json"), &wrong));
     assert!(found.iter().any(|e| e.contains("nothing")), "{found:?}");
     assert!(found.iter().any(|e| e.contains("missing.csv")), "{found:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn data_that_is_not_a_plan_says_where() {
     let mut wrong = plan();
     wrong["flows"]["main"]["script"]["inlined"] = json!("x");
-    let loaded = bt_plan::from_json(Path::new("/tmp/wrong.json"), &wrong);
+    let dir = bt_test_support::TestDir::new("plan-json-wrong");
+    let loaded = bt_plan::from_json(&dir.join("wrong.json"), &wrong);
     assert!(loaded.plan.is_none());
     let schema: Vec<_> = loaded
         .diagnostics
@@ -86,14 +84,14 @@ fn data_that_is_not_a_plan_says_where() {
         "{error}"
     );
 
-    let text = bt_plan::from_json_text(Path::new("/tmp/broken.json"), "{\"version\": ");
+    let text = bt_plan::from_json_text(&dir.join("broken.json"), "{\"version\": ");
     assert_eq!(
         text.diagnostics[0].code, "json-syntax",
         "{:?}",
         text.diagnostics
     );
     assert!(text.plan.is_none());
-    let good = bt_plan::from_json_text(Path::new("/tmp/good.json"), &plan().to_string());
+    let good = bt_plan::from_json_text(&dir.join("good.json"), &plan().to_string());
     assert!(
         good.plan.is_some()
             && !good
@@ -151,5 +149,4 @@ fn a_packed_typescript_project_is_read_as_json() {
         "{:?}",
         loaded.diagnostics
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }

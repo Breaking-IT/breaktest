@@ -1,4 +1,4 @@
-//! Extract and assert (WP4), end to end against a local server.
+//! Extract and assert, end to end against a local server.
 
 use bt_engine::Kind;
 use bt_engine::Summary;
@@ -118,16 +118,14 @@ fn run(body: &str) -> Summary {
 
 /// As [`run`], after `tweak` changed the plan.
 fn run_with(body: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> Summary {
-    let dir = common::temp_dir("wp4");
+    let dir = common::temp_dir("extract-assert");
     let mut plan = common::plan(
         &server(),
         &[("main", common::flow_on_error("continue", body))],
         json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}),
     );
     tweak(&mut plan);
-    let summary = common::run(&common::load(&dir, &plan), "test");
-    std::fs::remove_dir_all(dir).unwrap();
-    summary
+    common::run(&common::load(&dir, &plan), "test")
 }
 
 /// Count, errors and the failure reasons of one request name.

@@ -322,7 +322,6 @@ impl WorkerSink for Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
 
     fn row() -> Row<'static> {
         Row {
@@ -418,14 +417,8 @@ mod tests {
     }
     #[test]
     fn drains_all_producers_and_refuses_overwrite() {
-        let path = std::env::temp_dir().join(format!(
-            "bt-csv-test-{}-{}.csv",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = bt_test_support::TestDir::new("csv-test");
+        let path = dir.join("results.csv");
         let stop = Arc::new(AtomicBool::new(false));
         let writer = Writer::start(&path, stop.clone()).unwrap();
         let threads: Vec<_> = (0..4)
@@ -448,7 +441,6 @@ mod tests {
         assert_eq!(contents.matches("A, \"\"quoted").count(), 200);
         assert!(Writer::start(&path, stop).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
-        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn full_queue_stops_run_instead_of_blocking_or_silently_dropping() {

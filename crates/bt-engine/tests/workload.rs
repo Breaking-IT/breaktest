@@ -200,7 +200,7 @@ fn open_stages_follow_the_rate_schedule() {
 }
 
 #[test]
-fn sequence_waits_for_the_workload_before_and_start_after_delays() {
+fn sequence_waits_for_the_workload_before_and_initial_stage_delays() {
     // `first` takes about 600 ms. In sequence, `second` starts after it plus 200 ms and takes
     // 300 ms: at least 1.1 s in all. Together, the run takes about 600 ms.
     let flows = || {
@@ -215,7 +215,7 @@ fn sequence_waits_for_the_workload_before_and_start_after_delays() {
             ),
         ]
     };
-    let test = |order: &str| json!({"duration": "30s", "order": order, "flows": [{"flow": "a", "stages": [{"users": 2}], "loops": 2}, {"flow": "b", "loops": 1, "startAfter": "200ms"}]});
+    let test = |order: &str| json!({"duration": "30s", "order": order, "flows": [{"flow": "a", "stages": [{"users": 2}], "loops": 2}, {"flow": "b", "loops": 1, "stages": [{"users":0,"hold":"200ms"},{"users":1}]}]});
     let summary = run("sequence", &flows(), test("sequence"));
     assert_eq!((requests(&summary, "A"), requests(&summary, "B")), (4, 1));
     assert!(
@@ -237,7 +237,7 @@ fn sequence_waits_for_the_workload_before_and_start_after_delays() {
     let summary = run(
         "start-after",
         &[("a", a)],
-        json!({"duration": "30s", "flows": [{"flow": "a", "duration": "300ms", "startAfter": "300ms"}]}),
+        json!({"duration": "30s", "flows": [{"flow": "a", "duration": "300ms", "stages": [{"users":0,"hold":"300ms"},{"users":1}]}]}),
     );
     assert!((2..=4).contains(&requests(&summary, "A")), "{summary}");
     assert!(
@@ -245,33 +245,6 @@ fn sequence_waits_for_the_workload_before_and_start_after_delays() {
         "{:?}",
         summary.elapsed
     );
-}
-
-#[test]
-fn max_rate_holds_requests_to_a_rate() {
-    // Shared by the workload: 4 busy users, 20 requests a second, for 1 s.
-    // Per user: 2 users at 10 a second each.
-    let summary = run(
-        "max-rate",
-        &[
-            (
-                "shared",
-                common::flow("await vu.get('/api/home', {name: 'Shared'});"),
-            ),
-            (
-                "own",
-                common::flow("await vu.get('/api/home', {name: 'Own'});"),
-            ),
-        ],
-        json!({"duration": "1s", "flows": [
-            {"flow": "shared", "stages": [{"users": 4}], "maxRate": "20/s"},
-            {"flow": "own", "stages": [{"users": 2}], "maxRate": "10/s", "rateScope": "user"},
-        ]}),
-    );
-    for (name, low, high) in [("Shared", 17, 22), ("Own", 17, 22)] {
-        let count = requests(&summary, name);
-        assert!((low..=high).contains(&count), "{name}: {count}\n{summary}");
-    }
 }
 
 fn closed_and_open() -> [(&'static str, Value); 2] {

@@ -252,6 +252,9 @@ test("a transaction becomes a function written as the recorder writes a shared o
 });
 
 test("the function name is unique among the file's names, the type comes from the existing import", () => {
+  const destination = "export async function logIn() {}\nexport const logIn2 = 2;";
+  const extracted = extractTypeScriptTransaction(shop, shop, pick(shop, "Log in"), destination);
+  assert.equal(extracted.name, "logIn3");
   const taken = shop.replace('import { defineProject, flow }', 'import { defineProject, flow, type VU }').replace("const common", "async function logIn(vu: VU) {}\nconst logIn2 = 1;\nconst common");
   const { text } = extractTypeScriptTransaction(taken, taken, pick(taken, "Log in"));
   assert.equal(typescriptOutline(text).diagnostics.length, 0);
