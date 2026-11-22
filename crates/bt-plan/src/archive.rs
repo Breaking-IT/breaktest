@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 /// The archive format of a packed TypeScript project (a JSON entry).
-pub const FORMAT: u64 = 2;
+pub const FORMAT: u64 = 3;
 /// Where the archive keeps the entry plan.
 const ENTRY_JSON: &str = "plan.json";
 /// The file extension of a plan archive.
@@ -125,7 +125,7 @@ impl Archive {
             serde_json::from_slice(&manifest).map_err(|e| format!("manifest.json: {e}"))?;
         if manifest.format != FORMAT {
             return Err(format!(
-                "the archive has format {}; this engine reads format {FORMAT} (packed by engine {})",
+                "the archive has format {}; this engine reads format {FORMAT} (packed by engine {}). Repack the TypeScript project with `bt pack`",
                 manifest.format, manifest.engine
             ));
         }
@@ -492,12 +492,11 @@ mod tests {
         assert!(error.contains("not JSON"), "{error}");
     }
 
-    #[test]
-    fn an_archive_with_a_non_json_entry_is_refused() {
+    fn archive_error(format: u64, entry: &str) -> String {
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let manifest = Manifest {
-            format: FORMAT,
-            entry: "plan.yaml".into(),
+            format,
+            entry: entry.into(),
             engine: "0".into(),
             files: BTreeMap::from([(
                 "plan.json".to_owned(),
@@ -517,10 +516,24 @@ mod tests {
                 .unwrap();
             out.write_all(&body).unwrap();
         }
-        let error = Archive::from_bytes(&out.finish().unwrap().into_inner())
+        Archive::from_bytes(&out.finish().unwrap().into_inner())
             .err()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn an_archive_with_a_non_json_entry_is_refused() {
+        let error = archive_error(FORMAT, "plan.yaml");
         assert!(error.contains("not JSON"), "{error}");
+    }
+
+    #[test]
+    fn archives_with_step_based_flows_require_repacking() {
+        let error = archive_error(2, "breaktest.resolved.json");
+        assert!(
+            error.contains("format 2") && error.contains("bt pack"),
+            "{error}"
+        );
     }
 
     #[test]

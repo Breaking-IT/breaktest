@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 mod typescript;
 pub use typescript::jmx::import_typescript_into;
+pub use typescript::recording_flow_id;
 
 /// What is imported.
 pub enum Source<'a> {

@@ -95,3 +95,87 @@ fn har_curl_and_jmx_imports_make_projects_that_check_passes() {
     ok(&bt(&dir, &["check", "shop"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn importing_curl_keeps_transport_settings_scoped_to_the_new_test_and_flow() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // A single existing profile has an implicit default and occupies the first-choice name.
+    std::fs::write(
+        dir.join("breaktest.config.ts"),
+        r#"
+        import { defineProject } from "breaktest";
+        export default defineProject({ name: "existing", profiles: { "curl-api": {} }, tests: {} });
+    "#,
+    )
+    .unwrap();
+    ok(&bt(
+        dir,
+        &[
+            "import-curl",
+            "--into",
+            ".",
+            "--flow",
+            "api",
+            "curl --resolve api.example.com:443:127.0.0.1 --http1.1 --max-time 30 https://api.example.com/items",
+        ],
+    ));
+    ok(&bt(dir, &["pack", ".", "-o", "project.btz"]));
+    let archive = bt_plan::archive::Archive::open(&dir.join("project.btz")).unwrap();
+    let plan: serde_json::Value =
+        serde_json::from_slice(archive.get(&archive.manifest.entry).unwrap()).unwrap();
+    let name = "curl-api-2";
+    assert_eq!(plan["profiles"]["curl-api"]["default"], true);
+    assert!(plan["profiles"]["curl-api"]["http"]["hosts"].is_null());
+    assert_eq!(plan["tests"]["api"]["profile"], name);
+    let flow = plan["tests"]["api"]["flows"][0]["flow"].as_str().unwrap();
+    assert_eq!(plan["flows"][flow]["profile"], name);
+    let http = &plan["profiles"][name]["http"];
+    assert_eq!(http["hosts"]["api.example.com"], "127.0.0.1");
+    assert_eq!(http["version"], "1.1");
+    assert_eq!(http["responseTimeout"], "30s");
+}
+
+#[test]
+fn record_refuses_occupied_destinations_before_starting_the_proxy() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(&bt(
+        dir,
+        &[
+            "import-curl",
+            "--out",
+            "project",
+            "--flow",
+            "existing",
+            "curl https://example.com",
+        ],
+    ));
+    let project = dir.join("project");
+    std::fs::write(project.join("saved.har"), "original capture").unwrap();
+    // Keep a regression from waiting for input if it reaches proxy startup.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    for (flow, reason) in [
+        ("saved", "saved.har already exists"),
+        ("existing", "flows/existing.ts"),
+        ("../escape", "cannot be a flow id"),
+    ] {
+        let out = bt(
+            dir,
+            &[
+                "record", "--into", "project", "--flow", flow, "--ca-dir", "ca", "--port", &port,
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(project.join("saved.har")).unwrap(),
+        b"original capture"
+    );
+    assert!(!dir.join("ca").exists());
+}
