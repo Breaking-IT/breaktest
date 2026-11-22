@@ -1,8 +1,8 @@
 //! Merge the generated JMX flows, profiles and workloads into a TypeScript project.
 
-use super::write_all;
+use super::{add_profile, write_all};
 use crate::Report;
-use bt_codegen::config::{Config, Edits, Member, Object, inner};
+use bt_codegen::config::{Config, Edits, Member, Object};
 use bt_plan::ts_syntax::property;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -78,7 +78,6 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let target = Config::read(&original)?;
     let tests = target.tests.as_ref().map_err(Clone::clone)?;
     let profiles = target.profiles.as_ref().map_err(Clone::clone)?;
-    let fields = target.project.as_ref().map_err(Clone::clone)?;
     let mut imported = crate::read_jmx(source)?;
     let stem = source
         .file_stem()
@@ -184,26 +183,12 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     imported.report.manual = emitted.manual;
     let generated = Config::read(&emitted.source)?;
     let generated_tests = generated.tests?;
-    let mut generated_profiles = generated
+    let generated_profiles = generated
         .profiles?
-        .ok_or("the import did not generate a profile")?
-        .members;
-    if profiles
-        .as_ref()
-        .is_none_or(|profiles| profiles.members.is_empty())
-    {
-        generated_profiles.insert(
-            0,
-            Member {
-                key: "local".into(),
-                value: "{ default: true }".into(),
-                value_start: 0,
-                start: 0,
-                end: 0,
-                comma: None,
-            },
-        );
-    }
+        .ok_or("the import did not generate a profile")?;
+    let generated_profile = generated_profiles
+        .value(&namespace)
+        .ok_or("missing imported profile")?;
     let module = emitted
         .source
         .rsplit_once("\nexport default defineProject(")
@@ -221,24 +206,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         exports.join(", ")
     )));
     edits.insert(append_members(tests, &generated_tests.members));
-    if let Some(profiles) = profiles {
-        edits.insert(append_members(profiles, &generated_profiles));
-        // Adding a second profile must preserve the previously implicit default.
-        if let [only] = profiles.members.as_slice() {
-            let implicit = inner(&only.value, "the existing profile")?.shifted(only.value_start);
-            match (implicit.value("default"), implicit.value_start("default")) {
-                (Some("true"), _) => {}
-                (Some(current), Some(at)) => edits.replace(at..at + current.len(), "true"),
-                _ => edits.insert(implicit.add("default: true")),
-            }
-        }
-    } else {
-        let entries = generated_profiles
-            .iter()
-            .map(|m| format!("{}: {}", property(&m.key), m.value))
-            .collect::<Vec<_>>();
-        edits.insert(fields.add(&format!("profiles: {{ {} }}", entries.join(", "))));
-    }
+    add_profile(&target, &mut edits, &namespace, generated_profile)?;
     let updated = edits.apply(&original)?;
 
     let report_path = root.join(format!("imports/{namespace}/import-report.json"));

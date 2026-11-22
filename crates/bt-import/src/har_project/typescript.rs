@@ -76,6 +76,59 @@ fn project_ids(config: &Path, root: &Path) -> BTreeSet<String> {
     ids
 }
 
+/// Install an imported profile and keep the old default for existing flows and tests.
+fn add_profile(config: &Config, edits: &mut Edits, name: &str, value: &str) -> Result<(), String> {
+    let profiles = config.profiles.as_ref().map_err(Clone::clone)?.as_ref();
+    let member = format!("{}: {value}", property(name));
+    let member = if profiles.is_none_or(|p| p.members.is_empty()) {
+        format!("local: {{ default: true }}, {member}")
+    } else {
+        member
+    };
+    if let Some(profiles) = profiles {
+        if let [only] = profiles.members.as_slice() {
+            let implicit = inner(&only.value, "the existing profile")?.shifted(only.value_start);
+            match (implicit.value("default"), implicit.value_start("default")) {
+                (Some("true"), _) => {}
+                (Some(current), Some(at)) => edits.replace(at..at + current.len(), "true"),
+                _ => edits.insert(implicit.add("default: true")),
+            }
+        }
+        edits.insert(profiles.add(&member));
+    } else {
+        let project = config.project.as_ref().map_err(Clone::clone)?;
+        edits.insert(project.add(&format!("profiles: {{ {member} }}")));
+    }
+    Ok(())
+}
+
+fn add_curl_profile(
+    config: &Config,
+    edits: &mut Edits,
+    flow: &str,
+    profile: &serde_json::Value,
+) -> Result<String, String> {
+    // The generated test and flow must both select the transport profile.
+    config.tests.as_ref().map_err(Clone::clone)?;
+    let profiles = config.profiles.as_ref().map_err(Clone::clone)?;
+    let base = format!("curl-{flow}");
+    let mut name = base.clone();
+    for n in 2.. {
+        if profiles.as_ref().is_none_or(|p| p.value(&name).is_none()) {
+            break;
+        }
+        name = format!("{base}-{n}");
+    }
+    let mut settings = profile
+        .as_object()
+        .ok_or("missing recorded profile")?
+        .clone();
+    settings.shift_remove("default");
+    let value = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    add_profile(config, edits, &name, &value)?;
+    Ok(name)
+}
+
 /// The configuration of a new project for a recording: its name and profile, no tests. The
 /// think time variables are left out: the import adds them as it does to an open project.
 fn new_config(plan: &serde_json::Value) -> Result<String, String> {
@@ -90,6 +143,33 @@ fn new_config(plan: &serde_json::Value) -> Result<String, String> {
         }
     }
     bt_codegen::project_config(&bt_codegen::ir::decode(&plan)?)
+}
+
+/// Checks the flow ID and its module before the recorder starts listening.
+pub fn recording_flow_id(root: &Path, flow: &str) -> Result<String, String> {
+    let flow = super::flow_id(flow)?;
+    if root
+        .join(format!("flows/{flow}.ts"))
+        .symlink_metadata()
+        .is_ok()
+    {
+        let starter = std::fs::read_to_string(root.join(bt_plan::typescript::MANIFEST))
+            .is_ok_and(|text| bt_codegen::starter::untouched(root, &text));
+        check_module(root, &flow, starter)?;
+    }
+    Ok(flow)
+}
+
+fn check_module(root: &Path, flow: &str, starter: bool) -> Result<(), String> {
+    let relative = format!("flows/{flow}.ts");
+    if root.join(&relative).symlink_metadata().is_ok()
+        && !(starter && relative == bt_codegen::starter::FLOW_FILE)
+    {
+        return Err(format!(
+            "the project already has {relative}; choose another flow id"
+        ));
+    }
+    Ok(())
 }
 
 /// Adds a recording to the TypeScript project of `config_path` as the module
@@ -119,11 +199,7 @@ pub fn import(
         .as_deref()
         .is_some_and(|text| bt_codegen::starter::untouched(root, text));
     let starter_path = root.join(bt_codegen::starter::FLOW_FILE);
-    if module_file.exists() && !(starter && module_file == starter_path) {
-        return Err(format!(
-            "the project already has {relative}; choose another flow id"
-        ));
-    }
+    check_module(root, flow, starter)?;
     let text = match &original {
         Some(text) if starter => Some(bt_codegen::starter::without_example(text)?),
         Some(text) => Some(text.clone()),
@@ -134,6 +210,7 @@ pub fn import(
     let store = crate::recorded::dir_for(config_path);
     let selected_base =
         matches!(&source, Source::Har { options, .. } if options.base_url.is_some());
+    let curl_into = !new && matches!(source, Source::Curl { .. });
     let mut recording: Recording = record(source, &store, project_ids(config_path, root))?;
     let (text, config) = match (text, read) {
         (Some(text), Some(read)) => (text, read),
@@ -155,7 +232,24 @@ pub fn import(
         .and_then(|p| p["http"]["baseUrl"].as_str())
         .unwrap_or_default()
         .to_owned();
-    if let Ok(profile) = &config.profile
+    let mut test_profile = None;
+    if curl_into
+        && let Some(profile) = super::default_profile(&recording.plan)
+        && profile["http"].as_object().is_some_and(|http| {
+            http.keys()
+                .any(|k| !matches!(k.as_str(), "baseUrl" | "followRedirects"))
+        })
+    {
+        let name = add_curl_profile(&config, &mut edits, flow, profile).map_err(|e| {
+            format!(
+                "cannot add the curl transport profile: {e}; import with --out to keep its settings"
+            )
+        })?;
+        recording.body["profile"] = name.clone().into();
+        test_profile = Some(name);
+        base = Some(recorded_base.clone());
+        redirects = super::follows_redirects(&recording.plan);
+    } else if let Ok(profile) = &config.profile
         && profile.object.value("http").is_none()
         && !recorded_base.is_empty()
     {
@@ -209,7 +303,7 @@ pub fn import(
                 }
                 name = format!("{flow}-{n}");
             }
-            edits.insert(tests.add_test(&text, &name, &export));
+            edits.insert(tests.add_test(&text, &name, &export, test_profile.as_deref()));
             test = Some(name);
         }
         Err(why) => notes.push(format!("{manifest} was not changed to run the flow: {why}. Add a test that runs it to `tests` in `defineProject`, for example `{}: {{ duration: \"1m\", flows: [{{ flow: {export}, loops: 1 }}] }}`; until then Validate does not run it", property(flow))),

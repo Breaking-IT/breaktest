@@ -383,18 +383,33 @@ impl Connected {
         thread_local! { static BUFFER: RefCell<Box<[u8]>> = RefCell::new(vec![0; MAX_V6].into_boxed_slice()); }
         let finder = memchr::memmem::Finder::new(matcher);
         loop {
-            self.socket.readable().await?;
-            let packet: io::Result<Option<Datagram>> = BUFFER.with(|buffer| {
-                let mut buffer = buffer.borrow_mut();
-                let count = self.socket.try_recv(&mut buffer)?;
-                self.answered.set(true);
-                self.refused.set(false);
-                let data = &buffer[..count];
-                Ok(finder.find(data).map(|_| Datagram {
-                    size: count,
-                    body: keep_body.then(|| Bytes::copy_from_slice(data)),
-                }))
-            });
+            use tokio::io::Interest;
+            let ready = self
+                .socket
+                .ready(Interest::READABLE | Interest::ERROR)
+                .await?;
+            let packet: io::Result<Option<Datagram>> = if ready.is_readable() {
+                BUFFER.with(|buffer| {
+                    let mut buffer = buffer.borrow_mut();
+                    let count = self.socket.try_recv(&mut buffer)?;
+                    self.answered.set(true);
+                    self.refused.set(false);
+                    let data = &buffer[..count];
+                    Ok(finder.find(data).map(|_| Datagram {
+                        size: count,
+                        body: keep_body.then(|| Bytes::copy_from_slice(data)),
+                    }))
+                })
+            } else {
+                // Linux can signal a connected UDP refusal with EPOLLERR alone.
+                // Clear cached error readiness on a spurious or already-consumed event.
+                self.socket.try_io(Interest::ERROR, || {
+                    Err(self
+                        .socket
+                        .take_error()?
+                        .unwrap_or_else(|| io::ErrorKind::WouldBlock.into()))
+                })
+            };
             match packet {
                 Ok(Some(bytes)) => return Ok(bytes),
                 Ok(None) if Instant::now() >= deadline => return Err(self.timed_out()),

@@ -7,6 +7,7 @@ on:
     paths:
       - 'crates/bt-local-db/**'
       - 'crates/bt-cli/**'
+      - 'crates/bt-results/**'
       - 'crates/bt-plan/**'
       - 'crates/bt-engine/**'
       - 'crates/bt-writer-db/**'
@@ -24,4 +25,4 @@ jobs:
       - run: rustup override set 1.98.1
       - run: cargo test --locked -p bt-local-db replacement_keeps_both_complete_versions_and_failed_swap_preserves_original
       - run: cargo test --locked -p bt-cli --test process editing_saved_runs_keeps_originals_and_published_statistics_consistent
-      - run: cargo test --locked -p bt-cli --bin bt portable_publication_recovers_interrupted_moves
+      - run: cargo test --locked -p bt-results --lib portable_publication_recovers_interrupted_moves

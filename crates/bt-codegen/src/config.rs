@@ -130,7 +130,13 @@ impl Object {
 
     /// The edit that adds the test `name`, running `flow` once per loop for a minute, on lines
     /// of its own in the indentation of the object, without reprinting the other tests.
-    pub fn add_test(&self, text: &str, name: &str, flow: &str) -> (usize, String) {
+    pub fn add_test(
+        &self,
+        text: &str,
+        name: &str,
+        flow: &str,
+        profile: Option<&str>,
+    ) -> (usize, String) {
         let line = text[..self.open].rsplit('\n').next().unwrap_or("");
         let base = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
         let unit = self
@@ -149,8 +155,14 @@ impl Object {
             None => (self.open, ""),
         };
         let mut insert = comma.to_owned();
+        insert.push_str(&format!("{nl}{indent}{}: {{", property(name)));
+        if let Some(profile) = profile {
+            insert.push_str(&format!(
+                "{nl}{indent}{unit}profile: {},",
+                bt_plan::ts_syntax::quote(profile)
+            ));
+        }
         for (depth, value) in [
-            (0, format!("{}: {{", property(name))),
             (1, "duration: \"1m\",".into()),
             (1, "flows: [".into()),
             (2, "{".into()),

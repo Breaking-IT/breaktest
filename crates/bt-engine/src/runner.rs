@@ -1115,6 +1115,61 @@ impl Drop for CancelOnWorkerPanic {
     }
 }
 
+/// Reap completed arrivals even while the next scheduled arrival is far in the future.
+async fn wait_for_arrival(
+    running: &mut tokio::task::JoinSet<()>,
+    wait: impl std::future::Future<Output = bool>,
+) -> Result<bool, tokio::task::JoinError> {
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            Some(result) = running.join_next(), if !running.is_empty() => result?,
+            arrived = &mut wait => return Ok(arrived),
+        }
+    }
+}
+
+/// Owns a slot from admission until the arrival finishes, unwinds or is cancelled.
+struct ArrivalSlot {
+    alive: Arc<[AtomicU32]>,
+    index: usize,
+    progress: Arc<Progress>,
+}
+
+impl ArrivalSlot {
+    fn reserve(
+        alive: &Arc<[AtomicU32]>,
+        index: usize,
+        max: u32,
+        progress: Arc<Progress>,
+    ) -> Option<Self> {
+        if alive[index]
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < max).then(|| n + 1)
+            })
+            .is_err()
+        {
+            progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        progress.start_user();
+        Some(Self {
+            alive: alive.clone(),
+            index,
+            progress,
+        })
+    }
+}
+
+impl Drop for ArrivalSlot {
+    fn drop(&mut self) {
+        self.progress.users.fetch_sub(1, Ordering::Relaxed);
+        self.progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        self.alive[self.index].fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Worker {
     script_stop: Arc<AtomicBool>,
     run_stop: crate::exec::RunStop,
@@ -1504,7 +1559,7 @@ impl Worker {
             rng.f64() * share
         };
         let mut cursor = 0;
-        let mut running = Vec::new();
+        let mut running = tokio::task::JoinSet::new();
         while !self.stopping() {
             let Some(at) = rate.time_of(due, &mut cursor) else {
                 break;
@@ -1513,27 +1568,26 @@ impl Worker {
             if deadline.is_some_and(|d| arrival >= d) {
                 break;
             }
-            if !self.wait_until(arrival).await {
-                break;
+            match wait_for_arrival(&mut running, self.wait_until(arrival)).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    self.joined(Err(error));
+                    break;
+                }
             }
             due += gap(&mut rng);
             let progress = self.recorder.borrow().progress.clone();
             // `maxUsers` holds for the workload as a whole, whatever worker a user runs on.
-            if self.alive[index]
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
-                    (alive < max_users).then_some(alive + 1)
-                })
-                .is_err()
-            {
-                progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = ArrivalSlot::reserve(&self.alive, index, max_users, progress) else {
                 continue;
-            }
+            };
             let worker = self.clone();
-            running.push(tokio::task::spawn_local(async move {
+            running.spawn_local(async move {
+                let _slot = slot;
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
                 let user = crate::exec::Held::new(worker.user(workload, index));
-                progress.start_user();
                 let flow = &worker.program.flows[&workload.flow];
                 let setup = match user.profile_rows() {
                     Ok(()) => user.iteration(&flow.setup).await,
@@ -1555,15 +1609,11 @@ impl Worker {
                 {
                     worker.script_stop.store(true, Ordering::Relaxed);
                 }
-                progress.users.fetch_sub(1, Ordering::Relaxed);
-                progress.users_finished.fetch_add(1, Ordering::Relaxed);
-                worker.alive[index].fetch_sub(1, Ordering::Relaxed);
-            }));
-            running.retain(|task| !task.is_finished());
+            });
         }
         // Users that already arrived finish their flow, or stop at the end of the test.
-        for task in running {
-            self.joined(task.await);
+        while let Some(result) = running.join_next().await {
+            self.joined(result);
         }
     }
 }
@@ -1606,6 +1656,24 @@ async fn end_background(user: &User<'_>, at_once: bool, ending: bool) {
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_arrival_panic_is_observed_before_the_next_arrival_and_releases_its_slot() {
+        let alive: Arc<[AtomicU32]> = Arc::new([AtomicU32::new(0)]);
+        let progress = Arc::new(Progress::default());
+        let slot = ArrivalSlot::reserve(&alive, 0, 1, progress.clone()).unwrap();
+        let mut running = tokio::task::JoinSet::new();
+        running.spawn(async move {
+            let _slot = slot;
+            panic!("arrival failed");
+        });
+        tokio::task::yield_now().await;
+        let result = wait_for_arrival(&mut running, std::future::ready(true)).await;
+        assert!(result.unwrap_err().is_panic());
+        assert_eq!(alive[0].load(Ordering::Relaxed), 0);
+        assert_eq!(progress.users.load(Ordering::Relaxed), 0);
+        assert_eq!(progress.users_finished.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn a_panicking_virtual_user_becomes_a_message() {

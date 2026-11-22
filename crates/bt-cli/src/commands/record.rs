@@ -94,6 +94,21 @@ impl Record {
             }
         };
         let flow = flow.unwrap_or_else(|| bt_import::har_project::flow_id_from(&name));
+        let flow = match bt_import::har_project::recording_flow_id(target.folder(), &flow) {
+            Ok(id) => id,
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let har_path = har.unwrap_or_else(|| target.folder().join(format!("{flow}.har")));
+        if har_path.symlink_metadata().is_ok() {
+            eprintln!(
+                "error: {} already exists; choose another --har path",
+                har_path.display()
+            );
+            return ExitCode::FAILURE;
+        }
         let rule_files = correlation_files(target.folder(), no_user_rules, rule_files);
         let mut options = proxy::ProxyOptions::new(port);
         options.include = hosts;
@@ -162,14 +177,9 @@ impl Record {
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
         let text = recording.stop();
-        let har_path = har.unwrap_or_else(|| target.folder().join(format!("{flow}.har")));
-        let written = har_path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&har_path, &text));
-        if let Err(e) = written {
-            eprintln!("error: cannot write {}: {e}", har_path.display());
+        if let Err(e) = bt_import::har_project::write_all(&[(har_path.clone(), text.into_bytes())])
+        {
+            eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
         let options = recorder::Options {
