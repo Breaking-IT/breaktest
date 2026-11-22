@@ -17,7 +17,10 @@ mod host;
 mod runtime;
 mod web;
 
-pub use flow::{Extracted, FlatHeaders, FlowOps, FlowState, Op, SocketOperation, Resolver, Settle, NativeResponse};
+pub use flow::{
+    Extracted, FlatHeaders, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle, SiteMode,
+    SocketOperation,
+};
 
 pub use runtime::Runtime;
 
@@ -36,6 +39,8 @@ pub struct Call<'a> {
     pub iteration: u64,
     /// Print `log.info` and `log.debug` too (validation runs).
     pub verbose: bool,
+    /// Print `log.info` even when not `verbose`.
+    pub info_log: bool,
     /// The user's HTTP client, for `cookies`.
     pub client: Option<&'a Client>,
     pub state: Option<&'a UserState>,
@@ -52,7 +57,11 @@ pub struct UserState {
 
 impl UserState {
     pub fn new() -> UserState {
-        UserState { workload: String::new(), started_at: std::time::SystemTime::now(), stop: Cell::new(None) }
+        UserState {
+            workload: String::new(),
+            started_at: std::time::SystemTime::now(),
+            stop: Cell::new(None),
+        }
     }
 }
 
@@ -86,11 +95,21 @@ pub struct Engine {
 
 /// The exception as text, with the line in the author's script. An error thrown inside a
 /// built-in object (`prelude`) is placed at the author's line that called it.
-fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>, wrapper_lines: usize, prelude: Option<usize>) -> String {
-    let message = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_else(|| "unknown error".into());
+fn exception_text(
+    tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+    wrapper_lines: usize,
+    prelude: Option<usize>,
+) -> String {
+    let message = tc
+        .exception()
+        .map(|e| e.to_rust_string_lossy(tc))
+        .unwrap_or_else(|| "unknown error".into());
     let from_stack = prelude.and_then(|prelude| {
         let trace = tc.message()?.get_stack_trace(tc)?;
-        (0..trace.get_frame_count()).filter_map(|i| trace.get_frame(tc, i)).find(|frame| frame.get_script_id() != prelude).map(|frame| frame.get_line_number())
+        (0..trace.get_frame_count())
+            .filter_map(|i| trace.get_frame(tc, i))
+            .find(|frame| frame.get_script_id() != prelude)
+            .map(|frame| frame.get_line_number())
     });
     match from_stack.or_else(|| tc.message().and_then(|m| m.get_line_number(tc))) {
         Some(line) if line > wrapper_lines => format!("{message} (line {})", line - wrapper_lines),
@@ -121,7 +140,10 @@ pub fn evaluate_project(source: &str) -> Result<String, String> {
         let mut context_scope = v8::ContextScope::new(scope, context);
         v8::scope!(let scope, &mut context_scope);
         v8::tc_scope!(let tc, scope);
-        match v8::String::new(tc, source).and_then(|s| v8::Script::compile(tc, s, None)).and_then(|s| s.run(tc)) {
+        match v8::String::new(tc, source)
+            .and_then(|s| v8::Script::compile(tc, s, None))
+            .and_then(|s| s.run(tc))
+        {
             Some(value) if value.is_string() => Ok(value.to_rust_string_lossy(tc)),
             Some(_) => Err("project evaluation must return serialized configuration".into()),
             None => Err(exception_text(tc, 0, None)),
@@ -130,7 +152,9 @@ pub fn evaluate_project(source: &str) -> Result<String, String> {
     if watch.end() {
         isolate.cancel_terminate_execution();
         Err("project evaluation exceeded its 5s time limit".into())
-    } else { result }
+    } else {
+        result
+    }
 }
 
 impl Engine {
@@ -138,14 +162,25 @@ impl Engine {
     /// compile, naming it. The first engine of a run leaves V8's compiled code in `runtime`;
     /// the engines after it start from that instead of compiling again.
     pub fn new(sources: &[Source], runtime: &Arc<Runtime>) -> Result<Engine, String> {
-        if Instant::now().checked_add(runtime.timeout).is_none(){return Err("script timeout exceeds the platform deadline range".into());}
+        if Instant::now().checked_add(runtime.timeout).is_none() {
+            return Err("script timeout exceeds the platform deadline range".into());
+        }
         initialize_v8();
         crate::exec::reset_flow_caches();
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 8);
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_promise_reject_callback(host::promise_rejected);
-        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), flow: Cell::new(std::ptr::null()), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false), after_scheduled: Cell::new(false), rejections: Cell::new(false), functions: Default::default() });
+        let host = Rc::new(host::Host {
+            call: Cell::new(std::ptr::null()),
+            flow: Cell::new(std::ptr::null()),
+            stop: Cell::new(None),
+            runtime: runtime.clone(),
+            appended: Cell::new(false),
+            after_scheduled: Cell::new(false),
+            rejections: Cell::new(false),
+            functions: Default::default(),
+        });
         isolate.set_slot(host.clone());
         let watch = runtime.watch(isolate.thread_safe_handle());
         let cached = runtime.code.get();
@@ -202,15 +237,26 @@ impl Engine {
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);
             native!("__txWait", flow::tx_wait_callback);
-            let context = v8::Context::new(scope, v8::ContextOptions { global_template: Some(global), ..Default::default() });
+            let context = v8::Context::new(
+                scope,
+                v8::ContextOptions {
+                    global_template: Some(global),
+                    ..Default::default()
+                },
+            );
             let mut context_scope = v8::ContextScope::new(scope, context);
             v8::scope!(let scope, &mut context_scope);
             v8::tc_scope!(let tc, scope);
             // V8 propagates these values through await/then without JS before/after hooks.
             let extras = context.get_extras_binding_object(tc);
-            for (public, builtin) in [("__flowContextGet", "getContinuationPreservedEmbedderData"), ("__flowContextSet", "setContinuationPreservedEmbedderData")] {
+            for (public, builtin) in [
+                ("__flowContextGet", "getContinuationPreservedEmbedderData"),
+                ("__flowContextSet", "setContinuationPreservedEmbedderData"),
+            ] {
                 let key = v8::String::new(tc, builtin).unwrap();
-                let function = extras.get(tc, key.into()).ok_or("V8 context propagation is unavailable")?;
+                let function = extras
+                    .get(tc, key.into())
+                    .ok_or("V8 context propagation is unavailable")?;
                 let name = v8::String::new(tc, public).unwrap();
                 context.global(tc).set(tc, name.into(), function);
             }
@@ -219,28 +265,60 @@ impl Engine {
                 // Native weak handles use V8 finalizers directly, not this JS constructor.
                 let key = v8::String::new(tc, "FinalizationRegistry").unwrap();
                 let value = v8::undefined(tc);
-                context.global(tc).define_own_property(tc, key.into(), value.into(), v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE);
+                context.global(tc).define_own_property(
+                    tc,
+                    key.into(),
+                    value.into(),
+                    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
+                );
             }
             let mut functions = Vec::with_capacity(sources.len());
-            let prelude = Source { name: "built-in objects".into(), code: PRELUDE.into() };
+            let prelude = Source {
+                name: "built-in objects".into(),
+                code: PRELUDE.into(),
+            };
             for (index, source) in std::iter::once(&prelude).chain(sources).enumerate() {
                 let wrapped = match index {
                     0 => source.code.clone(),
-                    _ => format!("(function () {{ \"use strict\";\n{}\n;return main; }})()", source.code),
+                    _ => format!(
+                        "(function () {{ \"use strict\";\n{}\n;return main; }})()",
+                        source.code
+                    ),
                 };
-                let code = v8::String::new(tc, &wrapped).ok_or_else(|| format!("{}: the script is too large", source.name))?;
-                let cache = cached.and_then(|code| code.get(index)).and_then(Option::as_deref);
+                let code = v8::String::new(tc, &wrapped)
+                    .ok_or_else(|| format!("{}: the script is too large", source.name))?;
+                let cache = cached
+                    .and_then(|code| code.get(index))
+                    .and_then(Option::as_deref);
                 let initializing_flow = index > 0;
-                let module_helpers=initializing_flow.then(||(flow::global_function(tc,"__flowModuleStart"),flow::global_function(tc,"__flowModuleEnd")));
+                let module_helpers = initializing_flow.then(|| {
+                    (
+                        flow::global_function(tc, "__flowModuleStart"),
+                        flow::global_function(tc, "__flowModuleEnd"),
+                    )
+                });
                 if initializing_flow {
-                    let deadline=Instant::now().checked_add(runtime.timeout).ok_or("script timeout exceeds the platform deadline range")?;
+                    let deadline = Instant::now()
+                        .checked_add(runtime.timeout)
+                        .ok_or("script timeout exceeds the platform deadline range")?;
                     watch.start(deadline);
-                    let start=module_helpers.unwrap().0;let undefined=v8::undefined(tc).into();start.call(tc,undefined,&[]);
+                    let start = module_helpers.unwrap().0;
+                    let undefined = v8::undefined(tc).into();
+                    start.call(tc, undefined, &[]);
                 }
                 let script = match cache {
                     Some(bytes) => {
-                        let mut source = v8::script_compiler::Source::new_with_cached_data(code, None, v8::script_compiler::CachedData::new(bytes));
-                        v8::script_compiler::compile(tc, &mut source, v8::script_compiler::CompileOptions::ConsumeCodeCache, v8::script_compiler::NoCacheReason::NoReason)
+                        let mut source = v8::script_compiler::Source::new_with_cached_data(
+                            code,
+                            None,
+                            v8::script_compiler::CachedData::new(bytes),
+                        );
+                        v8::script_compiler::compile(
+                            tc,
+                            &mut source,
+                            v8::script_compiler::CompileOptions::ConsumeCodeCache,
+                            v8::script_compiler::NoCacheReason::NoReason,
+                        )
                     }
                     None => v8::Script::compile(tc, code, None),
                 };
@@ -249,39 +327,66 @@ impl Engine {
                         prelude_id = script.script_id() as usize;
                     }
                     let value = script.run(tc);
-                    if initializing_flow && value.is_some() { tc.perform_microtask_checkpoint(); }
+                    if initializing_flow && value.is_some() {
+                        tc.perform_microtask_checkpoint();
+                    }
                     value
                 });
                 // Formatting a user-thrown value can itself execute JavaScript.
-                let mut initialization_error=(value.is_none()&&!tc.is_execution_terminating()).then(||exception_text(tc,1,None));
+                let mut initialization_error = (value.is_none() && !tc.is_execution_terminating())
+                    .then(|| exception_text(tc, 1, None));
                 if initializing_flow && value.is_some() && !tc.is_execution_terminating() {
-                    let end=module_helpers.unwrap().1;let undefined=v8::undefined(tc).into();
-                    if let Some(error)=end.call(tc,undefined,&[]){if !error.is_undefined(){initialization_error=Some(error.to_rust_string_lossy(tc));}}
+                    let end = module_helpers.unwrap().1;
+                    let undefined = v8::undefined(tc).into();
+                    if let Some(error) = end.call(tc, undefined, &[])
+                        && !error.is_undefined()
+                    {
+                        initialization_error = Some(error.to_rust_string_lossy(tc));
+                    }
                 }
                 if initializing_flow && watch.end() {
                     tc.cancel_terminate_execution();
-                    return Err(format!("{}: flow module initialization exceeded its script time limit", source.name));
+                    return Err(format!(
+                        "{}: flow module initialization exceeded its script time limit",
+                        source.name
+                    ));
                 }
-                if let Some(error)=initialization_error {return Err(format!("{}: {error}",source.name));}
+                if let Some(error) = initialization_error {
+                    return Err(format!("{}: {error}", source.name));
+                }
                 if cached.is_none() && value.is_some() {
-                    made.push(script.unwrap().get_unbound_script(tc).create_code_cache().map(|data| Box::<[u8]>::from(&data[..])));
+                    made.push(
+                        script
+                            .unwrap()
+                            .get_unbound_script(tc)
+                            .create_code_cache()
+                            .map(|data| Box::<[u8]>::from(&data[..])),
+                    );
                 }
                 match value {
                     Some(value) if index > 0 => {
-                        let function = v8::Local::<v8::Function>::try_from(value).map_err(|_| format!("{}: not a script", source.name))?;
+                        let function = v8::Local::<v8::Function>::try_from(value)
+                            .map_err(|_| format!("{}: not a script", source.name))?;
                         functions.push(v8::Global::new(tc, function));
                     }
                     Some(_) => {}
                     None => return Err(format!("{}: unknown initialization failure", source.name)),
                 }
-
             }
             (v8::Global::new(tc, context), functions)
         };
         if cached.is_none() {
             let _ = runtime.code.set(made);
         }
-        Ok(Engine { functions, context, host, watch, prelude: prelude_id, isolate, flow_poisoned: false })
+        Ok(Engine {
+            functions,
+            context,
+            host,
+            watch,
+            prelude: prelude_id,
+            isolate,
+            flow_poisoned: false,
+        })
     }
 }
 
@@ -302,12 +407,23 @@ mod tests {
     fn per_user_script_state_stays_small() {
         // One 48-byte allocation per user, only with scripts.
         assert!(std::mem::size_of::<UserState>() <= 48);
-        assert_eq!(std::mem::size_of::<Option<Box<UserState>>>(), std::mem::size_of::<usize>());
+        assert_eq!(
+            std::mem::size_of::<Option<Box<UserState>>>(),
+            std::mem::size_of::<usize>()
+        );
     }
 
     #[test]
     fn a_script_that_does_not_compile_is_named() {
-        let error = Engine::new(&[Source { name: "flows/bad.js".into(), code: "const = 1;".into() }], &Runtime::new(".", std::time::Duration::from_secs(5))).err().unwrap();
+        let error = Engine::new(
+            &[Source {
+                name: "flows/bad.js".into(),
+                code: "const = 1;".into(),
+            }],
+            &Runtime::new(".", std::time::Duration::from_secs(5)),
+        )
+        .err()
+        .unwrap();
         assert!(error.starts_with("flows/bad.js: SyntaxError"), "{error}");
     }
 
@@ -315,12 +431,23 @@ mod tests {
     #[test]
     fn plan_script_objects_are_not_defined() {
         for name in ["response", "request", "result", "stop"] {
-            let source = Source { name: "probe".into(), code: format!("if (typeof {name} !== 'undefined') throw new Error('{name} is defined'); async function main() {{}}") };
-            assert!(Engine::new(&[source], &Runtime::new(".", std::time::Duration::from_secs(5))).is_ok(), "{name}");
+            let source = Source {
+                name: "probe".into(),
+                code: format!(
+                    "if (typeof {name} !== 'undefined') throw new Error('{name} is defined'); async function main() {{}}"
+                ),
+            };
+            assert!(
+                Engine::new(
+                    &[source],
+                    &Runtime::new(".", std::time::Duration::from_secs(5))
+                )
+                .is_ok(),
+                "{name}"
+            );
         }
     }
 }
-
 
 #[cfg(test)]
 mod flow_initialization_tests {
@@ -328,42 +455,78 @@ mod flow_initialization_tests {
 
     #[test]
     fn worker_module_initialization_is_time_bounded() {
-        let runtime=Runtime::new(".",std::time::Duration::from_millis(25));
-        for code in ["if(typeof __send==='function'){while(true){}} async function main(){}", "Promise.resolve().then(()=>{while(true){}});async function main(){}", "throw {toString(){while(true){}}};async function main(){}"] {
-            let source=Source{name:"runtime-only-loop".into(),code:code.into()};
-            let started=Instant::now();
-            let result=Engine::new(&[source],&runtime);
+        let runtime = Runtime::new(".", std::time::Duration::from_millis(25));
+        for code in [
+            "if(typeof __send==='function'){while(true){}} async function main(){}",
+            "Promise.resolve().then(()=>{while(true){}});async function main(){}",
+            "throw {toString(){while(true){}}};async function main(){}",
+        ] {
+            let source = Source {
+                name: "runtime-only-loop".into(),
+                code: code.into(),
+            };
+            let started = Instant::now();
+            let result = Engine::new(&[source], &runtime);
             assert!(matches!(result,Err(ref error) if error.contains("initialization exceeded")));
-            assert!(started.elapsed()<std::time::Duration::from_secs(2));
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
         }
     }
 
     #[test]
     fn module_rejections_fail_but_same_checkpoint_handlers_are_allowed() {
-        for code in ["Promise.resolve().then(()=>{throw new Error('initializer failed');});", "Promise.resolve().then(()=>log.info('x'));"] {
-            let runtime=Runtime::new(".",std::time::Duration::from_millis(100));
-            let source=Source{name:"rejected-initializer".into(),code:format!("{code} async function main(){{}}")};
-            assert!(matches!(Engine::new(&[source],&runtime),Err(ref error) if error.contains("Unhandled promise rejection")));
+        for code in [
+            "Promise.resolve().then(()=>{throw new Error('initializer failed');});",
+            "Promise.resolve().then(()=>log.info('x'));",
+        ] {
+            let runtime = Runtime::new(".", std::time::Duration::from_millis(100));
+            let source = Source {
+                name: "rejected-initializer".into(),
+                code: format!("{code} async function main(){{}}"),
+            };
+            assert!(
+                matches!(Engine::new(&[source],&runtime),Err(ref error) if error.contains("Unhandled promise rejection"))
+            );
         }
-        let runtime=Runtime::new(".",std::time::Duration::from_millis(100));
-        let source=Source{name:"caught-initializer".into(),code:"Promise.reject(new Error('caught')).catch(()=>{});async function main(){}".into()};
-        assert!(Engine::new(&[source],&runtime).is_ok());
+        let runtime = Runtime::new(".", std::time::Duration::from_millis(100));
+        let source = Source {
+            name: "caught-initializer".into(),
+            code: "Promise.reject(new Error('caught')).catch(()=>{});async function main(){}"
+                .into(),
+        };
+        assert!(Engine::new(&[source], &runtime).is_ok());
     }
 
     #[test]
     fn unrepresentable_script_deadlines_fail_without_panicking() {
-        let runtime=Runtime::new(".",std::time::Duration::MAX);
-        let source=Source{name:"invalid-timeout".into(),code:"async function main(){}".into()};
-        assert!(matches!(Engine::new(&[source],&runtime),Err(ref error) if error.contains("deadline range")));
+        let runtime = Runtime::new(".", std::time::Duration::MAX);
+        let source = Source {
+            name: "invalid-timeout".into(),
+            code: "async function main(){}".into(),
+        };
+        assert!(
+            matches!(Engine::new(&[source],&runtime),Err(ref error) if error.contains("deadline range"))
+        );
     }
 
     #[test]
     fn native_module_access_fails_cleanly_before_a_user_exists() {
-        for operation in ["vars.get('x')","shared.get('x')","vu.id","log.info('initializing')","__flowStop('iteration')"] {
-            let runtime=Runtime::new(".",std::time::Duration::from_millis(100));
-            let source=Source{name:"invalid-module-capability".into(),code:format!("{operation}; async function main(){{}}")};
-            let result=Engine::new(&[source],&runtime);
-            assert!(matches!(result,Err(ref error) if error.contains("ScopeClosedError")),"{operation} did not return a scope error");
+        for operation in [
+            "vars.get('x')",
+            "shared.get('x')",
+            "vu.id",
+            "log.info('initializing')",
+            "__flowStop('iteration')",
+        ] {
+            let runtime = Runtime::new(".", std::time::Duration::from_millis(100));
+            let source = Source {
+                name: "invalid-module-capability".into(),
+                code: format!("{operation}; async function main(){{}}"),
+            };
+            let result = Engine::new(&[source], &runtime);
+            assert!(
+                matches!(result,Err(ref error) if error.contains("ScopeClosedError")),
+                "{operation} did not return a scope error"
+            );
         }
     }
 }

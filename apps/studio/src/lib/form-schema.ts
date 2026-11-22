@@ -15,21 +15,21 @@ export function schemaVariants(s: FormSchema): FormSchema[] {
   const {oneOf, anyOf, ...base} = resolved;
   return choices.flatMap((v: FormSchema) => schemaVariants(v).map(c => ({...base, ...c, ...(base.properties || c.properties ? {properties: {...base.properties, ...c.properties}} : {})}))).filter((v: FormSchema) => v.type !== 'null');
 }
-/** The schema of the value at a path. A project keeps each flow and shared transaction in a
- * file of its own, whose paths start at the flow (`steps`, `overrides`) instead of at the plan. */
+/** The schema of each TypeScript step the form inspector shows, by kind. A step's form model is
+ * `{ [kind]: value }`: the options of a request, the pause of a think, a transaction's name or
+ * a parallel's limit. */
+const stepSchemas: Record<string, FormSchema> = {
+  request: {$ref: '#/$defs/Request'},
+  think: {$ref: '#/$defs/Think'},
+  transaction: {type: 'object', properties: {name: {description: 'Transaction name shown in the results.', type: 'string'}}, required: ['name']},
+  parallel: {type: 'object', properties: {maxConcurrency: {description: 'The most branches in flight at once.', type: 'integer', minimum: 1}}},
+};
+/** The schema of the value at a path: in a plan, or in a step's form model (stepSchemas). */
 export function schemaAt(path: FormPath): FormSchema {
-  const inPlan = !path.length || String(path[0]) in schema.properties;
-  let candidates: FormSchema[] = [inPlan ? schema : schema.properties.flows.additionalProperties];
-  for (const key of path) candidates = candidates.flatMap(schemaVariants).flatMap(s => s.properties?.[key] ? [s.properties[key]] : /^\d+$/.test(String(key)) && s.items ? [s.items] : s.additionalProperties && typeof s.additionalProperties === 'object' ? [s.additionalProperties] : []);
+  const step = path.length && Object.hasOwn(stepSchemas, String(path[0])) ? stepSchemas[String(path[0])] : undefined;
+  let candidates: FormSchema[] = [step ?? schema];
+  for (const key of step ? path.slice(1) : path) candidates = candidates.flatMap(schemaVariants).flatMap(s => s.properties?.[key] ? [s.properties[key]] : /^\d+$/.test(String(key)) && s.items ? [s.items] : s.additionalProperties && typeof s.additionalProperties === 'object' ? [s.additionalProperties] : []);
   return candidates.length === 1 ? candidates[0] : {anyOf: candidates};
-}
-/** The variants a form offers. A bare string is only the shorthand spelling of a throttle, so
- * it is not offered as a type to choose, though an existing string value still shows. */
-export function formVariants(s: FormSchema, path: FormPath, value: unknown): FormSchema[] {
-  const variants = schemaVariants(s);
-  if (path.at(-1) !== 'throttle' || typeof value === 'string') return variants;
-  const objects = variants.filter(v => v.type !== 'string' || v.enum || v.const !== undefined);
-  return objects.length ? objects : variants;
 }
 export function variantIndex(s: FormSchema, value: unknown, variants: FormSchema[] = schemaVariants(s)): number {
   const matches = (v: FormSchema) => {
@@ -62,7 +62,6 @@ const documentedDefaults: Record<string, unknown> = {
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
   'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
   'request.response': 'Analysis and validation only', 'request.report': 'always',
-  'scripts.timeout': '5s',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
@@ -124,7 +123,6 @@ export function renameFormKey(data: unknown, path: FormPath, from: string, to: s
 }
 
 export function arrayItemSeed(path: FormPath, item: FormSchema): unknown {
-  if (resolveSchema(item).oneOf?.some((s: FormSchema) => s.properties?.request)) return {request:{path:'/'}};
   if (path.at(-1) === 'assert') return {status:200};
   return initialValue(item);
 }

@@ -60,10 +60,10 @@ fn location(path: &str, agent: &str, create: bool) -> Result<PathBuf, String> {
         folder.push(component);
         if create {
             private_dir(&folder)?;
-        } else if let Ok(meta) = fs::symlink_metadata(&folder) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("Chat history folder must be a real directory".into());
-            }
+        } else if let Ok(meta) = fs::symlink_metadata(&folder)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err("Chat history folder must be a real directory".into());
         }
     }
     Ok(folder.join(format!("{agent}.json")))

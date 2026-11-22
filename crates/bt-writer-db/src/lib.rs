@@ -6,7 +6,7 @@
 //! worker hands its rows to the [`Writer`], which batches them across the configured sources.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, Sender as Queue};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender as Queue, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +21,12 @@ pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
     /// Every active worker has handed over its samples through this clock and the
     /// writer has delivered those batches. Later script reports may be backdated.
     fn committed(&self, _through_us: i64) {}
-    fn post(&self, path: &str, headers: &std::collections::HashMap<String, String>, body: &[u8]) -> Result<serde_json::Value, String>;
+    fn post(
+        &self,
+        path: &str,
+        headers: &std::collections::HashMap<String, String>,
+        body: &[u8],
+    ) -> Result<serde_json::Value, String>;
 }
 
 #[derive(Clone, Debug)]
@@ -50,7 +55,9 @@ fn lane_tokens(value: &str) -> Result<Vec<&str>, String> {
     let mut tokens = Vec::new();
     for token in value.split(',').map(str::trim) {
         if token.is_empty() || tokens.contains(&token) || tokens.len() == 4 {
-            return Err("expected one to four distinct, nonempty BreakTest DB producer tokens".into());
+            return Err(
+                "expected one to four distinct, nonempty BreakTest DB producer tokens".into(),
+            );
         }
         tokens.push(token);
     }
@@ -58,7 +65,10 @@ fn lane_tokens(value: &str) -> Result<Vec<&str>, String> {
 }
 
 pub fn pg_micros(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0) - PG_EPOCH_US
+    time.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as i64)
+        .unwrap_or(0)
+        - PG_EPOCH_US
 }
 
 /// Sample timestamp precision. COPY uses PostgreSQL microsecond units in both modes.
@@ -79,7 +89,13 @@ impl TimestampPrecision {
 
     fn time(self, at: SystemTime) -> i64 {
         match self {
-            Self::Milliseconds => at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 * 1000 - PG_EPOCH_US,
+            Self::Milliseconds => {
+                at.duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64
+                    * 1000
+                    - PG_EPOCH_US
+            }
             Self::Microseconds => pg_micros(at),
         }
     }
@@ -113,21 +129,8 @@ fn millis(duration: Duration) -> i32 {
     duration.as_millis().min(i32::MAX as u128) as i32
 }
 
-/// What is known about a failed request, for the error table.
-pub struct ErrorDetail<'a> {
-    pub url: &'a str,
-    /// Failed checks, one per line.
-    pub assertions: &'a str,
-    pub message: &'a str,
-    /// Request line and headers as sent.
-    pub request_headers: &'a str,
-    pub response_headers: &'a str,
-    pub response_body: Option<&'a str>,
-    /// Stored after the request headers in the same column, separated by a blank line as in a
-    /// raw HTTP request (the table has no body column). Only when error details are recorded.
-    pub request_body: Option<&'a str>,
-    pub protocol: &'a str,
-}
+pub use bt_sink::ErrorDetail;
+use bt_sink::{Batch, Handover, Kind, Role, RunInfo, RunSink, Users, Wants, WorkerSink, Written};
 
 pub struct RequestRow<'a> {
     pub end: SystemTime,
@@ -235,7 +238,9 @@ impl Rows {
         int32(out, millis(row.latency));
         int32(out, millis(row.elapsed));
 
-        let Some(error) = error.filter(|_| self.error_details) else { return };
+        let Some(error) = error.filter(|_| self.error_details) else {
+            return;
+        };
         // `requests_error`: time, run_id, location, node_name, transaction_name, sampler_name,
         // response_code, response_time, connection_time, url, assertions, response_message,
         // request_headers, response_headers, response_data, id.
@@ -261,8 +266,15 @@ impl Rows {
         text(out, error.message.as_bytes());
         match error.request_body.filter(|body| !body.is_empty()) {
             Some(body) => {
-                let gap = if error.request_headers.ends_with('\n') { "\n" } else { "\n\n" };
-                text(out, format!("{}{gap}{body}", error.request_headers).as_bytes());
+                let gap = if error.request_headers.ends_with('\n') {
+                    "\n"
+                } else {
+                    "\n\n"
+                };
+                text(
+                    out,
+                    format!("{}{gap}{body}", error.request_headers).as_bytes(),
+                );
             }
             None => text(out, error.request_headers.as_bytes()),
         }
@@ -277,7 +289,15 @@ impl Rows {
 
     /// `transactions`: time, run_id, location, transaction_name, success, request_size,
     /// response_size, response_time.
-    pub fn transaction(&mut self, end: SystemTime, name: &str, ok: bool, sent: u64, received: u64, elapsed: Duration) {
+    pub fn transaction(
+        &mut self,
+        end: SystemTime,
+        name: &str,
+        ok: bool,
+        sent: u64,
+        received: u64,
+        elapsed: Duration,
+    ) {
         let time = self.time(end);
         let out = &mut self.transactions;
         out.extend_from_slice(&8i16.to_be_bytes());
@@ -291,6 +311,47 @@ impl Rows {
         int32(out, millis(elapsed));
     }
 
+    /// Encodes one result of the engine.
+    pub fn add(&mut self, row: &bt_sink::Row<'_>) {
+        match row.kind {
+            Kind::Transaction => self.transaction(
+                row.end,
+                row.name,
+                row.ok,
+                row.sent,
+                row.received,
+                row.elapsed,
+            ),
+            Kind::Request | Kind::Custom => {
+                let mut digits = [0u8; 5];
+                let code = if row.kind == Kind::Custom && row.status == 0 {
+                    "CUSTOM"
+                } else if row.status == 0 {
+                    "error"
+                } else {
+                    status_text(row.status, &mut digits)
+                };
+                let request = RequestRow {
+                    end: row.end,
+                    transaction: row.transaction,
+                    name: row.name,
+                    ok: row.ok,
+                    sent: row.sent,
+                    received: row.received,
+                    code,
+                    connect: row.connect,
+                    latency: row.latency,
+                    elapsed: row.elapsed,
+                };
+                if row.kind == Kind::Custom {
+                    self.custom_metric(&request, row.detail);
+                } else {
+                    self.request(&request, row.detail);
+                }
+            }
+        }
+    }
+
     /// Hands over everything recorded so far. Future rows have a time at or after
     /// the returned `before_us`.
     pub fn take(&mut self) -> Chunk {
@@ -301,8 +362,28 @@ impl Rows {
     /// Hands over the current rows without advancing past the completion times already seen.
     /// A retry may release more completed samples immediately after the first one.
     pub fn take_pending(&mut self) -> Chunk {
-        Chunk { requests: std::mem::take(&mut self.requests), transactions: std::mem::take(&mut self.transactions), errors: std::mem::take(&mut self.errors), before_us: self.clock }
+        Chunk {
+            requests: std::mem::take(&mut self.requests),
+            transactions: std::mem::take(&mut self.transactions),
+            errors: std::mem::take(&mut self.errors),
+            before_us: self.clock,
+        }
     }
+}
+
+/// A status code as text, without allocating.
+fn status_text(status: u16, buffer: &mut [u8; 5]) -> &str {
+    let mut at = buffer.len();
+    let mut value = status;
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buffer[at..]).unwrap_or("0")
 }
 
 /// A UUID version 7: time-ordered by the row's time, random otherwise.
@@ -318,9 +399,18 @@ fn uuid_v7(pg_us: i64) -> [u8; 16] {
 
 pub enum Message {
     /// Rows of one worker. `last` marks the worker's final hand-over.
-    Rows { worker: usize, chunk: Chunk, last: bool },
+    Rows {
+        worker: usize,
+        chunk: Chunk,
+        last: bool,
+    },
     /// Virtual users at this moment: running now, started in total, finished in total.
-    Users { at: SystemTime, active: i32, started: i32, finished: i32 },
+    Users {
+        at: SystemTime,
+        active: i32,
+        started: i32,
+        finished: i32,
+    },
 }
 
 #[derive(Default, Debug, Clone)]
@@ -333,7 +423,12 @@ pub struct Totals {
 
 /// Creates a run in the store. Needs the store's admin token; the platform normally does
 /// this, a stand-alone run does it itself.
-pub fn create_run(url: &str, admin_token: &str, run_id: &str, producer_token: &str) -> Result<(), String> {
+pub fn create_run(
+    url: &str,
+    admin_token: &str,
+    run_id: &str,
+    producer_token: &str,
+) -> Result<(), String> {
     let agent = agent();
     let body = serde_json::json!({ "run_id": run_id, "origin_us": pg_micros(SystemTime::now()), "source_tokens": lane_tokens(producer_token)?, "block_seconds": 10 });
     let response = agent
@@ -345,13 +440,21 @@ pub fn create_run(url: &str, admin_token: &str, run_id: &str, producer_token: &s
     let status = response.status().as_u16();
     if status != 200 {
         let detail = response.into_body().read_to_string().unwrap_or_default();
-        return Err(format!("BreakTest DB refused to create run `{run_id}`: {status} {}", detail.trim()));
+        return Err(format!(
+            "BreakTest DB refused to create run `{run_id}`: {status} {}",
+            detail.trim()
+        ));
     }
     Ok(())
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(60))).build())
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build(),
+    )
 }
 
 /// The connection to the store for one source of one run.
@@ -368,41 +471,96 @@ struct Lane {
 }
 
 impl Lane {
-    fn request(&self, path: &str, body: &[u8], mut headers: std::collections::HashMap<String, String>) -> Result<(u16, String), String> {
+    fn request(
+        &self,
+        path: &str,
+        body: &[u8],
+        mut headers: std::collections::HashMap<String, String>,
+    ) -> Result<(u16, String), String> {
         let route = format!("/runs/{}{path}", self.config.run_id);
-        headers.insert("authorization".into(), format!("Bearer {}", self.config.token));
+        headers.insert(
+            "authorization".into(),
+            format!("Bearer {}", self.config.token),
+        );
         if let Some(local) = &self.config.local {
             return Ok(match local.post(&route, &headers, body) {
                 Ok(value) => (200, value.to_string()),
-                Err(error) => (error.split_whitespace().next().and_then(|code| code.parse().ok()).unwrap_or(500), error),
+                Err(error) => (
+                    error
+                        .split_whitespace()
+                        .next()
+                        .and_then(|code| code.parse().ok())
+                        .unwrap_or(500),
+                    error,
+                ),
             });
         }
-        let mut request = self.agent.post(format!("{}{route}", self.config.url.trim_end_matches('/')));
-        for (key, value) in headers { request = request.header(key, value); }
+        let mut request = self
+            .agent
+            .post(format!("{}{route}", self.config.url.trim_end_matches('/')));
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
         let response = request.send(body).map_err(|e| e.to_string())?;
-        Ok((response.status().as_u16(), response.into_body().read_to_string().map_err(|e| e.to_string())?))
+        Ok((
+            response.status().as_u16(),
+            response
+                .into_body()
+                .read_to_string()
+                .map_err(|e| e.to_string())?,
+        ))
     }
 
     /// Registers with the store. Returns the highest sequence its last checkpoint covers.
     fn hello(&mut self) -> Result<u64, String> {
         let body = serde_json::json!({ "source_clock_us": self.precision.time(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
-        let (status, text) = self.request("/hello", body.to_string().as_bytes(), [("content-type".into(), "application/json".into())].into())
+        let (status, text) = self
+            .request(
+                "/hello",
+                body.to_string().as_bytes(),
+                [("content-type".into(), "application/json".into())].into(),
+            )
             .map_err(|e| format!("cannot reach BreakTest DB at {}: {e}", self.config.url))?;
         if status != 200 {
-            return Err(format!("BreakTest DB refused this run or token: {status} {}", text.trim()));
+            return Err(format!(
+                "BreakTest DB refused this run or token: {status} {}",
+                text.trim()
+            ));
         }
-        let reply: serde_json::Value = serde_json::from_str(&text).map_err(|_| "BreakTest DB sent an unreadable reply to hello".to_owned())?;
-        if reply["sealed"].as_bool().ok_or("invalid sealed flag in BreakTest DB hello")? {
-            return Err(format!("run `{}` is already finished in BreakTest DB", self.config.run_id));
+        let reply: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| "BreakTest DB sent an unreadable reply to hello".to_owned())?;
+        if reply["sealed"]
+            .as_bool()
+            .ok_or("invalid sealed flag in BreakTest DB hello")?
+        {
+            return Err(format!(
+                "run `{}` is already finished in BreakTest DB",
+                self.config.run_id
+            ));
         }
-        self.incarnation = reply["incarnation"].as_str().filter(|s| !s.is_empty()).ok_or("missing incarnation in BreakTest DB hello")?.to_owned();
-        self.sequence = reply["accepted_sequence"].as_u64().ok_or("missing accepted sequence in BreakTest DB hello")?;
-        reply["checkpoint_sequence"].as_u64().ok_or_else(|| "missing checkpoint sequence in BreakTest DB hello".into())
+        self.incarnation = reply["incarnation"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing incarnation in BreakTest DB hello")?
+            .to_owned();
+        self.sequence = reply["accepted_sequence"]
+            .as_u64()
+            .ok_or("missing accepted sequence in BreakTest DB hello")?;
+        reply["checkpoint_sequence"]
+            .as_u64()
+            .ok_or_else(|| "missing checkpoint sequence in BreakTest DB hello".into())
     }
 
     /// Sends one request until the store acknowledges `sequence`. The same bytes and the same
     /// sequence are sent on every attempt, so a retry can never be counted twice.
-    fn post(&mut self, path: &str, body: &[u8], content_type: &str, mut sequence: u64, watermark: Option<i64>) -> Result<(), String> {
+    fn post(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+        mut sequence: u64,
+        watermark: Option<i64>,
+    ) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut attempt = 0u32;
         let mut last = String::new();
@@ -415,7 +573,9 @@ impl Lane {
             ]);
             if path == "/ingest/batch" {
                 headers.insert("content-encoding".into(), "zstd".into());
-                if let Some(watermark) = watermark { headers.insert("x-watermark-us".into(), watermark.to_string()); }
+                if let Some(watermark) = watermark {
+                    headers.insert("x-watermark-us".into(), watermark.to_string());
+                }
             }
             let response = self.request(path, body, headers);
             match response {
@@ -424,22 +584,35 @@ impl Lane {
                 Ok((status, text)) => {
                     match status {
                         200 => {
-                            let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                            let accepted = reply["accepted"].as_u64().or_else(|| reply["accepted_sequence"].as_u64());
+                            let reply: serde_json::Value =
+                                serde_json::from_str(&text).unwrap_or_default();
+                            let accepted = reply["accepted"]
+                                .as_u64()
+                                .or_else(|| reply["accepted_sequence"].as_u64());
                             if accepted != Some(sequence) {
-                                return Err(format!("BreakTest DB acknowledged sequence {accepted:?}, expected {sequence}"));
+                                return Err(format!(
+                                    "BreakTest DB acknowledged sequence {accepted:?}, expected {sequence}"
+                                ));
                             }
                             if let Some(wanted) = watermark {
                                 if reply["watermark_us"].as_i64().unwrap_or(i64::MIN) < wanted {
-                                    return Err("BreakTest DB did not acknowledge the watermark".into());
+                                    return Err(
+                                        "BreakTest DB did not acknowledge the watermark".into()
+                                    );
                                 }
                                 self.watermark = wanted;
                             }
                             if path == "/finish" && reply["finished"] != true {
-                                return Err("BreakTest DB did not acknowledge the finish barrier".into());
+                                return Err(
+                                    "BreakTest DB did not acknowledge the finish barrier".into()
+                                );
                             }
                             self.sequence = sequence;
-                            self.state.progress(if path == "/finish" { "finish_ack" } else { "batch_ack" });
+                            self.state.progress(if path == "/finish" {
+                                "finish_ack"
+                            } else {
+                                "batch_ack"
+                            });
                             return Ok(());
                         }
                         409 => {
@@ -460,12 +633,24 @@ impl Lane {
                                 return Ok(());
                             }
                             if !changed {
-                                return Err(format!("BreakTest DB rejected sequence {sequence}: 409 {}", text.trim()));
+                                return Err(format!(
+                                    "BreakTest DB rejected sequence {sequence}: 409 {}",
+                                    text.trim()
+                                ));
                             }
-                            sequence = if path == "/ingest/batch" { self.sequence + 1 } else { self.sequence };
+                            sequence = if path == "/ingest/batch" {
+                                self.sequence + 1
+                            } else {
+                                self.sequence
+                            };
                         }
                         429 | 500..=599 => last = format!("{status} {}", text.trim()),
-                        _ => return Err(format!("BreakTest DB rejected sequence {sequence}: {status} {}", text.chars().take(256).collect::<String>())),
+                        _ => {
+                            return Err(format!(
+                                "BreakTest DB rejected sequence {sequence}: {status} {}",
+                                text.chars().take(256).collect::<String>()
+                            ));
+                        }
                     }
                 }
             }
@@ -473,22 +658,36 @@ impl Lane {
             std::thread::sleep(Duration::from_millis((100u64 << attempt.min(4)).min(1000)));
             attempt += 1;
         }
-        Err(format!("BreakTest DB did not accept sequence {sequence} within 60 s: {last}"))
+        Err(format!(
+            "BreakTest DB did not accept sequence {sequence} within 60 s: {last}"
+        ))
     }
 
     fn advance(&mut self, watermark: i64) -> Result<(), String> {
         let body = serde_json::json!({ "before_us": watermark }).to_string();
-        self.post("/watermark", body.as_bytes(), "application/json", self.sequence, Some(watermark))
+        self.post(
+            "/watermark",
+            body.as_bytes(),
+            "application/json",
+            self.sequence,
+            Some(watermark),
+        )
     }
 
     fn send(&mut self, groups: Vec<Vec<Part>>, watermark: Option<i64>) -> Result<(), String> {
         let watermark = watermark.filter(|w| *w > self.watermark);
-        if groups.is_empty() && let Some(wanted) = watermark {
+        if groups.is_empty()
+            && let Some(wanted) = watermark
+        {
             self.advance(wanted)?;
         }
         let count = groups.len();
         for (index, group) in groups.into_iter().enumerate() {
-            let boundary = format!("pgcopybatch-{}-{:06}", pg_micros(SystemTime::now()), self.sequence + 1);
+            let boundary = format!(
+                "pgcopybatch-{}-{:06}",
+                pg_micros(SystemTime::now()),
+                self.sequence + 1
+            );
             let mut raw = Vec::with_capacity(group.iter().map(|(_, rows)| rows.len() + 200).sum());
             for (table, rows) in &group {
                 raw.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/octet-stream\r\nX-Table: public.{table}\r\nX-Format: binary\r\nContent-Transfer-Encoding: binary\r\n\r\n").as_bytes());
@@ -504,7 +703,13 @@ impl Lane {
             let body = compress(&raw)?;
             let barrier = if index + 1 == count { watermark } else { None };
             let sequence = self.sequence + 1;
-            self.post("/ingest/batch", &body, &format!("multipart/mixed; boundary={boundary}"), sequence, barrier)?;
+            self.post(
+                "/ingest/batch",
+                &body,
+                &format!("multipart/mixed; boundary={boundary}"),
+                sequence,
+                barrier,
+            )?;
             self.totals.batches += 1;
             self.totals.wire_bytes += body.len() as u64;
         }
@@ -524,7 +729,9 @@ fn compress(raw: &[u8]) -> Result<Vec<u8>, String> {
         return zstd::bulk::compress(&[], 1).map_err(|e| format!("cannot compress a batch: {e}"));
     }
     for frame in frames {
-        out.extend_from_slice(&zstd::bulk::compress(frame, 1).map_err(|e| format!("cannot compress a batch: {e}"))?);
+        out.extend_from_slice(
+            &zstd::bulk::compress(frame, 1).map_err(|e| format!("cannot compress a batch: {e}"))?,
+        );
     }
     Ok(out)
 }
@@ -571,10 +778,13 @@ fn split(parts: Vec<Part>) -> Vec<Part> {
             let fields = i16::from_be_bytes([rows[at], rows[at + 1]]);
             at += 2;
             for _ in 0..fields {
-                let length = i32::from_be_bytes([rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]);
+                let length =
+                    i32::from_be_bytes([rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]);
                 at += 4 + length.max(0) as usize;
             }
-            if row_start > start && (at - start > cap || (table == "requests_raw" && part_rows == 20_000)) {
+            if row_start > start
+                && (at - start > cap || (table == "requests_raw" && part_rows == 20_000))
+            {
                 pieces.push((table, rows[start..row_start].to_vec()));
                 start = row_start;
                 part_rows = 0;
@@ -601,7 +811,13 @@ struct State {
 
 impl State {
     fn new(stop: Arc<AtomicBool>, limit: usize) -> Self {
-        Self { limit, stop, queued: AtomicUsize::new(0), failure: Mutex::new(None), shutdown_progress: Mutex::new(None) }
+        Self {
+            limit,
+            stop,
+            queued: AtomicUsize::new(0),
+            failure: Mutex::new(None),
+            shutdown_progress: Mutex::new(None),
+        }
     }
 
     fn fail(&self, reason: &str) {
@@ -630,10 +846,15 @@ pub struct Sender {
 
 impl Message {
     fn charge(&self) -> usize {
-        std::mem::size_of::<Self>() + match self {
-            Message::Rows { chunk, .. } => chunk.requests.capacity() + chunk.transactions.capacity() + chunk.errors.capacity(),
-            Message::Users { .. } => 0,
-        }
+        std::mem::size_of::<Self>()
+            + match self {
+                Message::Rows { chunk, .. } => {
+                    chunk.requests.capacity()
+                        + chunk.transactions.capacity()
+                        + chunk.errors.capacity()
+                }
+                Message::Users { .. } => 0,
+            }
     }
 }
 
@@ -641,9 +862,12 @@ impl Sender {
     /// A stalled database must neither block a load worker nor silently lose samples.
     pub fn send(&self, message: Message) -> Result<(), String> {
         let charge = message.charge();
-        let reserved = self.state.queued.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            n.checked_add(charge).filter(|&n| n <= self.state.limit)
-        });
+        let reserved = self
+            .state
+            .queued
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(charge).filter(|&n| n <= self.state.limit)
+            });
         if reserved.is_ok() {
             if self.queue.send(message).is_ok() {
                 return Ok(());
@@ -669,23 +893,49 @@ impl Writer {
         Self::start_with_precision(config, workers, stop, TimestampPrecision::default())
     }
 
-    pub fn start_with_precision(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision) -> Result<Writer, String> {
+    pub fn start_with_precision(
+        config: Config,
+        workers: usize,
+        stop: Arc<AtomicBool>,
+        precision: TimestampPrecision,
+    ) -> Result<Writer, String> {
         Self::start_for_run(config, workers, stop, precision, false)
     }
 
     /// Backdated samples can arrive until the last worker finishes. Send batches as usual,
     /// but only promise a complete time range once all workers have handed over their rows.
-    pub fn start_for_run(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision, backdated_samples: bool) -> Result<Writer, String> {
+    pub fn start_for_run(
+        config: Config,
+        workers: usize,
+        stop: Arc<AtomicBool>,
+        precision: TimestampPrecision,
+        backdated_samples: bool,
+    ) -> Result<Writer, String> {
         let state = Arc::new(State::new(stop, config.queue_bytes));
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
-            let config = Config { token: token.to_owned(), ..config.clone() };
-            let mut lane = Lane { agent: agent(), config, incarnation: String::new(), sequence: 0, watermark: i64::MIN, precision, totals: Totals::default(), state: state.clone() };
+            let config = Config {
+                token: token.to_owned(),
+                ..config.clone()
+            };
+            let mut lane = Lane {
+                agent: agent(),
+                config,
+                incarnation: String::new(),
+                sequence: 0,
+                watermark: i64::MIN,
+                precision,
+                totals: Totals::default(),
+                state: state.clone(),
+            };
             lane.hello()?;
             lanes.push(lane);
         }
         let (queue, receiver) = channel();
-        let sender = Sender { queue, state: state.clone() };
+        let sender = Sender {
+            queue,
+            state: state.clone(),
+        };
         let handle = std::thread::Builder::new()
             .name("bt-db-writer".into())
             .spawn(move || {
@@ -712,11 +962,117 @@ impl Writer {
         *self.sender.state.shutdown_progress.lock().unwrap() = Some(0);
         self.sender.state.progress("teardown");
         drop(self.sender);
-        self.handle.join().map_err(|_| "the BreakTest DB writer thread failed".to_owned())?
+        self.handle
+            .join()
+            .map_err(|_| "the BreakTest DB writer thread failed".to_owned())?
     }
 }
 
-fn flush(lanes: &mut [Lane], next: &mut usize, parts: Vec<Part>, watermark: Option<i64>) -> Result<(), String> {
+/// Results to BreakTest DB: a remote store, or this machine's own through
+/// [`Config::local`].
+pub struct Sink {
+    config: Config,
+}
+
+impl Sink {
+    pub fn new(config: Config) -> Self {
+        Self { config }
+    }
+}
+
+impl bt_sink::Sink for Sink {
+    fn role(&self) -> Role {
+        Role::Database {
+            local: self.config.local.is_some(),
+        }
+    }
+    fn wants(&self) -> Wants {
+        Wants {
+            error_details: self.config.error_details,
+            response_bodies: self.config.error_details && self.config.response_bodies,
+        }
+    }
+    /// Registers every source, so a wrong URL or token stops the run before any load.
+    fn start(&self, run: &RunInfo) -> Result<Box<dyn RunSink>, String> {
+        let precision = match run.precision {
+            bt_sink::Precision::Milliseconds => TimestampPrecision::Milliseconds,
+            bt_sink::Precision::Microseconds => TimestampPrecision::Microseconds,
+        };
+        let writer = Writer::start_for_run(
+            self.config.clone(),
+            run.workers,
+            run.stop.clone(),
+            precision,
+            run.backdated_samples,
+        )?;
+        Ok(Box::new(Started {
+            writer,
+            config: self.config.clone(),
+            precision,
+        }))
+    }
+}
+
+struct Started {
+    writer: Writer,
+    config: Config,
+    precision: TimestampPrecision,
+}
+
+impl RunSink for Started {
+    fn worker(&self, index: usize) -> Box<dyn WorkerSink> {
+        Box::new(WorkerRows {
+            index,
+            rows: Rows::with_precision(&self.config, self.precision),
+            sender: self.writer.sender(),
+        })
+    }
+    fn users(&self, users: Users) {
+        let _ = self.writer.sender.send(Message::Users {
+            at: users.at,
+            active: users.active,
+            started: users.started,
+            finished: users.finished,
+        });
+    }
+    fn finish(self: Box<Self>) -> Result<Written, String> {
+        self.writer.finish().map(|totals| Written {
+            rows: totals.request_rows,
+            batches: totals.batches,
+            wire_bytes: totals.wire_bytes,
+            retries: totals.retries,
+        })
+    }
+}
+
+/// One worker's rows, encoded on its thread when it hands over a batch.
+struct WorkerRows {
+    index: usize,
+    rows: Rows,
+    sender: Sender,
+}
+
+impl WorkerSink for WorkerRows {
+    fn hand_over(&mut self, batch: &Batch, handover: Handover) {
+        batch.for_each(|row| self.rows.add(row));
+        let chunk = match handover {
+            Handover::FirstRequest => self.rows.take_pending(),
+            Handover::Periodic | Handover::Last => self.rows.take(),
+        };
+        let _ = self.sender.send(Message::Rows {
+            worker: self.index,
+            chunk,
+            last: handover == Handover::Last,
+        });
+    }
+}
+
+fn flush(
+    lanes: &mut [Lane],
+    next: &mut usize,
+    parts: Vec<Part>,
+    watermark: Option<i64>,
+) -> Result<(), String> {
     let groups = batches(parts);
     if lanes.len() == 1 {
         return lanes[0].send(groups, watermark);
@@ -729,17 +1085,26 @@ fn flush(lanes: &mut [Lane], next: &mut usize, parts: Vec<Part>, watermark: Opti
     // One ordered stream per source. Idle lanes must also advance for the store
     // to certify a second across all sources.
     std::thread::scope(|scope| {
-        let sends: Vec<_> = lanes.iter_mut().zip(assigned)
+        let sends: Vec<_> = lanes
+            .iter_mut()
+            .zip(assigned)
             .map(|(lane, groups)| scope.spawn(move || lane.send(groups, watermark)))
             .collect();
         for send in sends {
-            send.join().map_err(|_| "BreakTest DB lane thread failed")??;
+            send.join()
+                .map_err(|_| "BreakTest DB lane thread failed")??;
         }
         Ok(())
     })
 }
 
-fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: &State, backdated_samples: bool) -> Result<Totals, String> {
+fn pump(
+    lanes: &mut [Lane],
+    receiver: Receiver<Message>,
+    workers: usize,
+    state: &State,
+    backdated_samples: bool,
+) -> Result<Totals, String> {
     let mut next_lane = 0;
     let mut buffered = 0;
     let mut request_rows = 0;
@@ -763,10 +1128,15 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
             buffered += message.charge();
         }
         let had_requests = request_rows != 0;
-        let first_active = !published_active_user && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
+        let first_active = !published_active_user
+            && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
         published_active_user |= first_active;
         match received {
-            Ok(Message::Rows { worker, chunk, last }) => {
+            Ok(Message::Rows {
+                worker,
+                chunk,
+                last,
+            }) => {
                 request_rows += count_rows(&chunk.requests);
                 requests.extend_from_slice(&chunk.requests);
                 transactions.extend_from_slice(&chunk.transactions);
@@ -774,7 +1144,12 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
                 promised[worker] = Some(chunk.before_us);
                 finished[worker] |= last;
             }
-            Ok(Message::Users { at, active, started, finished }) => {
+            Ok(Message::Users {
+                at,
+                active,
+                started,
+                finished,
+            }) => {
                 // `virtual_users`: time, run_id, location, node_name, active, started, finished.
                 users.extend_from_slice(&7i16.to_be_bytes());
                 // Never older than what the store was already told is complete.
@@ -792,7 +1167,12 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
         }
         let first_requests = !had_requests && request_rows != 0;
         let now = Instant::now();
-        if open && !first_active && !first_requests && buffered < MAX_BATCH_BYTES && now < next_flush {
+        if open
+            && !first_active
+            && !first_requests
+            && buffered < MAX_BATCH_BYTES
+            && now < next_flush
+        {
             continue;
         }
         // Publish startup measurements immediately and preserve the regular flush deadline.
@@ -801,13 +1181,25 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
         }
         // Complete up to the earliest promise of the workers still running. At the very end
         // everything is complete up to now.
-        let running: Vec<Option<i64>> = promised.iter().zip(&finished).filter(|(_, done)| !**done).map(|(p, _)| *p).collect();
+        let running: Vec<Option<i64>> = promised
+            .iter()
+            .zip(&finished)
+            .filter(|(_, done)| !**done)
+            .map(|(p, _)| *p)
+            .collect();
         let drained = !open || running.is_empty();
-        let handover = if drained { Some(lanes[0].precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let handover = if drained {
+            Some(lanes[0].precision.time(SystemTime::now()))
+        } else {
+            running.into_iter().min().flatten()
+        };
         let watermark = handover.filter(|_| drained || !backdated_samples);
         let mut runtime = Vec::new();
         if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
-            let time = lanes[0].precision.time(SystemTime::now()).max(lanes[0].watermark);
+            let time = lanes[0]
+                .precision
+                .time(SystemTime::now())
+                .max(lanes[0].watermark);
             runtime_metrics(&mut runtime, &lanes[0].config, time);
             last_runtime_sample = Some(Instant::now());
         }
@@ -825,14 +1217,25 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
             state.progress("final_flush");
         }
         flush(lanes, &mut next_lane, parts, watermark)?;
-        if let (Some(local), Some(through)) = (&lanes[0].config.local, handover) { local.committed(through); }
+        if let (Some(local), Some(through)) = (&lanes[0].config.local, handover) {
+            local.committed(through);
+        }
         state.queued.fetch_sub(buffered, Ordering::Relaxed);
         buffered = 0;
     }
     state.progress("finish");
-    let mut totals = Totals { request_rows, ..Default::default() };
+    let mut totals = Totals {
+        request_rows,
+        ..Default::default()
+    };
     for lane in lanes {
-        lane.post("/finish", b"", "application/octet-stream", lane.sequence, None)?;
+        lane.post(
+            "/finish",
+            b"",
+            "application/octet-stream",
+            lane.sequence,
+            None,
+        )?;
         totals.batches += lane.totals.batches;
         totals.wire_bytes += lane.totals.wire_bytes;
         totals.retries += lane.totals.retries;
@@ -853,8 +1256,16 @@ fn runtime_metrics(rows: &mut Vec<u8>, config: &Config, time: i64) {
     let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
     let cpu = seconds(usage.ru_utime) + seconds(usage.ru_stime);
     // macOS reports bytes and Linux reports KiB.
-    let peak_bytes = usage.ru_maxrss as f64 * if cfg!(target_os = "linux") { 1024.0 } else { 1.0 };
-    for (name, value, unit) in [("process_cpu_seconds", cpu, "s"), ("process_peak_rss_bytes", peak_bytes, "bytes")] {
+    let peak_bytes = usage.ru_maxrss as f64
+        * if cfg!(target_os = "linux") {
+            1024.0
+        } else {
+            1.0
+        };
+    for (name, value, unit) in [
+        ("process_cpu_seconds", cpu, "s"),
+        ("process_peak_rss_bytes", peak_bytes, "bytes"),
+    ] {
         rows.extend_from_slice(&9i16.to_be_bytes());
         int64(rows, time);
         text(rows, config.run_id.as_bytes());
@@ -892,12 +1303,86 @@ mod tests {
     use super::*;
 
     fn config() -> Config {
-        Config { local: None, url: "http://localhost:1".into(), run_id: "run-1".into(), token: "t".repeat(32), location: "Local".into(), node_name: "node".into(), error_details: true, response_bodies: false, queue_bytes: DEFAULT_QUEUE_BYTES }
+        Config {
+            local: None,
+            url: "http://localhost:1".into(),
+            run_id: "run-1".into(),
+            token: "t".repeat(32),
+            location: "Local".into(),
+            node_name: "node".into(),
+            error_details: true,
+            response_bodies: false,
+            queue_bytes: DEFAULT_QUEUE_BYTES,
+        }
     }
 
     fn sample(rows: &mut Rows, name: &str) {
-        let row = RequestRow { end: SystemTime::now(), transaction: Some("Checkout"), name, ok: true, sent: 120, received: 2048, code: "200", connect: None, latency: Duration::from_millis(12), elapsed: Duration::from_millis(15) };
+        let row = RequestRow {
+            end: SystemTime::now(),
+            transaction: Some("Checkout"),
+            name,
+            ok: true,
+            sent: 120,
+            received: 2048,
+            code: "200",
+            connect: None,
+            latency: Duration::from_millis(12),
+            elapsed: Duration::from_millis(15),
+        };
         rows.request(&row, None);
+    }
+
+    #[test]
+    fn engine_rows_encode_like_the_direct_calls() {
+        let end = UNIX_EPOCH + Duration::from_millis(1_800_000_000_000);
+        let engine = |kind, status| bt_sink::Row {
+            kind,
+            end,
+            name: "pay",
+            transaction: Some("Buy"),
+            ok: false,
+            status,
+            elapsed: Duration::from_millis(7),
+            latency: Duration::from_millis(2),
+            connect: Some(Duration::from_millis(1)),
+            sent: 3,
+            received: 4,
+            error: Some("failed"),
+            attempt: None,
+            detail: None,
+        };
+        let direct = |code| RequestRow {
+            end,
+            transaction: Some("Buy"),
+            name: "pay",
+            ok: false,
+            sent: 3,
+            received: 4,
+            code,
+            connect: Some(Duration::from_millis(1)),
+            latency: Duration::from_millis(2),
+            elapsed: Duration::from_millis(7),
+        };
+        for (kind, status, code) in [
+            (Kind::Request, 404, "404"),
+            (Kind::Request, 0, "error"),
+            (Kind::Custom, 0, "CUSTOM"),
+            (Kind::Custom, 201, "201"),
+        ] {
+            let (mut via_engine, mut expected) = (Rows::new(&config()), Rows::new(&config()));
+            via_engine.add(&engine(kind, status));
+            if kind == Kind::Custom {
+                expected.custom_metric(&direct(code), None);
+            } else {
+                expected.request(&direct(code), None);
+            }
+            assert_eq!(via_engine.requests, expected.requests, "{code}");
+        }
+        let (mut via_engine, mut expected) = (Rows::new(&config()), Rows::new(&config()));
+        via_engine.add(&engine(Kind::Transaction, 0));
+        expected.transaction(end, "pay", false, 3, 4, Duration::from_millis(7));
+        assert_eq!(via_engine.transactions, expected.transactions);
+        assert!(via_engine.requests.is_empty());
     }
 
     #[test]
@@ -918,11 +1403,21 @@ mod tests {
     #[test]
     fn request_response_time_is_only_the_engine_duration_in_milliseconds() {
         let mut rows = Rows::new(&config());
-        rows.request(&RequestRow {
-            end: SystemTime::now(), transaction: None, name: "network", ok: true,
-            sent: 10, received: 20, code: "200", connect: Some(Duration::from_millis(31)),
-            latency: Duration::from_millis(42), elapsed: Duration::from_micros(1_234_567),
-        }, None);
+        rows.request(
+            &RequestRow {
+                end: SystemTime::now(),
+                transaction: None,
+                name: "network",
+                ok: true,
+                sent: 10,
+                received: 20,
+                code: "200",
+                connect: Some(Duration::from_millis(31)),
+                latency: Duration::from_millis(42),
+                elapsed: Duration::from_micros(1_234_567),
+            },
+            None,
+        );
         let mut at = 2;
         let mut fields = Vec::new();
         for _ in 0..12 {
@@ -944,7 +1439,10 @@ mod tests {
         let first = rows.take();
         sample(&mut rows, "B");
         let later = i64::from_be_bytes(rows.requests[6..14].try_into().unwrap());
-        assert!(later >= first.before_us, "a row after the hand-over must not be older than the promise");
+        assert!(
+            later >= first.before_us,
+            "a row after the hand-over must not be older than the promise"
+        );
         assert_eq!(first.before_us % 1000, 0);
         assert_eq!(later % 1000, 0);
         assert!(rows.take().before_us > first.before_us);
@@ -953,7 +1451,10 @@ mod tests {
     #[test]
     fn copy_timestamps_use_the_tests_precision_without_changing_postgres_units() {
         let end = UNIX_EPOCH + Duration::from_micros(PG_EPOCH_US as u64 + 123_456);
-        for (precision, expected) in [(TimestampPrecision::Milliseconds, 123_000i64), (TimestampPrecision::Microseconds, 123_456)] {
+        for (precision, expected) in [
+            (TimestampPrecision::Milliseconds, 123_000i64),
+            (TimestampPrecision::Microseconds, 123_456),
+        ] {
             let mut rows = Rows::with_precision(&config(), precision);
             rows.transaction(end, "Pay", true, 0, 0, Duration::ZERO);
             assert_eq!(&rows.transactions[6..14], &expected.to_be_bytes());
@@ -970,7 +1471,10 @@ mod tests {
         let next_end = first_end + Duration::from_millis(100);
         rows.transaction(next_end, "Next", true, 0, 0, Duration::from_secs(1));
         let next = rows.take_pending();
-        assert_eq!(i64::from_be_bytes(next.transactions[6..14].try_into().unwrap()), pg_micros(next_end));
+        assert_eq!(
+            i64::from_be_bytes(next.transactions[6..14].try_into().unwrap()),
+            pg_micros(next_end)
+        );
     }
 
     #[test]
@@ -983,14 +1487,29 @@ mod tests {
         let total = rows.requests.len();
         let pieces = split(vec![("requests_raw", std::mem::take(&mut rows.requests))]);
         assert!(pieces.len() >= 2);
-        assert!(pieces.iter().all(|(_, piece)| piece.len() <= MAX_BATCH_BYTES));
-        assert_eq!(pieces.iter().map(|(_, piece)| piece.len()).sum::<usize>(), total);
-        assert_eq!(pieces.iter().map(|(_, piece)| count_rows(piece)).sum::<u64>(), 6000);
+        assert!(
+            pieces
+                .iter()
+                .all(|(_, piece)| piece.len() <= MAX_BATCH_BYTES)
+        );
+        assert_eq!(
+            pieces.iter().map(|(_, piece)| piece.len()).sum::<usize>(),
+            total
+        );
+        assert_eq!(
+            pieces
+                .iter()
+                .map(|(_, piece)| count_rows(piece))
+                .sum::<u64>(),
+            6000
+        );
     }
 
     #[test]
     fn large_bodies_are_compressed_as_small_frames() {
-        let raw: Vec<u8> = (0..1_000_000u32).flat_map(|n| (n % 251).to_be_bytes()).collect();
+        let raw: Vec<u8> = (0..1_000_000u32)
+            .flat_map(|n| (n % 251).to_be_bytes())
+            .collect();
         let body = compress(&raw).unwrap();
         // Each frame must decode on its own within the store's window limit.
         let mut decoder = zstd::stream::read::Decoder::new(&body[..]).unwrap();
@@ -1002,7 +1521,10 @@ mod tests {
 
     #[test]
     fn lane_lists_match_enterprise_storage_tokens() {
-        assert_eq!(lane_tokens("one, two, three,four").unwrap(), ["one", "two", "three", "four"]);
+        assert_eq!(
+            lane_tokens("one, two, three,four").unwrap(),
+            ["one", "two", "three", "four"]
+        );
         for value in ["", ",one", "one,", "one, one", "a,b,c,d,e"] {
             assert!(lane_tokens(value).is_err());
         }
@@ -1012,10 +1534,18 @@ mod tests {
     fn a_full_queue_stops_the_run_before_finish() {
         let stop = Arc::new(AtomicBool::new(false));
         // Room for exactly one message.
-        let users = || Message::Users { at: SystemTime::now(), active: 1, started: 1, finished: 0 };
+        let users = || Message::Users {
+            at: SystemTime::now(),
+            active: 1,
+            started: 1,
+            finished: 0,
+        };
         let state = Arc::new(State::new(stop.clone(), users().charge()));
         let (queue, receiver) = channel();
-        let sender = Sender { queue, state: state.clone() };
+        let sender = Sender {
+            queue,
+            state: state.clone(),
+        };
         sender.send(users()).unwrap();
         assert!(sender.send(users()).is_err());
         assert!(stop.load(Ordering::Relaxed));
@@ -1029,15 +1559,44 @@ mod tests {
             sample(&mut rows, "A");
         }
         let parts = split(vec![("requests_raw", rows.requests)]);
-        assert_eq!(parts.iter().map(|(_, bytes)| count_rows(bytes)).collect::<Vec<_>>(), [20_000, 1]);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(_, bytes)| count_rows(bytes))
+                .collect::<Vec<_>>(),
+            [20_000, 1]
+        );
     }
 
     #[test]
     fn failed_request_body_follows_the_headers_in_the_error_row() {
         let mut rows = Rows::new(&config());
-        let row = RequestRow { end: SystemTime::now(), transaction: None, name: "Pay", ok: false, sent: 1, received: 0, code: "500", connect: None, latency: Duration::ZERO, elapsed: Duration::ZERO };
-        let detail = |headers, body| ErrorDetail { url: "u", assertions: "", message: "m", request_headers: headers, response_headers: "", response_body: None, request_body: body, protocol: "h1" };
-        rows.request(&row, Some(&detail("POST /pay HTTP/1.1\r\nA: b\r\n", Some("{\"x\":1}"))));
+        let row = RequestRow {
+            end: SystemTime::now(),
+            transaction: None,
+            name: "Pay",
+            ok: false,
+            sent: 1,
+            received: 0,
+            code: "500",
+            connect: None,
+            latency: Duration::ZERO,
+            elapsed: Duration::ZERO,
+        };
+        let detail = |headers, body| ErrorDetail {
+            url: "u",
+            assertions: "",
+            message: "m",
+            request_headers: headers,
+            response_headers: "",
+            response_body: None,
+            request_body: body,
+            protocol: "h1",
+        };
+        rows.request(
+            &row,
+            Some(&detail("POST /pay HTTP/1.1\r\nA: b\r\n", Some("{\"x\":1}"))),
+        );
         rows.request(&row, Some(&detail("GET / HTTP/1.1", Some("raw"))));
         rows.request(&row, Some(&detail("GET / HTTP/1.1", None)));
         let has = |needle: &[u8]| rows.errors.windows(needle.len()).any(|w| w == needle);

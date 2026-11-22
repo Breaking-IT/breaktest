@@ -1,48 +1,56 @@
 //! Runs real flows against the example shop server.
 
-#[path = "../examples/shop_server.rs"]
-mod shop_server;
 mod common;
 
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// Starts the shop server on a free port and returns its base URL.
 fn server() -> String {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            shop_server::serve(listener).await;
-        });
-    });
-    format!("http://{}", rx.recv().unwrap())
+    common::shop_server()
 }
 
 /// Loads and runs test `test` of the plan, in a folder that has `users.csv`.
 fn run(name: &str, plan: &Value, options: Options) -> Summary {
     let dir = common::temp_dir(name);
-    std::fs::write(dir.join("users.csv"), "email\nanna@example.com\nbram@example.com\n").unwrap();
+    std::fs::write(
+        dir.join("users.csv"),
+        "email\nanna@example.com\nbram@example.com\n",
+    )
+    .unwrap();
     let loaded = common::load(&dir, plan);
     let mut options = options;
     if options.test.is_none() && !options.validate {
         options.test = Some("test".into());
     }
-    let target = bt_engine::Target { test: options.test.as_deref(), profile: None, validate: options.validate };
-    let program = bt_engine::compile_for(&loaded, &target).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let target = bt_engine::Target {
+        proxy: None,
+        test: options.test.as_deref(),
+        profile: None,
+        validate: options.validate,
+    };
+    let program =
+        bt_engine::compile_for(&loaded, &target).unwrap_or_else(|error| panic!("{error}"));
     bt_engine::run(Arc::new(program), &options).unwrap()
 }
 
 fn options() -> Options {
-    Options { test: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options::new().workers(2).quiet(true)
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
-    summary.entries.get(&(kind, name.to_owned())).map(|s| (s.count, s.errors)).unwrap_or_else(|| panic!("no results for `{name}`; have {:?}", summary.entries.keys().collect::<Vec<_>>()))
+    summary
+        .entries
+        .get(&(kind, name.to_owned()))
+        .map(|s| (s.count, s.errors))
+        .unwrap_or_else(|| {
+            panic!(
+                "no results for `{name}`; have {:?}",
+                summary.entries.keys().collect::<Vec<_>>()
+            )
+        })
 }
 
 /// A plan with one flow `main` and one test `test` (a workload given as JSON).
@@ -75,7 +83,11 @@ fn shop(base: &str) -> Value {
         await vu.get('/gzip', {name: 'Compressed', extract: {token: {jsonpath: '$.token'}}, check: {contains: 'abc123'}});
         "#,
     );
-    common::plan(base, &[("buy", buy)], json!({"duration": "30s", "flows": [{"flow": "buy", "loops": 5, "stages": [{"users": 4}]}]}))
+    common::plan(
+        base,
+        &[("buy", buy)],
+        json!({"duration": "30s", "flows": [{"flow": "buy", "loops": 5, "stages": [{"users": 4}]}]}),
+    )
 }
 
 #[test]
@@ -83,8 +95,20 @@ fn whole_flow_runs_without_errors() {
     let summary = run("shop", &shop(&server()), options());
     assert_eq!(summary.errors(), 0, "{summary}");
     // 4 users x 5 iterations.
-    for name in ["Home", "Categories", "Products", "Pay", "Order status", "Redirected", "Compressed"] {
-        assert_eq!(count(&summary, Kind::Request, name), (20, 0), "{name}\n{summary}");
+    for name in [
+        "Home",
+        "Categories",
+        "Products",
+        "Pay",
+        "Order status",
+        "Redirected",
+        "Compressed",
+    ] {
+        assert_eq!(
+            count(&summary, Kind::Request, name),
+            (20, 0),
+            "{name}\n{summary}"
+        );
     }
     assert_eq!(count(&summary, Kind::Transaction, "Open homepage"), (20, 0));
     assert_eq!(count(&summary, Kind::Transaction, "Checkout"), (20, 0));
@@ -102,7 +126,13 @@ fn new_user_each_iteration_loses_the_session() {
         "#,
     );
     let base = server();
-    let plan = |fresh: bool| single(&base, main.clone(), json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": fresh}]}));
+    let plan = |fresh: bool| {
+        single(
+            &base,
+            main.clone(),
+            json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": fresh}]}),
+        )
+    };
     let keep = run("keep", &plan(false), options());
     // First iteration has no order yet; the next two see their own order.
     assert_eq!(count(&keep, Kind::Request, "Seen paid").0, 2, "{keep}");
@@ -130,11 +160,21 @@ fn failures_are_counted_with_their_reason() {
     plan["profiles"]["local"]["http"]["responseTimeout"] = json!("100ms");
     let summary = run("failing", &plan, options());
     for name in ["Missing", "Wrong value", "No match", "Too slow", "Refused"] {
-        assert_eq!(count(&summary, Kind::Request, name), (1, 1), "{name}\n{summary}");
+        assert_eq!(
+            count(&summary, Kind::Request, name),
+            (1, 1),
+            "{name}\n{summary}"
+        );
     }
     assert_eq!(count(&summary, Kind::Transaction, "Broken"), (1, 1));
     let text = summary.to_string();
-    for reason in ["status 404", "expected `Bank`", "found nothing: extractor x", "no complete response within", "cannot connect"] {
+    for reason in [
+        "status 404",
+        "expected `Bank`",
+        "found nothing: extractor x",
+        "no complete response within",
+        "cannot connect",
+    ] {
         assert!(text.contains(reason), "missing `{reason}` in\n{text}");
     }
 }
@@ -144,14 +184,21 @@ fn duration_pacing_and_open_model_hold_their_rate() {
     let ping = common::flow("await vu.get('/api/home', {name: 'Ping'});");
     let arrive = common::flow("await vu.get('/api/home', {name: 'Arrive'});");
     let test = json!({"duration": "2s", "flows": [{"flow": "ping", "pacing": "100ms", "stages": [{"users": 5}]}, {"flow": "arrive", "model": "open", "stages": [{"rate": "20/s"}]}]});
-    let summary = run("rates", &common::plan(&server(), &[("ping", ping), ("arrive", arrive)], test), options());
+    let summary = run(
+        "rates",
+        &common::plan(&server(), &[("ping", ping), ("arrive", arrive)], test),
+        options(),
+    );
     // A request still in flight when the duration ends is interrupted, not failed.
     assert_eq!(summary.errors(), 0, "{summary}");
     // 5 users, one request per 100 ms for 2 s: about 100. 20 arrivals a second for 2 s: about 40.
     let (pings, _) = count(&summary, Kind::Request, "Ping");
     let (arrivals, _) = count(&summary, Kind::Request, "Arrive");
     assert!((90..=105).contains(&pings), "pings {pings}\n{summary}");
-    assert!((35..=41).contains(&arrivals), "arrivals {arrivals}\n{summary}");
+    assert!(
+        (35..=41).contains(&arrivals),
+        "arrivals {arrivals}\n{summary}"
+    );
     assert!(summary.elapsed.as_secs_f64() < 3.0);
 }
 
@@ -184,14 +231,30 @@ fn scripts_hooks_and_conditions_run_per_user() {
         undefinedFunction();
         "#,
     );
-    let plan = single(&server(), main, json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 3}]}]}));
+    let plan = single(
+        &server(),
+        main,
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 3}]}]}),
+    );
     let summary = run("scripted", &plan, options());
     // 3 users x 2 iterations.
     assert_eq!(count(&summary, Kind::Request, "Pay"), (6, 0), "{summary}");
-    assert_eq!(count(&summary, Kind::Request, "Order status"), (6, 0), "{summary}");
+    assert_eq!(
+        count(&summary, Kind::Request, "Order status"),
+        (6, 0),
+        "{summary}"
+    );
     assert_eq!(count(&summary, Kind::Request, "Page"), (18, 0), "{summary}");
-    assert_eq!(count(&summary, Kind::Request, "Refused by script"), (6, 6), "{summary}");
-    assert!(!summary.entries.contains_key(&(Kind::Request, "Never".to_owned())));
+    assert_eq!(
+        count(&summary, Kind::Request, "Refused by script"),
+        (6, 6),
+        "{summary}"
+    );
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "Never".to_owned()))
+    );
     let text = summary.to_string();
     assert!(text.contains("title was Shop"), "{text}");
     // The uncaught ReferenceError ends each iteration; it is a flow error, not an HTTP sample.
@@ -277,8 +340,13 @@ fn proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
                 }
                 let text = String::from_utf8_lossy(&head).into_owned();
                 // proxyuser:proxypass
-                if !text.to_ascii_lowercase().contains("proxy-authorization: basic chjvehl1c2vyonbyb3h5cgfzcw==") {
-                    let _ = client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n");
+                if !text
+                    .to_ascii_lowercase()
+                    .contains("proxy-authorization: basic chjvehl1c2vyonbyb3h5cgfzcw==")
+                {
+                    let _ = client.write_all(
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n",
+                    );
                     return;
                 }
                 counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -288,18 +356,32 @@ fn proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
                 // Hold the CONNECT handshake until the client times it out. With plain
                 // HTTP, the client has already connected and is waiting for a response.
                 if tunnel && target == "stall.invalid:443" {
-                    client.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+                    client
+                        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+                        .unwrap();
                     let _ = client.read(&mut byte);
                     return;
                 }
-                let authority = if tunnel { target.to_owned() } else { target.trim_start_matches("http://").split('/').next().unwrap_or("").to_owned() };
-                let Ok(mut server) = std::net::TcpStream::connect(&authority) else { return };
+                let authority = if tunnel {
+                    target.to_owned()
+                } else {
+                    target
+                        .trim_start_matches("http://")
+                        .split('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let Ok(mut server) = std::net::TcpStream::connect(&authority) else {
+                    return;
+                };
                 if tunnel {
                     let _ = client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
                 } else {
                     let _ = server.write_all(&head);
                 }
-                let (mut client_read, mut server_write) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                let (mut client_read, mut server_write) =
+                    (client.try_clone().unwrap(), server.try_clone().unwrap());
                 std::thread::spawn(move || {
                     let _ = std::io::copy(&mut client_read, &mut server_write);
                 });
@@ -333,13 +415,20 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
     plan["profiles"]["local"]["http"]["proxy"] = json!({"url": format!("http://127.0.0.1:{proxy_port}"), "username": "proxyuser", "password": "proxypass", "exclude": ["direct.test"]});
     let summary = run("connections", &plan, options());
     for name in ["Via proxy", "Direct", "Closing", "Kept"] {
-        assert_eq!(count(&summary, Kind::Request, name), (2, 0), "{name}\n{summary}");
+        assert_eq!(
+            count(&summary, Kind::Request, name),
+            (2, 0),
+            "{name}\n{summary}"
+        );
     }
     // Three proxied requests per iteration; the direct one never reached the proxy.
     assert!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2);
     assert_eq!(count(&summary, Kind::Request, "Unreachable"), (2, 2));
     assert!(summary.to_string().contains("timed out"), "{summary}");
-    assert!(summary.elapsed.as_secs_f64() < 5.0, "the connect timeout of 300 ms was not applied: {summary}");
+    assert!(
+        summary.elapsed.as_secs_f64() < 5.0,
+        "the connect timeout of 300 ms was not applied: {summary}"
+    );
 }
 
 #[test]
@@ -389,41 +478,91 @@ fn conditional_requests_are_sent_as_written_every_iteration() {
     );
     let summary = run("as-recorded", &single(&server(), main, once(3)), options());
     assert_eq!(summary.errors(), 0, "{summary}");
-    for name in ["Tag without validator", "Tag again without validator", "Tag with validator", "Fresh", "Fresh again", "Headers as written", "Nothing added"] {
-        assert_eq!(count(&summary, Kind::Request, name), (3, 0), "{name}\n{summary}");
+    for name in [
+        "Tag without validator",
+        "Tag again without validator",
+        "Tag with validator",
+        "Fresh",
+        "Fresh again",
+        "Headers as written",
+        "Nothing added",
+    ] {
+        assert_eq!(
+            count(&summary, Kind::Request, name),
+            (3, 0),
+            "{name}\n{summary}"
+        );
     }
 }
 
 /// The browser-cache settings were removed; a plan that still has one says what to do.
 #[test]
 fn removed_cache_settings_fail_with_a_clear_message() {
-    let step = |request: Value| json!({"steps": [{"request": request}]});
+    let flow = || common::flow("await vu.get('/');");
+    let overridden = |http: Value| {
+        let mut flow = flow();
+        flow["overrides"] = json!({ "http": http });
+        flow
+    };
     let plans = [
-        ("profiles.local.http.cache", json!({"local": {"http": {"baseUrl": "http://x.test", "cache": true}}}), step(json!({"path": "/"})), "cache"),
-        ("profiles.local.http.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test", "cacheExpires": false}}}), step(json!({"path": "/"})), "cacheExpires"),
-        ("flows.main.overrides.http.cache", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), json!({"overrides": {"http": {"cache": true}}, "steps": [{"request": {"path": "/"}}]}), "cache"),
-        ("flows.main.overrides.http.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), json!({"overrides": {"http": {"cacheExpires": true}}, "steps": [{"request": {"path": "/"}}]}), "cacheExpires"),
-        ("flows.main.steps[0].request.cache", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), step(json!({"path": "/", "cache": false})), "cache"),
-        ("flows.main.steps[0].request.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), step(json!({"path": "/", "cacheExpires": false})), "cacheExpires"),
+        (
+            "profiles.local.http.cache",
+            json!({"local": {"http": {"baseUrl": "http://x.test", "cache": true}}}),
+            flow(),
+            "cache",
+        ),
+        (
+            "profiles.local.http.cacheExpires",
+            json!({"local": {"http": {"baseUrl": "http://x.test", "cacheExpires": false}}}),
+            flow(),
+            "cacheExpires",
+        ),
+        (
+            "flows.main.overrides.http.cache",
+            json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
+            overridden(json!({"cache": true})),
+            "cache",
+        ),
+        (
+            "flows.main.overrides.http.cacheExpires",
+            json!({"local": {"http": {"baseUrl": "http://x.test"}}}),
+            overridden(json!({"cacheExpires": true})),
+            "cacheExpires",
+        ),
     ];
     for (place, profiles, flow, key) in plans {
         let plan = json!({"version": 3, "name": "Old", "profiles": profiles, "flows": {"main": flow}, "tests": {"one": {"duration": "1s", "flows": [{"flow": "main", "loops": 1}]}}});
         let loaded = bt_plan::from_json(std::path::Path::new("/tmp/bt-removed-cache.json"), &plan);
-        let expected = format!("`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key");
-        let found = loaded.diagnostics.iter().find(|d| d.severity == bt_plan::Severity::Error && d.message == expected);
-        let found = found.unwrap_or_else(|| panic!("{place}: no clear error; got {:?}", loaded.diagnostics));
+        let expected = format!(
+            "`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key"
+        );
+        let found = loaded
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == bt_plan::Severity::Error && d.message == expected);
+        let found = found
+            .unwrap_or_else(|| panic!("{place}: no clear error; got {:?}", loaded.diagnostics));
         assert_eq!(found.path, place, "{place}");
     }
 }
 
 #[test]
 fn csv_contains_every_request_and_transaction() {
-    let path = std::env::temp_dir().join(format!("bt-csv-e2e-{}-{}.csv", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    let mut opts = options();
-    opts.csv = Some(path.clone());
+    let path = std::env::temp_dir().join(format!(
+        "bt-csv-e2e-{}-{}.csv",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let opts = options().sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path.clone())));
     let summary = run("csv-results", &shop(&server()), opts);
     let count: u64 = summary.entries.values().map(|entry| entry.count).sum();
-    assert_eq!(summary.csv_written.as_ref().unwrap().as_ref().unwrap(), &count);
+    assert_eq!(
+        summary.csv_written.as_ref().unwrap().as_ref().unwrap(),
+        &count
+    );
     let contents = std::fs::read_to_string(&path).unwrap();
     assert_eq!(contents.lines().count() as u64, count + 1);
     assert!(contents.contains(",request,Home,Open homepage,true,200,"));
@@ -449,9 +588,17 @@ fn profile_headers_merge_case_insensitively_before_request_headers() {
 #[test]
 fn runtime_sleep_waits_in_runs_but_not_validation() {
     let base = server();
-    let main = common::flow("await vu.sleep(vu.vars.pause + 'ms');\nawait vu.get('/api/home', {name: 'After pause'});");
+    let main = common::flow(
+        "await vu.sleep(vu.vars.pause + 'ms');\nawait vu.get('/api/home', {name: 'After pause'});",
+    );
     let plan = |pause: &str, unit: bool| {
-        let main = if unit { main.clone() } else { common::flow("await vu.sleep(vu.vars.pause);\nawait vu.get('/api/home', {name: 'After pause'});") };
+        let main = if unit {
+            main.clone()
+        } else {
+            common::flow(
+                "await vu.sleep(vu.vars.pause);\nawait vu.get('/api/home', {name: 'After pause'});",
+            )
+        };
         let mut plan = single(&base, main, once(1));
         plan["profiles"]["local"]["variables"] = json!({"pause": pause});
         plan
@@ -460,22 +607,42 @@ fn runtime_sleep_waits_in_runs_but_not_validation() {
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
     assert!(summary.elapsed.as_millis() >= 120);
     // A very long duration makes accidental sleeping during validation apparent.
-    let summary = run("dynamic-delay-validation", &plan("3600000", true), Options { validate: true, ..options() });
+    let summary = run(
+        "dynamic-delay-validation",
+        &plan("3600000", true),
+        options().validate(true),
+    );
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
     assert!(summary.elapsed.as_secs() < 10);
     // An invalid duration fails the iteration before the request.
     let summary = run("dynamic-delay-invalid", &plan("invalid", true), options());
     assert_eq!(summary.script_errors, 1, "{summary}");
-    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "After pause".into()))
+    );
     // The failure says what is wrong with the value.
     let summary = run("dynamic-delay-unitless", &plan("5", false), options());
     assert_eq!(summary.script_errors, 1, "{summary}");
-    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "After pause".into()))
+    );
     // A validation run skips pauses but still checks their durations (unlike the old think
     // step, which did not evaluate them), so a bad value fails it too.
-    let summary = run("dynamic-delay-invalid-validation", &plan("5", false), Options { validate: true, ..options() });
+    let summary = run(
+        "dynamic-delay-invalid-validation",
+        &plan("5", false),
+        options().validate(true),
+    );
     assert_eq!(summary.script_errors, 1, "{summary}");
-    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "After pause".into()))
+    );
 }
 
 #[test]
@@ -499,7 +666,11 @@ fn native_extractors_and_brotli_need_no_javascript() {
         });
         "#,
     );
-    let summary = run("native-extraction", &single(&server(), main, once(1)), options());
+    let summary = run(
+        "native-extraction",
+        &single(&server(), main, once(1)),
+        options(),
+    );
     assert_eq!(summary.requests(), 3);
     assert_eq!(summary.errors(), 0, "{summary}");
 }
@@ -508,7 +679,9 @@ fn native_extractors_and_brotli_need_no_javascript() {
 fn sleeps_around_a_transaction_are_not_part_of_its_sample() {
     let base = server();
     let plan = |wait: &str| {
-        let main = common::flow(&format!("await vu.sleep('{wait}');\nawait vu.transaction('Timed', async () => {{ await vu.get('/api/home'); }});\nawait vu.sleep({{random: {{min: '{wait}', max: '{wait}'}}}});"));
+        let main = common::flow(&format!(
+            "await vu.sleep('{wait}');\nawait vu.transaction('Timed', async () => {{ await vu.get('/api/home'); }});\nawait vu.sleep({{random: {{min: '{wait}', max: '{wait}'}}}});"
+        ));
         single(&base, main, once(1))
     };
     let summary = run("transaction-timing", &plan("200ms"), options());
@@ -516,7 +689,11 @@ fn sleeps_around_a_transaction_are_not_part_of_its_sample() {
     assert!(summary.elapsed.as_millis() >= 400);
     let tx = &summary.entries[&(Kind::Transaction, "Timed".into())];
     assert!(tx.max_ms() < summary.elapsed.as_secs_f64() * 1000.0 - 150.0);
-    let summary = run("transaction-timing-validation", &plan("1h"), Options { validate: true, ..options() });
+    let summary = run(
+        "transaction-timing-validation",
+        &plan("1h"),
+        options().validate(true),
+    );
     assert_eq!(summary.errors(), 0);
     assert!(summary.elapsed.as_secs() < 10);
 }
@@ -532,7 +709,11 @@ fn profile_templates_call_functions() {
         "#,
     );
     let plan = |upper: &str, upper_args: &str| {
-        let mut plan = single(&server(), main.clone(), json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 2}]}]}));
+        let mut plan = single(
+            &server(),
+            main.clone(),
+            json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 2}]}]}),
+        );
         plan["profiles"]["local"]["variables"] = json!({"name": "Anna", "count": "2"});
         plan["profiles"]["local"]["headers"] = json!({
             "X-Upper": format!("${{{upper}(${{name}})}}"),
@@ -544,8 +725,21 @@ fn profile_templates_call_functions() {
     assert_eq!((summary.requests(), summary.errors()), (4, 0), "{summary}");
 
     // An unknown function and a wrong argument count are reported by the checker.
-    let loaded = bt_plan::from_json(&common::temp_dir("template-check").join("plan.json"), &plan("nope", ""));
+    let loaded = bt_plan::from_json(
+        &common::temp_dir("template-check").join("plan.json"),
+        &plan("nope", ""),
+    );
     let messages: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
-    assert!(messages.iter().any(|m| m.contains("`nope` is not a function")), "{messages:?}");
-    assert!(messages.iter().any(|m| m.contains("`upper` takes 1 argument")), "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("`nope` is not a function")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("`upper` takes 1 argument")),
+        "{messages:?}"
+    );
 }

@@ -3,31 +3,36 @@ name = "bt-recorder"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
-futures-util = "0.3"
-yawc = "0.5"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-bt-plan = { path = "../bt-plan" }
-regex = "1"
-serde_json_path = "0.7"
-# The recording proxy.
-brotli = "8"
-bytes = "1"
-flate2 = "1"
-http = "1"
-url = "2"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
-rcgen = { version = "0.14", features = ["x509-parser"] }
+bt-plan.workspace = true
+futures-util.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+yawc.workspace = true
+brotli.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+http.workspace = true
+url.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto"] }
+rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser = { version = "0.18", features = ["verify"] }
 pem = "4"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 time = "0.3"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "1"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+webpki-roots.workspace = true
+tempfile.workspace = true
 
-tempfile = "3"
+[dev-dependencies]
+# The proxy's recordings go through the HAR import in the tests, as they do in `bt record`.
+bt-codegen.workspace = true
+bt-import.workspace = true
+
+[lints]
+workspace = true

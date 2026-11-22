@@ -32,7 +32,12 @@ export default defineProject({{
 
 /// Replaces the flow module of the project at `plan` with one whose `main(vu)` runs `body`.
 fn write_flow(plan: &Path, body: &str) {
-    write_module(plan, &format!("import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'main' }}, async (vu) => {{\n{body}\n}});\n"));
+    write_module(
+        plan,
+        &format!(
+            "import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'main' }}, async (vu) => {{\n{body}\n}});\n"
+        ),
+    );
 }
 
 fn write_module(plan: &Path, source: &str) {
@@ -46,7 +51,9 @@ fn edit_config(plan: &Path, from: &str, to: &str) {
     std::fs::write(plan, text.replace(from, to)).unwrap();
 }
 
-fn fixture() -> (PathBuf, PathBuf) { fixture_with_delay(Duration::ZERO) }
+fn fixture() -> (PathBuf, PathBuf) {
+    fixture_with_delay(Duration::ZERO)
+}
 
 fn fixture_with_delay(delay: Duration) -> (PathBuf, PathBuf) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -71,7 +78,11 @@ fn fixture_with_delay(delay: Duration) -> (PathBuf, PathBuf) {
 }
 
 fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
-    String::from_utf8(stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    String::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }
 
 #[test]
@@ -95,8 +106,14 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
     );
     let events = events(output.stdout);
     assert_eq!(events.last().unwrap()["csv"]["rows"], 2);
-    let request = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "request").unwrap();
-    let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
+    let request = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["kind"] == "request")
+        .unwrap();
+    let transaction = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["kind"] == "transaction")
+        .unwrap();
     assert!(request["transactionId"].as_str().is_some());
     assert_eq!(request["transactionId"], transaction["transactionId"]);
     assert!(request["startMs"].as_f64().unwrap() >= 0.0);
@@ -114,31 +131,70 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
 fn load_run_uses_the_selected_tests_metrics_precision() {
     let (plan, _) = fixture_with_delay(Duration::from_micros(2500));
     let dir = plan.parent().unwrap();
-    edit_config(&plan, "load: { duration: '30s', profile: 'local', flows: [{ flow: main, pacing: '10ms' }] }",
-        "coarse: { duration: '1s', flows: [{ flow: main, loops: 1 }] }, fine: { duration: '1s', metricsPrecision: 'microseconds', flows: [{ flow: main, loops: 1 }] }");
+    edit_config(
+        &plan,
+        "load: { duration: '30s', profile: 'local', flows: [{ flow: main, pacing: '10ms' }] }",
+        "coarse: { duration: '1s', flows: [{ flow: main, loops: 1 }] }, fine: { duration: '1s', metricsPrecision: 'microseconds', flows: [{ flow: main, loops: 1 }] }",
+    );
     for (name, unit, ticks_per_ms) in [("coarse", "ms", 1.0), ("fine", "us", 1000.0)] {
         let csv = dir.join(format!("{name}.csv"));
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).env("BT_STUDIO_RUN_DETAILS", "1").arg("run").arg(&plan)
-            .args(["--test", name, "--events", "--workers", "1"]).arg("--csv").arg(&csv).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .env("BT_STUDIO_RUN_DETAILS", "1")
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", name, "--events", "--workers", "1"])
+            .arg("--csv")
+            .arg(&csv)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let csv = std::fs::read_to_string(csv).unwrap();
         let mut lines = csv.lines();
         let header = lines.next().unwrap();
         assert!(header.starts_with(&format!("end_time_unix_{unit},")));
         assert!(header.contains(&format!("elapsed_{unit},latency_{unit},connect_{unit}")));
-        let row: Vec<_> = lines.find(|row| row.contains(",request,")).unwrap().split(',').collect();
+        let row: Vec<_> = lines
+            .find(|row| row.contains(",request,"))
+            .unwrap()
+            .split(',')
+            .collect();
         let timestamp: f64 = row[0].parse().unwrap();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-        assert!((now - timestamp / ticks_per_ms / 1000.0).abs() < 30.0, "{header}\n{row:?}");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        assert!(
+            (now - timestamp / ticks_per_ms / 1000.0).abs() < 30.0,
+            "{header}\n{row:?}"
+        );
         let elapsed: f64 = row[6].parse().unwrap();
         let events = events(output.stdout);
-        let summary = events.iter().find(|event| event["type"] == "summary").unwrap();
-        let precision = if unit == "ms" { "milliseconds" } else { "microseconds" };
+        let summary = events
+            .iter()
+            .find(|event| event["type"] == "summary")
+            .unwrap();
+        let precision = if unit == "ms" {
+            "milliseconds"
+        } else {
+            "microseconds"
+        };
         for kind in ["runClock", "tick", "summary"] {
-            let event = events.iter().find(|event| event["type"] == kind).unwrap_or_else(|| panic!("missing {kind}: {events:?}"));
+            let event = events
+                .iter()
+                .find(|event| event["type"] == kind)
+                .unwrap_or_else(|| panic!("missing {kind}: {events:?}"));
             assert_eq!(event["metricsPrecision"], precision);
         }
-        let request = summary["rows"].as_array().unwrap().iter().find(|row| row["kind"] == "request").unwrap();
+        let request = summary["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "request")
+            .unwrap();
         assert_eq!(request["count"], 1);
         assert_eq!(request["avgMs"].as_f64().unwrap(), elapsed / ticks_per_ms);
     }
@@ -149,11 +205,23 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
 fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second() {
     let (plan, _) = fixture_with_delay(Duration::from_millis(35));
     edit_config(&plan, "duration: '30s'", "duration: '3s'");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).env("BT_STUDIO_RUN_DETAILS", "1")
-        .arg("run").arg(&plan).args(["--test","load","--events","--control","--workers","1"]).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--control", "--workers", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let events = events(output.stdout);
-    let workload = events.iter().find(|event| event["type"] == "workloadStarted").unwrap();
+    let workload = events
+        .iter()
+        .find(|event| event["type"] == "workloadStarted")
+        .unwrap();
     assert_eq!(workload["durationSeconds"].as_f64(), Some(3.0));
     assert!(workload["startMs"].as_u64().is_some());
     let ticks: Vec<_> = events.iter().filter(|e| e["type"] == "tick").collect();
@@ -162,14 +230,23 @@ fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second(
     assert!(ticks[0]["rows"].as_array().unwrap().is_empty());
     assert!(events.iter().all(|event| event["type"] != "rawPoints"));
     let first_interval = ticks[1];
-    assert!(first_interval["seconds"].as_f64().unwrap() - ticks[0]["seconds"].as_f64().unwrap() >= 1.0);
-    let first_row = first_interval["rows"].as_array().unwrap().iter().find(|r| r["kind"] == "request").unwrap();
+    assert!(
+        first_interval["seconds"].as_f64().unwrap() - ticks[0]["seconds"].as_f64().unwrap() >= 1.0
+    );
+    let first_row = first_interval["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "request")
+        .unwrap();
     assert!(first_row["count"].as_u64().unwrap() > 1);
     let mut total = 0;
     for tick in ticks {
         for row in tick["rows"].as_array().unwrap() {
             assert!(row["points"].as_array().unwrap().is_empty());
-            if row["kind"] == "request" { total += row["count"].as_u64().unwrap(); }
+            if row["kind"] == "request" {
+                total += row["count"].as_u64().unwrap();
+            }
         }
     }
     let summary = events.iter().find(|e| e["type"] == "summary").unwrap();
@@ -179,37 +256,91 @@ fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second(
 
 #[test]
 fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
-    let (plan, _) = fixture();
-    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
-    write_flow(&plan, r#"
+    let dir = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let plan = project(
+        dir.path(),
+        listener.local_addr().unwrap(),
+        r#"
       await vu.transaction("First", async () => {
         vu.sample("Shared", 12);
         await vu.get("/", { name: "HTTP smoke" });
-        await vu.sleep("1100ms");
         vu.sample("Shared", 60);
       });
       await vu.transaction("Second", async () => {
         vu.sample("Shared", 120);
       });
       vu.sample("Shared", 150);
-    "#);
-    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+    "#,
+        "{ flow: main, loops: 1 }",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .env("BT_STUDIO_RUN_DETAILS", "1")
-        .arg("run").arg(&plan).args(["--test", "load", "--events", "--workers", "2"])
-        .output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let events = events(output.stdout);
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--workers", "2"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut events = Vec::new();
+    let mut released = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if !released
+            && event["type"] == "tick"
+            && event["finished"] == false
+            && event["rows"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["name"] == "Shared" && row["parent"] == "First")
+            })
+        {
+            // The two samples belong in different reporting intervals. Complete the HTTP
+            // request only once the CLI has actually published the first sample.
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            released = true;
+        }
+        events.push(event);
+    }
+    assert!(child.wait().unwrap().success());
+    assert!(
+        released,
+        "no live percentile was published during the first transaction"
+    );
     let summary = events.last().unwrap();
-    let first_tick = events.iter().find(|event| event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| !rows.is_empty())).unwrap();
+    let first_tick = events
+        .iter()
+        .find(|event| {
+            event["type"] == "tick"
+                && event["rows"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+        })
+        .unwrap();
     assert_eq!(first_tick["finished"], false);
-    assert!(first_tick["rows"].as_array().unwrap().iter().any(|row| row["parent"] == "First" && row["p50Ms"].is_number()));
+    assert!(
+        first_tick["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["parent"] == "First" && row["p50Ms"].is_number())
+    );
     let rows = summary["rows"].as_array().unwrap();
     assert_eq!(rows.iter().filter(|row| row["name"] == "Shared").count(), 3);
     for parent in [Some("First"), Some("Second"), None] {
-        let matches = |row: &&serde_json::Value| row["name"] == "Shared" && row["parent"].as_str() == parent;
+        let matches =
+            |row: &&serde_json::Value| row["name"] == "Shared" && row["parent"].as_str() == parent;
         let row = rows.iter().find(matches).unwrap();
-        let ticks: Vec<_> = events.iter().filter(|event| event["type"] == "tick")
-            .flat_map(|event| event["rows"].as_array().unwrap()).filter(matches).collect();
+        let ticks: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "tick")
+            .flat_map(|event| event["rows"].as_array().unwrap())
+            .filter(matches)
+            .collect();
         let count = if parent == Some("First") { 2 } else { 1 };
         assert_eq!(ticks.len(), count);
         assert_eq!(row["count"], count);
@@ -222,7 +353,6 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
             assert_eq!(row[percentile], ticks[count - 1][percentile], "{row}");
         }
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -239,9 +369,16 @@ fn check_load_stop(during_sleep: bool) {
     let (plan, csv) = fixture();
     // Stop during an iteration must skip the rest of the flow and pending ramp-up users.
     if during_sleep {
-        write_flow(&plan, &format!("{VISIT}\n  await vu.sleep('20s');\n  await vu.get('/after-stop');"));
+        write_flow(
+            &plan,
+            &format!("{VISIT}\n  await vu.sleep('20s');\n  await vu.get('/after-stop');"),
+        );
     }
-    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, stages: [{ users: 2, ramp: '20s' }], pacing: '10s' }");
+    edit_config(
+        &plan,
+        "{ flow: main, pacing: '10ms' }",
+        "{ flow: main, stages: [{ users: 2, ramp: '20s' }], pacing: '10s' }",
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("run")
         .arg(&plan)
@@ -259,7 +396,11 @@ fn check_load_stop(during_sleep: bool) {
         let mut events = Vec::new();
         for line in BufReader::new(stdout).lines() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "request")) {
+            if event["type"] == "tick"
+                && event["rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["kind"] == "request"))
+            {
                 let _ = tx.send(());
             }
             events.push(event);
@@ -285,19 +426,35 @@ fn check_load_stop(during_sleep: bool) {
     }
     let events = reader.join().unwrap();
     if during_sleep {
-        let first = events.iter().find(|event| event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| !rows.is_empty())).unwrap();
+        let first = events
+            .iter()
+            .find(|event| {
+                event["type"] == "tick"
+                    && event["rows"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())
+            })
+            .unwrap();
         assert!(first["seconds"].as_f64().unwrap() < 1.0, "{first}");
         assert_eq!(first["rows"][0]["name"], "Home");
         assert_eq!(first["rows"][0]["count"], 1);
-        assert_eq!(events.iter().filter(|event| event["type"] == "tick")
-            .flat_map(|event| event["rows"].as_array().unwrap())
-            .filter(|row| row["kind"] == "request")
-            .map(|row| row["count"].as_u64().unwrap()).sum::<u64>(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "tick")
+                .flat_map(|event| event["rows"].as_array().unwrap())
+                .filter(|row| row["kind"] == "request")
+                .map(|row| row["count"].as_u64().unwrap())
+                .sum::<u64>(),
+            1
+        );
     }
     let summary = events.last().unwrap();
     assert_eq!(summary["type"], "summary");
     let rows = summary["csv"]["rows"].as_u64().unwrap();
-    if during_sleep { assert_eq!(summary["requests"], 1); }
+    if during_sleep {
+        assert_eq!(summary["requests"], 1);
+    }
     assert!(rows > 0);
     assert_eq!(
         std::fs::read_to_string(&csv).unwrap().lines().count() as u64,
@@ -310,22 +467,39 @@ fn check_load_stop(during_sleep: bool) {
 fn validation_skips_think_time_and_streams_before_slow_response() {
     let (plan, csv) = fixture_with_delay(Duration::from_secs(3));
     write_flow(&plan, &format!("  await vu.sleep('30s');\n{VISIT}"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            tx.send(serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap()).unwrap();
+            tx.send(serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap())
+                .unwrap();
         }
     });
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let event = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(event) => event,
-            Err(_) => { let _ = child.kill(); panic!("validation did not start requests immediately"); }
+            Err(_) => {
+                let _ = child.kill();
+                panic!("validation did not start requests immediately");
+            }
         };
-        assert_ne!(event["type"], "sample", "request must be announced before completion");
-        if event["type"] == "requestStart" { assert_eq!(event["name"], "Home"); break; }
+        assert_ne!(
+            event["type"], "sample",
+            "request must be announced before completion"
+        );
+        if event["type"] == "requestStart" {
+            assert_eq!(event["name"], "Home");
+            break;
+        }
     }
     let tick = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(tick["type"], "tick");
@@ -342,27 +516,68 @@ fn validation_skips_think_time_and_streams_before_slow_response() {
 #[test]
 fn validation_error_override_and_source_paths_work_with_duplicate_names() {
     let (plan, _) = fixture();
-    write_flow(&plan, "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Same', check: { status: 201 } });\n    await vu.get('/', { name: 'Same' });\n  });");
+    write_flow(
+        &plan,
+        "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Same', check: { status: 201 } });\n    await vu.get('/', { name: 'Same' });\n  });",
+    );
     let source = std::fs::read(plan.with_file_name("flows").join("main.ts")).unwrap();
     // A source path names the module and the byte range of the call in it.
     let call = |event: &serde_json::Value| -> String {
         let path = &event["sourcePath"];
-        assert_eq!((&path[0], &path[1]), (&serde_json::json!("@ts"), &serde_json::json!("flows/main.ts")), "{event}");
-        let [start, end] = [&path[2], &path[3]].map(|n| n.as_str().unwrap().parse::<usize>().unwrap());
+        assert_eq!(
+            (&path[0], &path[1]),
+            (
+                &serde_json::json!("@ts"),
+                &serde_json::json!("flows/main.ts")
+            ),
+            "{event}"
+        );
+        let [start, end] =
+            [&path[2], &path[3]].map(|n| n.as_str().unwrap().parse::<usize>().unwrap());
         String::from_utf8_lossy(&source[start..end]).into_owned()
     };
     // A flow stops its iteration at a failed request unless told to go on.
-    let by_default=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
-    assert_eq!(String::from_utf8(by_default.stdout).unwrap().lines().filter(|line|line.contains("\"type\":\"sample\"")&&line.contains("\"kind\":\"request\"")).count(),1);
-    for (policy,expected) in [("continue",2),("stop",1),("stopTest",1)] {
-        let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--on-error",policy]).output().unwrap();
+    let by_default = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(by_default.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("\"type\":\"sample\"")
+                && line.contains("\"kind\":\"request\""))
+            .count(),
+        1
+    );
+    for (policy, expected) in [("continue", 2), ("stop", 1), ("stopTest", 1)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&plan)
+            .args(["--events", "--on-error", policy])
+            .output()
+            .unwrap();
         assert!(!output.status.success());
-        let events=events(output.stdout);
-        let requests:Vec<_>=events.iter().filter(|e|e["type"]=="sample"&&e["kind"]=="request").collect();
-        assert_eq!(requests.len(),expected,"{policy}");
-        assert_eq!(call(requests[0]),"vu.get('/', { name: 'Same', check: { status: 201 } })");
-        if expected==2 {assert_eq!(call(requests[1]),"vu.get('/', { name: 'Same' })");}
-        assert!(events.iter().any(|e|e["type"]=="sample"&&e["kind"]=="transaction"&&e["name"]=="Visit"));
+        let events = events(output.stdout);
+        let requests: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+            .collect();
+        assert_eq!(requests.len(), expected, "{policy}");
+        assert_eq!(
+            call(requests[0]),
+            "vu.get('/', { name: 'Same', check: { status: 201 } })"
+        );
+        if expected == 2 {
+            assert_eq!(call(requests[1]), "vu.get('/', { name: 'Same' })");
+        }
+        assert!(
+            events.iter().any(|e| e["type"] == "sample"
+                && e["kind"] == "transaction"
+                && e["name"] == "Visit")
+        );
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
@@ -370,30 +585,98 @@ fn validation_error_override_and_source_paths_work_with_duplicate_names() {
 #[test]
 fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
     let (plan, _) = fixture();
-    edit_config(&plan, "import { defineProject }", "import { defineProject, env }");
-    edit_config(&plan, "' } } },", "' }, variables: { label: env('label', 'missing'), other: env('other', 'fallback') } } },");
-    write_flow(&plan, "  await vu.get('/', { name: `${vu.vars.label}-${vu.vars.other}` });");
+    edit_config(
+        &plan,
+        "import { defineProject }",
+        "import { defineProject, env }",
+    );
+    edit_config(
+        &plan,
+        "' } } },",
+        "' }, variables: { label: env('label', 'missing'), other: env('other', 'fallback') } } },",
+    );
+    write_flow(
+        &plan,
+        "  await vu.get('/', { name: `${vu.vars.label}-${vu.vars.other}` });",
+    );
     let file = plan.with_file_name("parameters.json");
     std::fs::write(&file, r#"{"label": "from-file", "other": 42}"#).unwrap();
-    let checked = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).args(["--format", "json"]).output().unwrap();
-    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stdout));
+    let checked = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("check")
+        .arg(&plan)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
     let validate = |extra: &[&std::ffi::OsStr]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).arg("--events").output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        events(output.stdout).into_iter().find(|e| e["type"] == "sample").unwrap()["name"].as_str().unwrap().to_owned()
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&plan)
+            .args(extra)
+            .arg("--events")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        events(output.stdout)
+            .into_iter()
+            .find(|e| e["type"] == "sample")
+            .unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     };
     assert_eq!(validate(&[]), "missing-fallback");
-    assert_eq!(validate(&["--params".as_ref(), file.as_os_str()]), "from-file-42");
-    assert_eq!(validate(&["--params".as_ref(), file.as_os_str(), "--param".as_ref(), "label=override=a".as_ref()]), "override=a-42");
-    // A parameter or secret file in YAML is refused with what to write instead.
+    assert_eq!(
+        validate(&["--param-file".as_ref(), file.as_os_str()]),
+        "from-file-42"
+    );
+    assert_eq!(
+        validate(&[
+            "--param-file".as_ref(),
+            file.as_os_str(),
+            "--param".as_ref(),
+            "label=override=a".as_ref()
+        ]),
+        "override=a-42"
+    );
+    // A parameter or secret file that is not JSON is refused and says JSON is expected.
     let old = plan.with_file_name("parameters.yaml");
     std::fs::write(&old, "label: from-file\n").unwrap();
-    for flag in ["--params", "--secrets"] {
-        let refused = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg(flag).arg(&old).output().unwrap();
+    for (flag, said) in [
+        ("--param-file", "parameters are not valid JSON"),
+        ("--secret-file", "expected a JSON name/value mapping"),
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&plan)
+            .arg(flag)
+            .arg(&old)
+            .output()
+            .unwrap();
         assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("YAML is no longer supported: write the name/value mapping as JSON"), "{flag}: {}", String::from_utf8_lossy(&refused.stderr));
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(said),
+            "{flag}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
     }
-    for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
+    for arg in ["missing-equals", "=no-name"] {
+        let failed = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&plan)
+            .args(["--param", arg])
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+    }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
@@ -403,8 +686,14 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let body: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 202, 77, 45, 46, 78, 76, 79, 85, 178, 82, 202, 72, 205, 201, 201, 87, 24, 37, 137, 33, 149, 106, 1, 213, 253, 237, 40, 58, 1, 0, 0];
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body: &[u8] = &[
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 202, 77, 45, 46, 78, 76, 79, 85, 178, 82,
+            202, 72, 205, 201, 201, 87, 24, 37, 137, 33, 149, 106, 1, 213, 253, 237, 40, 58, 1, 0,
+            0,
+        ];
         for _ in 0..2 {
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {
@@ -418,18 +707,42 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
             socket.write_all(body).unwrap();
         }
     });
-    let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-stats-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
-    let plan = project(&dir, address, "  await vu.get('/', { name: 'First' });\n  await vu.get('/', { name: 'Second' });", "{ flow: main, loops: 1 }");
+    let plan = project(
+        &dir,
+        address,
+        "  await vu.get('/', { name: 'First' });\n  await vu.get('/', { name: 'Second' });",
+        "{ flow: main, loops: 1 }",
+    );
     let csv = dir.join("samples.csv");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").arg("--csv").arg(&csv).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .arg("--csv")
+        .arg(&csv)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     server.join().unwrap();
     let all = events(output.stdout);
     let summary = all.iter().find(|e| e["type"] == "summary").unwrap();
     let events: Vec<_> = all.iter().filter(|e| e["type"] == "sample").collect();
     let csv_text = std::fs::read_to_string(&csv).unwrap();
-    let csv_rows: Vec<Vec<_>> = csv_text.lines().skip(1).map(|line| line.split(',').collect()).collect();
+    let csv_rows: Vec<Vec<_>> = csv_text
+        .lines()
+        .skip(1)
+        .map(|line| line.split(',').collect())
+        .collect();
     assert_eq!(events.len(), 2);
     let first = &events[0]["responseStats"];
     let second = &events[1]["responseStats"];
@@ -447,12 +760,20 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     for (event, row) in events.iter().zip(&csv_rows) {
         let csv_us: u64 = row[6].parse().unwrap();
         assert!((csv_us as f64 / 1000.0 - event["ms"].as_f64().unwrap()).abs() < 0.001);
-        let aggregate = summary["rows"].as_array().unwrap().iter().find(|r| r["name"] == event["name"]).unwrap();
+        let aggregate = summary["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == event["name"])
+            .unwrap();
         assert_eq!(aggregate["avgMs"].as_f64().unwrap(), csv_us as f64 / 1000.0);
         for field in ["p50Ms", "p95Ms", "p99Ms"] {
             // HDR percentiles have three significant digits; they must still use network-only samples.
             let value = aggregate[field].as_f64().unwrap();
-            assert!((value - event["ms"].as_f64().unwrap()).abs() < event["ms"].as_f64().unwrap() * 0.002 + 0.001);
+            assert!(
+                (value - event["ms"].as_f64().unwrap()).abs()
+                    < event["ms"].as_f64().unwrap() * 0.002 + 0.001
+            );
         }
         let stats = &event["responseStats"];
         assert_eq!(stats["encodedBytes"], 43);
@@ -460,8 +781,18 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
         assert_eq!(stats["compression"], "gzip");
         assert!(stats["ttfbMs"].as_f64().unwrap() >= 15.0);
         assert!(stats["receiveMs"].as_f64().unwrap() >= 25.0);
-        let total: f64 = ["dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs", "priorMs"]
-            .iter().map(|field| stats[field].as_f64().unwrap_or(0.0)).sum();
+        let total: f64 = [
+            "dnsMs",
+            "connectionMs",
+            "sslMs",
+            "gapMs",
+            "waitMs",
+            "receiveMs",
+            "priorMs",
+        ]
+        .iter()
+        .map(|field| stats[field].as_f64().unwrap_or(0.0))
+        .sum();
         assert!((stats["totalMs"].as_f64().unwrap() - event["ms"].as_f64().unwrap()).abs() < 0.001);
         assert!(stats["overheadMs"].as_f64().unwrap() > 0.0);
         assert!((stats["totalMs"].as_f64().unwrap() - total).abs() < 0.001);
@@ -472,42 +803,73 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
 
 #[test]
 fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
-    let (plan,csv)=fixture();
-    write_flow(&plan, r#"  await vu.transaction('Visit', async () => {
+    let (plan, csv) = fixture();
+    write_flow(
+        &plan,
+        r#"  await vu.transaction('Visit', async () => {
     await vu.get('/', { name: 'Keep', response: 'keep' });
     await vu.get('/', { name: 'Discard', response: 'discard' });
     await vu.get('/', { name: 'Default' });
     await vu.get('/', { name: 'Bad', check: { contains: 'missing' } });
     await vu.get('/', { name: 'Hidden', report: 'never' });
     await vu.get('/', { name: 'HiddenSuccess', report: 'onError' });
-  });"#);
-    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--on-error","continue","--csv"]).arg(&csv).output().unwrap();
-    let events=events(output.stdout);
-    let samples=events.iter().filter(|e|e["type"]=="sample").collect::<Vec<_>>();
-    let sample=|name:&str|samples.iter().find(|e|e["name"]==name).unwrap_or_else(||panic!("no {name}: {samples:?}"));
-    assert_eq!(sample("Keep")["responseBody"],"ok");
+  });"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .args(["--events", "--on-error", "continue", "--csv"])
+        .arg(&csv)
+        .output()
+        .unwrap();
+    let events = events(output.stdout);
+    let samples = events
+        .iter()
+        .filter(|e| e["type"] == "sample")
+        .collect::<Vec<_>>();
+    let sample = |name: &str| {
+        samples
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {samples:?}"))
+    };
+    assert_eq!(sample("Keep")["responseBody"], "ok");
     assert!(sample("Discard")["responseBody"].is_null());
     // Validation keeps the body of a request that does not say, and of a failed one.
-    assert_eq!(sample("Default")["responseBody"],"ok");
-    assert_eq!(sample("Bad")["responseBody"],"ok");
-    let rows=std::fs::read_to_string(csv).unwrap();assert!(!rows.contains("Hidden"),"{rows}");assert_eq!(rows.lines().count(),6,"{rows}");
+    assert_eq!(sample("Default")["responseBody"], "ok");
+    assert_eq!(sample("Bad")["responseBody"], "ok");
+    let rows = std::fs::read_to_string(csv).unwrap();
+    assert!(!rows.contains("Hidden"), "{rows}");
+    assert_eq!(rows.lines().count(), 6, "{rows}");
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_csv_stdout_contains_only_csv() {
     let (plan, _) = fixture();
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
-        .args(["--csv", "-"]).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .args(["--csv", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<_> = stdout.lines().collect();
     assert!(lines[0].starts_with("end_time_unix_us,kind,name,"));
     assert_eq!(lines.len(), 3);
     assert!(lines[1].contains(",request,Home,"));
     assert!(lines[2].contains(",transaction,Visit,"));
-    let conflict = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
-        .args(["--csv", "-", "--events"]).output().unwrap();
+    let conflict = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .args(["--csv", "-", "--events"])
+        .output()
+        .unwrap();
     assert!(!conflict.status.success());
     assert!(conflict.stdout.is_empty());
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
@@ -520,19 +882,31 @@ fn validation_stop_interrupts_parallel_requests_and_skips_teardown() {
     let (sent, accepted) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") { let mut byte = [0]; socket.read_exact(&mut byte).unwrap(); head.push(byte[0]); }
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
         sent.send(()).unwrap();
         // Never respond: stopping must cancel the read rather than wait for a response timeout.
         let mut byte = [0];
         let _ = socket.read(&mut byte);
     });
-    let dir = std::env::temp_dir().join(format!("bt-cancel-{}-{}", std::process::id(), address.port()));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-cancel-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
     edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
-    write_module(&plan, r#"import { flow } from 'breaktest';
+    write_module(
+        &plan,
+        r#"import { flow } from 'breaktest';
 export default flow({
   name: 'main',
   teardown: async (vu) => { await vu.get('/', { name: 'must-not-cleanup' }); },
@@ -543,33 +917,63 @@ export default flow({
   ]);
   await vu.get('/', { name: 'must-not-run' });
 });
-"#);
+"#,
+    );
     let csv = dir.join("results.csv");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
-        .args(["--control", "--events"]).arg("--csv").arg(&csv)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .args(["--control", "--events"])
+        .arg("--csv")
+        .arg(&csv)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     if accepted.recv_timeout(Duration::from_secs(10)).is_err() {
         let _ = child.kill();
-        panic!("validation never reached the test server: {}", String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr));
+        panic!(
+            "validation never reached the test server: {}",
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr)
+        );
     }
     let start = Instant::now();
     child.stdin.as_mut().unwrap().write_all(b"stop\n").unwrap();
     while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(2) { let _ = child.kill(); panic!("validation ignored Stop"); }
+        if start.elapsed() > Duration::from_secs(2) {
+            let _ = child.kill();
+            panic!("validation ignored Stop");
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     // Stopped by the user, nothing failed before: a clean exit.
-    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!stdout.contains("must-not-run"));
     assert!(!stdout.contains("must-not-cleanup"));
     // The two requests Stop cut off are no samples and no failures: the summary counts them
     // as interrupted, and the CSV has only its header.
     let events = events(stdout.into_bytes());
     assert!(!events.iter().any(|e| e["type"] == "sample"), "{events:?}");
-    let summary = events.iter().find(|e| e["type"] == "summary").expect("summary");
-    assert_eq!((summary["errors"].as_u64(), summary["requests"].as_u64(), summary["interrupted"].as_u64()), (Some(0), Some(0), Some(2)), "{summary}");
+    let summary = events
+        .iter()
+        .find(|e| e["type"] == "summary")
+        .expect("summary");
+    assert_eq!(
+        (
+            summary["errors"].as_u64(),
+            summary["requests"].as_u64(),
+            summary["interrupted"].as_u64()
+        ),
+        (Some(0), Some(0), Some(2)),
+        "{summary}"
+    );
     assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 1);
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
@@ -585,9 +989,17 @@ fn validation_stopped_after_a_real_failure_still_fails() {
         for mut socket in listener.incoming().flatten() {
             let sent = sent.clone();
             std::thread::spawn(move || {
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") { let mut byte = [0]; if socket.read_exact(&mut byte).is_err() { return; } head.push(byte[0]); }
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    if socket.read_exact(&mut byte).is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
                 if head.starts_with(b"GET /fail") {
                     let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     return;
@@ -598,35 +1010,65 @@ fn validation_stopped_after_a_real_failure_still_fails() {
             });
         }
     });
-    let dir = std::env::temp_dir().join(format!("bt-stop-failed-{}-{}", std::process::id(), address.port()));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-stop-failed-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
     edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
-    write_module(&plan, r#"import { flow } from 'breaktest';
+    write_module(
+        &plan,
+        r#"import { flow } from 'breaktest';
 export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
   await vu.get('/fail', { name: 'Broken' });
   await vu.get('/hang', { name: 'hanging' });
 });
-"#);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
         .args(["--control", "--events"])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     if accepted.recv_timeout(Duration::from_secs(10)).is_err() {
         let _ = child.kill();
-        panic!("validation never reached the hanging request: {}", String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr));
+        panic!(
+            "validation never reached the hanging request: {}",
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr)
+        );
     }
     child.stdin.as_mut().unwrap().write_all(b"stop\n").unwrap();
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(2) { let _ = child.kill(); panic!("validation ignored Stop"); }
+        if start.elapsed() > Duration::from_secs(2) {
+            let _ = child.kill();
+            panic!("validation ignored Stop");
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     let output = child.wait_with_output().unwrap();
     let events = events(output.stdout);
     // The failure before Stop counts; the request Stop cut off does not.
     assert!(!output.status.success(), "{events:?}");
-    let summary = events.iter().find(|e| e["type"] == "summary").expect("summary");
-    assert_eq!((summary["errors"].as_u64(), summary["requests"].as_u64(), summary["interrupted"].as_u64()), (Some(1), Some(1), Some(1)), "{summary}");
+    let summary = events
+        .iter()
+        .find(|e| e["type"] == "summary")
+        .expect("summary");
+    assert_eq!(
+        (
+            summary["errors"].as_u64(),
+            summary["requests"].as_u64(),
+            summary["interrupted"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1)),
+        "{summary}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -634,19 +1076,40 @@ export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
 fn validate_without_tests_runs_each_flow_once() {
     let (plan, _) = fixture();
     let config = std::fs::read_to_string(&plan).unwrap();
-    let config = format!("{}  flows: {{ main, second }},\n  tests: {{}},\n}});\n", config.split("  tests:").next().unwrap())
-        .replace("import main from './flows/main';", "import main from './flows/main';\nimport second from './flows/second';");
+    let config = format!(
+        "{}  flows: {{ main, second }},\n  tests: {{}},\n}});\n",
+        config.split("  tests:").next().unwrap()
+    )
+    .replace(
+        "import main from './flows/main';",
+        "import main from './flows/main';\nimport second from './flows/second';",
+    );
     std::fs::write(&plan, &config).unwrap();
     std::fs::write(plan.with_file_name("flows").join("second.ts"), "import { flow } from 'breaktest';\nexport default flow({ name: 'second' }, async (vu) => {\n  await vu.get('/second', { name: 'Second' });\n});\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg("validate").arg(&plan).arg("--events").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let events = events(output.stdout);
-    let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
+    let requests: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+        .collect();
     assert_eq!(requests.len(), 2, "{events:?}");
     assert_eq!(std::fs::read_to_string(&plan).unwrap(), config);
     for args in [vec!["run"], vec!["validate", "--test", "missing"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).arg(&plan).output().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .arg(&plan)
+            .output()
+            .unwrap();
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("test"));
     }
@@ -660,38 +1123,86 @@ fn import_curl_sends_what_the_command_sends() {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for mut socket in listener.incoming().flatten() {
-            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
             let mut seen = Vec::new();
             let mut buf = [0; 4096];
             while let Ok(n) = socket.read(&mut buf) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 seen.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&seen);
                 if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
-                    if body.len() >= length { break; }
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
                 }
             }
             let _ = tx.send(String::from_utf8_lossy(&seen).into_owned());
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
     let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.ts");
-    let command = format!("curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'");
-    // bt writes TypeScript projects only.
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(dir.join("plan.yaml")).output().unwrap();
-    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("bt writes TypeScript projects"), "{}", String::from_utf8_lossy(&output.stderr));
+    let _ = std::fs::remove_dir_all(dir.join("plan"));
+    let plan = dir.join("plan");
+    let command = format!(
+        "curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'"
+    );
+    // An import makes a project folder, never a plan file.
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args(["import-curl", &command, "--out"])
+        .arg(dir.join("plan.yaml"))
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("an import makes a project"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!dir.join("plan.yaml").exists());
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(&plan).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args(["import-curl", &command, "--out"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let lower = sent.to_ascii_lowercase();
     assert!(sent.starts_with("PATCH /api/items?x=1 HTTP/1.1"), "{sent}");
-    assert!(lower.contains("x-token: abc") && lower.contains("cookie: sid=42") && lower.contains("content-type: application/json"), "{sent}");
+    assert!(
+        lower.contains("x-token: abc")
+            && lower.contains("cookie: sid=42")
+            && lower.contains("content-type: application/json"),
+        "{sent}"
+    );
     assert!(sent.ends_with("{\"n\":1}"), "{sent}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -703,22 +1214,40 @@ fn token_server() -> std::net::SocketAddr {
     std::thread::spawn(move || {
         let mut issued = 0u32;
         for mut socket in listener.incoming().flatten() {
-            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
             let mut seen = Vec::new();
             let mut buf = [0; 4096];
             while let Ok(n) = socket.read(&mut buf) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 seen.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&seen);
                 if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
-                    if body.len() >= length { break; }
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
                 }
             }
             let text = String::from_utf8_lossy(&seen).into_owned();
             let (status, body) = if text.starts_with("GET /form") {
                 issued += 1;
-                ("200 OK", format!(r#"<form><input type="hidden" name="_csrf" value="live-token-{issued:06}"></form>"#))
+                (
+                    "200 OK",
+                    format!(
+                        r#"<form><input type="hidden" name="_csrf" value="live-token-{issued:06}"></form>"#
+                    ),
+                )
             } else if text.ends_with(&format!("_csrf=live-token-{issued:06}&item=7")) {
                 ("200 OK", "saved".to_owned())
             } else {
@@ -748,16 +1277,53 @@ fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
     let file = dir.join("recording.har");
     std::fs::write(&file, har.to_string()).unwrap();
     let import = |out: &str, extra: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--out").arg(dir.join(out)).args(["--delay", "none"]).args(extra).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join(out)).output().unwrap()
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("import-har")
+            .arg(&file)
+            .arg("--out")
+            .arg(dir.join(out))
+            .args(["--delay", "none"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(dir.join(out))
+            .output()
+            .unwrap()
     };
-    let correlated = import("correlated.ts", &[]);
-    assert!(correlated.status.success(), "{}\n{}", String::from_utf8_lossy(&correlated.stdout), std::fs::read_to_string(dir.join("correlated.ts")).unwrap());
-    assert!(std::fs::read_to_string(dir.join("correlated.ts")).unwrap().contains("vu.vars.spring_csrf_token"));
-    let recorded = import("recorded.ts", &["--no-correlate"]);
-    assert!(!recorded.status.success(), "the recorded token is refused: {}", String::from_utf8_lossy(&recorded.stdout));
-    let listed = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--correlations").output().unwrap();
+    let _ = std::fs::remove_dir_all(dir.join("correlated"));
+    let _ = std::fs::remove_dir_all(dir.join("recorded"));
+    let flow = dir.join("correlated/flows/recording.ts");
+    let correlated = import("correlated", &[]);
+    assert!(
+        correlated.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&correlated.stdout),
+        std::fs::read_to_string(&flow).unwrap()
+    );
+    assert!(
+        std::fs::read_to_string(&flow)
+            .unwrap()
+            .contains("vu.vars.spring_csrf_token")
+    );
+    let recorded = import("recorded", &["--no-correlate"]);
+    assert!(
+        !recorded.status.success(),
+        "the recorded token is refused: {}",
+        String::from_utf8_lossy(&recorded.stdout)
+    );
+    let listed = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("import-har")
+        .arg(&file)
+        .arg("--correlations")
+        .output()
+        .unwrap();
     let proposals: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(proposals[0]["id"], "spring-csrf-token@0:1");
     assert_eq!(proposals[0]["targetLabels"][0], "POST /save");
@@ -771,14 +1337,24 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .args(["record", "--port", "0", "--name", "Shop", "--out"]).arg(dir.join("plan.ts"))
-        .arg("--ca-dir").arg(dir.join("ca"))
-        .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
-        .spawn().unwrap();
+        .args(["record", "--port", "0", "--name", "Shop", "--out"])
+        .arg(dir.join("plan"))
+        .arg("--ca-dir")
+        .arg(dir.join("ca"))
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
-    let proxy = line.trim().strip_prefix("Recording on ").and_then(|r| r.split_whitespace().next()).expect(&line).to_owned();
+    let proxy = line
+        .trim()
+        .strip_prefix("Recording on ")
+        .and_then(|r| r.split_whitespace().next())
+        .expect(&line)
+        .to_owned();
     let mut stdin = child.stdin.take().unwrap();
     let send = |raw: String| {
         let mut socket = std::net::TcpStream::connect(&proxy).unwrap();
@@ -798,68 +1374,186 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
         }
     };
     mark("Open form");
-    assert!(send(format!("GET http://{address}/form HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")).contains("live-token-"));
+    assert!(
+        send(format!(
+            "GET http://{address}/form HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        ))
+        .contains("live-token-")
+    );
     mark("Save");
-    send(format!("POST http://{address}/save HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\nConnection: close\r\n\r\n_csrf=live-token-000001&item=7"));
+    send(format!(
+        "POST http://{address}/save HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\nConnection: close\r\n\r\n_csrf=live-token-000001&item=7"
+    ));
     writeln!(stdin, "stop").unwrap();
     let status = child.wait().unwrap();
     assert!(status.success());
-    let plan = std::fs::read_to_string(dir.join("plan.ts")).unwrap();
-    assert!(plan.contains("vu.transaction(\"Open form\"") && plan.contains("vu.transaction(\"Save\"") && plan.contains("vu.vars.spring_csrf_token"), "{plan}");
-    assert!(dir.join("plan.har").is_file() && std::fs::read_dir(dir.join("ca")).unwrap().flatten().any(|entry| entry.path().extension().is_some_and(|ext| ext == "cer")));
+    // A project: the flow `flows/shop.ts`, named after the recording.
+    let plan = std::fs::read_to_string(dir.join("plan/flows/shop.ts")).unwrap();
+    assert!(
+        plan.contains("vu.transaction(\"Open form\"")
+            && plan.contains("vu.transaction(\"Save\"")
+            && plan.contains("vu.vars.spring_csrf_token"),
+        "{plan}"
+    );
+    assert!(
+        dir.join("plan/shop.har").is_file()
+            && std::fs::read_dir(dir.join("ca"))
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "cer"))
+    );
     // The recorded plan replays: the token is taken from the form each time.
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.ts")).output().unwrap();
-    assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(dir.join("plan"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{plan}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     // What was recorded is kept beside the plan, and a validation run for the Studio names
     // the recording of each request.
-    let store = dir.join("plan.recorded");
-    let stored: Vec<String> = std::fs::read_dir(&store).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".json")).collect();
+    let store = dir.join("plan/recorded");
+    let stored: Vec<String> = std::fs::read_dir(&store)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
     assert_eq!(stored.len(), 2, "{stored:?}");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.ts")).arg("--events").output().unwrap();
-    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(dir.join("plan"))
+        .arg("--events")
+        .output()
+        .unwrap();
+    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let requests: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+        .collect();
     assert_eq!(requests.len(), 2);
     for request in &requests {
-        let recording: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(store.join(format!("{}.json", request["rec"].as_str().expect("rec")))).unwrap()).unwrap();
-        assert_eq!(recording["request"]["url"].as_str().unwrap().split('?').next(), request["url"].as_str().unwrap().split('?').next());
+        let recording: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                store.join(format!("{}.json", request["rec"].as_str().expect("rec"))),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            recording["request"]["url"]
+                .as_str()
+                .unwrap()
+                .split('?')
+                .next(),
+            request["url"].as_str().unwrap().split('?').next()
+        );
     }
-    let form: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(store.join(format!("{}.json", requests[0]["rec"].as_str().unwrap()))).unwrap()).unwrap();
-    assert!(form["response"]["body"]["text"].as_str().unwrap().contains("live-token-"), "{form}");
+    let form: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            store.join(format!("{}.json", requests[0]["rec"].as_str().unwrap())),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        form["response"]["body"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("live-token-"),
+        "{form}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
-
 
 #[test]
 fn validation_events_carry_the_variables_after_each_request_and_what_it_changed() {
     let (plan, _) = fixture();
-    edit_config(&plan, "' } } },", "' }, variables: { tenant: 'acme', long: 'é'.repeat(3000) } } },");
-    write_flow(&plan, r#"  await vu.transaction('Visit', async () => {
+    edit_config(
+        &plan,
+        "' } } },",
+        "' }, variables: { tenant: 'acme', long: 'é'.repeat(3000) } } },",
+    );
+    write_flow(
+        &plan,
+        r#"  await vu.transaction('Visit', async () => {
     await vu.get('/', { name: 'Home', id: 'ka1', extract: { word: { regex: '(o.)' } } });
     await vu.get(`/${vu.vars.word}`, { name: 'Next' });
     await vu.get('/', { name: 'Last' });
-  });"#);
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+  });"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     let events = events(output.stdout);
-    let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
+    let requests: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+        .collect();
     assert_eq!(requests.len(), 3);
     // By name: the value, and whether this request set or changed it.
     let variables = |event: &serde_json::Value| -> Vec<(String, String, bool)> {
-        event["variables"].as_array().expect("variables").iter().map(|v| (v["name"].as_str().unwrap().to_owned(), v["value"].as_str().unwrap().to_owned(), v["changed"].as_bool().unwrap())).collect()
+        event["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .map(|v| {
+                (
+                    v["name"].as_str().unwrap().to_owned(),
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["changed"].as_bool().unwrap(),
+                )
+            })
+            .collect()
     };
     let long = || ("long".to_owned(), "é".repeat(2048), false);
     assert_eq!(requests[0]["rec"], "ka1");
     // The profile's variables are there and unchanged by the request; a long value is cut.
-    assert_eq!(variables(requests[0]), [long(), ("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), true)]);
+    assert_eq!(
+        variables(requests[0]),
+        [
+            long(),
+            ("tenant".into(), "acme".into(), false),
+            ("word".into(), "ok".into(), true)
+        ]
+    );
     assert_eq!(requests[0]["variables"][0]["truncated"], true);
     assert!(requests[0]["variables"][1].get("truncated").is_none());
     // The same value extracted again is not a change; a request without an id names none.
     assert!(requests[1].get("rec").is_none());
-    assert_eq!(requests[1]["url"].as_str().unwrap().rsplit('/').next(), Some("ok"));
-    assert_eq!(variables(requests[1]), [long(), ("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), false)]);
+    assert_eq!(
+        requests[1]["url"].as_str().unwrap().rsplit('/').next(),
+        Some("ok")
+    );
+    assert_eq!(
+        variables(requests[1]),
+        [
+            long(),
+            ("tenant".into(), "acme".into(), false),
+            ("word".into(), "ok".into(), false)
+        ]
+    );
     assert_eq!(variables(requests[2]), variables(requests[1]));
     // Transactions carry no variables, and neither does a run that is not for the Studio.
-    let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
+    let transaction = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["kind"] == "transaction")
+        .unwrap();
     assert!(transaction.get("variables").is_none() && transaction.get("rec").is_none());
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
@@ -870,14 +1564,29 @@ fn validate_waits_for_think_time_only_with_think_time() {
     write_flow(&plan, &format!("  await vu.sleep('3s');\n{VISIT}"));
     let run = |extra: &[&str]| {
         let started = Instant::now();
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&plan)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         started.elapsed()
     };
     let skipped = run(&[]);
-    assert!(skipped < Duration::from_millis(2500), "default validation waited {skipped:?}");
+    assert!(
+        skipped < Duration::from_millis(2500),
+        "default validation waited {skipped:?}"
+    );
     let honoured = run(&["--think-time"]);
-    assert!(honoured >= Duration::from_secs(3), "--think-time did not wait: {honoured:?}");
+    assert!(
+        honoured >= Duration::from_secs(3),
+        "--think-time did not wait: {honoured:?}"
+    );
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
@@ -886,13 +1595,19 @@ fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
     let text = std::fs::read_to_string(plan).unwrap();
     let start = text.find("http://127.0.0.1:").unwrap();
     let base = &text[start..start + text[start..].find('\'').unwrap()];
-    let entry = |second: u32, path: &str| serde_json::json!({
-        "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 10.0, "serverIPAddress": "127.0.0.1",
-        "request": {"method": "GET", "url": format!("{base}{path}"), "headers": []},
-        "response": {"status": 200, "headers": [], "content": {"mimeType": "text/plain", "text": "ok"}},
-    });
+    let entry = |second: u32, path: &str| {
+        serde_json::json!({
+            "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 10.0, "serverIPAddress": "127.0.0.1",
+            "request": {"method": "GET", "url": format!("{base}{path}"), "headers": []},
+            "response": {"status": 200, "headers": [], "content": {"mimeType": "text/plain", "text": "ok"}},
+        })
+    };
     let har = plan.with_file_name("recording.har");
-    std::fs::write(&har, serde_json::json!({"log": {"entries": [entry(0, "/one"), entry(10, "/two")]}}).to_string()).unwrap();
+    std::fs::write(
+        &har,
+        serde_json::json!({"log": {"entries": [entry(0, "/one"), entry(10, "/two")]}}).to_string(),
+    )
+    .unwrap();
     har
 }
 
@@ -900,60 +1615,170 @@ fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
 fn imported_think_time_variables_drive_the_pause_under_think_time() {
     let (plan, _) = fixture();
     let har = two_transaction_har(&plan);
-    let out = plan.with_file_name("imported.ts");
+    // A new project each time: its configuration has the variables, its flow uses them.
+    let out = plan.with_file_name("imported");
+    let config = out.join("breaktest.config.ts");
+    let read = || {
+        std::fs::read_to_string(&config).unwrap()
+            + &std::fs::read_to_string(out.join("flows/recording.ts")).unwrap()
+    };
     let import = |extra: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&har).arg("--out").arg(&out).args(extra).output().unwrap();
-        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+        let _ = std::fs::remove_dir_all(&out);
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("import-har")
+            .arg(&har)
+            .arg("--out")
+            .arg(&out)
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
     };
     let validate = |extra: &[&str]| {
         let started = Instant::now();
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&out).args(extra).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("validate")
+            .arg(&out)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         started.elapsed()
     };
     // Equal minimum and maximum make the random pause exact: the variables decide it.
-    let (ok, stderr) = import(&["--delay", "random", "--min-ms", "1000", "--max-ms", "1000", "--think-variables"]);
-    assert!(ok && stderr.contains("`thinkMin` (1s) and `thinkMax` (1s)"), "{stderr}");
-    let ts = std::fs::read_to_string(&out).unwrap();
-    assert!(ts.contains(r#"variables: { thinkMin: "1s", thinkMax: "1s" }"#) && ts.contains("vu.vars.thinkMin"), "{ts}");
+    let (ok, stderr) = import(&[
+        "--delay",
+        "random",
+        "--min-ms",
+        "1000",
+        "--max-ms",
+        "1000",
+        "--think-variables",
+    ]);
+    assert!(
+        ok && stderr.contains("`thinkMin` (1s) and `thinkMax` (1s)"),
+        "{stderr}"
+    );
+    let ts = read();
+    assert!(
+        ts.contains(r#"variables: { thinkMin: "1s", thinkMax: "1s" }"#)
+            && ts.contains("vu.vars.thinkMin"),
+        "{ts}"
+    );
     let skipped = validate(&[]);
-    assert!(skipped < Duration::from_millis(900), "default validation waited {skipped:?}");
+    assert!(
+        skipped < Duration::from_millis(900),
+        "default validation waited {skipped:?}"
+    );
     let one = validate(&["--think-time"]);
-    assert!(one >= Duration::from_millis(950) && one < Duration::from_millis(2800), "pause of 1s took {one:?}");
+    assert!(
+        one >= Duration::from_millis(950) && one < Duration::from_millis(2800),
+        "pause of 1s took {one:?}"
+    );
     // Changing the profile's variables changes the pause, the flow stays as it is.
-    std::fs::write(&out, ts.replace(r#"thinkMin: "1s""#, r#"thinkMin: "3s""#).replace(r#"thinkMax: "1s""#, r#"thinkMax: "3s""#)).unwrap();
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .replace(r#"thinkMin: "1s""#, r#"thinkMin: "3s""#)
+            .replace(r#"thinkMax: "1s""#, r#"thinkMax: "3s""#),
+    )
+    .unwrap();
     let three = validate(&["--think-time"]);
-    assert!(three >= Duration::from_millis(2950) && three < Duration::from_secs(8), "pause of 3s took {three:?}");
+    assert!(
+        three >= Duration::from_millis(2950) && three < Duration::from_secs(8),
+        "pause of 3s took {three:?}"
+    );
     // Gaussian with renamed variables, and a fixed pause with its own name.
-    let (ok, stderr) = import(&["--delay", "gaussian", "--min-ms", "2000", "--max-ms", "2000", "--think-min-var", "shortest", "--think-max-var", "longest"]);
+    let (ok, stderr) = import(&[
+        "--delay",
+        "gaussian",
+        "--min-ms",
+        "2000",
+        "--max-ms",
+        "2000",
+        "--think-min-var",
+        "shortest",
+        "--think-max-var",
+        "longest",
+    ]);
     assert!(ok, "{stderr}");
-    let ts = std::fs::read_to_string(&out).unwrap();
-    assert!(ts.contains(r#"shortest: "2s""#) && ts.contains("vu.vars.longest") && !ts.contains("thinkMin"), "{ts}");
+    let ts = read();
+    assert!(
+        ts.contains(r#"shortest: "2s""#)
+            && ts.contains("vu.vars.longest")
+            && !ts.contains("thinkMin"),
+        "{ts}"
+    );
     let two = validate(&["--think-time"]);
-    assert!(two >= Duration::from_millis(1950) && two < Duration::from_secs(6), "{two:?}");
-    let (ok, stderr) = import(&["--delay", "fixed", "--fixed-ms", "1500", "--think-var", "wait"]);
+    assert!(
+        two >= Duration::from_millis(1950) && two < Duration::from_secs(6),
+        "{two:?}"
+    );
+    let (ok, stderr) = import(&[
+        "--delay",
+        "fixed",
+        "--fixed-ms",
+        "1500",
+        "--think-var",
+        "wait",
+    ]);
     assert!(ok, "{stderr}");
-    let ts = std::fs::read_to_string(&out).unwrap();
-    assert!(ts.contains(r#"wait: "1500ms""#) && ts.contains("vu.vars.wait"), "{ts}");
+    let ts = read();
+    assert!(
+        ts.contains(r#"wait: "1500ms""#) && ts.contains("vu.vars.wait"),
+        "{ts}"
+    );
     let fixed = validate(&["--think-time"]);
-    assert!(fixed >= Duration::from_millis(1450) && fixed < Duration::from_secs(5), "{fixed:?}");
-    std::fs::write(&out, ts.replace(r#"wait: "1500ms""#, r#"wait: "2s""#)).unwrap();
+    assert!(
+        fixed >= Duration::from_millis(1450) && fixed < Duration::from_secs(5),
+        "{fixed:?}"
+    );
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace(r#"wait: "1500ms""#, r#"wait: "2s""#)).unwrap();
     assert!(validate(&["--think-time"]) >= Duration::from_millis(1950));
     // Refusals: a bad name, a range the wrong way round, a mode without a range.
     let (ok, stderr) = import(&["--delay", "random", "--think-min-var", "2fast"]);
     assert!(!ok && stderr.contains("`2fast`"), "{stderr}");
-    let (ok, stderr) = import(&["--delay", "random", "--min-ms", "9000", "--max-ms", "1000", "--think-variables"]);
-    assert!(!ok && stderr.contains("longer than the maximum"), "{stderr}");
+    let (ok, stderr) = import(&[
+        "--delay",
+        "random",
+        "--min-ms",
+        "9000",
+        "--max-ms",
+        "1000",
+        "--think-variables",
+    ]);
+    assert!(
+        !ok && stderr.contains("longer than the maximum"),
+        "{stderr}"
+    );
     let (ok, stderr) = import(&["--delay", "none", "--think-variables"]);
     assert!(!ok && stderr.contains("only apply"), "{stderr}");
     // A name the delay mode does not use is refused, not ignored.
     let (ok, stderr) = import(&["--delay", "random", "--think-var", "wait"]);
-    assert!(!ok && stderr.contains("`--think-var` does not apply to the random delay"), "{stderr}");
-    let (ok, stderr) = import(&["--delay", "fixed", "--think-min-var", "a", "--think-max-var", "a"]);
+    assert!(
+        !ok && stderr.contains("`--think-var` does not apply to the random delay"),
+        "{stderr}"
+    );
+    let (ok, stderr) = import(&[
+        "--delay",
+        "fixed",
+        "--think-min-var",
+        "a",
+        "--think-max-var",
+        "a",
+    ]);
     assert!(!ok && stderr.contains("`--think-min-var` and `--think-max-var` do not apply to the fixed delay, which uses `--think-var`"), "{stderr}");
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
-
 
 #[test]
 fn websocket_validation_captures_a_rejection_body_sent_after_the_headers() {
@@ -962,7 +1787,9 @@ fn websocket_validation_captures_a_rejection_body_sent_after_the_headers() {
     let address = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let mut reader = BufReader::new(&mut socket);
         loop {
             let mut line = String::new();
@@ -973,10 +1800,14 @@ fn websocket_validation_captures_a_rejection_body_sent_after_the_headers() {
         }
         socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nX-Reason: token\r\nConnection: close\r\n\r\n").unwrap();
         std::thread::sleep(Duration::from_millis(75));
-        socket.write_all(b"4\r\nbad \r\n6\r\ntoken!\r\n0\r\n\r\n").unwrap();
+        socket
+            .write_all(b"4\r\nbad \r\n6\r\ntoken!\r\n0\r\n\r\n")
+            .unwrap();
     });
-    write_module(&plan, &format!(
-        r#"import {{ flow }} from "breaktest";
+    write_module(
+        &plan,
+        &format!(
+            r#"import {{ flow }} from "breaktest";
 export default flow({{ name: "main", onError: "continue" }}, async vu => {{
     const reply = await vu.wsConnect({{ socketId: "test", url: "ws://{address}/upgrade", timeout: "3s" }});
     if (reply.ok || reply.status !== 401 || reply.header("X-Reason") !== "token" || reply.text() !== "bad token!") {{
@@ -984,30 +1815,70 @@ export default flow({{ name: "main", onError: "continue" }}, async vu => {{
     }}
     vu.sample("Read rejected handshake", 0);
 }});"#
-    ));
+        ),
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg("validate").arg(&plan).arg("--events").output().unwrap();
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
     peer.join().unwrap();
     let events = events(output.stdout);
-    let sample = events.iter().find(|e| e["name"] == "WS Connect" && e["type"] == "sample").unwrap();
+    let sample = events
+        .iter()
+        .find(|e| e["name"] == "WS Connect" && e["type"] == "sample")
+        .unwrap();
     assert_eq!(sample["status"], 401);
-    assert!(sample["requestHeaders"].as_str().unwrap().starts_with("GET /upgrade HTTP/1.1"));
-    assert!(sample["responseHeaders"].as_str().unwrap().contains("x-reason: token"));
+    assert!(
+        sample["requestHeaders"]
+            .as_str()
+            .unwrap()
+            .starts_with("GET /upgrade HTTP/1.1")
+    );
+    assert!(
+        sample["responseHeaders"]
+            .as_str()
+            .unwrap()
+            .contains("x-reason: token")
+    );
     assert_eq!(sample["responseBody"], "bad token!");
     assert_eq!(sample["received"], 10);
-    assert!(events.iter().any(|e| e["type"] == "sample" && e["name"] == "Read rejected handshake"), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "sample" && e["name"] == "Read rejected handshake"),
+        "{events:?}"
+    );
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_events_carry_the_request_as_sent() {
     let (plan, _) = fixture();
-    write_flow(&plan, "  await vu.transaction('Visit', async () => {\n    await vu.post('/submit', { name: 'Home', headers: { 'X-Sent': 'hello' }, body: 'a=1&b=2' });\n    await vu.post('/bin', { name: 'Bin', body: { file: 'bin.dat' } });\n  });");
+    write_flow(
+        &plan,
+        "  await vu.transaction('Visit', async () => {\n    await vu.post('/submit', { name: 'Home', headers: { 'X-Sent': 'hello' }, body: 'a=1&b=2' });\n    await vu.post('/bin', { name: 'Bin', body: { file: 'bin.dat' } });\n  });",
+    );
     std::fs::write(plan.parent().unwrap().join("bin.dat"), [0xff, 0x00, 0x80]).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
-    let samples: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|e: &serde_json::Value| e["type"] == "sample" && e["kind"] == "request").collect();
-    assert_eq!(samples.len(), 2, "{text}{}", String::from_utf8_lossy(&output.stderr));
+    let samples: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|e: &serde_json::Value| e["type"] == "sample" && e["kind"] == "request")
+        .collect();
+    assert_eq!(
+        samples.len(),
+        2,
+        "{text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let first = &samples[0];
     assert_eq!(first["method"], "POST");
     assert!(first["url"].as_str().unwrap().ends_with("/submit"));
@@ -1029,7 +1900,10 @@ fn validation_events_keep_complete_text_and_image_bodies() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let raw_text = format!("{{\"text\":\"{}response end\"}}", "x".repeat(70_000));
-    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>", "x".repeat(1_100_000));
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>",
+        "x".repeat(1_100_000)
+    );
     let (expected_text, image_size) = (raw_text.clone(), svg.len());
     let server = std::thread::spawn(move || {
         for (mime, body) in [
@@ -1043,7 +1917,9 @@ fn validation_events_keep_complete_text_and_image_bodies() {
             loop {
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" { break; }
+                if line == "\r\n" {
+                    break;
+                }
                 if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                     len = value.trim().parse().unwrap();
                 }
@@ -1053,20 +1929,50 @@ fn validation_events_keep_complete_text_and_image_bodies() {
             socket.write_all(body).unwrap();
         }
     });
-    let dir = std::env::temp_dir().join(format!("bt-validation-bodies-{}-{}", std::process::id(), address.port()));
-    let plan = project(&dir, address, "  await vu.post('/text', { body: 'x'.repeat(70_000) + 'request end' });\n  await vu.get('/svg');\n  await vu.get('/jpeg');", "{ flow: main, loops: 1 }");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let samples: Vec<_> = events(output.stdout).into_iter().filter(|e| e["type"] == "sample").collect();
+    let dir = std::env::temp_dir().join(format!(
+        "bt-validation-bodies-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
+    let plan = project(
+        &dir,
+        address,
+        "  await vu.post('/text', { body: 'x'.repeat(70_000) + 'request end' });\n  await vu.get('/svg');\n  await vu.get('/jpeg');",
+        "{ flow: main, loops: 1 }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("validate")
+        .arg(&plan)
+        .arg("--events")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let samples: Vec<_> = events(output.stdout)
+        .into_iter()
+        .filter(|e| e["type"] == "sample")
+        .collect();
     assert_eq!(samples.len(), 3);
     server.join().unwrap();
-    assert_eq!(samples[0]["requestBody"].as_str().unwrap(), "x".repeat(70_000) + "request end");
+    assert_eq!(
+        samples[0]["requestBody"].as_str().unwrap(),
+        "x".repeat(70_000) + "request end"
+    );
     assert_eq!(samples[0]["responseBody"].as_str().unwrap(), expected_text);
     assert_eq!(samples[0]["responseBodyTruncated"], false);
     assert!(samples[1]["responseBody"].is_null());
     assert_eq!(samples[1]["responseImage"]["mimeType"], "image/svg+xml");
     assert_eq!(samples[1]["responseImage"]["size"], image_size);
-    assert_eq!(samples[1]["responseImage"]["base64"].as_str().unwrap().len(), image_size.div_ceil(3) * 4);
+    assert_eq!(
+        samples[1]["responseImage"]["base64"]
+            .as_str()
+            .unwrap()
+            .len(),
+        image_size.div_ceil(3) * 4
+    );
     assert_eq!(samples[2]["responseImage"]["mimeType"], "image/jpeg");
     assert_eq!(samples[2]["responseImage"]["base64"], "/9j/AQ==");
     std::fs::remove_dir_all(dir).unwrap();
@@ -1076,45 +1982,79 @@ fn validation_events_keep_complete_text_and_image_bodies() {
 fn a_project_checks_the_same_from_inside_its_folder() {
     let dir = std::env::temp_dir().join(format!("bt-process-relative-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    project(&dir, "localhost", "  await vu.get('/', { name: 'Home' });", "{ flow: main, loops: 1 }");
-    for (folder, target) in [(&dir, "breaktest.config.ts"), (&dir, "./breaktest.config.ts"), (&dir, "."), (&dir.join("flows"), "../breaktest.config.ts"), (&dir.join("flows"), "..")] {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).current_dir(folder).arg("check").arg(target).args(["--format", "json"]).output().unwrap();
+    project(
+        &dir,
+        "localhost",
+        "  await vu.get('/', { name: 'Home' });",
+        "{ flow: main, loops: 1 }",
+    );
+    for (folder, target) in [
+        (&dir, "breaktest.config.ts"),
+        (&dir, "./breaktest.config.ts"),
+        (&dir, "."),
+        (&dir.join("flows"), "../breaktest.config.ts"),
+        (&dir.join("flows"), ".."),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .current_dir(folder)
+            .arg("check")
+            .arg(target)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{target}: {text}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{target}: {text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let report: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(report["errors"], 0, "{target}: {text}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A plan in the old text format, or a project folder of one, is refused by every command
-/// with what to use instead, and nothing is written.
+/// A folder with only a `breaktest.yaml` is not a project: every command says it needs a
+/// `breaktest.config.ts`, and nothing is written.
 #[test]
-fn every_command_refuses_a_yaml_plan() {
-    let dir = std::env::temp_dir().join(format!("bt-process-yaml-{}", std::process::id()));
+fn a_folder_without_a_typescript_config_is_not_a_project() {
+    let dir = std::env::temp_dir().join(format!("bt-process-no-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("flows")).unwrap();
-    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\ninclude: [flows/]\n").unwrap();
-    std::fs::write(dir.join("flows/main.yaml"), "steps:\n  - request: {name: Home, url: 'http://127.0.0.1:9/'}\n").unwrap();
-    std::fs::write(dir.join("shop.yaml"), "version: 3\nname: Shop\n").unwrap();
-    std::fs::write(dir.join("shop.har"), r#"{"log": {"entries": []}}"#).unwrap();
-    let before: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-    let refused = |args: &[&std::ffi::OsStr]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("breaktest.yaml"), "name: P\n").unwrap();
+    let before: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    for args in [
+        vec!["check"],
+        vec!["validate"],
+        vec!["run", "--test", "load", "--quiet"],
+        vec!["pack"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg(args[0])
+            .arg(&dir)
+            .args(&args[1..])
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!output.status.success(), "{args:?}: {text}");
-        assert!(text.contains("YAML plans are no longer supported; this version runs TypeScript projects (breaktest.config.ts)"), "{args:?}: {text}");
-    };
-    for target in [dir.as_os_str(), dir.join("breaktest.yaml").as_os_str(), dir.join("shop.yaml").as_os_str()] {
-        refused(&["check".as_ref(), target]);
-        refused(&["validate".as_ref(), target]);
-        refused(&["run".as_ref(), target, "--test".as_ref(), "load".as_ref(), "--quiet".as_ref()]);
-        refused(&["pack".as_ref(), target]);
+        assert!(
+            text.contains("breaktest.config.ts") && text.contains("not a"),
+            "{args:?}: {text}"
+        );
     }
-    refused(&["import-har".as_ref(), dir.join("shop.har").as_os_str(), "--into".as_ref(), dir.as_os_str()]);
-    // Studio's browser transport refuses before it listens.
-    refused(&["studio".as_ref(), dir.as_os_str(), "--no-open".as_ref()]);
-    let after: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    let after: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(before.len(), after.len(), "nothing was written: {after:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1122,18 +2062,39 @@ fn every_command_refuses_a_yaml_plan() {
 #[test]
 fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
     let (plan, _) = fixture();
-    write_flow(&plan, "  await vu.get('/', { name: 'Wrong status', check: { status: 201 } });");
-    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
+    write_flow(
+        &plan,
+        "  await vu.get('/', { name: 'Wrong status', check: { status: 201 } });",
+    );
+    edit_config(
+        &plan,
+        "{ flow: main, pacing: '10ms' }",
+        "{ flow: main, loops: 1 }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
         .args(["--test", "load", "--events", "--workers", "1"])
-        .env("BT_STUDIO_RUN_DETAILS", "1").env_remove("BT_DB_URL").output().unwrap();
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
     let events = events(output.stdout);
-    let error = events.iter().filter(|e| e["type"] == "tick")
+    let error = events
+        .iter()
+        .filter(|e| e["type"] == "tick")
         .flat_map(|e| e["recentErrors"].as_array().cloned().unwrap_or_default())
-        .find(|e| e["name"] == "Wrong status").unwrap_or_else(|| panic!("no live error: {events:?}"));
+        .find(|e| e["name"] == "Wrong status")
+        .unwrap_or_else(|| panic!("no live error: {events:?}"));
     assert_eq!(error["responseBody"], "ok", "{error}");
     assert_eq!(error["protocol"], "HTTP/1.1", "{error}");
-    assert!(error["responseHeaders"].as_str().unwrap().starts_with("HTTP/1.1 200"), "{error}");
+    assert!(
+        error["responseHeaders"]
+            .as_str()
+            .unwrap()
+            .starts_with("HTTP/1.1 200"),
+        "{error}"
+    );
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
@@ -1141,24 +2102,45 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
 fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     let (plan, _) = fixture_with_delay(Duration::from_millis(5));
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
-    edit_config(&plan, "duration: '30s'", r#"duration: '5s', thresholds: [
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        r#"duration: '5s', thresholds: [
         { scope: 'request', metric: 'errorPct', lte: 50 },
         { scope: 'request', metric: 'peakRpm', gte: 1 },
         { scope: 'transaction', name: 'Visit', metric: 'p95Ms', condition: '>', limit: 0 },
-    ]"#);
-    write_flow(&plan, r#"await vu.transaction('Visit', async () => {
+    ]"#,
+    );
+    write_flow(
+        &plan,
+        r#"await vu.transaction('Visit', async () => {
         await vu.get('/', { name: 'Good' });
         await vu.get('/', { name: 'Bad', check: {status: 404} });
-    });"#);
-    let run = |command: &str| Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg(command).arg(&plan).args(["--test", "load", "--events"]).output().unwrap();
+    });"#,
+    );
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg(command)
+            .arg(&plan)
+            .args(["--test", "load", "--events"])
+            .output()
+            .unwrap()
+    };
     let pass = run("run");
-    assert!(pass.status.success(), "{}", String::from_utf8_lossy(&pass.stderr));
+    assert!(
+        pass.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pass.stderr)
+    );
     let summary = events(pass.stdout).pop().unwrap();
     assert_eq!(summary["thresholds"][0]["observed"], 50.0);
     assert_eq!(summary["thresholds"][1]["passed"], true);
-    let all = summary["thresholdBaseline"].as_array().unwrap().iter()
-        .find(|r| r["scope"] == "request" && r["name"].is_null()).unwrap();
+    let all = summary["thresholdBaseline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["scope"] == "request" && r["name"].is_null())
+        .unwrap();
     assert_eq!(all["count"], 2);
     assert_eq!(all["values"]["errorPct"], 50.0);
     assert_eq!(all["values"]["peakRpm"], 1.0);
@@ -1187,9 +2169,16 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     write_flow(&plan, VISIT);
     let validate = run("validate");
     assert!(validate.status.success());
-    assert_eq!(events(validate.stdout).pop().unwrap()["thresholds"], serde_json::json!([]));
+    assert_eq!(
+        events(validate.stdout).pop().unwrap()["thresholds"],
+        serde_json::json!([])
+    );
     edit_config(&plan, "lt: 50", "lt: 101");
-    let bad = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).output().unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("check")
+        .arg(&plan)
+        .output()
+        .unwrap();
     assert!(!bad.status.success());
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
@@ -1197,31 +2186,64 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
 #[test]
 fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
     let tmp = tempfile::tempdir().unwrap();
-    let plan = project(tmp.path(), "localhost", r#"
+    let plan = project(
+        tmp.path(),
+        "localhost",
+        r#"
         await vu.transaction("Visit", async () => {
             vu.sample("Page", 10);
             vu.sample("Page", 20);
             vu.sample("Page", 900, false);
         });
-    "#, "{ flow: main, loops: 1 }");
-    let run = |name: &str| Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg("run").arg(&plan).args(["--test", "load", "--run-name", name, "--description", "comparison"])
-        .env_remove("BT_DB_URL").stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    "#,
+        "{ flow: main, loops: 1 }",
+    );
+    let run = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args([
+                "--test",
+                "load",
+                "--run-name",
+                name,
+                "--description",
+                "comparison",
+            ])
+            .env_remove("BT_DB_URL")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
     let children = [run("Baseline"), run("Repeat")];
     for child in children {
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
-    let history = |root: &Path, id: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
-        command.arg("results").arg("--results-dir").arg(root);
-        if let Some(id) = id { command.args(["--run-id", id]); }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // `bt --format json results <args> --results-dir <root>`.
+    let results = |root: &Path, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(["--format", "json", "results"])
+            .args(args)
+            .arg("--results-dir")
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
+    let history = |root: &Path| results(root, &["list"]);
     let root = tmp.path().join("results");
-    let list = history(&root, None);
+    let list = history(&root);
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_ne!(list[0]["id"], list[1]["id"]);
     assert_ne!(list[0]["name"], list[1]["name"]);
@@ -1230,41 +2252,84 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         assert_eq!(record["status"], "finished");
         assert_eq!(record["maxVus"], 1);
         let id = record["id"].as_str().unwrap();
-        let detail = history(&root, Some(id));
-        assert_eq!(detail["requests"][0]["parent"], "Visit");
-        assert_eq!(detail["requests"][0]["p95"], 19.5);
-        assert_eq!(detail["transactions"][0]["count"], 1);
-        let dashboard = |root: &Path, flags: &[&str]| {
-            let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg("--results-dir").arg(root)
-                .args(["--run-id", id]).args(flags).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        let shown = results(&root, &["show", id]);
+        assert_eq!(shown["run"], *record);
+        assert_eq!(shown["requests"][0]["parent"], "Visit");
+        assert_eq!(shown["requests"][0]["p95"], 19.5);
+        assert_eq!(shown["transactions"][0]["count"], 1);
+        let detail = bt_results::statistics(&root, id).unwrap();
+        // Studio's view of the run, read in process.
+        let studio = |root: &Path| -> serde_json::Value {
+            serde_json::from_str(bt_results::dashboard(root, id).unwrap().json()).unwrap()
+        };
+        let final_statistics = |dashboard: &serde_json::Value| -> bt_results::Statistics {
+            serde_json::from_value(dashboard["finalStatistics"].clone()).unwrap()
         };
         let check_chart = |root: &Path| {
-            let data = dashboard(root, &["--dashboard"]);
+            let data = results(root, &["dashboard", id]);
             let ticks = data["ticks"].as_array().unwrap();
-            assert_eq!(ticks.iter().filter_map(|t| t["users"].as_i64()).max(), Some(1));
-            let rows: Vec<_> = ticks.iter().flat_map(|t| t["rows"].as_array().unwrap()).collect();
-            assert_eq!(rows.iter().filter(|r| r["kind"] == "custom").map(|r| r["count"].as_i64().unwrap()).sum::<i64>(), 3);
-            assert_eq!(rows.iter().filter(|r| r["kind"] == "transaction").map(|r| r["count"].as_i64().unwrap()).sum::<i64>(), 1);
+            assert_eq!(
+                ticks.iter().filter_map(|t| t["users"].as_i64()).max(),
+                Some(1)
+            );
+            let rows: Vec<_> = ticks
+                .iter()
+                .flat_map(|t| t["rows"].as_array().unwrap())
+                .collect();
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r["kind"] == "custom")
+                    .map(|r| r["count"].as_i64().unwrap())
+                    .sum::<i64>(),
+                3
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r["kind"] == "transaction")
+                    .map(|r| r["count"].as_i64().unwrap())
+                    .sum::<i64>(),
+                1
+            );
             assert_eq!(data["summary"]["requests"], 0);
             assert_eq!(data["summary"]["errors"], 1);
-            let series = r#"["custom","Page","Visit"]"#;
-            let points = dashboard(root, &["--scatter", series]);
-            assert_eq!(points.as_array().unwrap().len(), 3);
-            assert!(points.as_array().unwrap().iter().any(|p| p[1] == 900000 && p[2] == false));
-            let range = dashboard(root, &["--window","[0,60]"]);
-            assert!(range.as_array().unwrap().iter().any(|r| r["name"]=="Page" && r["count"]==3 && r["errors"]==1 && r["p95Ms"]==19.5));
+            let series = ("custom".into(), "Page".into(), Some("Visit".into()));
+            let points = bt_results::scatter(root, id, &series, None).unwrap();
+            assert_eq!(points.len(), 3);
+            assert!(points.iter().any(|p| p.duration_us == 900000 && !p.ok));
+            let range = results(root, &["show", id, "--from", "0", "--to", "60"]);
+            assert!(
+                range["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["name"] == "Page"
+                        && r["count"] == 3
+                        && r["errors"] == 1
+                        && r["p95Ms"] == 19.5)
+            );
         };
         let cache = root.join(id).join("studio-dashboard-v1.zst");
-        assert!(cache.is_file(), "projection must be ready when the run finishes");
-        let cached = dashboard(&root, &["--studio-dashboard"]);
-        assert!(cached["summary"]["thresholdBaseline"].as_array().unwrap().iter()
-            .any(|row| row["scope"] == "transaction" && row["name"] == "Visit"));
-        assert_eq!(cached["finalStatistics"], detail);
-        assert!(cached["series"].as_array().unwrap().contains(&serde_json::json!(["custom","Page","Visit"])));
+        assert!(
+            cache.is_file(),
+            "projection must be ready when the run finishes"
+        );
+        let cached = studio(&root);
+        assert!(
+            cached["summary"]["thresholdBaseline"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["scope"] == "transaction" && row["name"] == "Visit")
+        );
+        assert_eq!(final_statistics(&cached), detail);
+        assert!(
+            cached["series"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(["custom", "Page", "Visit"]))
+        );
         std::fs::write(&cache, b"truncated").unwrap();
-        assert_eq!(dashboard(&root, &["--studio-dashboard"]), cached);
+        assert_eq!(studio(&root), cached);
         check_chart(&root);
         let totals = &record["totals"]["requests"];
         assert_eq!(totals["count"], 3);
@@ -1273,29 +2338,39 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
 
         let archive = tmp.path().join(format!("{id}.btresult"));
         let archive_path = archive.to_str().unwrap();
-        dashboard(&root, &["--export", archive_path]);
+        results(&root, &["export", id, archive_path]);
         let standalone = tempfile::tempdir().unwrap();
         for _ in 0..2 {
-            let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results")
-                .arg("--results-dir").arg(standalone.path()).arg("--import").arg(&archive)
-                .output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            // The run's whole record, its threshold baseline too.
+            let mut imported = results(standalone.path(), &["import", archive_path]);
+            assert!(imported["thresholdBaseline"].is_array());
+            imported
+                .as_object_mut()
+                .unwrap()
+                .remove("thresholdBaseline");
+            assert_eq!(imported, *record);
         }
-        assert_eq!(history(standalone.path(), None), serde_json::json!([record]));
-        assert_eq!(dashboard(standalone.path(), &["--studio-dashboard"]), cached);
+        assert_eq!(history(standalone.path()), serde_json::json!([record]));
+        assert_eq!(studio(standalone.path()), cached);
         check_chart(standalone.path());
 
         // Enterprise publishes just the sealed data directory under its storage ID.
         let imported = tempfile::tempdir().unwrap();
         std::fs::rename(root.join(id).join("data"), imported.path().join(id)).unwrap();
-        let published = history(imported.path(), None);
+        let published = history(imported.path());
         assert_eq!(published[0]["totals"], record["totals"]);
         assert_eq!(published[0]["maxVus"], 1);
-        assert_eq!(history(imported.path(), Some(id)), detail);
+        assert_eq!(bt_results::statistics(imported.path(), id).unwrap(), detail);
         check_chart(imported.path());
-        let imported_chart = dashboard(imported.path(), &["--studio-dashboard"]);
-        assert_eq!(imported_chart["finalStatistics"], detail);
-        assert!(!imported.path().join(id).join("studio-dashboard-v1.zst").exists());
+        let imported_chart = studio(imported.path());
+        assert_eq!(final_statistics(&imported_chart), detail);
+        assert!(
+            !imported
+                .path()
+                .join(id)
+                .join("studio-dashboard-v1.zst")
+                .exists()
+        );
         assert!(!imported.path().join(id).join("run.json").exists());
     }
 }
@@ -1303,28 +2378,58 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
 #[test]
 fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
     let root = tempfile::tempdir().unwrap();
-    let plan = project(root.path(), "localhost", r#"
+    let plan = project(
+        root.path(),
+        "localhost",
+        r#"
         await vu.transaction("Visit", async () => {
             vu.sample("Page", 10);
             vu.sample("Page", 20, false);
         });
         await vu.transaction("Other", async () => { vu.sample("Page", 99); });
         await vu.sleep("5s");
-    "#, "{ flow: main, loops: 1 }");
+    "#,
+        "{ flow: main, loops: 1 }",
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg("run").arg(plan).args(["--test", "load", "--control", "--events", "--workers", "1"])
-        .env("BT_STUDIO_RUN_DETAILS", "1").env_remove("BT_DB_URL")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--control", "--events", "--workers", "1"])
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .env_remove("BT_DB_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut subscribed = false;
     let mut recovered = Vec::new();
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-        if !subscribed && event["type"] == "tick" && event["rows"].as_array().unwrap().iter().any(|r| r["name"] == "Other") {
-            writeln!(child.stdin.as_mut().unwrap(), r#"{{"scatter":["custom","Page","Visit"]}}"#).unwrap();
+        if !subscribed
+            && event["type"] == "tick"
+            && event["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == "Other")
+        {
+            writeln!(
+                child.stdin.as_mut().unwrap(),
+                r#"{{"scatter":["custom","Page","Visit"]}}"#
+            )
+            .unwrap();
             subscribed = true;
         }
-        if recovered.is_empty() && event["type"] == "scatterHistory" && event["points"].as_array().unwrap().len() == 2 {
-            recovered = event["points"].as_array().unwrap().iter().map(|p| (p[1].as_i64().unwrap(),p[2].as_bool().unwrap())).collect();
+        if recovered.is_empty()
+            && event["type"] == "scatterHistory"
+            && event["points"].as_array().unwrap().len() == 2
+        {
+            recovered = event["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p[1].as_i64().unwrap(), p[2].as_bool().unwrap()))
+                .collect();
             writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
         }
     }
@@ -1338,86 +2443,182 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
     let (plan, _) = fixture();
     let dir = plan.parent().unwrap();
-    write_flow(&plan, "  vu.sample('Warmup', 400); await vu.sleep('800ms'); vu.sample('Measure', 12); await vu.get('/', {name:'Failed check', check:{status:201}}); await vu.sleep('400ms');");
-    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
-    let run = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
-        .args(["--test","load"]).env_remove("BT_DB_URL").output().unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    let results = |args: &[&str]| -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg(&plan).args(args).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    write_flow(
+        &plan,
+        "  vu.sample('Warmup', 400); await vu.sleep('800ms'); vu.sample('Measure', 12); await vu.get('/', {name:'Failed check', check:{status:201}}); await vu.sleep('400ms');",
+    );
+    edit_config(
+        &plan,
+        "{ flow: main, pacing: '10ms' }",
+        "{ flow: main, loops: 1 }",
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load"])
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // The project's saved runs, as `bt --format json results <project>` lists them.
+    let results = || -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(["--format", "json", "results"])
+            .arg(&plan)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice(&output.stdout).unwrap()
     };
+    // Studio edits and reads charts in process.
+    let root = bt_results::directory(&plan);
     let edit = |change: Value, success: bool| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("results").arg(&plan).arg("--edit")
-            .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), &change).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.success(),success,"editing {change}: {}",String::from_utf8_lossy(&output.stderr));
+        let outcome = serde_json::from_value(change.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|change| bt_results::edit(&root, change).map_err(String::from));
+        assert_eq!(outcome.is_ok(), success, "editing {change}: {outcome:?}");
     };
-    let original = results(&[])[0]["id"].as_str().unwrap().to_owned();
-    edit(json!({"action":"rename","id":original,"name":"Baseline","description":"A saved run"}),true);
-    let initial = results(&[]);
-    assert_eq!(initial[0]["name"],"Baseline");
-    let duration = (initial[0]["endedMs"].as_i64().unwrap()-initial[0]["startedMs"].as_i64().unwrap()) as f64/1000.0;
+    let series = |id: &str, name: &str| {
+        let series = ("custom".to_owned(), name.to_owned(), None);
+        bt_results::scatter(&root, id, &series, None).unwrap()
+    };
+    let dashboard = |id: &str| -> Value {
+        serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap()
+    };
+    let chart = |id: &str, range: [f64; 2], width: f64| {
+        serde_json::to_value(bt_results::chart_window(&root, id, range, width).unwrap()).unwrap()
+    };
+    let window =
+        |id: &str, range: [f64; 2]| bt_results::window_statistics(&root, id, range).unwrap().0;
+    let original = results()[0]["id"].as_str().unwrap().to_owned();
+    edit(
+        json!({"action":"rename","id":original,"name":"Baseline","description":"A saved run"}),
+        true,
+    );
+    let initial = results();
+    assert_eq!(initial[0]["name"], "Baseline");
+    let duration = (initial[0]["endedMs"].as_i64().unwrap()
+        - initial[0]["startedMs"].as_i64().unwrap()) as f64
+        / 1000.0;
     // Startup can take longer than the gap assumed by a fixed trim boundary.
     // Pick an actual point between the two recorded samples.
-    let sample_ms=|name:&str| {
-        let key=json!(["custom",name,null]).to_string();
-        results(&["--run-id",&original,"--scatter",&key])[0][0].as_i64().unwrap()
-    };
-    let start=(sample_ms("Warmup")+sample_ms("Measure")-2*initial[0]["startedMs"].as_i64().unwrap()) as f64/2000.;
-    edit(json!({"action":"trim","id":original,"start":start,"end":duration,"copy":true}),true);
-    let list = results(&[]);
-    let copy = list.as_array().unwrap().iter().find(|r|r["id"]!=original).unwrap();
+    let sample_ms = |name: &str| series(&original, name)[0].at_ms;
+    let start = (sample_ms("Warmup") + sample_ms("Measure")
+        - 2 * initial[0]["startedMs"].as_i64().unwrap()) as f64
+        / 2000.;
+    edit(
+        json!({"action":"trim","id":original,"start":start,"end":duration,"copy":true}),
+        true,
+    );
+    let list = results();
+    let copy = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] != original)
+        .unwrap();
     let id = copy["id"].as_str().unwrap();
-    assert_eq!(copy["description"],"A saved run");
+    assert_eq!(copy["description"], "A saved run");
     assert!((copy["seconds"].as_f64().unwrap() - (duration - start)).abs() < 0.00001);
-    let dashboard = || results(&["--run-id",id,"--studio-dashboard"]);
-    let before = dashboard();
-    assert_eq!(before["startMs"],copy["startedMs"]);
+    let before = dashboard(id);
+    assert_eq!(before["startMs"], copy["startedMs"]);
     assert!(!before["runErrors"].as_array().unwrap().is_empty());
-    let series = ["--run-id",id,"--scatter",r#"["custom","Measure",null]"#];
-    assert_eq!(results(&series).as_array().unwrap().len(),1);
-    assert!(before["finalStatistics"]["requests"].as_array().unwrap().iter().all(|r|r["name"]!="Warmup"));
-    edit(json!({"action":"clear","id":id,"raw":false,"errors":true}),true);
-    assert!(dashboard()["runErrors"].as_array().unwrap().is_empty());
-    assert_eq!(results(&series).as_array().unwrap().len(),1);
-    let zoom=results(&["--run-id",id,"--window","[0,5]","--chart-width","0.01"]);
-    assert_eq!(zoom["width"],0.01);
-    assert!(zoom["observed"].as_array().unwrap().iter().any(|series|
-        series[0]=="custom" && series[1]=="Measure" && series[2][0][1]==12.));
-    assert!(zoom["ticks"].as_array().unwrap().iter().flat_map(|t|t["rows"].as_array().unwrap()).any(|r|r["name"]=="Measure" && r["avgMs"]==12.));
-    edit(json!({"action":"clear","id":id,"raw":true,"errors":false}),true);
-    assert!(results(&series).as_array().unwrap().is_empty());
-    let window=results(&["--run-id",id,"--window","[0,5]"]);
-    assert!(window.as_array().unwrap().iter().any(|r|r["name"]=="Measure" && r["count"]==1 && r["p95Ms"].is_null()));
-    let fallback=results(&["--run-id",id,"--window","[0,5]","--chart-width","0.01"]);
-    assert_eq!(fallback["width"],1.);
-    let after = dashboard();
-    assert_eq!(before["finalStatistics"],after["finalStatistics"]);
-    assert_eq!(before["summary"],after["summary"]);
-    edit(json!({"action":"trim","id":id,"start":0,"end":0.5,"copy":false}),false);
-    edit(json!({"action":"delete","ids":[id,"../invalid"]}),false);
-    assert_eq!(results(&[]).as_array().unwrap().len(),2);
-    assert_eq!(results(&["--run-id",&original,"--studio-dashboard"])["runErrors"].as_array().unwrap().len(),1);
-    edit(json!({"action":"trim","id":original,"start":start,"end":duration,"copy":false}),true);
-    let trimmed = results(&["--run-id",&original,"--studio-dashboard"]);
-    assert!(trimmed["finalStatistics"]["requests"].as_array().unwrap().iter().all(|r|r["name"]!="Warmup"));
-    assert_eq!(results(&[]).as_array().unwrap().len(),2);
-    edit(json!({"action":"delete","ids":[id,original]}),true);
-    let orphan="interrupted-test";
-    let run_dir=dir.join("results").join(orphan);
+    assert_eq!(series(id, "Measure").len(), 1);
+    assert!(
+        before["finalStatistics"]["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["name"] != "Warmup")
+    );
+    edit(
+        json!({"action":"clear","id":id,"raw":false,"errors":true}),
+        true,
+    );
+    assert!(dashboard(id)["runErrors"].as_array().unwrap().is_empty());
+    assert_eq!(series(id, "Measure").len(), 1);
+    let zoom = chart(id, [0., 5.], 0.01);
+    assert_eq!(zoom["width"], 0.01);
+    assert!(
+        zoom["observed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|series| series[0] == "custom"
+                && series[1] == "Measure"
+                && series[2][0][1] == 12.)
+    );
+    assert!(
+        zoom["ticks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["rows"].as_array().unwrap())
+            .any(|r| r["name"] == "Measure" && r["avgMs"] == 12.)
+    );
+    edit(
+        json!({"action":"clear","id":id,"raw":true,"errors":false}),
+        true,
+    );
+    assert!(series(id, "Measure").is_empty());
+    assert!(
+        window(id, [0., 5.])
+            .iter()
+            .any(|r| r["name"] == "Measure" && r["count"] == 1 && r["p95Ms"].is_null())
+    );
+    let fallback = chart(id, [0., 5.], 0.01);
+    assert_eq!(fallback["width"], 1.);
+    let after = dashboard(id);
+    assert_eq!(before["finalStatistics"], after["finalStatistics"]);
+    assert_eq!(before["summary"], after["summary"]);
+    edit(
+        json!({"action":"trim","id":id,"start":0,"end":0.5,"copy":false}),
+        false,
+    );
+    edit(json!({"action":"delete","ids":[id,"../invalid"]}), false);
+    assert_eq!(results().as_array().unwrap().len(), 2);
+    assert_eq!(
+        dashboard(&original)["runErrors"].as_array().unwrap().len(),
+        1
+    );
+    edit(
+        json!({"action":"trim","id":original,"start":start,"end":duration,"copy":false}),
+        true,
+    );
+    let trimmed = dashboard(&original);
+    assert!(
+        trimmed["finalStatistics"]["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["name"] != "Warmup")
+    );
+    assert_eq!(results().as_array().unwrap().len(), 2);
+    edit(json!({"action":"delete","ids":[id,original]}), true);
+    let orphan = "interrupted-test";
+    let run_dir = dir.join("results").join(orphan);
     std::fs::create_dir_all(run_dir.join("data")).unwrap();
-    std::fs::write(run_dir.join("run.json"),json!({"id":orphan,"status":"unfinalized","name":"Interrupted"}).to_string()).unwrap();
-    let owner=std::fs::File::create(run_dir.join("data/writer.lock")).unwrap();
+    std::fs::write(
+        run_dir.join("run.json"),
+        json!({"id":orphan,"status":"unfinalized","name":"Interrupted"}).to_string(),
+    )
+    .unwrap();
+    let owner = std::fs::File::create(run_dir.join("data/writer.lock")).unwrap();
     owner.lock().unwrap();
-    assert_eq!(results(&[])[0]["status"],"unfinalized");
-    edit(json!({"action":"delete","ids":[orphan]}),false);
+    assert_eq!(results()[0]["status"], "unfinalized");
+    edit(json!({"action":"delete","ids":[orphan]}), false);
     drop(owner);
-    assert_eq!(results(&[])[0]["status"],"interrupted");
-    edit(json!({"action":"delete","ids":[orphan]}),true);
-    assert_eq!(results(&[]),json!([]));
+    assert_eq!(results()[0]["status"], "interrupted");
+    edit(json!({"action":"delete","ids":[orphan]}), true);
+    assert_eq!(results(), json!([]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1425,11 +2626,22 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
 fn default_local_results_never_block_a_run_but_requested_storage_does() {
     let (plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
-    edit_config(&plan, "duration: '30s'", "duration: '5s', thresholds: [{ scope: 'request', metric: 'errorPct', lte: 0 }]");
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        "duration: '5s', thresholds: [{ scope: 'request', metric: 'errorPct', lte: 0 }]",
+    );
     // A file where the results directory belongs: the store cannot open, like a read-only checkout.
     std::fs::write(plan.with_file_name("results"), "not a directory").unwrap();
-    let run = |extra: &[&str]| Command::new(env!("CARGO_BIN_EXE_bt"))
-        .arg("run").arg(&plan).args(["--test", "load"]).args(extra).output().unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", "load"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
     let plain = run(&[]);
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "{stderr}");
@@ -1438,7 +2650,9 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
     for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
         let required = run(extra);
         assert_eq!(required.status.code(), Some(1), "{extra:?}");
-        assert!(!String::from_utf8_lossy(&required.stderr).contains("running without local results"));
+        assert!(
+            !String::from_utf8_lossy(&required.stderr).contains("running without local results")
+        );
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }

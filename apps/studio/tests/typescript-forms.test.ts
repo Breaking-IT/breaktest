@@ -11,7 +11,7 @@ export default flow({ name: "Recorded" }, async (vu) => {
         // the login page
         const page = await vu.get("/login", {
             name: "Login page",
-            rec: "r1",
+            id: "r1",
             headers: { ...common, accept: "text/html" },
             extract: { csrf: { css: "input[name=csrf]" } },
             check: { status: 200 },
@@ -27,17 +27,17 @@ export default flow({ name: "Recorded" }, async (vu) => {
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const nodes = (text: string) => all(typescriptOutline(text).outline);
 const pick = (text: string, label: string) => nodes(text).find((n) => n.label === label);
-const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: getIn(model.data, model.path) as any, data: (model.data as any).flows.flow.steps[0] }; };
+const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: getIn(model.data, model.path) as any, data: (model.data as any) }; };
 /** A form edit: change the step's plan data and write it back. */
 function edit(text: string, label: string, change: (fields: any) => void): string {
-  const node = pick(text, label), model = formModel(text, node)!, plan = structuredClone(model.data) as any, item = plan.flows.flow.steps[0];
+  const node = pick(text, label), model = formModel(text, node)!, plan = structuredClone(model.data) as any, item = plan;
   change(model.kind === "think" ? item : item[model.kind]);
   return applyForm(text, text, node, plan);
 }
 
 test("a request written as data is read as plan fields", () => {
   const { data, model } = step(source, "Login page");
-  assert.deepEqual(data.request, { path: "/login", name: "Login page", rec: "r1", useHeaders: ["common"], headers: { accept: "text/html" }, extract: { csrf: { css: "input[name=csrf]" } }, assert: [{ status: 200 }] });
+  assert.deepEqual(data.request, { path: "/login", name: "Login page", id: "r1", useHeaders: ["common"], headers: { accept: "text/html" }, extract: { csrf: { css: "input[name=csrf]" } }, assert: [{ status: 200 }] });
   assert.match(model.notes.join(" "), /after the response/);
   const post = step(source, "POST /session/${page.extracted.csrf}").data.request;
   assert.deepEqual(post, { method: "POST", path: "/session/${page.extracted.csrf}", body: { json: { user: "${vu.state.user}", remember: true, tries: "${tries}" } }, query: { t: "${token}" } });
@@ -51,8 +51,8 @@ test("a form edit changes only that option and keeps comments, code and layout",
   const header = edit(source, "Login page", (r) => { r.headers.accept = "*/*"; r.headers["x-trace"] = "${vu.id}-1"; });
   assert.ok(header.includes('headers: { ...common, "accept": "*/*", "x-trace": `${vu.id}-1` }'), header);
   assert.ok(header.includes("// the login page") && header.includes('sample.fail("no csrf")'));
-  const removed = edit(source, "Login page", (r) => { delete r.rec; delete r.assert; });
-  assert.ok(!removed.includes("rec:") && !removed.includes("check:") && removed.includes("after(response, sample)"));
+  const removed = edit(source, "Login page", (r) => { delete r.id; delete r.assert; });
+  assert.ok(!removed.includes("id:") && !removed.includes("check:") && removed.includes("after(response, sample)"));
   assert.equal(typescriptOutline(removed).diagnostics.length, 0);
   const added = edit(source, "Login page", (r) => { r.timeout = "5s"; });
   assert.match(added, /check: \{ status: 200 \},\n {12}timeout: "5s",\n {12}after\(response/);
@@ -112,7 +112,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   const get = nodes(plain).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(get, nodes(plain).map((n) => n.label).join(", "));
   const read = formModel(plain, get)!;
-  assert.deepEqual((read.data as any).flows.flow.steps[0].request, {
+  assert.deepEqual((read.data as any).request, {
     path: "/account/${vu.vars.csrf}",
     query: { token: "${vu.vars.csrf}" },
     useHeaders: ["apiHeaders"],
@@ -121,7 +121,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   assert.equal(applyForm(plain, plain, get, read.data), plain);
   const pause = nodes(plain).find((n) => n.label === "Sleep");
   const think = formModel(plain, pause)!;
-  assert.deepEqual((think.data as any).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
+  assert.deepEqual((think.data as any), { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
   assert.equal(applyForm(plain, plain, pause, think.data), plain);
   // An edit next to them keeps them as they are.
   const renamed = edit(plain, get.label, (r) => { r.name = "Account"; });
@@ -140,7 +140,7 @@ export default flow({ name: "Vars" }, async (vu) => {
   const node = nodes(text).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(node, nodes(text).map((n) => n.label).join(", "));
   const model = formModel(text, node)!;
-  const request = (model.data as any).flows.flow.steps[0].request;
+  const request = (model.data as any).request;
   assert.deepEqual(request, {
     path: '/account/${vu.vars.csrf ?? ""}',
     query: { token: '${vu.vars.csrf ?? ""}' },
@@ -156,8 +156,8 @@ const flowWith = (...steps: string[]) => `import { flow } from "breaktest";\nexp
 
 test("a new option goes where the recorder writes it, before the first option that comes later", () => {
   const text = flowWith(`await vu.get("/a", {\n        name: "A",\n        extract: { t: { regex: "x" } },\n        check: { status: 200 },\n    });`);
-  const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.rec = "r1"; });
-  assert.ok(next.includes(`        name: "A",\n        rec: "r1",\n        query: { q: "1" },\n        headers: { "accept": "x" },\n        extract:`), next);
+  const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.id = "r1"; });
+  assert.ok(next.includes(`        name: "A",\n        id: "r1",\n        query: { q: "1" },\n        headers: { "accept": "x" },\n        extract:`), next);
   const body = edit(text, "A", (f) => { f.body = { json: { a: 1 } }; });
   assert.ok(body.includes(`        name: "A",\n        json: { a: 1 },\n        extract:`), body);
   const asserted = edit(flowWith(`await vu.get("/a", { name: "A", headers: { a: "b" } });`), "A", (f) => { f.assert = [{ status: 200 }]; });
@@ -212,7 +212,7 @@ test("a single check written as an object stays an object when the form edits it
   const find = (nodes: any[]): any => nodes.map((n) => n.kind === "request" ? n : find(n.children)).find(Boolean);
   const node = find(typescriptOutline(text).outline as any[]);
   const data = formModel(text, node)!.data;
-  const assertAt = ["flows", "flow", "steps", 0, "request", "assert"];
+  const assertAt = ["request", "assert"];
   const one = applyForm(text, text, node, setIn(data, [...assertAt, 0, "status"], 201));
   assert.ok(one.includes("check: { status: 201 }"), one);
   const two = applyForm(text, text, node, setIn(data, [...assertAt, 1], { contains: "ok" }));

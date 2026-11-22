@@ -13,9 +13,10 @@ In another terminal:
 
 ```sh
 bt check examples/shop --typecheck
-bt studio examples/shop
 bt validate examples/shop --test smoke
 ```
+
+To edit it in Studio, start the desktop app (`cd apps/studio && pnpm install && pnpm tauri dev`) and open `examples/shop`.
 
 The smoke test runs each flow once against the local mock. Set the acceptance profile
 URL to a service you own before running the load test. It uses a closed browsing workload

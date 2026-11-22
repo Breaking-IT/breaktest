@@ -105,9 +105,7 @@ pub(super) async fn upgrade(
             direction(sr, cw, &trail, false, ext.as_deref())
         );
     });
-    response
-        .body(full(Bytes::new()))
-        .map_err(|e| e.to_string())
+    response.body(full(Bytes::new())).map_err(|e| e.to_string())
 }
 async fn handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: S,
@@ -172,7 +170,7 @@ async fn direction<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     sent: bool,
     ext: Option<&str>,
 ) -> std::io::Result<()> {
-    let (mut tap, input) = tokio::io::duplex(32 * 1024);
+    let (tap, input) = tokio::io::duplex(32 * 1024);
     let decode = async {
         let options = yawc::Options::default()
             .with_limits(8 * 1024 * 1024, 9 * 1024 * 1024)
@@ -193,7 +191,8 @@ async fn direction<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         // A clean close returned above. A decoder error can leave a partial message.
         trail.mark_incomplete();
     };
-    let forward = async move {
+    let forward = async {
+        let mut tap = tap;
         let mut observe = true;
         let mut buf = vec![0; 16 * 1024];
         loop {
@@ -207,9 +206,11 @@ async fn direction<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 trail.mark_incomplete();
             }
         }
-        drop(tap);
-        dst.shutdown().await
+        Ok::<(), std::io::Error>(())
     };
     let (result, ()) = tokio::join!(forward, decode);
-    result
+    result?;
+    // EOF lets the peer stop the recording. Publish it only after the decoder
+    // has appended the final frames from this direction to the HAR.
+    dst.shutdown().await
 }

@@ -1,5 +1,5 @@
 //! The agent server of a TypeScript project, run as Studio's chat starts it (`bt mcp --root
-//! <folder> --plan <config>`), validating against a local test server: the failing check is
+//! <folder> --project <config>`), validating against a local test server: the failing check is
 //! found, the file is fixed on disk (as the agent does with its own file tools), and the next
 //! validation passes.
 use serde_json::{Value, json};
@@ -16,7 +16,9 @@ fn serve_json() -> String {
     std::thread::spawn(move || {
         for mut socket in listener.incoming().flatten() {
             std::thread::spawn(move || {
-                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
                 let mut bytes = Vec::new();
                 let mut byte = [0];
                 while socket.read(&mut byte).unwrap_or(0) > 0 {
@@ -26,7 +28,11 @@ fn serve_json() -> String {
                     }
                 }
                 let body = r#"{"products":[{"id":"p1"}]}"#;
-                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
             });
         }
     });
@@ -42,7 +48,12 @@ struct Mcp {
 impl Mcp {
     fn send(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
-        writeln!(self.input, "{}", json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params})).unwrap();
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params})
+        )
+        .unwrap();
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
@@ -79,14 +90,20 @@ fn the_chat_agent_server_validates_a_typescript_project_and_sees_the_fix() {
     let dir = std::env::temp_dir().join(format!("bt-agent-ts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("flows")).unwrap();
-    std::fs::write(dir.join("breaktest.config.ts"), format!(r#"import {{ defineProject }} from "breaktest";
+    std::fs::write(
+        dir.join("breaktest.config.ts"),
+        format!(
+            r#"import {{ defineProject }} from "breaktest";
 import products from "./flows/products";
 export default defineProject({{
     name: "Local",
     profiles: {{ local: {{ default: true, http: {{ baseUrl: "{base}" }} }} }},
     tests: {{ smoke: {{ duration: "1m", flows: [{{ flow: products, loops: 1 }}] }} }},
 }});
-"#)).unwrap();
+"#
+        ),
+    )
+    .unwrap();
     let flow = r#"import { flow } from "breaktest";
 export default flow({ name: "Products" }, async (vu) => {
     await vu.get("/api/products", { name: "Products", id: "products", extract: { product: { jsonpath: "$.products[0].id" } }, check: { status: 201 } });
@@ -95,13 +112,35 @@ export default flow({ name: "Products" }, async (vu) => {
     std::fs::write(dir.join("flows/products.ts"), flow).unwrap();
     let config = dir.join("breaktest.config.ts");
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .args(["mcp", "--root"]).arg(&dir).arg("--plan").arg(&config)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().unwrap();
-    let mut mcp = Mcp { input: child.stdin.take().unwrap(), output: BufReader::new(child.stdout.take().unwrap()), child, id: 0 };
+        .args(["mcp", "--root"])
+        .arg(&dir)
+        .arg("--project")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut mcp = Mcp {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
     let init = mcp.send("initialize", json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"test","version":"1"},"capabilities":{}}));
-    assert!(init["result"]["instructions"].as_str().unwrap().contains("TypeScript project"), "{init}");
-    writeln!(mcp.input, "{}", json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("TypeScript project"),
+        "{init}"
+    );
+    writeln!(
+        mcp.input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
 
     // What failed in the user's chat: plan_open, plan_check and validate on breaktest.config.ts.
     let opened = mcp.call("plan_open", json!({"path":"."}));
@@ -114,11 +153,21 @@ export default flow({ name: "Products" }, async (vu) => {
     assert_eq!(failed["firstFailure"]["status"], 200, "{failed}");
     assert_eq!(failed["firstFailure"]["rec"], "products", "{failed}");
     let index = failed["firstFailure"]["index"].as_u64().unwrap();
-    let event = mcp.call("run_event", json!({"index":index,"parts":["response","variables"]}));
-    assert!(event.to_string().contains("p1"), "the response body and the extracted value: {event}");
+    let event = mcp.call(
+        "run_event",
+        json!({"index":index,"parts":["response","variables"]}),
+    );
+    assert!(
+        event.to_string().contains("p1"),
+        "the response body and the extracted value: {event}"
+    );
 
     // The agent edits the file itself; the next validation runs it from disk.
-    std::fs::write(dir.join("flows/products.ts"), flow.replace("status: 201", "status: 200")).unwrap();
+    std::fs::write(
+        dir.join("flows/products.ts"),
+        flow.replace("status: 201", "status: 200"),
+    )
+    .unwrap();
     let passed = mcp.validated();
     assert_eq!(passed["counts"]["requestsFailed"], 0, "{passed}");
     assert!(passed["firstFailure"].is_null(), "{passed}");

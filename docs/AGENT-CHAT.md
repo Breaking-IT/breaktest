@@ -20,7 +20,7 @@ active CLI process group; **New chat** starts a separate conversation.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
 - Open a TypeScript project (a folder with `breaktest.config.ts`, or a single `.ts` project
-  file). A YAML plan is refused; there are no YAML plans any more.
+  file).
 - **The agent edits the project's files itself.** TypeScript is code, so the agent reads,
   searches and edits `breaktest.config.ts`, `flows/*.ts`, shared modules and data files with
   its own file tools; the BreakTest MCP server has no edit tools for it. Studio saves every
@@ -47,7 +47,7 @@ active CLI process group; **New chat** starts a separate conversation.
   after restarting Studio. Interrupted replies appear as stopped; they are not
   automatically rerun. The CLI's own session history must still be available.
   **New chat** resets that provider's active transcript and session for this project.
-- Browser preview (`bt studio` in a browser) shows the panel but cannot launch local CLIs.
+- Browser preview (`pnpm dev` in a browser) shows the panel but cannot launch local CLIs.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
   There is no approval popup for individual edits; the files are ordinary files, so use
@@ -58,7 +58,7 @@ the project folder and network access (validation reaches the target host). Clau
 print mode with `stream-json`, partial messages and an explicit `--resume` ID; its tools are
 Read, Glob, Grep, Edit and Write confined to the project folder, plus `bt check` and
 `bt validate`, and `dontAsk` denies everything else. Both receive an explicit MCP configuration
-(`bt mcp --root <project> --plan <config>`); Codex approves tools of the BreakTest server for
+(`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
 this noninteractive workflow.
 
 ## Permissions
@@ -130,7 +130,7 @@ report is historical: the live-buffer editing it describes was replaced by direc
 of TypeScript projects, and YAML was removed on 2026-11-17). Both edited the plan, updated the
 visible outline, validated, read the actual response body and counts, and repeated the
 workflow after resuming the same session.
-See [the end-to-end report](AGENT-CHAT-E2E.md). The test exposed and fixed a Codex
+The end-to-end report is in the git history. The test exposed and fixed a Codex
 MCP approval configuration omission; a regression test covers initial and resumed
 launches. The current workflow (direct file editing of a TypeScript project) has not been
 rerun end to end with the real CLIs.

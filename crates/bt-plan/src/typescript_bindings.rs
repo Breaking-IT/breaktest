@@ -126,43 +126,41 @@ impl<'a> Visit<'a> for Bindings<'_> {
                     v.id.get_binding_identifier()
                         .and_then(|i| i.symbol_id.get()),
                     &v.init,
-                ) {
-                    if !self.scope.symbol_is_mutated(id) {
-                        if self.is_vu(init) {
-                            self.vu.insert(id);
+                ) && !self.scope.symbol_is_mutated(id)
+                {
+                    if self.is_vu(init) {
+                        self.vu.insert(id);
+                    }
+                    match init.get_inner_expression() {
+                        Expression::ArrowFunctionExpression(f) => {
+                            self.functions.insert(id, Self::params(&f.params));
                         }
-                        match init.get_inner_expression() {
-                            Expression::ArrowFunctionExpression(f) => {
-                                self.functions.insert(id, Self::params(&f.params));
-                            }
-                            Expression::FunctionExpression(f) => {
-                                self.functions.insert(id, Self::params(&f.params));
-                            }
-                            _ => {}
+                        Expression::FunctionExpression(f) => {
+                            self.functions.insert(id, Self::params(&f.params));
                         }
+                        _ => {}
                     }
                 }
             }
             AstKind::FormalParameter(p) => {
-                if let Some(annotation) = &p.type_annotation {
-                    if let TSType::TSTypeReference(reference) = &annotation.type_annotation {
-                        let is_vu = match &reference.type_name {
-                            TSTypeName::IdentifierReference(id) => id
-                                .reference_id
-                                .get()
-                                .and_then(|r| self.scope.get_reference(r).symbol_id())
-                                .is_some_and(|s| self.hosts.get(&s).is_some_and(|n| n == "VU")),
-                            _ => false,
-                        };
-                        if is_vu {
-                            if let Some(id) = p
-                                .pattern
-                                .get_binding_identifier()
-                                .and_then(|i| i.symbol_id.get())
-                            {
-                                self.vu.insert(id);
-                            }
-                        }
+                if let Some(annotation) = &p.type_annotation
+                    && let TSType::TSTypeReference(reference) = &annotation.type_annotation
+                {
+                    let is_vu = match &reference.type_name {
+                        TSTypeName::IdentifierReference(id) => id
+                            .reference_id
+                            .get()
+                            .and_then(|r| self.scope.get_reference(r).symbol_id())
+                            .is_some_and(|s| self.hosts.get(&s).is_some_and(|n| n == "VU")),
+                        _ => false,
+                    };
+                    if is_vu
+                        && let Some(id) = p
+                            .pattern
+                            .get_binding_identifier()
+                            .and_then(|i| i.symbol_id.get())
+                    {
+                        self.vu.insert(id);
                     }
                 }
             }
@@ -173,12 +171,11 @@ impl<'a> Visit<'a> for Bindings<'_> {
                     }
                     if let Some(Argument::ObjectExpression(options)) = call.arguments.first() {
                         for property in &options.properties {
-                            if let ObjectPropertyKind::ObjectProperty(p) = property {
-                                if p.key.is_specific_static_name("setup")
-                                    || p.key.is_specific_static_name("teardown")
-                                {
-                                    self.callback(&p.value);
-                                }
+                            if let ObjectPropertyKind::ObjectProperty(p) = property
+                                && (p.key.is_specific_static_name("setup")
+                                    || p.key.is_specific_static_name("teardown"))
+                            {
+                                self.callback(&p.value);
                             }
                         }
                     }
@@ -193,7 +190,9 @@ impl<'a> Visit<'a> for Bindings<'_> {
                                 && let Expression::ArrayExpression(handlers) = &property.value
                             {
                                 for handler in &handlers.elements {
-                                    if let ArrayExpressionElement::ObjectExpression(handler) = handler {
+                                    if let ArrayExpressionElement::ObjectExpression(handler) =
+                                        handler
+                                    {
                                         for field in &handler.properties {
                                             if let ObjectPropertyKind::ObjectProperty(field) = field
                                                 && field.key.is_specific_static_name("handle")
@@ -206,10 +205,11 @@ impl<'a> Visit<'a> for Bindings<'_> {
                             }
                         }
                     }
-                    if self.is_vu(&member.object) && member.property.name == "background" {
-                        if let Some(arg) = call.arguments.get(1).and_then(Argument::as_expression) {
-                            self.callback(arg);
-                        }
+                    if self.is_vu(&member.object)
+                        && member.property.name == "background"
+                        && let Some(arg) = call.arguments.get(1).and_then(Argument::as_expression)
+                    {
+                        self.callback(arg);
                     }
                 }
             }

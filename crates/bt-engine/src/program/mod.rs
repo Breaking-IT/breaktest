@@ -13,18 +13,18 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-mod request;
-mod flow;
-mod extract;
 mod assert;
 mod data;
+mod extract;
+mod flow;
+mod request;
 mod workload;
 
-pub use request::*;
-pub use flow::*;
-pub use extract::*;
 pub use assert::*;
 pub use data::*;
+pub use extract::*;
+pub use flow::*;
+pub use request::*;
 pub use workload::*;
 
 pub struct Program {
@@ -32,6 +32,9 @@ pub struct Program {
     pub params: std::collections::HashMap<String, String>,
     /// Validation runs skip think time, delays and pacing unless this is set.
     pub think_time: bool,
+    /// Print `log.info` of scripts on standard error in every run, not only in validation
+    /// runs and with `--verbose`. The Studio sets it to show them.
+    pub info_log: bool,
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
@@ -52,10 +55,6 @@ pub struct Program {
     pub csv_sources: usize,
     /// Number of per-user rate limits, for each user's next turn.
     pub user_turns: usize,
-    /// Whether users drive background branches (`vu.background`): any plan with a flow.
-    pub background: bool,
-    /// Whether failures can end a retry attempt (`vu.retry`): any plan with a flow.
-    pub retry: bool,
     /// Proxy, fixed host addresses, source address and keep-alive.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -113,6 +112,8 @@ pub struct Target<'a> {
     pub profile: Option<&'a str>,
     /// A validation run: every flow runs under its own `profile`, or the default one.
     pub validate: bool,
+    /// `http://host:port` of a proxy for plans that name none (the Studio's recorder).
+    pub proxy: Option<&'a str>,
 }
 
 /// What a profile that sets no timeout gets.
@@ -132,7 +133,8 @@ impl Delay {
             Delay::Random(min, max) => min + (max - min).mul_f64(rng.f64()),
             Delay::Gaussian(min, max) => {
                 // The middle of the range, three standard deviations to either end, cut off there.
-                let normal = (-2.0 * (1.0 - rng.f64()).ln()).sqrt() * (std::f64::consts::TAU * rng.f64()).cos();
+                let normal = (-2.0 * (1.0 - rng.f64()).ln()).sqrt()
+                    * (std::f64::consts::TAU * rng.f64()).cos();
                 min + (max - min).mul_f64((0.5 + normal / 6.0).clamp(0.0, 1.0))
             }
         }
@@ -210,45 +212,99 @@ struct Compiler<'a> {
     errors: Vec<String>,
     /// Per-user rate limits handed out so far.
     user_turns: usize,
+    /// The proxy for plans that name none.
+    default_proxy: Option<&'a str>,
 }
 
 /// Compiles a plan that passed `bt check`, to run under the default profile. Use
 /// [`compile_for`] for a test that names a profile, a validation run or `--profile`.
-pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
+pub fn compile(loaded: &Loaded) -> Result<Program, crate::EngineError> {
     compile_for(loaded, &Target::default())
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
-pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>> {
-    let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let known = |name: &str| -> Result<(), Vec<String>> {
-        if plan.profiles.contains_key(name) { return Ok(()); }
-        Err(vec![format!("profile `{name}` does not exist; defined: {}", plan.profiles.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "))])
+pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, crate::EngineError> {
+    compile_plan(loaded, target).map_err(crate::EngineError::Compile)
+}
+
+fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>> {
+    let Some(plan) = &loaded.plan else {
+        return Err(vec!["the plan could not be read".into()]);
     };
-    if let Some(profile) = target.profile { known(profile)?; }
-    let of_test = if target.validate { None } else { target.test.and_then(|name| plan.tests.get(name)).and_then(|test| test.profile.as_deref()) };
+    let known = |name: &str| -> Result<(), Vec<String>> {
+        if plan.profiles.contains_key(name) {
+            return Ok(());
+        }
+        Err(vec![format!(
+            "profile `{name}` does not exist; defined: {}",
+            plan.profiles
+                .keys()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )])
+    };
+    if let Some(profile) = target.profile {
+        known(profile)?;
+    }
+    let of_test = if target.validate {
+        None
+    } else {
+        target
+            .test
+            .and_then(|name| plan.tests.get(name))
+            .and_then(|test| test.profile.as_deref())
+    };
     let run_profile = target.profile.or(of_test).or(plan.default_profile());
-    if let Some(profile) = run_profile { known(profile)?; }
+    if let Some(profile) = run_profile {
+        known(profile)?;
+    }
     // A plan with profiles never runs without one: the built-in settings have no base URL,
     // and nobody chose them.
-    let none_chosen = |what: &str| vec![format!("{what} has no profile: the plan has several and none is marked `default: true`; mark one, name a `profile`, or pass --profile")];
+    let none_chosen = |what: &str| {
+        vec![format!(
+            "{what} has no profile: the plan has several and none is marked `default: true`; mark one, name a `profile`, or pass --profile"
+        )]
+    };
     if !plan.profiles.is_empty() && run_profile.is_none() {
         if !target.validate {
-            return Err(none_chosen(&target.test.map_or("the run".to_owned(), |test| format!("test `{test}`"))));
+            return Err(none_chosen(
+                &target
+                    .test
+                    .map_or("the run".to_owned(), |test| format!("test `{test}`")),
+            ));
         }
         if let Some((id, _)) = plan.flows.iter().find(|(_, flow)| flow.profile.is_none()) {
             return Err(none_chosen(&format!("flow `{id}`")));
         }
     }
-    let mut c = Compiler { contexts: Vec::new(), context: 0, loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
+    let mut c = Compiler {
+        contexts: Vec::new(),
+        context: 0,
+        loaded,
+        plan,
+        slots: IndexMap::new(),
+        csv_sources: 0,
+        scripts: Vec::new(),
+        errors: Vec::new(),
+        user_turns: 0,
+        default_proxy: target.proxy,
+    };
     c.context_for(plan.effective(run_profile, None));
 
     let mut profiles: IndexMap<String, Profile> = IndexMap::new();
     let mut flows = IndexMap::new();
     for (id, flow) in &plan.flows {
         // A validation run tries a flow out under its own profile; a load test decides itself.
-        let profile = if target.validate && target.profile.is_none() { flow.profile.as_deref().filter(|name| plan.profiles.contains_key(*name)).or(plan.default_profile()) } else { run_profile };
+        let profile = if target.validate && target.profile.is_none() {
+            flow.profile
+                .as_deref()
+                .filter(|name| plan.profiles.contains_key(*name))
+                .or(plan.default_profile())
+        } else {
+            run_profile
+        };
         if let Some(name) = profile
             && !profiles.contains_key(name)
         {
@@ -257,30 +313,70 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         }
         let settings = plan.effective(profile, Some(flow));
         let cookies = settings.cookies;
-        let variables = flow.overrides.iter().flat_map(|o| o.variables.iter()).map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
+        let variables = flow
+            .overrides
+            .iter()
+            .flat_map(|o| o.variables.iter())
+            .map(|(key, value)| (c.slot(key), c.tpl(&value.as_text())))
+            .collect();
         c.context = c.context_for(settings);
-        let Some([setup, steps, teardown]) = c.flow(id, flow) else { continue };
+        let Some([setup, steps, teardown]) = c.flow(id, flow) else {
+            continue;
+        };
         let on_error = match flow.on_error.unwrap_or_default() {
             m::OnError::Stop => OnError::NextIteration,
             m::OnError::Continue => OnError::Continue,
             m::OnError::StopUser => OnError::StopUser,
             m::OnError::StopTest => OnError::StopTest,
         };
-        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps, profile: profile.map(str::to_owned), variables, cookies, on_error });
+        flows.insert(
+            id.clone(),
+            Flow {
+                name: flow.name.clone().unwrap_or_else(|| id.clone()),
+                setup,
+                teardown,
+                steps,
+                profile: profile.map(str::to_owned),
+                variables,
+                cookies,
+                on_error,
+            },
+        );
     }
     c.context = 0;
 
     let mut tests = IndexMap::new();
     for (id, test) in &plan.tests {
-        let workloads = test.flows.iter().map(|w| c.workload(w, test.duration.0)).collect();
-        tests.insert(id.clone(), LoadTest { thresholds: test.thresholds.clone(), duration: test.duration.0, profile: test.profile.clone(), metrics_precision: test.metrics_precision, sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
+        let workloads = test
+            .flows
+            .iter()
+            .map(|w| c.workload(w, test.duration.0))
+            .collect();
+        tests.insert(
+            id.clone(),
+            LoadTest {
+                thresholds: test.thresholds.clone(),
+                duration: test.duration.0,
+                profile: test.profile.clone(),
+                metrics_precision: test.metrics_precision,
+                sequence: test.order == Some(m::Order::Sequence),
+                workloads,
+                setup: test.setup.clone(),
+                teardown: test.teardown.clone(),
+            },
+        );
     }
 
     let base = plan.effective(run_profile, None);
     let http = &base.http;
     let settings = c.contexts[0].route.clone();
     let auth = c.auth(&http.auth);
-    let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
+    let client_certificate = http.client_certificate.as_ref().map(|cert| {
+        (
+            loaded.dir_of(0).join(&cert.cert),
+            loaded.dir_of(0).join(&cert.key),
+        )
+    });
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
@@ -290,24 +386,38 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         auth,
         client_certificate,
         vars: c.slots.keys().cloned().collect(),
-        slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
+        slots: c
+            .slots
+            .iter()
+            .map(|(name, slot)| (name.clone(), *slot))
+            .collect(),
         scripts: c.scripts,
         script_dir: loaded.dir_of(0),
-        background: !flows.is_empty(),
-        retry: !flows.is_empty(),
         flows,
         seed: plan.seed,
         profiles,
         profile: run_profile.map(str::to_owned),
         default_profile: plan.default_profile().map(str::to_owned),
-        compiled_for: if target.profile.is_some() || target.validate { None } else { Some(target.test.unwrap_or_default().to_owned()) },
+        compiled_for: if target.profile.is_some() || target.validate {
+            None
+        } else {
+            Some(target.test.unwrap_or_default().to_owned())
+        },
         tests,
         connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(CONNECT_TIMEOUT),
-        response_timeout: http.response_timeout.map(|d| d.0).unwrap_or(RESPONSE_TIMEOUT),
+        response_timeout: http
+            .response_timeout
+            .map(|d| d.0)
+            .unwrap_or(RESPONSE_TIMEOUT),
         http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         think_time: false,
-        csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
+        info_log: false,
+        csv_sources: if c.csv_sources == 0 {
+            0
+        } else {
+            c.csv_sources + 1
+        },
         user_turns: c.user_turns,
     })
 }
@@ -315,18 +425,37 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
 impl Compiler<'_> {
     /// The context with these settings, added when new.
     fn context_for(&mut self, settings: m::Effective) -> usize {
-        if let Some(index) = self.contexts.iter().position(|known| known.settings == settings) {
+        if let Some(index) = self
+            .contexts
+            .iter()
+            .position(|known| known.settings == settings)
+        {
             return index;
         }
         let route = self.http_settings(&settings.http);
         // The same connection settings share one route, so users keep one set of connections.
-        let route = self.contexts.iter().map(|known| &known.route).find(|known| ***known == route).cloned().unwrap_or_else(|| Arc::new(route));
+        let route = self
+            .contexts
+            .iter()
+            .map(|known| &known.route)
+            .find(|known| ***known == route)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(route));
         self.contexts.push(Context { settings, route });
         self.contexts.len() - 1
     }
 
     fn auth(&mut self, rules: &[m::Auth]) -> Vec<AuthRule> {
-        rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), mechanism: a.mechanism.unwrap_or(m::AuthMechanism::Basic), domain: a.domain.as_ref().map(|value| self.tpl(value)) }).collect()
+        rules
+            .iter()
+            .map(|a| AuthRule {
+                prefix: self.tpl(&a.url),
+                username: self.tpl(&a.username),
+                password: self.tpl(&a.password),
+                mechanism: a.mechanism.unwrap_or(m::AuthMechanism::Basic),
+                domain: a.domain.as_ref().map(|value| self.tpl(value)),
+            })
+            .collect()
     }
 
     /// A profile's own values: its files first, then its variables.
@@ -340,18 +469,36 @@ impl Compiler<'_> {
             let path = self.loaded.dir_of(0).join(entry.path());
             if let m::ProfileFile::Records(source) = entry {
                 match bt_plan::values::records(&path) {
-                    Ok((names, rows)) => compiled.data.push(self.row_source(names, rows, source.order, source.seed, source.sharing, source.on_end)),
+                    Ok((names, rows)) => compiled.data.push(self.row_source(
+                        names,
+                        rows,
+                        source.order,
+                        source.seed,
+                        source.sharing,
+                        source.on_end,
+                    )),
                     Err(error) => self.errors.push(format!("{}: {error}", path.display())),
                 }
                 continue;
             }
             match bt_plan::values::read(&path) {
                 // File values are plain text: `${...}` in them is not filled in.
-                Ok(values) => compiled.values.extend(values.iter().map(|(key, value)| (self.slot(key), Tpl::literal(value)))),
-                Err(reason) => self.errors.push(format!("profile file {} {reason}", path.display())),
+                Ok(values) => compiled.values.extend(
+                    values
+                        .iter()
+                        .map(|(key, value)| (self.slot(key), Tpl::literal(value))),
+                ),
+                Err(reason) => self
+                    .errors
+                    .push(format!("profile file {} {reason}", path.display())),
             }
         }
-        compiled.values.extend(profile.variables.iter().map(|(key, value)| (self.slot(key), self.tpl(&value.as_text()))));
+        compiled.values.extend(
+            profile
+                .variables
+                .iter()
+                .map(|(key, value)| (self.slot(key), self.tpl(&value.as_text()))),
+        );
         compiled
     }
 }
@@ -403,16 +550,24 @@ impl Compiler<'_> {
                 match bt_plan::archive::read_to_string(&path) {
                     Ok(code) => (relative.clone(), code),
                     Err(e) => {
-                        self.errors.push(format!("cannot read script {}: {e}", path.display()));
+                        self.errors
+                            .push(format!("cannot read script {}: {e}", path.display()));
                         return None;
                     }
                 }
             }
-            (None, Some(code)) => (format!("inline script {}", self.scripts.len() + 1), code.clone()),
+            (None, Some(code)) => (
+                format!("inline script {}", self.scripts.len() + 1),
+                code.clone(),
+            ),
             (None, None) => return None,
         };
         // A file used in several places is compiled once.
-        if let Some(existing) = self.scripts.iter().position(|s| s.name == name && s.code == code) {
+        if let Some(existing) = self
+            .scripts
+            .iter()
+            .position(|s| s.name == name && s.code == code)
+        {
             return Some(existing);
         }
         self.scripts.push(crate::script::Source { name, code });

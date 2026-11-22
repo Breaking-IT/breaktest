@@ -6,16 +6,31 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-#[derive(Default, Clone, PartialEq, Eq)]
+/// Connections per host when nothing else is set.
+pub const DEFAULT_MAX_CONNECTIONS_PER_HOST: usize = 6;
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpSettings {
     pub keep_alive: bool,
-    /// Present only for plans with concurrent requests or an explicit limit.
-    pub max_connections_per_host: Option<usize>,
+    /// Connections kept open per origin; requests beyond it wait for a free one.
+    pub max_connections_per_host: usize,
     /// Local address to send from.
     pub source: Option<IpAddr>,
     pub proxy: Option<ProxySetting>,
     /// Host names with a fixed address instead of a DNS lookup.
     pub hosts: HashMap<String, IpAddr>,
+}
+
+impl Default for HttpSettings {
+    fn default() -> Self {
+        HttpSettings {
+            keep_alive: false,
+            max_connections_per_host: DEFAULT_MAX_CONNECTIONS_PER_HOST,
+            source: None,
+            proxy: None,
+            hosts: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -29,18 +44,55 @@ pub struct ProxySetting {
 }
 
 impl ProxySetting {
-    pub fn parse(url: &str, username: Option<&str>, password: Option<&str>, exclude: &[String]) -> Result<ProxySetting, String> {
+    pub fn parse(
+        url: &str,
+        username: Option<&str>,
+        password: Option<&str>,
+        exclude: &[String],
+    ) -> Result<ProxySetting, String> {
         let parsed = url::Url::parse(url).map_err(|_| format!("`{url}` is not a proxy URL"))?;
-        if parsed.scheme() != "http" || parsed.host_str().is_none() || parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err("proxy must be http://host:port; put credentials in username/password fields".into());
+        if parsed.scheme() != "http"
+            || parsed.host_str().is_none()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(
+                "proxy must be http://host:port; put credentials in username/password fields"
+                    .into(),
+            );
         }
-        let host = parsed.host_str().unwrap().trim_matches(['[',']']).to_owned();
-        let port = parsed.port().or_else(|| url.trim_end_matches('/').rsplit_once(':').and_then(|(_,port)|port.parse::<u16>().ok())).unwrap_or(8080);
-        Ok(ProxySetting { host, port, authorization: username.map(|user| basic(user, password.unwrap_or(""))), exclude: exclude.to_vec() })
+        let host = parsed
+            .host_str()
+            .unwrap()
+            .trim_matches(['[', ']'])
+            .to_owned();
+        let port = parsed
+            .port()
+            .or_else(|| {
+                url.trim_end_matches('/')
+                    .rsplit_once(':')
+                    .and_then(|(_, port)| port.parse::<u16>().ok())
+            })
+            .unwrap_or(8080);
+        Ok(ProxySetting {
+            host,
+            port,
+            authorization: username.map(|user| basic(user, password.unwrap_or(""))),
+            exclude: exclude.to_vec(),
+        })
     }
 
     pub fn applies(&self, host: &str) -> bool {
-        !self.exclude.iter().any(|rule| if rule.starts_with('.') { host.ends_with(rule.as_str()) } else { host == rule })
+        !self.exclude.iter().any(|rule| {
+            if rule.starts_with('.') {
+                host.ends_with(rule.as_str())
+            } else {
+                host == rule
+            }
+        })
     }
 }
 
@@ -58,17 +110,30 @@ pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(ALPHABET[(n >> 18) as usize & 63] as char);
         out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
 pub fn basic(username: &str, password: &str) -> String {
-    format!("Basic {}", base64(format!("{username}:{password}").as_bytes()))
+    format!(
+        "Basic {}",
+        base64(format!("{username}:{password}").as_bytes())
+    )
 }
 
 /// What a server asked for in `WWW-Authenticate: Digest …`.
@@ -85,14 +150,18 @@ pub struct Challenge {
 
 impl Challenge {
     pub fn parse(header: &str) -> Option<Challenge> {
-        let rest = header.trim().strip_prefix("Digest").or_else(|| header.trim().strip_prefix("digest"))?;
+        let rest = header
+            .trim()
+            .strip_prefix("Digest")
+            .or_else(|| header.trim().strip_prefix("digest"))?;
         let mut fields: HashMap<String, String> = HashMap::new();
         let mut chars = rest.chars().peekable();
         loop {
             while chars.peek().is_some_and(|c| *c == ',' || c.is_whitespace()) {
                 chars.next();
             }
-            let key: String = std::iter::from_fn(|| chars.next_if(|c| *c != '=' && *c != ',')).collect();
+            let key: String =
+                std::iter::from_fn(|| chars.next_if(|c| *c != '=' && *c != ',')).collect();
             if key.is_empty() || chars.next() != Some('=') {
                 break;
             }
@@ -108,7 +177,10 @@ impl Challenge {
                 }
                 value
             } else {
-                std::iter::from_fn(|| chars.next_if(|c| *c != ',')).collect::<String>().trim().to_owned()
+                std::iter::from_fn(|| chars.next_if(|c| *c != ','))
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
             };
             fields.insert(key.trim().to_ascii_lowercase(), value);
         }
@@ -116,33 +188,64 @@ impl Challenge {
             realm: fields.remove("realm")?,
             nonce: fields.remove("nonce")?,
             opaque: fields.remove("opaque"),
-            qop_auth: fields.get("qop").is_some_and(|q| q.split(',').any(|v| v.trim() == "auth")),
-            sha256: fields.get("algorithm").is_some_and(|a| a.eq_ignore_ascii_case("SHA-256")),
+            qop_auth: fields
+                .get("qop")
+                .is_some_and(|q| q.split(',').any(|v| v.trim() == "auth")),
+            sha256: fields
+                .get("algorithm")
+                .is_some_and(|a| a.eq_ignore_ascii_case("SHA-256")),
             count: 0,
         })
     }
 
     fn hash(&self, text: &str) -> String {
-        let bytes: Vec<u8> = if self.sha256 { Sha256::digest(text.as_bytes()).to_vec() } else { Md5::digest(text.as_bytes()).to_vec() };
+        let bytes: Vec<u8> = if self.sha256 {
+            Sha256::digest(text.as_bytes()).to_vec()
+        } else {
+            Md5::digest(text.as_bytes()).to_vec()
+        };
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// The `Authorization` value answering this challenge for one request.
-    pub fn answer(&mut self, credentials: &Credentials, method: &str, uri: &str, cnonce: u64) -> String {
+    pub fn answer(
+        &mut self,
+        credentials: &Credentials,
+        method: &str,
+        uri: &str,
+        cnonce: u64,
+    ) -> String {
         self.answer_with(credentials, method, uri, &format!("{cnonce:016x}"))
     }
 
-    fn answer_with(&mut self, credentials: &Credentials, method: &str, uri: &str, cnonce: &str) -> String {
+    fn answer_with(
+        &mut self,
+        credentials: &Credentials,
+        method: &str,
+        uri: &str,
+        cnonce: &str,
+    ) -> String {
         self.count += 1;
-        let ha1 = self.hash(&format!("{}:{}:{}", credentials.username, self.realm, credentials.password));
+        let ha1 = self.hash(&format!(
+            "{}:{}:{}",
+            credentials.username, self.realm, credentials.password
+        ));
         let ha2 = self.hash(&format!("{method}:{uri}"));
-        let mut out = format!("Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{uri}\"", credentials.username, self.realm, self.nonce);
+        let mut out = format!(
+            "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{uri}\"",
+            credentials.username, self.realm, self.nonce
+        );
         if self.qop_auth {
             let nc = format!("{:08x}", self.count);
             let response = self.hash(&format!("{ha1}:{}:{nc}:{cnonce}:auth:{ha2}", self.nonce));
-            out.push_str(&format!(", qop=auth, nc={nc}, cnonce=\"{cnonce}\", response=\"{response}\""));
+            out.push_str(&format!(
+                ", qop=auth, nc={nc}, cnonce=\"{cnonce}\", response=\"{response}\""
+            ));
         } else {
-            out.push_str(&format!(", response=\"{}\"", self.hash(&format!("{ha1}:{}:{ha2}", self.nonce))));
+            out.push_str(&format!(
+                ", response=\"{}\"",
+                self.hash(&format!("{ha1}:{}:{ha2}", self.nonce))
+            ));
         }
         if self.sha256 {
             out.push_str(", algorithm=SHA-256");
@@ -162,24 +265,54 @@ mod tests {
     fn digest_answer_matches_the_rfc_example() {
         // RFC 2617, section 3.5.
         let mut challenge = Challenge::parse(r#"Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41""#).unwrap();
-        let credentials = Credentials { username: "Mufasa".into(), password: "Circle Of Life".into(), mechanism: bt_plan::model::AuthMechanism::Digest, domain: None, prefix: String::new() };
+        let credentials = Credentials {
+            username: "Mufasa".into(),
+            password: "Circle Of Life".into(),
+            mechanism: bt_plan::model::AuthMechanism::Digest,
+            domain: None,
+            prefix: String::new(),
+        };
         let answer = challenge.answer_with(&credentials, "GET", "/dir/index.html", "0a4f113b");
-        assert!(answer.contains(r#"response="6629fae49393a05397450978507c4ef1""#), "{answer}");
-        assert!(answer.contains(r#"realm="testrealm@host.com""#) && answer.contains("nc=00000001") && answer.contains("qop=auth"), "{answer}");
+        assert!(
+            answer.contains(r#"response="6629fae49393a05397450978507c4ef1""#),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(r#"realm="testrealm@host.com""#)
+                && answer.contains("nc=00000001")
+                && answer.contains("qop=auth"),
+            "{answer}"
+        );
         assert!(answer.contains(r#"opaque="5ccc069c403ebaf9f0171e9517f40e41""#));
     }
 
     #[test]
     fn basic_credentials_are_base64() {
-        assert_eq!(basic("Aladdin", "open sesame"), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+        assert_eq!(
+            basic("Aladdin", "open sesame"),
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
+        );
         assert_eq!(base64(b"a"), "YQ==");
     }
 
     #[test]
     fn proxy_exclusions_match_names_and_suffixes() {
-        let proxy = ProxySetting::parse("http://proxy.example.com:3128", Some("u"), Some("p"), &["localhost".into(), ".internal".into()]).unwrap();
-        assert_eq!((proxy.host.as_str(), proxy.port), ("proxy.example.com", 3128));
-        assert!(proxy.applies("shop.example.com") && !proxy.applies("localhost") && !proxy.applies("db.internal"));
+        let proxy = ProxySetting::parse(
+            "http://proxy.example.com:3128",
+            Some("u"),
+            Some("p"),
+            &["localhost".into(), ".internal".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            (proxy.host.as_str(), proxy.port),
+            ("proxy.example.com", 3128)
+        );
+        assert!(
+            proxy.applies("shop.example.com")
+                && !proxy.applies("localhost")
+                && !proxy.applies("db.internal")
+        );
         assert_eq!(proxy.authorization.as_deref(), Some("Basic dTpw"));
     }
 }

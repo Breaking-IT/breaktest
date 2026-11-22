@@ -26,12 +26,21 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    pub(super) fn flow(number:u32,hold:bool,parent:Option<Rc<Attempt>>)->Rc<Self>{Rc::new(Self{number,hold,held:RefCell::new(Vec::new()),parent})}
+    pub(super) fn flow(number: u32, hold: bool, parent: Option<Rc<Attempt>>) -> Rc<Self> {
+        Rc::new(Self {
+            number,
+            hold,
+            held: RefCell::new(Vec::new()),
+            parent,
+        })
+    }
     // Returning the task-local future directly keeps a second request-sized slot out of the caller.
     pub(super) fn scope<F: Future>(self: Rc<Self>, future: F) -> impl Future<Output = F::Output> {
         ATTEMPT.scope(self, future)
     }
-    pub(super) fn sync_scope<T>(self:Rc<Self>,body:impl FnOnce()->T)->T{ATTEMPT.sync_scope(self,body)}
+    pub(super) fn sync_scope<T>(self: Rc<Self>, body: impl FnOnce() -> T) -> T {
+        ATTEMPT.sync_scope(self, body)
+    }
     /// The innermost attempt the running step is in.
     pub fn current() -> Option<Rc<Attempt>> {
         ATTEMPT.try_with(Rc::clone).ok()
@@ -75,7 +84,7 @@ impl<'p> User<'p> {
     /// Inside an attempt, a failure ends the attempt (`None` outside one).
     #[inline]
     pub(super) fn attempt_failed(&self) -> Option<Abort> {
-        if !self.program.retry {
+        if !self.program.has_flows() {
             return None;
         }
         ATTEMPT.try_with(|_| Abort::FailedAttempt).ok()

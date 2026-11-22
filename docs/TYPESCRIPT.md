@@ -8,7 +8,7 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 `bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
 passes `bt check`.
 
-There is no YAML format; plans from before 2026-11-17 are not read. Import a recording, curl
+Import a recording, curl
 commands or a JMeter plan (`bt import-har`, `import-curl`, `import-jmx`, `import-k6`) or write
 the flows by hand.
 
@@ -34,7 +34,7 @@ Each uses the declarations bundled with BreakTest. If you supply a custom
 
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
-the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--params file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
+the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
 runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
 `bt run <project> --test load` runs a test.
 
@@ -81,12 +81,12 @@ timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`
 `headers`, `cookies`, `variables` (text, numbers or booleans, read as `vu.vars.name`) and `files`.
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
-(`--params file.json`); it never sees the process environment and is for the configuration only.
-`bt pack` evaluates the configuration once, with the values of `bt pack --params file.json` (or
+(`--param-file file.json`); it never sees the process environment and is for the configuration only.
+`bt pack` evaluates the configuration once, with the values of `bt pack --param-file file.json` (or
 the fallbacks): the archive runs with those, and `--param` on a run of the archive does not
 change them.
 Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at run time with
-`--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
+`--secret API_KEY=value` or `--secret-file file.json`, and read in a flow with `vu.secret("API_KEY")`;
 packed projects hold the names, not the values.
 
 For an NTLM-protected site, declare `TEST_PASSWORD` in the project’s `secrets`, import
@@ -214,7 +214,7 @@ as it is. Options:
 | Option | |
 |---|---|
 | `name` | the name in the results |
-| `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent. `rec` is its old name |
+| `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent |
 | `headers`, `query` | objects; a value that is `undefined` fails the request with an error naming it |
 | `json`, `body` | `json: {...}`; or `body` a string, `{ form }`, `{ json }`, `{ file }`, `{ multipart: { fields, files } }` |
 | `extract` | values taken from the response, see below |
@@ -582,7 +582,8 @@ transaction, like `login` above.
 `bt import-har`, `bt record` and Studio's import give each request an `id` and keep the request as the browser sent it and the
 response it got in `recorded/<id>.json`. Studio and the agent tools use these to compare a
 validation run with the recording (`recorded_compare`): the engine itself never reads
-them. A single-file project `shop.ts` keeps its recordings in `shop.recorded/`. The format and
+them. Every such import makes or extends a project folder (the flow is `flows/<id>.ts`); a
+single-file plan `shop.ts` written by hand keeps its recordings in `shop.recorded/`. The format and
 the rules for keeping the store in step are in [RECORDED-STORE.md](RECORDED-STORE.md). Recordings
 hold what was really sent, cookies and tokens included: look before committing them. `bt pack`
 leaves them out unless `--include 'recorded/*'`.

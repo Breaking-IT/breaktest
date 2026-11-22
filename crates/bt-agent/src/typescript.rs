@@ -109,7 +109,7 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
 ## Requests
 `vu.get|post|put|patch|delete(url, options)` and `vu.request(method, url, options)`; a path
 starts from the profile's `http.baseUrl`, a full URL is sent as is. Options: `name`, `id`
-(stable identity, unique in the project, links the recording; `rec` is the old name), `headers`
+(stable identity, unique in the project, links the recording), `headers`
 (a header set constant spread with request headers), `query`, `json` or `body` (string, `{form}`,
 `{json}`, `{file}`, `{multipart}`), `extract` (name → extractor: `regex` (group 1), `jsonpath`,
 `header` (a response header's whole value), `css` + `group` attribute, `xpath`, `boundary {left,right}`;
@@ -131,7 +131,7 @@ An extractor with `which: "all"` (or `match: "all"`) stores a `string[]` of ever
 `vu.vars.items` and `response.extracted.items`: `vu.vars.items[1]`, `vu.vars.items.length`,
 `for (const id of vu.vars.items)`; `[]` when nothing matched (`[default]` with a default). Never split it.
 `vu.secret(name)` reads a runtime secret the project declares in `secrets: [...]` (given with
-`--secret NAME=VALUE`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
+`--secret NAME=VALUE` or `--secret-file secrets.json`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
 configuration only.
 
 ## Control flow
@@ -170,15 +170,24 @@ again), guide.
 
 /// The guide of a TypeScript project, with the engine's path and the configuration filled in.
 pub fn guide(exe: &Path, config: &str) -> String {
-    GUIDE.replace("{bt}", &shell_word(&exe.to_string_lossy())).replace("{config}", &shell_word(config))
+    GUIDE
+        .replace("{bt}", &shell_word(&exe.to_string_lossy()))
+        .replace("{config}", &shell_word(config))
 }
 /// The full reference: the guide, the how-to and both declaration files.
 pub fn reference(exe: &Path, config: &str) -> String {
-    format!("{}{REFERENCE}```ts\n{API}\n```\n\n```ts\n{NATIVE}\n```\n", guide(exe, config))
+    format!(
+        "{}{REFERENCE}```ts\n{API}\n```\n\n```ts\n{NATIVE}\n```\n",
+        guide(exe, config)
+    )
 }
 /// `text` as one word for a POSIX shell: quoted when it needs to be.
 fn shell_word(text: &str) -> String {
-    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:=@".contains(c)) {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:=@".contains(c))
+    {
         text.into()
     } else {
         format!("'{}'", text.replace('\'', r"'\''"))
@@ -189,7 +198,10 @@ impl Server {
     /// The configuration as the agent should name it on a command line: relative to the root.
     pub(crate) fn config_word(&self) -> String {
         match &self.plan {
-            Some(plan) => plan.strip_prefix(&self.root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| plan.to_string_lossy().into_owned()),
+            Some(plan) => plan
+                .strip_prefix(&self.root)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| plan.to_string_lossy().into_owned()),
             None => bt_plan::typescript::MANIFEST.into(),
         }
     }
@@ -197,13 +209,21 @@ impl Server {
     fn modules(&self) -> std::result::Result<Vec<String>, Vec<bt_plan::Diagnostic>> {
         let plan = self.plan.clone().unwrap_or_default();
         let buffers = self.buffers().unwrap_or_default();
-        bt_plan::typescript::prepare_buffers(&plan, buffers).map(|p| p.files.iter().map(|m| m.path.clone()).collect())
+        bt_plan::typescript::prepare_buffers(&plan, buffers)
+            .map(|p| p.files.iter().map(|m| m.path.clone()).collect())
     }
     pub(crate) fn ts_open(&mut self, args: &Value, path: PathBuf) -> Result<Value> {
         let root = path.parent().ok_or("Missing project folder")?.to_owned();
-        self.project = (path.file_name().is_some_and(|n| n == bt_plan::typescript::MANIFEST)).then(|| root.clone());
+        self.project = (path
+            .file_name()
+            .is_some_and(|n| n == bt_plan::typescript::MANIFEST))
+        .then(|| root.clone());
         self.plan = Some(path.clone());
-        let target = match args.get("file").and_then(Value::as_str).filter(|f| !f.is_empty()) {
+        let target = match args
+            .get("file")
+            .and_then(Value::as_str)
+            .filter(|f| !f.is_empty())
+        {
             Some(file) => {
                 let target = self.resolve(&root.join(file).to_string_lossy(), false)?;
                 if !target.starts_with(&root) {
@@ -218,16 +238,23 @@ impl Server {
         // the agent's context and the chat's event stream.
         const SHOWN: usize = 32 * 1024;
         let lines = text.lines().count();
-        let shown = if text.len() <= SHOWN { json!(text) } else { Value::Null };
+        let shown = if text.len() <= SHOWN {
+            json!(text)
+        } else {
+            Value::Null
+        };
         let mut opened = json!({
             "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":shown,
             "bytes":text.len(),"lines":lines,
             "studio":doc == Doc::Live,"unsavedInStudio":doc != Doc::Disk,
-            "recordings":self.relative(&bt_recorder::recorded::dir_for(&path)),
+            "recordings":self.relative(&bt_import::recorded::dir_for(&path)),
             "note":"Read and edit the project's .ts files directly with your file tools; validate runs the files as saved on disk. Call guide for the API declarations.",
         });
         if shown.is_null() {
-            opened["textOmitted"] = json!(format!("{} bytes, {lines} lines: read the parts you need with your file tools (search for an `id: \"…\"` or a transaction name)", text.len()));
+            opened["textOmitted"] = json!(format!(
+                "{} bytes, {lines} lines: read the parts you need with your file tools (search for an `id: \"…\"` or a transaction name)",
+                text.len()
+            ));
         }
         match self.modules() {
             Ok(modules) => opened["modules"] = json!(modules),
@@ -239,7 +266,11 @@ impl Server {
     /// runs: the profiles, tests and flows the configuration produces, checked as a plan.
     fn ts_loaded(&self) -> Result<(bt_plan::Loaded, Option<bt_plan::Loaded>)> {
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
-        Ok(crate::check::project(&plan,self.buffers()?,&Default::default()))
+        Ok(bt_check::project(
+            &plan,
+            self.buffers()?,
+            &Default::default(),
+        ))
     }
     pub(crate) fn ts_check(&self, outline: bool) -> Result<Value> {
         let (checked, resolved) = self.ts_loaded()?;
@@ -248,9 +279,13 @@ impl Server {
             diagnostics.extend(resolved.diagnostics.iter().cloned());
         }
         diagnostics.dedup();
-        let ok = !diagnostics.iter().any(|d| d.severity == bt_plan::Severity::Error);
+        let ok = !diagnostics
+            .iter()
+            .any(|d| d.severity == bt_plan::Severity::Error);
         if !outline {
-            return Ok(json!({"ok":ok,"diagnostics":diagnostics,"checks":{"syntax":true,"imports":true,"resolvedConfiguration":resolved.is_some()}}));
+            return Ok(
+                json!({"ok":ok,"diagnostics":diagnostics,"checks":{"syntax":true,"imports":true,"resolvedConfiguration":resolved.is_some()}}),
+            );
         }
         let mut out = json!({"diagnostics":diagnostics});
         if let Ok(modules) = self.modules() {
@@ -258,15 +293,28 @@ impl Server {
         }
         if let Some(plan) = resolved.as_ref().and_then(|l| l.plan.as_ref()) {
             out["name"] = json!(plan.name);
-            out["profiles"] = json!(plan.profiles.iter().map(|(id, p)| json!({"id":id,"default":p.default,"baseUrl":p.http.base_url})).collect::<Vec<_>>());
+            out["profiles"] = json!(
+                plan.profiles
+                    .iter()
+                    .map(|(id, p)| json!({"id":id,"default":p.default,"baseUrl":p.http.base_url}))
+                    .collect::<Vec<_>>()
+            );
             out["tests"] = json!(plan.tests.iter().map(|(id, t)| json!({"id":id,"profile":t.profile,"flows":t.flows.iter().map(|w| w.flow.clone()).collect::<Vec<_>>()})).collect::<Vec<_>>());
-            out["flows"] = json!(plan.flows.iter().map(|(id, f)| json!({"id":id,"name":f.name,"profile":f.profile})).collect::<Vec<_>>());
+            out["flows"] = json!(
+                plan.flows
+                    .iter()
+                    .map(|(id, f)| json!({"id":id,"name":f.name,"profile":f.profile}))
+                    .collect::<Vec<_>>()
+            );
         }
-        if let Some(project) = self.plan.as_ref().and_then(|p| bt_plan::typescript::prepare_buffers(p, self.buffers().unwrap_or_default()).ok()) {
+        if let Some(project) = self.plan.as_ref().and_then(|p| {
+            bt_plan::typescript::prepare_buffers(p, self.buffers().unwrap_or_default()).ok()
+        }) {
             let uses = project.recording_uses();
             out["requestIds"] = json!(uses.ids);
             if !uses.certain() {
-                out["requestIdsNote"] = json!(format!("Some ids are not listed: {}", uses.reason()));
+                out["requestIdsNote"] =
+                    json!(format!("Some ids are not listed: {}", uses.reason()));
             }
         }
         Ok(out)
@@ -279,7 +327,13 @@ impl Server {
         if load && args["test"].as_str().is_none() {
             return Err("A load run needs `test`".into());
         }
-        if self.run.as_mut().is_some_and(|r| r.child.lock().ok().and_then(|mut c| c.try_wait().ok().flatten()).is_none()) {
+        if self.run.as_mut().is_some_and(|r| {
+            r.child
+                .lock()
+                .ok()
+                .and_then(|mut c| c.try_wait().ok().flatten())
+                .is_none()
+        }) {
             return Err("A run is already active".into());
         }
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
@@ -301,8 +355,12 @@ impl Server {
             .stderr(Stdio::piped())
             .current_dir(&self.root);
         if !load {
-            if let Some(flow) = args["flow"].as_str() { cmd.args(["--flow", flow]); }
-            if args["parallel"] == true { cmd.arg("--parallel"); }
+            if let Some(flow) = args["flow"].as_str() {
+                cmd.args(["--flow", flow]);
+            }
+            if args["parallel"] == true {
+                cmd.arg("--parallel");
+            }
         }
         for flag in ["test", "profile"] {
             if let Some(v) = args[flag].as_str() {
@@ -310,14 +368,19 @@ impl Server {
             }
         }
         for (name, value) in args["params"].as_object().into_iter().flatten() {
-            let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+            let value = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
             cmd.arg("--param").arg(format!("{name}={value}"));
         }
         let mut started = self.spawn(cmd, timeout)?;
         self.status()?;
         if !unsaved.is_empty() {
             started["unsavedInStudio"] = json!(unsaved);
-            started["note"] = json!("These files have unsaved text in Studio's editor; validation used the files on disk.");
+            started["note"] = json!(
+                "These files have unsaved text in Studio's editor; validation used the files on disk."
+            );
         }
         Ok(started)
     }

@@ -75,10 +75,16 @@ pub(super) fn decode_prefix(encoding: &str, body: &[u8], limit: usize) -> Bytes 
         "gzip" | "x-gzip" => read(flate2::bufread::MultiGzDecoder::new(body), limit),
         "deflate" => {
             let zlib = read(flate2::read::ZlibDecoder::new(body), limit);
-            if zlib.is_empty() { read(flate2::read::DeflateDecoder::new(body), limit) } else { zlib }
+            if zlib.is_empty() {
+                read(flate2::read::DeflateDecoder::new(body), limit)
+            } else {
+                zlib
+            }
         }
         "br" => read(brotli::Decompressor::new(body, 4096), limit),
-        "zstd" => zstd::stream::read::Decoder::with_buffer(body).map(|d| read(d, limit)).unwrap_or_default(),
+        "zstd" => zstd::stream::read::Decoder::with_buffer(body)
+            .map(|d| read(d, limit))
+            .unwrap_or_default(),
         _ => Bytes::copy_from_slice(&body[..body.len().min(limit)]),
     }
 }
@@ -112,7 +118,9 @@ mod tests {
 
     #[test]
     fn a_cut_off_gzip_body_still_gives_its_start() {
-        let text: Vec<u8> = (0..200_000u32).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
+        let text: Vec<u8> = (0..200_000u32)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(&text).unwrap();
         let gzip = encoder.finish().unwrap();

@@ -14,7 +14,33 @@ pub struct CustomMetricFields {
     pub received_bytes: u32,
 }
 
-pub enum SocketOperation { Udp(crate::udp::Operation), Ws(crate::websocket::Operation), Sse(crate::sse::Operation) }
+pub enum SocketOperation {
+    Udp(crate::udp::Operation),
+    Ws(crate::websocket::Operation),
+    Sse(crate::sse::Operation),
+}
+
+/// How a request's call site passes its options.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SiteMode {
+    /// No prepared call site: the options come with every call.
+    Unprepared,
+    /// The site's options never change.
+    Fixed,
+    /// Only the options named in `keys` change.
+    Changing,
+}
+
+impl SiteMode {
+    /// The mode number the compiled script passes.
+    fn from_script(mode: i32) -> Self {
+        match mode {
+            ..=0 => Self::Unprepared,
+            1 => Self::Fixed,
+            _ => Self::Changing,
+        }
+    }
+}
 
 pub enum Op {
     Send {
@@ -27,16 +53,27 @@ pub enum Op {
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,
-        /// The compiler's call site, or 0. Mode 1: its options never change; mode 2: only
-        /// the options named in `keys` do, and `changing` has their values for this call.
+        /// The compiler's call site, or 0.
         site: u32,
-        mode: u8,
+        mode: SiteMode,
+        /// For [`SiteMode::Changing`]: the values of the changing options for this call.
         changing: Vec<Option<serde_json::Value>>,
-        /// With the full options of a mode 2 site: the names of its changing options.
+        /// With the full options of a [`SiteMode::Changing`] site: the names of its changing
+        /// options.
         keys: Vec<String>,
     },
-    Socket { resolver: Resolver, operation: SocketOperation, tx: i32, retry: i32 },
-    WebSocketMatch { resolver: Resolver, socket_id: String, generation: u64, handler: usize },
+    Socket {
+        resolver: Resolver,
+        operation: SocketOperation,
+        tx: i32,
+        retry: i32,
+    },
+    WebSocketMatch {
+        resolver: Resolver,
+        socket_id: String,
+        generation: u64,
+        handler: usize,
+    },
     Background {
         resolver: Resolver,
         options: serde_json::Value,
@@ -47,7 +84,15 @@ pub enum Op {
         key: String,
         action: String,
     },
-    CustomMetric { successful: bool, fields: CustomMetricFields, name: String, elapsed: Duration, end: std::time::SystemTime, tx: i32, retry: i32 },
+    CustomMetric {
+        successful: bool,
+        fields: CustomMetricFields,
+        name: String,
+        elapsed: Duration,
+        end: std::time::SystemTime,
+        tx: i32,
+        retry: i32,
+    },
     Sleep {
         resolver: Resolver,
         delay: crate::program::Delay,
@@ -80,7 +125,8 @@ pub struct FlowOps {
     pub ops: RefCell<Vec<Op>>,
     tracked: RefCell<HashMap<i32, Vec<TrackedOperation>>>,
     responses: RefCell<HashMap<u64, ResponseEntry>>,
-    pub policy: Cell<Option<i32>>,
+    /// The error policy the flow set with `vu.onError`, for the rest of this run of it.
+    pub policy: Cell<Option<crate::program::OnError>>,
     pub drain_deadline: Cell<Option<Instant>>,
     retained_bytes: Rc<Cell<usize>>,
     responses_created: Cell<usize>,
@@ -273,7 +319,10 @@ fn promise(
     // A user await/then still produces its own rejection as usual.
     resolver.get_promise(scope).mark_as_handled();
     rv.set(resolver.get_promise(scope).into());
-    Some(Resolver { resolver: v8::Global::new(scope, resolver), tx: ops.count(tx, retry) })
+    Some(Resolver {
+        resolver: v8::Global::new(scope, resolver),
+        tx: ops.count(tx, retry),
+    })
 }
 /// A transaction or attempt index argument; -1 when absent.
 fn index_arg(args: &v8::FunctionCallbackArguments, index: i32) -> i32 {
@@ -281,55 +330,108 @@ fn index_arg(args: &v8::FunctionCallbackArguments, index: i32) -> i32 {
 }
 /// `__txWait(t)`: undefined when nothing started in transaction `t` (outside a retry attempt)
 /// is pending; otherwise a promise resolved once nothing is.
-pub(super) fn tx_wait_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn tx_wait_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let Some(ops) = ops(scope) else { return };
     let tx = args.get(0).int32_value(scope).unwrap_or(-1);
-    if tx < 0 || ops.tx_pending.borrow().get(tx as usize).is_none_or(|n| *n == 0) {
+    if tx < 0
+        || ops
+            .tx_pending
+            .borrow()
+            .get(tx as usize)
+            .is_none_or(|n| *n == 0)
+    {
         return;
     }
-    let Some(resolver) = v8::PromiseResolver::new(scope) else { return };
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
     resolver.get_promise(scope).mark_as_handled();
     rv.set(resolver.get_promise(scope).into());
-    ops.tx_waiters.borrow_mut().push((tx, v8::Global::new(scope, resolver)));
+    ops.tx_waiters
+        .borrow_mut()
+        .push((tx, v8::Global::new(scope, resolver)));
 }
 /// Scoped drains need the outstanding promises, but completion is already known natively.
 /// Remove them before settling, without allocating a JS .then and two cleanup closures.
-pub(super) fn track_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn track_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let Some(ops) = ops(scope) else { return };
-    let Ok(promise) = v8::Local::<v8::Promise>::try_from(args.get(0)) else { return };
-    let Ok(owners) = v8::Local::<v8::Array>::try_from(args.get(1)) else { return };
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(args.get(0)) else {
+        return;
+    };
+    let Ok(owners) = v8::Local::<v8::Array>::try_from(args.get(1)) else {
+        return;
+    };
     let mut tracked = Vec::with_capacity(owners.length() as usize);
     for i in 0..owners.length() {
-        let Some(owner) = owners.get_index(scope, i).and_then(|v| v8::Local::<v8::Set>::try_from(v).ok()) else { continue };
+        let Some(owner) = owners
+            .get_index(scope, i)
+            .and_then(|v| v8::Local::<v8::Set>::try_from(v).ok())
+        else {
+            continue;
+        };
         owner.add(scope, promise.into());
         tracked.push(v8::Global::new(scope, owner));
     }
-    let attempt = v8::Local::<v8::Object>::try_from(args.get(2)).ok().map(|v| v8::Global::new(scope, v));
-    ops.tracked.borrow_mut().entry(promise.get_identity_hash().get()).or_default().push(TrackedOperation {
-        promise: v8::Global::new(scope, promise), owners: tracked, attempt,
-    });
+    let attempt = v8::Local::<v8::Object>::try_from(args.get(2))
+        .ok()
+        .map(|v| v8::Global::new(scope, v));
+    ops.tracked
+        .borrow_mut()
+        .entry(promise.get_identity_hash().get())
+        .or_default()
+        .push(TrackedOperation {
+            promise: v8::Global::new(scope, promise),
+            owners: tracked,
+            attempt,
+        });
     rv.set(promise.into());
 }
 
-fn settle_tracking(scope: &mut v8::PinScope, ops: &FlowOps, promise: v8::Local<v8::Promise>, value: &Settle) {
+fn settle_tracking(
+    scope: &mut v8::PinScope,
+    ops: &FlowOps,
+    promise: v8::Local<v8::Promise>,
+    value: &Settle,
+) {
     let mut tracked = ops.tracked.borrow_mut();
     // Only operations of retry attempts are tracked here.
-    if tracked.is_empty() { return; }
+    if tracked.is_empty() {
+        return;
+    }
     let key = promise.get_identity_hash().get();
-    let Some(bucket) = tracked.get_mut(&key) else { return };
+    let Some(bucket) = tracked.get_mut(&key) else {
+        return;
+    };
     // Identity hashes can collide. Compare the actual promise before removing an owner.
-    let Some(index) = bucket.iter().position(|entry| v8::Local::new(scope, &entry.promise).strict_equals(promise.into())) else { return };
+    let Some(index) = bucket
+        .iter()
+        .position(|entry| v8::Local::new(scope, &entry.promise).strict_equals(promise.into()))
+    else {
+        return;
+    };
     let entry = bucket.swap_remove(index);
-    if bucket.is_empty() { tracked.remove(&key); }
+    if bucket.is_empty() {
+        tracked.remove(&key);
+    }
     drop(tracked);
-    for owner in entry.owners { v8::Local::new(scope, &owner).delete(scope, promise.into()); }
-    if matches!(value, Settle::Reject(message) if message.contains("AttemptFailed")) {
-        if let Some(attempt) = entry.attempt {
-            let attempt = v8::Local::new(scope, &attempt);
-            let key = v8::String::new(scope, "failed").unwrap();
-            let value = v8::Boolean::new(scope, true);
-            attempt.set(scope, key.into(), value.into());
-        }
+    for owner in entry.owners {
+        v8::Local::new(scope, &owner).delete(scope, promise.into());
+    }
+    if matches!(value, Settle::Reject(message) if message.contains("AttemptFailed"))
+        && let Some(attempt) = entry.attempt
+    {
+        let attempt = v8::Local::new(scope, &attempt);
+        let key = v8::String::new(scope, "failed").unwrap();
+        let value = v8::Boolean::new(scope, true);
+        attempt.set(scope, key.into(), value.into());
     }
 }
 
@@ -352,7 +454,11 @@ pub(super) fn drain_callback(
         }
     }
 }
-pub(super) fn sse_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn sse_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let Some(ops) = ops(scope) else {
         return host::throw(scope, "SSE requires an active flow");
     };
@@ -379,14 +485,19 @@ pub(super) fn sse_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackA
     }
 }
 
-pub(super) fn ws_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn ws_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let Some(ops) = ops(scope) else {
         return host::throw(scope, "WebSocket requires an active flow");
     };
-    let mut op: crate::websocket::Operation = match serde_json::from_str(&host::arg(scope, &args, 0)) {
-        Ok(op) => op,
-        Err(e) => return host::throw_type(scope, &format!("invalid WebSocket options: {e}")),
-    };
+    let mut op: crate::websocket::Operation =
+        match serde_json::from_str(&host::arg(scope, &args, 0)) {
+            Ok(op) => op,
+            Err(e) => return host::throw_type(scope, &format!("invalid WebSocket options: {e}")),
+        };
     op.discard = args.get(4).is_true();
     op.read_once = args.get(5).is_true();
     let payload = args.get(1);
@@ -410,14 +521,23 @@ pub(super) fn ws_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackAr
 }
 
 pub(super) fn ws_match_callback(
-    scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue,
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
 ) {
-    let Some(ops) = ops(scope) else { return host::throw(scope, "WebSocket Match requires an active flow") };
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "WebSocket Match requires an active flow");
+    };
     let socket_id = host::arg(scope, &args, 0);
     let generation = args.get(1).integer_value(scope).unwrap_or(0) as u64;
     let handler = args.get(2).uint32_value(scope).unwrap_or(u32::MAX) as usize;
     if let Some(resolver) = promise(scope, &mut rv, ops, -1, -1) {
-        ops.ops.borrow_mut().push(Op::WebSocketMatch { resolver, socket_id, generation, handler });
+        ops.ops.borrow_mut().push(Op::WebSocketMatch {
+            resolver,
+            socket_id,
+            generation,
+            handler,
+        });
     }
 }
 
@@ -426,15 +546,20 @@ pub(super) fn udp_callback(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(ops) = ops(scope) else { return host::throw(scope, "UDP requires an active flow") };
-    let mut operation: crate::udp::Operation = match serde_json::from_str(&host::arg(scope, &args, 0)) {
-        Ok(options) => options,
-        Err(error) => return host::throw_type(scope, &format!("invalid UDP options: {error}")),
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "UDP requires an active flow");
     };
+    let mut operation: crate::udp::Operation =
+        match serde_json::from_str(&host::arg(scope, &args, 0)) {
+            Ok(options) => options,
+            Err(error) => return host::throw_type(scope, &format!("invalid UDP options: {error}")),
+        };
     operation.read_once = args.get(5).is_true();
     for (index, field) in [(1, &mut operation.payload), (2, &mut operation.matcher)] {
         let value = args.get(index);
-        if value.is_undefined() { continue; }
+        if value.is_undefined() {
+            continue;
+        }
         if !value.is_string() && !value.is_array_buffer() && !value.is_array_buffer_view() {
             return host::throw_type(scope, "UDP payload and match must be text or binary");
         }
@@ -443,7 +568,12 @@ pub(super) fn udp_callback(
     let tx = index_arg(&args, 3);
     let retry = index_arg(&args, 4);
     if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
-        ops.ops.borrow_mut().push(Op::Socket { resolver, operation: SocketOperation::Udp(operation), tx, retry });
+        ops.ops.borrow_mut().push(Op::Socket {
+            resolver,
+            operation: SocketOperation::Udp(operation),
+            tx,
+            retry,
+        });
     }
 }
 pub(super) fn send_callback(
@@ -460,8 +590,16 @@ pub(super) fn send_callback(
     // A call site whose options never change is read once per worker; after that only the
     // method, the address and `after` cross from JavaScript.
     let site = args.get(6).int32_value(scope).unwrap_or(0).max(0) as u32;
-    let mode = if site == 0 { 0 } else { args.get(7).int32_value(scope).unwrap_or(0).clamp(0, 2) as u8 };
-    let known = if mode == 0 { None } else { crate::exec::site_known(site) };
+    let mode = if site == 0 {
+        SiteMode::Unprepared
+    } else {
+        SiteMode::from_script(args.get(7).int32_value(scope).unwrap_or(0))
+    };
+    let known = if mode == SiteMode::Unprepared {
+        None
+    } else {
+        crate::exec::site_known(site)
+    };
     let mut binary_body = None;
     let mut changing = Vec::new();
     let mut keys = Vec::new();
@@ -469,18 +607,27 @@ pub(super) fn send_callback(
         // Only the options that can differ at this site are read again.
         if !names.is_empty() {
             let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(2)) else {
-                host::throw(scope, "request options must be an object"); scope.rethrow(); return;
+                host::throw(scope, "request options must be an object");
+                scope.rethrow();
+                return;
             };
             for name in names.iter() {
                 let key = v8::String::new(scope, name).unwrap();
-                let read = object.get(scope, key.into()).ok_or_else(|| "cannot read request options".to_owned())
-                    .and_then(|value| request_json(scope, value, name, &mut Vec::new(), 1, &mut binary_body));
+                let read = object
+                    .get(scope, key.into())
+                    .ok_or_else(|| "cannot read request options".to_owned())
+                    .and_then(|value| {
+                        request_json(scope, value, name, &mut Vec::new(), 1, &mut binary_body)
+                    });
                 match read {
                     Ok(value) => changing.push(value),
                     Err(error) => {
                         if !scope.has_caught() {
-                            if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
-                            else { host::throw(scope, &error); }
+                            if error.starts_with("BigInt") || error.starts_with("circular") {
+                                host::throw_type(scope, &error);
+                            } else {
+                                host::throw(scope, &error);
+                            }
                         }
                         scope.rethrow();
                         return;
@@ -498,32 +645,51 @@ pub(super) fn send_callback(
         };
         let mut value = match converted {
             Ok(Some(serde_json::Value::Object(fields))) => fields,
-            Ok(_) => { host::throw(scope, "request options must be an object"); scope.rethrow(); return; },
+            Ok(_) => {
+                host::throw(scope, "request options must be an object");
+                scope.rethrow();
+                return;
+            }
             Err(error) => {
                 if !scope.has_caught() {
-                    if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
-                    else { host::throw(scope, &error); }
+                    if error.starts_with("BigInt") || error.starts_with("circular") {
+                        host::throw_type(scope, &error);
+                    } else {
+                        host::throw(scope, &error);
+                    }
                 }
                 scope.rethrow();
                 return;
             }
         };
         value.remove("after");
-        if site != 0 {
-            if let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(8)) {
-                let key = v8::String::new(scope, "source").unwrap();
-                if let Some(source) = object.get(scope, key.into()).and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()) {
-                    let parts = (0..source.length()).filter_map(|i| source.get_index(scope, i)).map(|part| serde_json::Value::String(part.to_rust_string_lossy(scope))).collect();
-                    value.insert("__source".into(), serde_json::Value::Array(parts));
-                }
-                let key = v8::String::new(scope, "discard").unwrap();
-                let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
-                value.insert("__discard".into(), serde_json::Value::Bool(discard));
-                if mode == 2 {
-                    let key = v8::String::new(scope, "changing").unwrap();
-                    if let Some(names) = object.get(scope, key.into()).and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()) {
-                        keys = (0..names.length()).filter_map(|i| names.get_index(scope, i)).map(|name| name.to_rust_string_lossy(scope)).collect();
-                    }
+        if site != 0
+            && let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(8))
+        {
+            let key = v8::String::new(scope, "source").unwrap();
+            if let Some(source) = object
+                .get(scope, key.into())
+                .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+            {
+                let parts = (0..source.length())
+                    .filter_map(|i| source.get_index(scope, i))
+                    .map(|part| serde_json::Value::String(part.to_rust_string_lossy(scope)))
+                    .collect();
+                value.insert("__source".into(), serde_json::Value::Array(parts));
+            }
+            let key = v8::String::new(scope, "discard").unwrap();
+            let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
+            value.insert("__discard".into(), serde_json::Value::Bool(discard));
+            if mode == SiteMode::Changing {
+                let key = v8::String::new(scope, "changing").unwrap();
+                if let Some(names) = object
+                    .get(scope, key.into())
+                    .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+                {
+                    keys = (0..names.length())
+                        .filter_map(|i| names.get_index(scope, i))
+                        .map(|name| name.to_rust_string_lossy(scope))
+                        .collect();
                 }
             }
         }
@@ -570,14 +736,20 @@ fn request_json<'s>(
         *binary_body = Some(Bytes::from(host::bytes_arg(scope, value)));
         return Ok(None);
     }
-    if stack.len() >= 128 { return Err("request options exceed JSON nesting limit".into()); }
+    if stack.len() >= 128 {
+        return Err("request options exceed JSON nesting limit".into());
+    }
     if value.is_object() || value.is_big_int() {
-        let object = value.to_object(scope).ok_or("cannot read request options")?;
+        let object = value
+            .to_object(scope)
+            .ok_or("cannot read request options")?;
         let name = v8::String::new(scope, "toJSON").unwrap();
         let method = object.get(scope, name.into()).ok_or("cannot read toJSON")?;
         if let Ok(function) = v8::Local::<v8::Function>::try_from(method) {
             let key = v8::String::new(scope, key).ok_or("request key is too large")?;
-            value = function.call(scope, value, &[key.into()]).ok_or("request toJSON failed")?;
+            value = function
+                .call(scope, value, &[key.into()])
+                .ok_or("request toJSON failed")?;
         }
     }
     if value.is_number_object() {
@@ -588,67 +760,122 @@ fn request_json<'s>(
     } else if value.is_boolean_object() {
         let f = global_function(scope, "__flowBooleanValue");
         let undefined = v8::undefined(scope).into();
-        value = f.call(scope, undefined, &[value]).ok_or("invalid boxed boolean")?;
+        value = f
+            .call(scope, undefined, &[value])
+            .ok_or("invalid boxed boolean")?;
     }
-    if value.is_big_int() || value.is_big_int_object() { return Err("BigInt cannot be serialized as request JSON".into()); }
-    if value.is_null() { return Ok(Some(J::Null)); }
-    if value.is_undefined() || value.is_function() || value.is_symbol() { return Ok(None); }
-    if value.is_boolean() { return Ok(Some(J::Bool(value.boolean_value(scope)))); }
-    if value.is_string() { return Ok(Some(J::String(request_string(scope, value)?))); }
+    if value.is_big_int() || value.is_big_int_object() {
+        return Err("BigInt cannot be serialized as request JSON".into());
+    }
+    if value.is_null() {
+        return Ok(Some(J::Null));
+    }
+    if value.is_undefined() || value.is_function() || value.is_symbol() {
+        return Ok(None);
+    }
+    if value.is_boolean() {
+        return Ok(Some(J::Bool(value.boolean_value(scope))));
+    }
+    if value.is_string() {
+        return Ok(Some(J::String(request_string(scope, value)?)));
+    }
     if value.is_number() {
         let n = value.number_value(scope).ok_or("invalid number")?;
         if n.is_finite() && n.abs() > 9_007_199_254_740_991.0 {
             // Preserve JS's decimal spelling beyond the safe integer range.
-            return serde_json::from_str(&value.to_rust_string_lossy(scope)).map(Some).map_err(|e| e.to_string());
+            return serde_json::from_str(&value.to_rust_string_lossy(scope))
+                .map(Some)
+                .map_err(|e| e.to_string());
         }
         // JSON.stringify emits integral numbers without a fractional part. Keep that
         // representation for native integer options and byte arrays as well.
         if n.fract() == 0.0 {
-            if n >= i64::MIN as f64 && n < 9_223_372_036_854_775_808.0 { return Ok(Some(J::from(n as i64))); }
-            if n >= 0.0 && n < 18_446_744_073_709_551_616.0 { return Ok(Some(J::from(n as u64))); }
+            if n >= i64::MIN as f64 && n < 9_223_372_036_854_775_808.0 {
+                return Ok(Some(J::from(n as i64)));
+            }
+            if (0.0..18_446_744_073_709_551_616.0).contains(&n) {
+                return Ok(Some(J::from(n as u64)));
+            }
         }
-        return Ok(Some(serde_json::Number::from_f64(n).map(J::Number).unwrap_or(J::Null)));
+        return Ok(Some(
+            serde_json::Number::from_f64(n)
+                .map(J::Number)
+                .unwrap_or(J::Null),
+        ));
     }
-    let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| "unsupported request value")?;
+    let object =
+        v8::Local::<v8::Object>::try_from(value).map_err(|_| "unsupported request value")?;
     // Raw JSON objects have a null prototype. Avoid the JS type probe for ordinary
     // option objects, and never introduce a getPrototypeOf trap for user proxies.
     if !value.is_proxy() && object.get_prototype(scope).is_some_and(|v| v.is_null()) {
         let is_raw = global_function(scope, "__flowRawJSON");
         let undefined = v8::undefined(scope).into();
-        if is_raw.call(scope, undefined, &[value]).is_some_and(|v| v.is_true()) {
+        if is_raw
+            .call(scope, undefined, &[value])
+            .is_some_and(|v| v.is_true())
+        {
             let key = v8::String::new(scope, "rawJSON").unwrap();
             let raw = object.get(scope, key.into()).ok_or("invalid raw JSON")?;
-            return serde_json::from_str(&raw.to_rust_string_lossy(scope)).map(Some).map_err(|e| e.to_string());
+            return serde_json::from_str(&raw.to_rust_string_lossy(scope))
+                .map(Some)
+                .map_err(|e| e.to_string());
         }
     }
-    if stack.iter().any(|ancestor| ancestor.strict_equals(value)) { return Err("circular request options".into()); }
+    if stack.iter().any(|ancestor| ancestor.strict_equals(value)) {
+        return Err("circular request options".into());
+    }
     stack.push(object);
     let result = if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
         let mut items = Vec::with_capacity(array.length() as usize);
         for index in 0..array.length() {
-            let value = array.get_index(scope, index).ok_or("cannot read request array")?;
-            items.push(request_json(scope, value, &index.to_string(), stack, 2, binary_body)?.unwrap_or(J::Null));
+            let value = array
+                .get_index(scope, index)
+                .ok_or("cannot read request array")?;
+            items.push(
+                request_json(scope, value, &index.to_string(), stack, 2, binary_body)?
+                    .unwrap_or(J::Null),
+            );
         }
         J::Array(items)
     } else {
-        let names = object.get_own_property_names(scope, v8::GetPropertyNamesArgs {
-            mode: v8::KeyCollectionMode::OwnOnly,
-            key_conversion: v8::KeyConversionMode::ConvertToString,
-            ..Default::default()
-        }).ok_or("cannot enumerate request options")?;
+        let names = object
+            .get_own_property_names(
+                scope,
+                v8::GetPropertyNamesArgs {
+                    mode: v8::KeyCollectionMode::OwnOnly,
+                    key_conversion: v8::KeyConversionMode::ConvertToString,
+                    ..Default::default()
+                },
+            )
+            .ok_or("cannot enumerate request options")?;
         let mut fields = serde_json::Map::new();
         let field = key;
         let strict = depth == 1 && (key == "headers" || key == "query");
         for index in 0..names.length() {
-            let key = names.get_index(scope, index).ok_or("cannot read request key")?;
-            let child = object.get(scope, key).ok_or("cannot read request property")?;
+            let key = names
+                .get_index(scope, index)
+                .ok_or("cannot read request key")?;
+            let child = object
+                .get(scope, key)
+                .ok_or("cannot read request property")?;
             let key = request_string(scope, key)?;
             // A header or query value that is undefined is a mistake (a variable never set),
             // not an omitted value: sending nothing, or the text "undefined", would hide it.
             if strict && child.is_undefined() {
-                return Err(format!("{} \"{key}\" is undefined", if field == "headers" { "header" } else { "query parameter" }));
+                return Err(format!(
+                    "{} \"{key}\" is undefined",
+                    if field == "headers" {
+                        "header"
+                    } else {
+                        "query parameter"
+                    }
+                ));
             }
-            if let Some(value) = request_json(scope, child, &key, stack, (depth + 1).min(2), binary_body)? { fields.insert(key, value); }
+            if let Some(value) =
+                request_json(scope, child, &key, stack, (depth + 1).min(2), binary_body)?
+            {
+                fields.insert(key, value);
+            }
         }
         J::Object(fields)
     };
@@ -662,42 +889,73 @@ fn request_string(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Resu
         let string = value.to_string(scope).ok_or("invalid request string")?;
         let mut units = vec![0u16; string.length()];
         string.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
-        if char::decode_utf16(units).any(|c| c.is_err()) { return Err("invalid Unicode surrogate in request options".into()); }
+        if char::decode_utf16(units).any(|c| c.is_err()) {
+            return Err("invalid Unicode surrogate in request options".into());
+        }
     }
     Ok(text)
 }
 
-fn decode_sleep(source:&str)->Result<crate::program::Delay,String> {
-    use bt_plan::model::ShapedDelay;
+fn decode_sleep(source: &str) -> Result<crate::program::Delay, String> {
     use crate::program::Delay;
-    let value:serde_json::Value=serde_json::from_str(source).map_err(|e|format!("invalid sleep delay: {e}"))?;
-    let shape=match value.as_str(){
-        Some(text)=>ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?)),
-        None=>serde_json::from_value::<ShapedDelay>(value).map_err(|e|format!("invalid sleep delay: {e}"))?,
+    use bt_plan::model::ShapedDelay;
+    let value: serde_json::Value =
+        serde_json::from_str(source).map_err(|e| format!("invalid sleep delay: {e}"))?;
+    let shape = match value.as_str() {
+        Some(text) => ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?)),
+        None => serde_json::from_value::<ShapedDelay>(value)
+            .map_err(|e| format!("invalid sleep delay: {e}"))?,
     };
-    let delay=match shape {
-        ShapedDelay::Fixed(duration)=>Delay::Fixed(duration.0),
-        ShapedDelay::Random(range)|ShapedDelay::Gaussian(range) if range.min>range.max=>return Err("sleep minimum must not exceed maximum".into()),
-        ShapedDelay::Random(range)=>Delay::Random(range.min.0,range.max.0),
-        ShapedDelay::Gaussian(range)=>Delay::Gaussian(range.min.0,range.max.0),
+    let delay = match shape {
+        ShapedDelay::Fixed(duration) => Delay::Fixed(duration.0),
+        ShapedDelay::Random(range) | ShapedDelay::Gaussian(range) if range.min > range.max => {
+            return Err("sleep minimum must not exceed maximum".into());
+        }
+        ShapedDelay::Random(range) => Delay::Random(range.min.0, range.max.0),
+        ShapedDelay::Gaussian(range) => Delay::Gaussian(range.min.0, range.max.0),
     };
-    let maximum=match delay{Delay::Fixed(duration)=>duration,Delay::Random(_,maximum)|Delay::Gaussian(_,maximum)=>maximum};
-    if Instant::now().checked_add(maximum).is_none(){return Err("sleep duration exceeds the platform deadline range".into());}
+    let maximum = match delay {
+        Delay::Fixed(duration) => duration,
+        Delay::Random(_, maximum) | Delay::Gaussian(_, maximum) => maximum,
+    };
+    if Instant::now().checked_add(maximum).is_none() {
+        return Err("sleep duration exceeds the platform deadline range".into());
+    }
     Ok(delay)
 }
-pub(super) fn custom_metric_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let Some(ops) = ops(scope) else { return host::throw(scope, "sample requires an active flow"); };
+pub(super) fn custom_metric_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "sample requires an active flow");
+    };
     let name = host::arg(scope, &args, 0);
-    if name.trim().is_empty() { return host::throw(scope, "sample requires a nonempty name"); }
-    let number = |i| v8::Local::<v8::Number>::try_from(args.get(i)).ok().map(|n| n.value());
+    if name.trim().is_empty() {
+        return host::throw(scope, "sample requires a nonempty name");
+    }
+    let number = |i| {
+        v8::Local::<v8::Number>::try_from(args.get(i))
+            .ok()
+            .map(|n| n.value())
+    };
     let Some(ms) = number(1).filter(|ms| (0.0..=i32::MAX as f64).contains(ms)) else {
-        return host::throw(scope, "sample response time must be a nonnegative number within the database millisecond range");
+        return host::throw(
+            scope,
+            "sample response time must be a nonnegative number within the database millisecond range",
+        );
     };
     let end = if args.get(2).is_undefined() {
         std::time::SystemTime::now()
     } else {
-        let Some(ms) = number(2).filter(|ms| ms.fract() == 0.0 && (0.0..=8_640_000_000_000_000.0).contains(ms)) else {
-            return host::throw(scope, "sample timestamp must be a valid nonnegative Unix timestamp in milliseconds");
+        let Some(ms) = number(2)
+            .filter(|ms| ms.fract() == 0.0 && (0.0..=8_640_000_000_000_000.0).contains(ms))
+        else {
+            return host::throw(
+                scope,
+                "sample timestamp must be a valid nonnegative Unix timestamp in milliseconds",
+            );
         };
         let Some(time) = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64)) else {
             return host::throw(scope, "sample timestamp exceeds the platform range");
@@ -714,14 +972,27 @@ pub(super) fn custom_metric_callback(scope: &mut v8::PinScope, args: v8::Functio
     if fields.status.is_some_and(|s| !(100..=599).contains(&s)) {
         return host::throw(scope, "sample status must be between 100 and 599");
     }
-    if [Some(fields.latency_ms), fields.connect_ms].into_iter().flatten().any(|ms| !(0.0..=i32::MAX as f64).contains(&ms)) {
-        return host::throw(scope, "sample timings must be nonnegative milliseconds within the database range");
+    if [Some(fields.latency_ms), fields.connect_ms]
+        .into_iter()
+        .flatten()
+        .any(|ms| !(0.0..=i32::MAX as f64).contains(&ms))
+    {
+        return host::throw(
+            scope,
+            "sample timings must be nonnegative milliseconds within the database range",
+        );
     }
     if fields.sent_bytes > i32::MAX as u32 || fields.received_bytes > i32::MAX as u32 {
         return host::throw(scope, "sample byte counts exceed the database range");
     }
     ops.ops.borrow_mut().push(Op::CustomMetric {
-        successful: args.get(6).boolean_value(scope), fields, name, elapsed: Duration::from_secs_f64(ms / 1000.0), end, tx: index_arg(&args, 3), retry: index_arg(&args, 4),
+        successful: args.get(6).boolean_value(scope),
+        fields,
+        name,
+        elapsed: Duration::from_secs_f64(ms / 1000.0),
+        end,
+        tx: index_arg(&args, 3),
+        retry: index_arg(&args, 4),
     });
 }
 
@@ -740,13 +1011,20 @@ pub(super) fn sleep_callback(
         Some(delay) => delay,
         None => match decode_sleep(&source) {
             Ok(delay) => {
-                DELAYS.with(|kept| { let mut kept = kept.borrow_mut(); if kept.len() < 1024 { kept.insert(source, delay.clone()); } });
+                DELAYS.with(|kept| {
+                    let mut kept = kept.borrow_mut();
+                    if kept.len() < 1024 {
+                        kept.insert(source, delay);
+                    }
+                });
                 delay
             }
             Err(error) => {
                 // Not left to the flow: a `catch` or a `vu.retry` around it would hide it.
                 let message = format!("vu.sleep({source}): {error}");
-                ops.invalid.borrow_mut().get_or_insert_with(|| message.clone());
+                ops.invalid
+                    .borrow_mut()
+                    .get_or_insert_with(|| message.clone());
                 host::host(scope).stop.set(Some(Stop::Test));
                 return host::throw(scope, &message);
             }
@@ -893,11 +1171,12 @@ pub(super) fn policy_callback(
 ) {
     let Some(ops) = ops(scope) else { return };
     let value = host::arg(scope, &args, 0);
+    use crate::program::OnError;
     ops.policy.set(match value.as_str() {
-        "continue" => Some(0),
-        "stop" => Some(1),
-        "stopUser" => Some(2),
-        "stopTest" => Some(3),
+        "continue" => Some(OnError::Continue),
+        "stop" => Some(OnError::NextIteration),
+        "stopUser" => Some(OnError::StopUser),
+        "stopTest" => Some(OnError::StopTest),
         _ => None,
     });
 }
@@ -920,7 +1199,11 @@ pub(super) fn read_callback(
     let id = args.get(0).number_value(scope).unwrap_or(-1.0) as u64;
     // The field is a number the prelude passes; only header and extract have a key.
     let field = index_arg(&args, 1);
-    let key = if matches!(field, 7 | 8) { host::arg(scope, &args, 2) } else { String::new() };
+    let key = if matches!(field, 7 | 8) {
+        host::arg(scope, &args, 2)
+    } else {
+        String::new()
+    };
     let (payload, _root) = {
         let responses = ops.responses.borrow();
         let Some(entry) = responses.get(&id) else {
@@ -931,10 +1214,14 @@ pub(super) fn read_callback(
         let root = match &entry.handle {
             Handle::Weak(handle) => match handle.to_global(scope) {
                 Some(root) => Some(root),
-                None => return response_error(scope, "ResponseExpiredError: response was collected"),
+                None => {
+                    return response_error(scope, "ResponseExpiredError: response was collected");
+                }
             },
             Handle::Scoped => None,
-            Handle::Pending => return response_error(scope, "ResponseExpiredError: response was collected"),
+            Handle::Pending => {
+                return response_error(scope, "ResponseExpiredError: response was collected");
+            }
         };
         (entry.payload.clone(), root)
     };
@@ -943,7 +1230,11 @@ pub(super) fn read_callback(
         return response_error(scope, "ResponseExpiredError: response was collected");
     };
     // A proven one-time bytes() read may take ownership just like takeBytes().
-    let field = if field == 10 && response.read_once { 11 } else { field };
+    let field = if field == 10 && response.read_once {
+        11
+    } else {
+        field
+    };
     match field {
         0 => rv.set(v8::Boolean::new(scope, true).into()),
         1 => rv.set(v8::Boolean::new(scope, response.ok).into()),
@@ -967,17 +1258,17 @@ pub(super) fn read_callback(
             }
         }
         7 => {
-            if let Some(value) = response.extracted.get(&key) {
-                if let Some(value) = value.to_v8(scope) {
-                    rv.set(value)
-                }
+            if let Some(value) = response.extracted.get(&key)
+                && let Some(value) = value.to_v8(scope)
+            {
+                rv.set(value)
             }
         }
         8 => {
-            if let Some(value) = response.headers.get(&key) {
-                if let Some(s) = v8::String::new(scope, value) {
-                    rv.set(s.into())
-                }
+            if let Some(value) = response.headers.get(&key)
+                && let Some(s) = v8::String::new(scope, value)
+            {
+                rv.set(s.into())
             }
         }
         9 => match &response.body {
@@ -1010,13 +1301,17 @@ pub(super) fn global_function<'s>(
     }
     let global = scope.get_current_context().global(scope);
     let key = v8::String::new(scope, name).unwrap();
-    let function = v8::Local::<v8::Function>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-    host.functions.borrow_mut().insert(name, v8::Global::new(scope, function));
+    let function =
+        v8::Local::<v8::Function>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+    host.functions
+        .borrow_mut()
+        .insert(name, v8::Global::new(scope, function));
     function
 }
 /// The user of the flow that is in V8 now, or undefined.
 pub(super) fn current_user<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
-    let user = ops(scope).and_then(|ops| ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)));
+    let user =
+        ops(scope).and_then(|ops| ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)));
     match user {
         Some(user) => user.into(),
         None => v8::undefined(scope).into(),
@@ -1025,7 +1320,11 @@ pub(super) fn current_user<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s
 /// The JavaScript object of a registered response. A response with a body, or past the
 /// scope's bound of untracked handles, is held weakly: an unreachable one releases its native
 /// data before the scope closes. Others are released when the scope closes.
-fn response_object<'s>(scope: &mut v8::PinScope<'s, '_>, ops: &FlowOps, id: u64) -> Option<v8::Local<'s, v8::Object>> {
+fn response_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ops: &FlowOps,
+    id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
     let factory = global_function(scope, "__flowResponse");
     let n = v8::Number::new(scope, id as f64);
     let undef = v8::undefined(scope).into();
@@ -1035,7 +1334,10 @@ fn response_object<'s>(scope: &mut v8::PinScope<'s, '_>, ops: &FlowOps, id: u64)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
     let payload = ops.responses.borrow().get(&id)?.payload.clone();
     let (weak, bytes) = match payload.borrow().as_ref() {
-        Some(native) => (native.body.is_some() || ops.untracked.get() >= UNTRACKED_HANDLES, native.retained_size()),
+        Some(native) => (
+            native.body.is_some() || ops.untracked.get() >= UNTRACKED_HANDLES,
+            native.retained_size(),
+        ),
         None => return Some(response),
     };
     let handle = if weak {
@@ -1070,12 +1372,21 @@ fn store_vars(scope: &mut v8::PinScope, ops: &FlowOps) {
         return;
     }
     let values = std::mem::take(&mut *ops.vars.borrow_mut());
-    let Some(user) = ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)) else { return };
+    let Some(user) = ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)) else {
+        return;
+    };
     let key = v8::String::new(scope, "vars").unwrap();
-    let Some(vars) = user.get(scope, key.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
+    let Some(vars) = user
+        .get(scope, key.into())
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
     for (name, value) in values {
         let name = v8::String::new(scope, &name).unwrap();
-        let Some(value) = value.to_v8(scope) else { continue };
+        let Some(value) = value.to_v8(scope) else {
+            continue;
+        };
         vars.set(scope, name.into(), value);
     }
 }
@@ -1090,7 +1401,12 @@ impl Engine {
             .call
             .set(call as *const Call<'_> as *const Call<'static>);
         self.host.flow.set(ops);
-        let deadline = self.host.runtime.stop.is_none().then(|| Instant::now() + self.host.runtime.timeout);
+        let deadline = self
+            .host
+            .runtime
+            .stop
+            .is_none()
+            .then(|| Instant::now() + self.host.runtime.timeout);
         self.watch.start(deadline);
         let result = {
             let this: *const Self = self;
@@ -1115,7 +1431,7 @@ impl Engine {
     pub fn flow_start(
         &mut self,
         id: usize,
-        phase: &str,
+        phase: crate::program::Phase,
         callback: Option<&v8::Global<v8::Function>>,
         call: &Call<'_>,
         vu: &mut Option<v8::Global<v8::Object>>,
@@ -1149,7 +1465,7 @@ impl Engine {
             let start = global_function(tc, "__flowStart");
             let function = v8::Local::new(tc, &function);
             let iteration = v8::Number::new(tc, call.iteration as f64);
-            let phase = v8::String::new(tc, phase).unwrap();
+            let phase = v8::String::new(tc, phase.as_str()).unwrap();
             let undef = v8::undefined(tc).into();
             match start.call(
                 tc,
@@ -1184,7 +1500,7 @@ impl Engine {
         let bytes = native.retained_size();
         let created = ops.responses_created.get() + 1;
         ops.responses_created.set(created);
-        if created % 128 == 0 {
+        if created.is_multiple_of(128) {
             ops.responses
                 .borrow_mut()
                 .retain(|_, entry| entry.payload.borrow().is_some());
@@ -1254,7 +1570,10 @@ impl Engine {
                     failures.push(v.to_rust_string_lossy(tc));
                 }
             }
-            (Ok(Settle::Response(v8::Global::new(tc, response))), scheduled)
+            (
+                Ok(Settle::Response(v8::Global::new(tc, response))),
+                scheduled,
+            )
         });
         if scheduled || timeout {
             self.flow_poisoned = true;
@@ -1324,7 +1643,9 @@ impl Engine {
                 if !done.is_empty() {
                     let woken: Vec<_> = {
                         let mut waiters = ops.tx_waiters.borrow_mut();
-                        let (woken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *waiters).into_iter().partition(|(t, _)| done.contains(t));
+                        let (woken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *waiters)
+                            .into_iter()
+                            .partition(|(t, _)| done.contains(t));
                         *waiters = kept;
                         woken
                     };
@@ -1354,10 +1675,10 @@ impl Engine {
                 Some(vu) => v8::Local::new(scope, vu).into(),
                 None => v8::undefined(scope).into(),
             };
-            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user]) {
-                if !error.is_undefined() {
-                    return FlowState::Failed(error.to_rust_string_lossy(scope));
-                }
+            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user])
+                && !error.is_undefined()
+            {
+                return FlowState::Failed(error.to_rust_string_lossy(scope));
             }
         }
         match promise.state() {
@@ -1464,7 +1785,14 @@ pub(super) fn csv_callback(
                 .quoting(spec.quoted.unwrap_or(true))
                 .from_reader(bytes.as_slice());
             let header_line: Option<Vec<String>> = if has_headers {
-                Some(reader.headers().map_err(|e| e.to_string())?.iter().map(str::to_owned).collect())
+                Some(
+                    reader
+                        .headers()
+                        .map_err(|e| e.to_string())?
+                        .iter()
+                        .map(str::to_owned)
+                        .collect(),
+                )
             } else {
                 None
             };
@@ -1476,7 +1804,14 @@ pub(super) fn csv_callback(
             let mut lines = crate::csvrows::Lines::new(&bytes);
             let records = reader
                 .records()
-                .map(|r| r.map(|r| (lines.of(r.position().map_or(0, |p| p.byte())), r.iter().map(str::to_owned).collect::<Vec<_>>())))
+                .map(|r| {
+                    r.map(|r| {
+                        (
+                            lines.of(r.position().map_or(0, |p| p.byte())),
+                            r.iter().map(str::to_owned).collect::<Vec<_>>(),
+                        )
+                    })
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
             let expected = header_line.as_ref().map_or(headers.len(), Vec::len);
@@ -1546,31 +1881,50 @@ pub(super) fn csv_callback(
     }
 }
 
-
 #[cfg(test)]
 mod sleep_tests {
     use super::*;
     #[test]
     fn shaped_sleep_uses_the_native_seeded_distributions() {
-        for (source,native) in [
-            (r#"{"random":{"min":"1ms","max":"30ms"}}"#,crate::program::Delay::Random(Duration::from_millis(1),Duration::from_millis(30))),
-            (r#"{"gaussian":{"min":"1ms","max":"30ms"}}"#,crate::program::Delay::Gaussian(Duration::from_millis(1),Duration::from_millis(30))),
+        for (source, native) in [
+            (
+                r#"{"random":{"min":"1ms","max":"30ms"}}"#,
+                crate::program::Delay::Random(Duration::from_millis(1), Duration::from_millis(30)),
+            ),
+            (
+                r#"{"gaussian":{"min":"1ms","max":"30ms"}}"#,
+                crate::program::Delay::Gaussian(
+                    Duration::from_millis(1),
+                    Duration::from_millis(30),
+                ),
+            ),
         ] {
-            let decoded=decode_sleep(source).unwrap();
-            let mut actual=fastrand::Rng::with_seed(8675309);
-            let mut expected=fastrand::Rng::with_seed(8675309);
-            for _ in 0..256 {assert_eq!(decoded.pick(&mut actual),native.pick(&mut expected));}
+            let decoded = decode_sleep(source).unwrap();
+            let mut actual = fastrand::Rng::with_seed(8675309);
+            let mut expected = fastrand::Rng::with_seed(8675309);
+            for _ in 0..256 {
+                assert_eq!(decoded.pick(&mut actual), native.pick(&mut expected));
+            }
         }
     }
     #[test]
     fn compound_sleep_strings_use_native_duration_parsing() {
-        let delay=decode_sleep(r#""1m30s""#).unwrap();
-        assert_eq!(delay.pick(&mut fastrand::Rng::with_seed(1)),Duration::from_secs(90));
+        let delay = decode_sleep(r#""1m30s""#).unwrap();
+        assert_eq!(
+            delay.pick(&mut fastrand::Rng::with_seed(1)),
+            Duration::from_secs(90)
+        );
     }
     #[test]
     fn malformed_sleep_ranges_fail_before_queueing() {
-        for source in [r#"{"random":{"min":"2s","max":"1s"}}"#,r#"{"gaussian":{"min":"2s","max":"1s"}}"#,r#"{"random":{"min":"1s","max":"2s","extra":1}}"#,r#""10000000000000000000s""#,"123"] {
-            assert!(decode_sleep(source).is_err(),"accepted {source}");
+        for source in [
+            r#"{"random":{"min":"2s","max":"1s"}}"#,
+            r#"{"gaussian":{"min":"2s","max":"1s"}}"#,
+            r#"{"random":{"min":"1s","max":"2s","extra":1}}"#,
+            r#""10000000000000000000s""#,
+            "123",
+        ] {
+            assert!(decode_sleep(source).is_err(), "accepted {source}");
         }
     }
 }
@@ -1585,12 +1939,31 @@ mod header_tests {
         map.append("x-multi", "a".parse().unwrap());
         map.insert("content-type", "application/json".parse().unwrap());
         map.append("x-multi", "b".parse().unwrap());
-        map.insert("x-binary", http::HeaderValue::from_bytes(b"caf\xe9").unwrap());
+        map.insert(
+            "x-binary",
+            http::HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+        );
         map.insert("x-tab", "a\tb".parse().unwrap());
         map.insert("x-empty", "".parse().unwrap());
         let flat = FlatHeaders::new(&map);
-        for name in ["x-multi", "X-Multi", "content-type", "Content-Type", "x-binary", "x-tab", "x-empty", "absent", "", "x multi", "x-multi "] {
-            assert_eq!(flat.get(name), map.get(name).and_then(|v| v.to_str().ok()), "{name}");
+        for name in [
+            "x-multi",
+            "X-Multi",
+            "content-type",
+            "Content-Type",
+            "x-binary",
+            "x-tab",
+            "x-empty",
+            "absent",
+            "",
+            "x multi",
+            "x-multi ",
+        ] {
+            assert_eq!(
+                flat.get(name),
+                map.get(name).and_then(|v| v.to_str().ok()),
+                "{name}"
+            );
         }
         assert_eq!(flat.get("X-MULTI"), Some("a"));
     }

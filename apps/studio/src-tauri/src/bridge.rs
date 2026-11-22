@@ -27,10 +27,10 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Bridge(Arc<Mutex<Inner>>);
 fn private_dir(path: &Path) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err("Bridge folder must be a real directory".into());
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err("Bridge folder must be a real directory".into());
     }
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -187,14 +187,24 @@ mod tests {
             ..Default::default()
         };
         assert!(request(&mut inner, &json!({"method":"snapshot"})).is_err());
-        assert_eq!(request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"], "old");
+        assert_eq!(
+            request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"],
+            "old"
+        );
         assert!(request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/q/breaktest.config.ts","result":{}}})).is_err());
         let relayed = request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/p/breaktest.config.ts","result":{"state":"finished"}}})).unwrap();
         assert_eq!(relayed["status"], "validation");
         assert_eq!(inner.snapshot["agentValidation"]["state"], "finished");
         // The edit methods of the old plan format are gone.
         for method in ["propose_edit", "proposal_status", "files_changed"] {
-            assert!(request(&mut inner, &json!({"token":"secret","method":method,"params":{}})).is_err(), "{method}");
+            assert!(
+                request(
+                    &mut inner,
+                    &json!({"token":"secret","method":method,"params":{}})
+                )
+                .is_err(),
+                "{method}"
+            );
         }
     }
     #[cfg(unix)]

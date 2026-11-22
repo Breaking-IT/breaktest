@@ -71,7 +71,10 @@ pub struct Backgrounds<'p> {
 
 impl<'p> Backgrounds<'p> {
     pub fn new() -> Self {
-        Backgrounds { keep: Cell::new(true), ..Default::default() }
+        Backgrounds {
+            keep: Cell::new(true),
+            ..Default::default()
+        }
     }
 
     fn wake(&self) {
@@ -227,12 +230,7 @@ impl<'p> User<'p> {
             branch.failed.set(true);
             return Err(Abort::StopUser);
         }
-        match self.on_error {
-            OnError::Continue => Ok(()),
-            OnError::NextIteration => Err(Abort::NextIteration),
-            OnError::StopUser => Err(Abort::StopUser),
-            OnError::StopTest => Err(Abort::StopTest),
-        }
+        self.on_error.abort().map_or(Ok(()), Err)
     }
 
     /// Sleeps, or in a branch until the branch is told to stop.
@@ -256,13 +254,20 @@ impl<'p> User<'p> {
     }
 
     pub(super) async fn next_websocket_match(
-        &self, id: &str, generation: u64, handler: usize,
+        &self,
+        id: &str,
+        generation: u64,
+        handler: usize,
     ) -> std::io::Result<Option<bytes::Bytes>> {
-        let Ok(branch) = BRANCH.try_with(Rc::clone) else { return Ok(None) };
+        let Ok(branch) = BRANCH.try_with(Rc::clone) else {
+            return Ok(None);
+        };
         let interrupt = branch.interrupt.notified();
         let mut interrupt = std::pin::pin!(interrupt);
         interrupt.as_mut().enable();
-        if branch.stop.get() || self.run_stopped() { return Ok(None); }
+        if branch.stop.get() || self.run_stopped() {
+            return Ok(None);
+        }
         tokio::select! {
             message = self.websockets.next_match(id, generation, handler) => message,
             _ = &mut interrupt => Ok(None),
@@ -277,7 +282,10 @@ impl<'p> User<'p> {
 
     /// One iteration (or setup, or teardown) with its background branches: they run beside it,
     /// may end it, and end with it as their `onIterationEnd` says.
-    pub(super) async fn with_branches(&self, main: impl std::future::Future<Output = Result<(), Abort>>) -> Result<(), Abort> {
+    pub(super) async fn with_branches(
+        &self,
+        main: impl std::future::Future<Output = Result<(), Abort>>,
+    ) -> Result<(), Abort> {
         let Some(background) = &self.background else {
             return main.await;
         };
@@ -289,15 +297,27 @@ impl<'p> User<'p> {
                 result = main => result,
             };
             let keep = background.keep.get();
-            let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
+            let branches: Vec<Rc<Branch>> = background
+                .branches
+                .borrow()
+                .iter()
+                .filter(|b| !b.done.get())
+                .cloned()
+                .collect();
             let mut waits = Vec::new();
             for branch in branches {
-                let end = if self.run_stopped() { BackgroundEnd::Wait } else { match branch.on_iteration_end {
-                    BackgroundEnd::Keep if keep => continue,
-                    BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => BackgroundEnd::Cancel,
-                    BackgroundEnd::Keep => BackgroundEnd::Stop,
-                    end => end,
-                }};
+                let end = if self.run_stopped() {
+                    BackgroundEnd::Wait
+                } else {
+                    match branch.on_iteration_end {
+                        BackgroundEnd::Keep if keep => continue,
+                        BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => {
+                            BackgroundEnd::Cancel
+                        }
+                        BackgroundEnd::Keep => BackgroundEnd::Stop,
+                        end => end,
+                    }
+                };
                 match end {
                     BackgroundEnd::Stop => background.stop(&branch, false),
                     BackgroundEnd::Cancel => background.stop(&branch, true),
@@ -314,10 +334,21 @@ impl<'p> User<'p> {
 
     /// Ends every branch as its `onTestEnd` says, or at once.
     pub async fn end_background(&self, at_once: bool) {
-        let Some(background) = &self.background else { return };
-        let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
+        let Some(background) = &self.background else {
+            return;
+        };
+        let branches: Vec<Rc<Branch>> = background
+            .branches
+            .borrow()
+            .iter()
+            .filter(|b| !b.done.get())
+            .cloned()
+            .collect();
         for branch in &branches {
-            background.stop(branch, at_once || (!self.run_stopped() && branch.on_test_end == BackgroundFinal::Cancel));
+            background.stop(
+                branch,
+                at_once || (!self.run_stopped() && branch.on_test_end == BackgroundFinal::Cancel),
+            );
         }
         self.drive(background.wait(&branches)).await;
         background.clear();
@@ -325,44 +356,129 @@ impl<'p> User<'p> {
 }
 
 impl<'p> User<'p> {
-    pub(super) async fn start_js_background(&self,flow:&'p crate::program::JsFlow,options:serde_json::Value,callback:v8::Global<v8::Function>,child:v8::Global<v8::Object>)->Result<String,String>{
-        let background=self.background.as_ref().ok_or("background engine unavailable")?;
-        let me=self.me.upgrade().ok_or("background user unavailable")?;
+    pub(super) async fn start_js_background(
+        &self,
+        flow: &'p crate::program::JsFlow,
+        options: serde_json::Value,
+        callback: v8::Global<v8::Function>,
+        child: v8::Global<v8::Object>,
+    ) -> Result<String, String> {
+        let background = self
+            .background
+            .as_ref()
+            .ok_or("background engine unavailable")?;
+        let me = self.me.upgrade().ok_or("background user unavailable")?;
         let key_text = options.get("key").and_then(serde_json::Value::as_str);
         let key = key_text.map(|name| {
             let mut keys = self.js_background_keys.borrow_mut();
             let next = keys.len() + 1;
             *keys.entry(name.to_owned()).or_insert(next)
         });
-        let previous = key.and_then(|key| background.branches.borrow().iter()
-            .find(|b| b.key == Some(key) && !b.done.get()).cloned());
+        let previous = key.and_then(|key| {
+            background
+                .branches
+                .borrow()
+                .iter()
+                .find(|b| b.key == Some(key) && !b.done.get())
+                .cloned()
+        });
         let if_running: IfRunning = js_option(&options, "ifRunning")?.unwrap_or_default();
         if let Some(previous) = previous {
             match if_running {
                 IfRunning::Skip => return Ok(key_text.unwrap_or_default().to_owned()),
-                IfRunning::Restart => { background.stop(&previous, false); previous.ended().await; }
+                IfRunning::Restart => {
+                    background.stop(&previous, false);
+                    previous.ended().await;
+                }
                 IfRunning::Wait => previous.ended().await,
             }
         }
-        let branch=Rc::new(Branch{key,on_iteration_end:js_option(&options,"onIterationEnd")?.unwrap_or_default(),on_test_end:js_option(&options,"onTestEnd")?.unwrap_or_default(),on_error:js_option(&options,"onError")?.unwrap_or_default(),stop:Cell::new(false),cancel:Cell::new(false),failed:Cell::new(false),done:Cell::new(false),ended:Notify::new(),interrupt:Notify::new()});
-        let own=branch.clone();
-        let future=BRANCH.scope(branch.clone(),async move{
-            let result=Box::pin(me.js_flow_inner(flow,None,Some(callback),Some(child))).await;
-            if result.is_err(){own.failed.set(true);}
-            if own.failed.get()&&!own.stop.get(){if let Some(background)=&me.background{match own.on_error{BackgroundError::EndIteration=>background.end_iteration.set(background.end_iteration.get().max(1)),BackgroundError::EndIterationNow=>{background.end_iteration.set(2);background.cut.notify_waiters();},_=>{}}}}
+        let branch = Rc::new(Branch {
+            key,
+            on_iteration_end: js_option(&options, "onIterationEnd")?.unwrap_or_default(),
+            on_test_end: js_option(&options, "onTestEnd")?.unwrap_or_default(),
+            on_error: js_option(&options, "onError")?.unwrap_or_default(),
+            stop: Cell::new(false),
+            cancel: Cell::new(false),
+            failed: Cell::new(false),
+            done: Cell::new(false),
+            ended: Notify::new(),
+            interrupt: Notify::new(),
         });
-        background.branches.borrow_mut().push(branch.clone());background.futures.borrow_mut().push((branch,Box::pin(future)));background.wake();Ok(key_text.unwrap_or_default().to_owned())
+        let own = branch.clone();
+        let future = BRANCH.scope(branch.clone(), async move {
+            let result = Box::pin(me.js_flow_inner(flow, None, Some(callback), Some(child))).await;
+            if result.is_err() {
+                own.failed.set(true);
+            }
+            if own.failed.get()
+                && !own.stop.get()
+                && let Some(background) = &me.background
+            {
+                match own.on_error {
+                    BackgroundError::EndIteration => background
+                        .end_iteration
+                        .set(background.end_iteration.get().max(1)),
+                    BackgroundError::EndIterationNow => {
+                        background.end_iteration.set(2);
+                        background.cut.notify_waiters();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        background.branches.borrow_mut().push(branch.clone());
+        background
+            .futures
+            .borrow_mut()
+            .push((branch, Box::pin(future)));
+        background.wake();
+        Ok(key_text.unwrap_or_default().to_owned())
     }
-    pub(super) async fn control_js_background(&self,key:&str,action:&str)->Result<(),String>{
-        let background=self.background.as_ref().ok_or("background engine unavailable")?;
-        let key=self.js_background_keys.borrow().get(key).copied().ok_or("unknown background key")?;
-        let branch=background.branches.borrow().iter().find(|b|b.key==Some(key)&&!b.done.get()).cloned();
-        if let Some(branch)=branch{
-            match action{"join"=>{},"drain"=>background.stop(&branch,false),"cancel"=>background.stop(&branch,true),_=>return Err("background stop mode must be drain or cancel".into())}
-            tokio::time::timeout(Duration::from_secs(5),branch.ended()).await.map_err(|_|"background cleanup exceeded 5s".to_owned())?;
+    pub(super) async fn control_js_background(
+        &self,
+        key: &str,
+        action: &str,
+    ) -> Result<(), String> {
+        let background = self
+            .background
+            .as_ref()
+            .ok_or("background engine unavailable")?;
+        let key = self
+            .js_background_keys
+            .borrow()
+            .get(key)
+            .copied()
+            .ok_or("unknown background key")?;
+        let branch = background
+            .branches
+            .borrow()
+            .iter()
+            .find(|b| b.key == Some(key) && !b.done.get())
+            .cloned();
+        if let Some(branch) = branch {
+            match action {
+                "join" => {}
+                "drain" => background.stop(&branch, false),
+                "cancel" => background.stop(&branch, true),
+                _ => return Err("background stop mode must be drain or cancel".into()),
+            }
+            tokio::time::timeout(Duration::from_secs(5), branch.ended())
+                .await
+                .map_err(|_| "background cleanup exceeded 5s".to_owned())?;
         }
         Ok(())
     }
 }
 
-fn js_option<T:serde::de::DeserializeOwned>(options:&serde_json::Value,name:&str)->Result<Option<T>,String>{options.get(name).cloned().map(serde_json::from_value).transpose().map_err(|e|format!("invalid {name}: {e}"))}
+fn js_option<T: serde::de::DeserializeOwned>(
+    options: &serde_json::Value,
+    name: &str,
+) -> Result<Option<T>, String> {
+    options
+        .get(name)
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| format!("invalid {name}: {e}"))
+}

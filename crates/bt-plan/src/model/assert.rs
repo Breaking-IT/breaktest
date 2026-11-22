@@ -16,7 +16,7 @@ pub struct Assert {
     /// Text that must occur in the input (`in`, the body by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contains: Option<String>,
-    /// Text that must not occur in the input. Same as `not: {contains: ...}`.
+    /// Text that must not occur in the input. Same as `not: { contains: ... }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_contains: Option<String>,
     /// Regular expression that must match somewhere in the input. Perl and Java syntax is accepted.
@@ -29,7 +29,7 @@ pub struct Assert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equals: Option<Scalar>,
     /// What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default),
-    /// `headers`, `status`, `url`, `requestHeaders` or `{variable: name}`.
+    /// `headers`, `status`, `url`, `requestHeaders` or `{ variable: "name" }`.
     #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
     /// Bytes received for the response: `{ min: 100, max: "2MB" }`.
@@ -44,8 +44,8 @@ pub struct Assert {
     /// Same as `size: {max: ...}`, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<u64>,
-    /// Checks that must all be false, for example `not: {status: 500}` or
-    /// `not: {contains: Error}`. As JMeter's "Not": each key inside is negated.
+    /// Checks that must all be false, for example `not: { status: 500 }` or
+    /// `not: { contains: "Error" }`. As JMeter's "Not": each key inside is negated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not: Option<Box<Assert>>,
 }
@@ -77,7 +77,13 @@ impl StatusCheck {
 impl StatusCode {
     /// The codes accepted, as an inclusive range.
     pub fn range(&self) -> Result<(u16, u16), String> {
-        let check = |code: u16| if (100..=599).contains(&code) { Ok((code, code)) } else { Err(format!("{code} is not an HTTP status code")) };
+        let check = |code: u16| {
+            if (100..=599).contains(&code) {
+                Ok((code, code))
+            } else {
+                Err(format!("{code} is not an HTTP status code"))
+            }
+        };
         match self {
             StatusCode::Code(code) => check(*code),
             StatusCode::Text(text) => {
@@ -90,7 +96,9 @@ impl StatusCode {
                         let base = u16::from(digit - b'0') * 100;
                         Ok((base, base + 99))
                     }
-                    _ => Err(format!("`{text}` is not a status code or a class such as `2xx`")),
+                    _ => Err(format!(
+                        "`{text}` is not a status code or a class such as `2xx`"
+                    )),
                 }
             }
         }
@@ -138,15 +146,23 @@ impl Size {
             Size::Bytes(n) => Ok(*n),
             Size::Text(text) => {
                 let text = text.trim();
-                let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+                let split = text
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                    .unwrap_or(text.len());
                 let (number, unit) = text.split_at(split);
-                let number: f64 = number.parse().map_err(|_| format!("`{text}` is not a size; write for example 512, 100KB or 2MB"))?;
+                let number: f64 = number.parse().map_err(|_| {
+                    format!("`{text}` is not a size; write for example 512, 100KB or 2MB")
+                })?;
                 let factor: u64 = match unit.trim().to_ascii_lowercase().as_str() {
                     "" | "b" => 1,
                     "kb" | "kib" | "k" => 1 << 10,
                     "mb" | "mib" | "m" => 1 << 20,
                     "gb" | "gib" | "g" => 1 << 30,
-                    _ => return Err(format!("`{text}` is not a size; units are B, KB, MB and GB")),
+                    _ => {
+                        return Err(format!(
+                            "`{text}` is not a size; units are B, KB, MB and GB"
+                        ));
+                    }
                 };
                 Ok((number * factor as f64).round() as u64)
             }

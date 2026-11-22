@@ -6,12 +6,12 @@ import { accepts, canRemove, canDuplicate, canInsert, movable } from "../src/lib
 const source = `import { flow } from "breaktest";
 export default flow({ name: "Shop" }, async (vu) => {
     // open the shop
-    const home = await vu.get("/", { name: "Home", rec: "r1" }); // landing
+    const home = await vu.get("/", { name: "Home", id: "r1" }); // landing
     // wait a moment
     await vu.sleep("1s"); // think
     await vu.get("/x", {
         name: "X",
-        rec: "r9", // recorded
+        id: "r9", // recorded
         headers: { a: "b" },
     });
     await vu.transaction("Checkout", async () => {
@@ -58,7 +58,7 @@ test("a duplicate follows the original, without its recording id, and keeps layo
   const { text, at } = duplicateTypeScriptStep(source, source, pick(source, "X"));
   clean(text);
   assert.equal(text.split('name: "X"').length, 3);
-  assert.equal(text.split('rec: "r9"').length, 2, "only the original keeps its recording id");
+  assert.equal(text.split('id: "r9"').length, 2, "only the original keeps its recording id");
   assert.ok(text.includes("// recorded"));
   const copy = nodeFrom(typescriptOutline(text).outline, "", at, "request")!;
   assert.equal(copy.label, "X");

@@ -35,13 +35,18 @@ impl Converter<'_> {
             let given = element.text(default_key);
             if element.flag(&format!("{prefix}.fail_on_no_match"), false) && given.is_empty() {
                 Fallback::Required
-            } else if !given.is_empty() || element.flag(&format!("{prefix}.default_empty_value"), false) {
+            } else if !given.is_empty()
+                || element.flag(&format!("{prefix}.default_empty_value"), false)
+            {
                 Fallback::Default(json!(text(given)))
             } else {
                 Fallback::Keep
             }
         };
-        let entry = |name: &str, mut body: Map<String, Value>, selected: Option<Value>, fallback: Fallback| {
+        let entry = |name: &str,
+                     mut body: Map<String, Value>,
+                     selected: Option<Value>,
+                     fallback: Fallback| {
             if let Some(selected) = selected {
                 if selected == json!("all") {
                     body.insert("compat".into(), json!("jmeterNames"));
@@ -57,7 +62,11 @@ impl Converter<'_> {
                     body.insert("required".into(), json!(false));
                 }
             }
-            if name.trim().is_empty() { None } else { Some((name.trim().to_owned(), Value::Object(body))) }
+            if name.trim().is_empty() {
+                None
+            } else {
+                Some((name.trim().to_owned(), Value::Object(body)))
+            }
         };
         match element.class.as_str() {
             "RegexExtractor" => {
@@ -76,40 +85,87 @@ impl Converter<'_> {
                     "code" => {
                         body.insert("from".into(), json!("status"));
                     }
-                    "unescaped" => notes.push("JMeter unescapes HTML in the body first; the body is used as it is".into()),
-                    "as_document" => notes.push("JMeter reads the body as a document (Tika); the plain body is used".into()),
-                    "message" => notes.push("the response message is not available; the body is used".into()),
-                    other => notes.push(format!("extracting from `{other}` is not converted; the body is used")),
+                    "unescaped" => notes.push(
+                        "JMeter unescapes HTML in the body first; the body is used as it is".into(),
+                    ),
+                    "as_document" => notes.push(
+                        "JMeter reads the body as a document (Tika); the plain body is used".into(),
+                    ),
+                    "message" => {
+                        notes.push("the response message is not available; the body is used".into())
+                    }
+                    other => notes.push(format!(
+                        "extracting from `{other}` is not converted; the body is used"
+                    )),
                 }
-                body.insert("regex".into(), json!(text(element.text("RegexExtractor.regex"))));
+                body.insert(
+                    "regex".into(),
+                    json!(text(element.text("RegexExtractor.regex"))),
+                );
                 match element.text("RegexExtractor.template").trim() {
                     "" | "$1$" => {}
                     "$0$" => {
                         body.insert("group".into(), json!(0));
                     }
-                    template => match template.strip_prefix('$').and_then(|t| t.strip_suffix('$')).and_then(|n| n.parse::<u32>().ok()) {
+                    template => match template
+                        .strip_prefix('$')
+                        .and_then(|t| t.strip_suffix('$'))
+                        .and_then(|n| n.parse::<u32>().ok())
+                    {
                         Some(group) => {
                             body.insert("group".into(), json!(group));
                         }
-                        None if bt_plan::pattern::parse_template(template).iter().any(|p| matches!(p, bt_plan::pattern::TemplatePart::Group(_))) => {
+                        None if bt_plan::pattern::parse_template(template)
+                            .iter()
+                            .any(|p| matches!(p, bt_plan::pattern::TemplatePart::Group(_))) =>
+                        {
                             body.insert("template".into(), json!(text(template)));
                         }
-                        None => notes.push(format!("the template `{template}` names no group; group 1 is used")),
+                        None => notes.push(format!(
+                            "the template `{template}` names no group; group 1 is used"
+                        )),
                     },
                 }
                 let selected = which(element.text("RegexExtractor.match_number"));
-                out.extend(entry(element.text("RegexExtractor.refname"), body, selected, fallback("RegexExtractor", "RegexExtractor.default", element)));
+                out.extend(entry(
+                    element.text("RegexExtractor.refname"),
+                    body,
+                    selected,
+                    fallback("RegexExtractor", "RegexExtractor.default", element),
+                ));
             }
             "JSONPostProcessor" => {
-                let split = |name: &str| element.text(name).split(';').map(str::to_owned).collect::<Vec<_>>();
-                let (names, paths, numbers, defaults) = (split("JSONPostProcessor.referenceNames"), split("JSONPostProcessor.jsonPathExprs"), split("JSONPostProcessor.match_numbers"), split("JSONPostProcessor.defaultValues"));
+                let split = |name: &str| {
+                    element
+                        .text(name)
+                        .split(';')
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                };
+                let (names, paths, numbers, defaults) = (
+                    split("JSONPostProcessor.referenceNames"),
+                    split("JSONPostProcessor.jsonPathExprs"),
+                    split("JSONPostProcessor.match_numbers"),
+                    split("JSONPostProcessor.defaultValues"),
+                );
                 for (index, name) in names.iter().enumerate() {
                     let mut body = Map::new();
-                    body.insert("jsonpath".into(), json!(text(paths.get(index).map(String::as_str).unwrap_or("").trim())));
+                    body.insert(
+                        "jsonpath".into(),
+                        json!(text(
+                            paths.get(index).map(String::as_str).unwrap_or("").trim()
+                        )),
+                    );
                     let selected = which(numbers.get(index).map(String::as_str).unwrap_or(""));
                     let given = defaults.get(index).cloned().unwrap_or_default();
                     // The JSON extractor always writes its default, also an empty one.
-                    let default = if element.flag("JSONPostProcessor.fail_on_no_match", false) && given.is_empty() { Fallback::Required } else { Fallback::Default(json!(text(&given))) };
+                    let default = if element.flag("JSONPostProcessor.fail_on_no_match", false)
+                        && given.is_empty()
+                    {
+                        Fallback::Required
+                    } else {
+                        Fallback::Default(json!(text(&given)))
+                    };
                     out.extend(entry(name, body, selected, default));
                 }
             }
@@ -117,30 +173,56 @@ impl Converter<'_> {
                 let mut body = Map::new();
                 body.insert("boundary".into(), json!({ "left": text(element.text("BoundaryExtractor.lboundary")), "right": text(element.text("BoundaryExtractor.rboundary")) }));
                 let selected = which(element.text("BoundaryExtractor.match_number"));
-                out.extend(entry(element.text("BoundaryExtractor.refname"), body, selected, fallback("BoundaryExtractor", "BoundaryExtractor.default", element)));
+                out.extend(entry(
+                    element.text("BoundaryExtractor.refname"),
+                    body,
+                    selected,
+                    fallback("BoundaryExtractor", "BoundaryExtractor.default", element),
+                ));
             }
             "HtmlExtractor" => {
                 let mut body = Map::new();
-                body.insert("css".into(), json!(text(element.text("HtmlExtractor.expr"))));
+                body.insert(
+                    "css".into(),
+                    json!(text(element.text("HtmlExtractor.expr"))),
+                );
                 if let Some(attribute) = element.given("HtmlExtractor.attribute") {
                     body.insert("group".into(), json!(text(attribute)));
                 }
                 let selected = which(element.text("HtmlExtractor.match_number"));
-                out.extend(entry(element.text("HtmlExtractor.refname"), body, selected, fallback("HtmlExtractor", "HtmlExtractor.default", element)));
+                out.extend(entry(
+                    element.text("HtmlExtractor.refname"),
+                    body,
+                    selected,
+                    fallback("HtmlExtractor", "HtmlExtractor.default", element),
+                ));
             }
             "XPathExtractor" | "XPath2Extractor" => {
-                let prefix = if element.class == "XPath2Extractor" { "XPathExtractor2" } else { "XPathExtractor" };
+                let prefix = if element.class == "XPath2Extractor" {
+                    "XPathExtractor2"
+                } else {
+                    "XPathExtractor"
+                };
                 let mut body = Map::new();
-                body.insert("xpath".into(), json!(text(element.text(&format!("{prefix}.xpathQuery")))));
+                body.insert(
+                    "xpath".into(),
+                    json!(text(element.text(&format!("{prefix}.xpathQuery")))),
+                );
                 let selected = which(element.text(&format!("{prefix}.matchNumber")));
-                let namespaces = super::assert::namespaces(element.text(&format!("{prefix}.namespaces")));
+                let namespaces =
+                    super::assert::namespaces(element.text(&format!("{prefix}.namespaces")));
                 if !namespaces.is_empty() {
                     body.insert("namespaces".into(), Value::Object(namespaces));
                 }
                 if element.flag(&format!("{prefix}.fragment"), false) {
                     body.insert("fragment".into(), json!(true));
                 }
-                out.extend(entry(element.text(&format!("{prefix}.refname")), body, selected, fallback(prefix, &format!("{prefix}.default"), element)));
+                out.extend(entry(
+                    element.text(&format!("{prefix}.refname")),
+                    body,
+                    selected,
+                    fallback(prefix, &format!("{prefix}.default"), element),
+                ));
             }
             _ => {
                 self.other(element);
@@ -151,7 +233,10 @@ impl Converter<'_> {
         if element.text("Sample.scope").trim() == "variable" {
             let name = element.text("Scope.variable").trim();
             if name.is_empty() {
-                notes.push("the extractor applies to a variable but names none; the response is used".into());
+                notes.push(
+                    "the extractor applies to a variable but names none; the response is used"
+                        .into(),
+                );
             } else {
                 for (_, body) in out.iter_mut() {
                     if let Some(map) = body.as_object_mut() {
@@ -165,7 +250,8 @@ impl Converter<'_> {
         // default. The plan writes all matches to `name` (a list for forEach), so a `set`
         // after the request puts the default back, unless a ForEach reads `name` as its list.
         for (name, body) in out.iter_mut() {
-            if body["which"] == "all" && !self.foreach_inputs.contains(name.as_str())
+            if body["which"] == "all"
+                && !self.foreach_inputs.contains(name.as_str())
                 && let Some(map) = body.as_object_mut()
                 && let Some(default) = map.shift_remove("default")
             {
@@ -176,7 +262,14 @@ impl Converter<'_> {
         if out.is_empty() {
             notes.push("the extractor has no variable name".into());
         }
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
         out
     }
 }

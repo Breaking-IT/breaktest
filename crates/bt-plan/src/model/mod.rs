@@ -10,23 +10,21 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod assert;
+mod data;
+mod extract;
+mod flow;
 mod http;
 mod request;
-mod extract;
-mod assert;
-mod flow;
-mod data;
 mod workload;
-mod retry;
 
+pub use assert::*;
+pub use data::*;
+pub use extract::*;
+pub use flow::*;
 pub use http::*;
 pub use request::*;
-pub use extract::*;
-pub use assert::*;
-pub use flow::*;
-pub use data::*;
 pub use workload::*;
-pub use retry::*;
 
 pub type Map<V> = IndexMap<String, V>;
 
@@ -42,10 +40,6 @@ pub struct Plan {
     /// Optional project description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Not supported: the list of files of a project in the old text format. A TypeScript
-    /// project imports its modules; a plan that sets this is refused.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include: Vec<String>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -56,7 +50,7 @@ pub struct Plan {
     /// the flow's, or the default one.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub profiles: Map<Profile>,
-    /// What flows share: header sets and transactions.
+    /// What flows share: header sets.
     #[serde(default, skip_serializing_if = "Shared::is_empty")]
     pub shared: Shared,
     /// Compiled virtual-user flows, keyed by id.
@@ -64,36 +58,19 @@ pub struct Plan {
     pub flows: Map<Flow>,
 }
 
-/// Header sets and transactions shared by compiled flows.
+/// Header sets shared by compiled flows.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Shared {
     /// Named sets of headers a request pulls in with `useHeaders`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub headers: Map<Map<String>>,
-    /// Reusable steps run by `call`; recursion is rejected.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub transactions: Map<Fragment>,
 }
 
 impl Shared {
     pub fn is_empty(&self) -> bool {
-        self.headers.is_empty() && self.transactions.is_empty()
+        self.headers.is_empty()
     }
-}
-
-/// Settings for every script of the run.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScriptDefaults {
-    /// Longest one script call may run (default 5s). A script that runs longer is stopped
-    /// and counted as a failed step; the user carries on as the flow's `onError` says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<Dur>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn is_false(value: &bool) -> bool {
@@ -117,10 +94,6 @@ pub struct Profile {
     /// Give every user a cookie jar. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookies: Option<bool>,
-    /// Accepted when reading older projects.
-    #[schemars(skip)]
-    #[serde(default, skip_serializing)]
-    pub scripts: ScriptDefaults,
     /// Variables of this environment. They are set after the values of `files` and win
     /// from them.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -135,7 +108,7 @@ pub struct Profile {
     pub assets: Vec<String>,
 }
 
-/// A file of a profile: its path, or a CSV file with the options of the `csv` step.
+/// A file of a profile: its path, or a CSV file with its reading options.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ProfileFile {
@@ -143,7 +116,7 @@ pub enum ProfileFile {
     /// their path, as `db.host`); `.csv` holds rows, the first names the columns.
     Path(String),
     /// A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other
-    /// options of the `csv` step.
+    /// reading options.
     Csv(Csv),
     /// JSON, YAML or XML records that advance once per iteration.
     Records(RecordFile),
@@ -173,17 +146,21 @@ impl ProfileFile {
     pub fn csv(&self) -> Option<Csv> {
         match self {
             ProfileFile::Csv(csv) => Some(csv.clone()),
-            ProfileFile::Path(path) if crate::values::kind(path) == Some(crate::values::Kind::Csv) => Some(Csv {
-                file: path.clone(),
-                header: None,
-                quoted: None,
-                order: None,
-                seed: None,
-                variables: Vec::new(),
-                delimiter: None,
-                sharing: None,
-                on_end: None,
-            }),
+            ProfileFile::Path(path)
+                if crate::values::kind(path) == Some(crate::values::Kind::Csv) =>
+            {
+                Some(Csv {
+                    file: path.clone(),
+                    header: None,
+                    quoted: None,
+                    order: None,
+                    seed: None,
+                    variables: Vec::new(),
+                    delimiter: None,
+                    sharing: None,
+                    on_end: None,
+                })
+            }
             ProfileFile::Path(_) | ProfileFile::Records(_) => None,
         }
     }
@@ -222,24 +199,48 @@ pub struct Effective {
 impl Plan {
     /// The profile with `default: true`, or the only one.
     pub fn default_profile(&self) -> Option<&str> {
-        self.profiles.iter().find(|(_, p)| p.default).map(|(name, _)| name.as_str()).or_else(|| if self.profiles.len() == 1 { self.profiles.keys().next().map(String::as_str) } else { None })
+        self.profiles
+            .iter()
+            .find(|(_, p)| p.default)
+            .map(|(name, _)| name.as_str())
+            .or_else(|| {
+                if self.profiles.len() == 1 {
+                    self.profiles.keys().next().map(String::as_str)
+                } else {
+                    None
+                }
+            })
     }
 
     /// Settings for `flow` when `profile` runs; built-in settings when the profile is absent.
     pub fn effective(&self, profile: Option<&str>, flow: Option<&Flow>) -> Effective {
         let base = profile.and_then(|name| self.profiles.get(name));
         let mut out = match base {
-            Some(p) => Effective { http: p.http.clone(), headers: p.headers.clone(), variables: p.variables.clone(), cookies: p.cookies.unwrap_or(true) },
-            None => Effective { cookies: true, ..Default::default() },
+            Some(p) => Effective {
+                http: p.http.clone(),
+                headers: p.headers.clone(),
+                variables: p.variables.clone(),
+                cookies: p.cookies.unwrap_or(true),
+            },
+            None => Effective {
+                cookies: true,
+                ..Default::default()
+            },
         };
         if let Some(overrides) = flow.and_then(|f| f.overrides.as_ref()) {
             out.http = overrides.http.over(&out.http);
             for (name, value) in &overrides.headers {
                 // Header names are case-insensitive: an override replaces the profile's spelling.
-                out.headers.retain(|known, _| !known.eq_ignore_ascii_case(name));
+                out.headers
+                    .retain(|known, _| !known.eq_ignore_ascii_case(name));
                 out.headers.insert(name.clone(), value.clone());
             }
-            out.variables.extend(overrides.variables.iter().map(|(k, v)| (k.clone(), v.clone())));
+            out.variables.extend(
+                overrides
+                    .variables
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
         }
         out
     }
@@ -264,6 +265,9 @@ impl Scalar {
     }
 }
 
+/// A virtual-user flow as it runs: a TypeScript flow compiled to one `"use flow"` script. The
+/// script's `main(vu)` is an iteration; the flow's `setup` and `teardown` options, when it has
+/// them, are functions of the same script.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
@@ -274,274 +278,13 @@ pub struct Flow {
     /// ignore it: there the test decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// After a failed request, sample or script step: `stop` (default) ends the iteration,
-    /// `continue` goes on with the next step.
+    /// After a failed request or script: `stop` (default) ends the iteration, `continue` goes
+    /// on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_error: Option<OnError>,
     /// Profile settings this flow replaces, whichever profile runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Overrides>,
-    /// Once per virtual user, before the first iteration.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<Step>,
-    /// Once per virtual user, including graceful stop or duration expiry.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub teardown: Vec<Step>,
-    /// Child steps executed by this block.
-    pub steps: Vec<Step>,
-}
-
-impl Flow {
-    pub fn empty() -> Flow {
-        Flow { name: None, profile: None, on_error: None, overrides: None, setup: Vec::new(), teardown: Vec::new(), steps: Vec::new() }
-    }
-}
-
-/// A reusable list of native steps.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Fragment {
-    /// Child steps executed by this block.
-    pub steps: Vec<Step>,
-}
-
-/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
-#[derive(Debug, Clone)]
-pub enum Step {
-    /// Retained in the plan and editor, but omitted from execution.
-    Disabled(Box<Step>),
-    /// Send an HTTP request.
-    Request(Request),
-    /// Group steps and report their total time under one name.
-    Transaction(Transaction),
-    /// Run steps at the same time, as a browser fetches page resources.
-    Parallel(Parallel),
-    /// Run steps beside the rest of the flow (fork controller).
-    Background(Background),
-    /// Run steps again when one of them fails.
-    Retry(Retry),
-    /// End the iteration, user or test when something in this iteration failed.
-    EndIfFailed(EndIfFailed),
-    /// Run steps a number of times.
-    Repeat(Repeat),
-    /// Run steps while a condition holds.
-    While(While),
-    /// Run steps when a condition holds.
-    If(If),
-    /// Run steps once per value.
-    ForEach(ForEach),
-    /// Insert the steps of another file, relative to this one.
-    Include(String),
-    /// Wait.
-    Think(Think),
-    /// Read the next row of a CSV file into variables.
-    Csv(Csv),
-    Counter(Counter),
-    Random(RandomVariable),
-    /// Set variables.
-    Set(Map<String>),
-    /// Run a script.
-    Script(ScriptRef),
-    RecordSample(RecordedSample),
-    Sample(ScriptSample),
-    Stop(Stop),
-    TimeBox(TimeBox),
-    Choose(Choose),
-    Percent(Percent),
-    Once(Vec<Step>),
-    Group(Group),
-    Call(String),
-    /// Pass at most at a rate.
-    Throttle(Throttle),
-}
-
-/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-enum StepBody {
-    /// Send an HTTP request.
-    Request(Request),
-    /// Group steps and report their total time under one name.
-    Transaction(Transaction),
-    /// Run steps at the same time, as a browser fetches page resources.
-    Parallel(Parallel),
-    /// Run steps beside the rest of the flow (fork controller).
-    Background(Background),
-    /// Run steps again when one of them fails.
-    Retry(Retry),
-    /// End the iteration, user or test when something in this iteration failed.
-    EndIfFailed(EndIfFailed),
-    /// Run steps a number of times.
-    Repeat(Repeat),
-    /// Run steps while a condition holds.
-    While(While),
-    /// Run steps when a condition holds.
-    If(If),
-    /// Run steps once per value.
-    ForEach(ForEach),
-    /// Insert the steps of another file, relative to this one.
-    Include(String),
-    /// Wait.
-    Think(Think),
-    /// Read the next row of a CSV file into variables.
-    Csv(Csv),
-    Counter(Counter),
-    Random(RandomVariable),
-    /// Set variables.
-    Set(Map<String>),
-    /// Run a script.
-    Script(ScriptRef),
-    RecordSample(RecordedSample),
-    Sample(ScriptSample),
-    Stop(Stop),
-    TimeBox(TimeBox),
-    Choose(Choose),
-    Percent(Percent),
-    Once(Vec<Step>),
-    Group(Group),
-    Call(String),
-    /// Pass at most at a rate.
-    Throttle(Throttle),
-}
-
-#[derive(Deserialize, Serialize, JsonSchema)]
-struct EnabledStep {
-    /// Run this step when true (the default).
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    enabled: bool,
-    #[serde(flatten)]
-    body: StepBody,
-}
-fn is_true(value: &bool) -> bool { *value }
-
-impl<'de> Deserialize<'de> for Step {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Step;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("one step with optional enabled flag") }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Step, A::Error> {
-                let mut enabled = None;
-                let mut step = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    if key == "enabled" {
-                        if enabled.is_some() { return Err(serde::de::Error::duplicate_field("enabled")); }
-                        enabled = Some(map.next_value::<bool>()?);
-                        continue;
-                    }
-                    if step.is_some() { return Err(serde::de::Error::custom("a step must contain exactly one element")); }
-                    step = Some(match key.as_str() {
-                        "request" => Step::Request(map.next_value()?),
-                        "transaction" => Step::Transaction(map.next_value()?),
-                        "parallel" => Step::Parallel(map.next_value()?),
-                        "background" => Step::Background(map.next_value()?),
-                        "retry" => Step::Retry(map.next_value()?),
-                        "endIfFailed" => Step::EndIfFailed(map.next_value()?),
-                        "repeat" => Step::Repeat(map.next_value()?),
-                        "while" => Step::While(map.next_value()?),
-                        "if" => Step::If(map.next_value()?),
-                        "forEach" => Step::ForEach(map.next_value()?),
-                        "include" => Step::Include(map.next_value()?),
-                        "think" => Step::Think(map.next_value()?),
-                        "counter" => Step::Counter(map.next_value()?),
-                        "random" => Step::Random(map.next_value()?),
-                        "csv" => Step::Csv(map.next_value()?),
-                        "set" => Step::Set(map.next_value()?),
-                        "call" => Step::Call(map.next_value()?),
-                        "group" => Step::Group(map.next_value()?),
-                        "once" => Step::Once(map.next_value()?),
-                        "percent" => Step::Percent(map.next_value()?),
-                        "choose" => Step::Choose(map.next_value()?),
-                        "timeBox" => Step::TimeBox(map.next_value()?),
-                        "stop" => Step::Stop(map.next_value()?),
-                        "sample" => Step::Sample(map.next_value()?),
-                        "recordSample" => Step::RecordSample(map.next_value()?),
-                        "script" => Step::Script(map.next_value()?),
-                        "throttle" => Step::Throttle(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "background", "retry", "endIfFailed", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script", "throttle"])),
-                    });
-                }
-                let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
-                Ok(if enabled.unwrap_or(true) { step } else { Step::Disabled(Box::new(step)) })
-            }
-        }
-        deserializer.deserialize_map(Visitor)
-    }
-}
-impl Serialize for Step {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (enabled, step) = match self { Step::Disabled(inner) => (false, inner.as_ref()), other => (true, other) };
-        let body = match step {
-            Step::Request(value) => StepBody::Request(value.clone()),
-            Step::Transaction(value) => StepBody::Transaction(value.clone()),
-            Step::Parallel(value) => StepBody::Parallel(value.clone()),
-            Step::Background(value) => StepBody::Background(value.clone()),
-            Step::Retry(value) => StepBody::Retry(value.clone()),
-            Step::EndIfFailed(value) => StepBody::EndIfFailed(*value),
-            Step::Repeat(value) => StepBody::Repeat(value.clone()),
-            Step::While(value) => StepBody::While(value.clone()),
-            Step::If(value) => StepBody::If(value.clone()),
-            Step::ForEach(value) => StepBody::ForEach(value.clone()),
-            Step::Include(value) => StepBody::Include(value.clone()),
-            Step::Think(value) => StepBody::Think(value.clone()),
-            Step::Counter(value) => StepBody::Counter(value.clone()),
-            Step::Random(value) => StepBody::Random(value.clone()),
-            Step::Csv(value) => StepBody::Csv(value.clone()),
-            Step::Set(value) => StepBody::Set(value.clone()),
-            Step::Call(value) => StepBody::Call(value.clone()),
-            Step::Group(value) => StepBody::Group(value.clone()),
-            Step::Once(value) => StepBody::Once(value.clone()),
-            Step::Percent(value) => StepBody::Percent(value.clone()),
-            Step::Choose(value) => StepBody::Choose(value.clone()),
-            Step::TimeBox(value) => StepBody::TimeBox(value.clone()),
-            Step::Stop(value) => StepBody::Stop(value.clone()),
-            Step::Sample(value) => StepBody::Sample(value.clone()),
-            Step::RecordSample(value) => StepBody::RecordSample(value.clone()),
-            Step::Script(value) => StepBody::Script(value.clone()),
-            Step::Throttle(value) => StepBody::Throttle(value.clone()),
-            Step::Disabled(_) => return Err(serde::ser::Error::custom("nested disabled wrappers")),
-        };
-        EnabledStep { enabled, body }.serialize(serializer)
-    }
-}
-impl JsonSchema for Step {
-    fn schema_name() -> std::borrow::Cow<'static, str> { "Step".into() }
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        EnabledStep::json_schema(generator)
-    }
-}
-
-impl Step {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Step::Disabled(inner) => inner.kind(),
-            Step::Request(_) => "request",
-            Step::Transaction(_) => "transaction",
-            Step::Parallel(_) => "parallel",
-            Step::Background(_) => "background",
-            Step::Retry(_) => "retry",
-            Step::EndIfFailed(_) => "endIfFailed",
-            Step::Repeat(_) => "repeat",
-            Step::While(_) => "while",
-            Step::If(_) => "if",
-            Step::ForEach(_) => "forEach",
-            Step::Include(_) => "include",
-            Step::Think(_) => "think",
-            Step::Counter(_) => "counter",
-            Step::Random(_) => "random",
-            Step::Csv(_) => "csv",
-            Step::Set(_) => "set",
-            Step::Call(_) => "call",
-            Step::Group(_) => "group",
-            Step::Once(_) => "once",
-            Step::Percent(_) => "percent",
-            Step::Choose(_) => "choose",
-            Step::TimeBox(_) => "timeBox",
-            Step::Stop(_) => "stop",
-            Step::Sample(_) => "sample",
-            Step::RecordSample(_) => "recordSample",
-            Step::Script(_) => "script",
-            Step::Throttle(_) => "throttle",
-        }
-    }
+    /// The flow's script, starting with `"use flow"`: inline, or a project file.
+    pub script: ScriptRef,
 }

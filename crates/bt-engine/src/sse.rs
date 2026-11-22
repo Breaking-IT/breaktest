@@ -1,6 +1,6 @@
 //! SSE streams live across sampler calls within a single virtual user.
 use crate::http::Client;
-use crate::metrics::{Kind, Recorder, Sample};
+use crate::metrics::{Recorder, Sample};
 use bt_plan::{
     duration::Dur,
     sse::{DEFAULT_EVENT_BYTES, Decoder, Event, QUEUE_BYTES, QUEUE_EVENTS, is_event_stream},
@@ -464,8 +464,13 @@ impl Sessions {
         let prefix = op.label().to_owned();
         let flow = flow.map(|(id, name)| (id.to_owned(), name.to_owned()));
         let inbox = stream.clone();
-        let types = (count && fixed.is_none())
-            .then(|| recorder.borrow().progress.sse_arrival_types.for_sampler(&prefix));
+        let types = (count && fixed.is_none()).then(|| {
+            recorder
+                .borrow()
+                .progress
+                .sse_arrival_types
+                .for_sampler(&prefix)
+        });
         let mut known_types = HashSet::new();
         let mut decoder = Decoder::new(
             headers
@@ -482,29 +487,15 @@ impl Sessions {
                         let known = known_types.contains(&event.name)
                             || (types.as_ref().unwrap().admit(&event.name)
                                 && known_types.insert(event.name.clone()));
-                        name = format!("{prefix} / {}", if known { event.name.as_str() } else { "other" });
+                        name = format!(
+                            "{prefix} / {}",
+                            if known { event.name.as_str() } else { "other" }
+                        );
                         &name
                     };
                     recorder.borrow_mut().record(&Sample {
-                        // An arrival is no request: it stays out of request counts and response times.
-                        kind: Kind::Custom,
-                        name: label,
-                        ok: true,
-                        status: 200,
-                        received: event.data.len() as u64,
-                        elapsed: Duration::ZERO,
-                        latency: Duration::ZERO,
-                        sent: 0,
-                        connect: None,
-                        error: None,
-                        parent: None,
-                        detail: None,
-                        recording_id: None,
                         flow: flow.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
-                        transaction_id: None,
-                        transaction_started: None,
-                        response_stats: None,
-                        source_path: None,
+                        ..Sample::arrival(label, event.data.len() as u64)
                     });
                 }
                 let event = Rc::new(event);
@@ -549,7 +540,13 @@ mod tests {
 
     #[test]
     fn a_queue_nothing_reads_is_emptied_on_overflow_and_keeps_nothing_until_a_receive() {
-        let event = |n: usize| Rc::new(Event { name: "message".into(), id: String::new(), data: n.to_string() });
+        let event = |n: usize| {
+            Rc::new(Event {
+                name: "message".into(),
+                id: String::new(),
+                data: n.to_string(),
+            })
+        };
         let any = Matcher::default();
         let mut inbox = Inbox::default();
         for n in 0..=QUEUE_EVENTS + 10 {
@@ -561,7 +558,14 @@ mod tests {
         inbox.push(&event(7));
         assert_eq!(inbox.take(&any).unwrap().unwrap().data, "7");
         // An event larger than the byte limit is still delivered.
-        inbox.push(&Rc::new(Event { name: "message".into(), id: String::new(), data: "x".repeat(QUEUE_BYTES + 1) }));
-        assert_eq!(inbox.take(&any).unwrap().unwrap().data.len(), QUEUE_BYTES + 1);
+        inbox.push(&Rc::new(Event {
+            name: "message".into(),
+            id: String::new(),
+            data: "x".repeat(QUEUE_BYTES + 1),
+        }));
+        assert_eq!(
+            inbox.take(&any).unwrap().unwrap().data.len(),
+            QUEUE_BYTES + 1
+        );
     }
 }

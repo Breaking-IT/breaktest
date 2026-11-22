@@ -11,7 +11,12 @@
 ///
 /// `expected` is the width the file declares (its header line, else the column names);
 /// `keep` is the number of columns read.
-pub fn fit(file: &str, expected: usize, keep: usize, records: Vec<(u64, Vec<String>)>) -> (Vec<Vec<String>>, Vec<String>) {
+pub fn fit(
+    file: &str,
+    expected: usize,
+    keep: usize,
+    records: Vec<(u64, Vec<String>)>,
+) -> (Vec<Vec<String>>, Vec<String>) {
     let want = expected.max(keep);
     let (mut short, mut long) = (None::<(u64, usize, usize)>, None::<(u64, usize, usize)>);
     let rows = records
@@ -50,17 +55,28 @@ pub struct Lines<'a> {
 }
 impl<'a> Lines<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Lines { bytes, at: 0, line: 1 }
+        Lines {
+            bytes,
+            at: 0,
+            line: 1,
+        }
     }
     /// The 1-based line on which a record starting at byte `offset` begins.
     pub fn of(&mut self, offset: u64) -> u64 {
         // The offset may point at blank lines the reader skipped before the record.
         let mut offset = (offset as usize).min(self.bytes.len());
-        while self.bytes.get(offset).is_some_and(|b| matches!(b, b'\n' | b'\r')) {
+        while self
+            .bytes
+            .get(offset)
+            .is_some_and(|b| matches!(b, b'\n' | b'\r'))
+        {
             offset += 1;
         }
         if offset >= self.at {
-            self.line += self.bytes[self.at..offset].iter().filter(|b| **b == b'\n').count() as u64;
+            self.line += self.bytes[self.at..offset]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count() as u64;
             self.at = offset;
         }
         self.line

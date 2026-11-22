@@ -1,7 +1,8 @@
 //! The recording proxy against local servers: plain HTTP/1.1, and HTTPS opened with the
 //! recorder's certificate authority and spoken in HTTP/2.
 
-use bt_recorder::{har, proxy};
+use bt_import::har;
+use bt_recorder::proxy;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -25,7 +26,11 @@ fn plain_server() -> std::net::SocketAddr {
             let mut buf = [0; 8192];
             let n = socket.read(&mut buf).unwrap_or(0);
             let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let body = if text.starts_with("GET /form") { r#"<form><input type="hidden" name="_csrf" value="token-123456789"></form>"# } else { "saved" };
+            let body = if text.starts_with("GET /form") {
+                r#"<form><input type="hidden" name="_csrf" value="token-123456789"></form>"#
+            } else {
+                "saved"
+            };
             let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
         }
     });
@@ -35,28 +40,47 @@ fn plain_server() -> std::net::SocketAddr {
 /// HTTPS with HTTP/2 and HTTP/1.1, a self-signed certificate for localhost.
 async fn tls_server() -> u16 {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let key = rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certified.cert.der().clone()], key)
-        .unwrap();
+    let key =
+        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![certified.cert.der().clone()], key)
+    .unwrap();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else { break };
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
-                let Ok(tls) = acceptor.accept(stream).await else { return };
-                let service = hyper::service::service_fn(|request: hyper::Request<hyper::body::Incoming>| async move {
-                    let body = format!(r#"{{"access_token":"secret-abcdef-123","version":"{:?}"}}"#, request.version());
-                    Ok::<_, std::convert::Infallible>(hyper::Response::builder().header("content-type", "application/json").body(Full::new(Bytes::from(body))).unwrap())
-                });
-                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(tls), service).await;
+                let Ok(tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let service = hyper::service::service_fn(
+                    |request: hyper::Request<hyper::body::Incoming>| async move {
+                        let body = format!(
+                            r#"{{"access_token":"secret-abcdef-123","version":"{:?}"}}"#,
+                            request.version()
+                        );
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(body)))
+                                .unwrap(),
+                        )
+                    },
+                );
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tls), service)
+                    .await;
             });
         }
     });
@@ -68,7 +92,9 @@ fn via_proxy(proxy: std::net::SocketAddr, raw: &str) -> String {
     let mut socket = std::net::TcpStream::connect(proxy).unwrap();
     socket.write_all(raw.as_bytes()).unwrap();
     let mut out = String::new();
-    socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
     let _ = socket.read_to_string(&mut out);
     out
 }
@@ -77,15 +103,28 @@ fn via_proxy(proxy: std::net::SocketAddr, raw: &str) -> String {
 fn reuses_valid_legacy_ca_and_replaces_unusable_pairs() {
     let key = rcgen::KeyPair::generate().unwrap();
     // (expired, mismatched, expires within the reuse margin)
-    for (expired, mismatched, expiring) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+    for (expired, mismatched, expiring) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let expired = expired || expiring;
         let dir = tempfile::tempdir().unwrap();
         let mut params = rcgen::CertificateParams::default();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        if expired { params.not_after = rcgen::date_time_ymd(2001, 1, 1); }
-        if expiring { params.not_after = time::OffsetDateTime::now_utc() + time::Duration::minutes(30); }
+        if expired {
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        if expiring {
+            params.not_after = time::OffsetDateTime::now_utc() + time::Duration::minutes(30);
+        }
         let cert = params.self_signed(&key).unwrap();
-        let key_pem = if mismatched { rcgen::KeyPair::generate().unwrap().serialize_pem() } else { key.serialize_pem() };
+        let key_pem = if mismatched {
+            rcgen::KeyPair::generate().unwrap().serialize_pem()
+        } else {
+            key.serialize_pem()
+        };
         std::fs::write(dir.path().join("ca.pem"), cert.pem()).unwrap();
         std::fs::write(dir.path().join("ca-key.pem"), key_pem).unwrap();
         let authority = proxy::Authority::load_or_create(dir.path(), 365).unwrap();
@@ -115,55 +154,121 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     assert_eq!(ca_path.parent(), Some(ca_dir.as_path()));
 
     // A transaction marker, as Studio sends it.
-    let marked = via_proxy(address, "GET /__bt/transaction?name=Open%20form HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let marked = via_proxy(
+        address,
+        "GET /__bt/transaction?name=Open%20form HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
     assert!(marked.starts_with("HTTP/1.1 200"), "{marked}");
-    let page = via_proxy(address, &format!("GET http://{plain}/form HTTP/1.1\r\nHost: {plain}\r\nConnection: close\r\n\r\n"));
+    let page = via_proxy(
+        address,
+        &format!("GET http://{plain}/form HTTP/1.1\r\nHost: {plain}\r\nConnection: close\r\n\r\n"),
+    );
     assert!(page.contains("token-123456789"), "{page}");
-    via_proxy(address, "GET http://bt.recorder/transaction?name=Save HTTP/1.1\r\nHost: bt.recorder\r\nConnection: close\r\n\r\n");
-    let saved = via_proxy(address, &format!("POST http://{plain}/save HTTP/1.1\r\nHost: {plain}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 28\r\nConnection: close\r\n\r\n_csrf=token-123456789&item=7"));
+    via_proxy(
+        address,
+        "GET http://bt.recorder/transaction?name=Save HTTP/1.1\r\nHost: bt.recorder\r\nConnection: close\r\n\r\n",
+    );
+    let saved = via_proxy(
+        address,
+        &format!(
+            "POST http://{plain}/save HTTP/1.1\r\nHost: {plain}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 28\r\nConnection: close\r\n\r\n_csrf=token-123456789&item=7"
+        ),
+    );
     assert!(saved.ends_with("saved"), "{saved}");
 
     // HTTPS through CONNECT, trusting the recorder's authority, in HTTP/2.
-    let response = via_proxy(address, "GET http://bt.recorder/ca.pem HTTP/1.1\r\nHost: bt.recorder\r\nConnection: close\r\n\r\n");
+    let response = via_proxy(
+        address,
+        "GET http://bt.recorder/ca.pem HTTP/1.1\r\nHost: bt.recorder\r\nConnection: close\r\n\r\n",
+    );
     let pem = response.split_once("\r\n\r\n").unwrap().1.to_owned();
     let der = std::fs::read(&ca_path).unwrap();
     assert_eq!(pem_der(&pem), der);
     let body = runtime.block_on(async move {
         let mut tcp = tokio::net::TcpStream::connect(address).await.unwrap();
-        tcp.write_all(format!("CONNECT localhost:{tls_port} HTTP/1.1\r\nHost: localhost:{tls_port}\r\n\r\n").as_bytes()).await.unwrap();
+        tcp.write_all(
+            format!("CONNECT localhost:{tls_port} HTTP/1.1\r\nHost: localhost:{tls_port}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
         let mut head = [0u8; 1024];
         let n = tcp.read(&mut head).await.unwrap();
         assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
         let mut roots = rustls::RootCertStore::empty();
         let der = pem_der(&pem);
-        roots.add(rustls::pki_types::CertificateDer::from(der)).unwrap();
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(der))
+            .unwrap();
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
-        let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.expect("the recorder's certificate is trusted");
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                tcp,
+            )
+            .await
+            .expect("the recorder's certificate is trusted");
         assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
-        let (mut sender, connection) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+                .await
+                .unwrap();
         tokio::spawn(connection);
-        let request = hyper::Request::builder().uri(format!("https://localhost:{tls_port}/api/token")).body(Full::new(Bytes::new())).unwrap();
+        let request = hyper::Request::builder()
+            .uri(format!("https://localhost:{tls_port}/api/token"))
+            .body(Full::new(Bytes::new()))
+            .unwrap();
         let response = sender.send_request(request).await.unwrap();
-        String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap()
     });
-    assert!(body.contains("secret-abcdef-123") && body.contains("HTTP/2"), "the server is reached over HTTP/2: {body}");
+    assert!(
+        body.contains("secret-abcdef-123") && body.contains("HTTP/2"),
+        "the server is reached over HTTP/2: {body}"
+    );
 
     assert_eq!(recording.requests(), 3);
     let text = recording.stop();
     let parsed = har::parse(&text).unwrap();
     assert_eq!(parsed.entries.len(), 3);
-    assert_eq!(parsed.entries[2].url, format!("https://localhost:{tls_port}/api/token"));
+    assert_eq!(
+        parsed.entries[2].url,
+        format!("https://localhost:{tls_port}/api/token")
+    );
     let converted = har::convert(&parsed, &har::Options::default());
     let plan = &converted.plan;
     assert_eq!(converted.transactions, 2, "{plan:#}");
     let steps = plan["flows"]["recorded"]["steps"].as_array().unwrap();
-    assert_eq!(steps.iter().map(|t| t["transaction"]["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Open form", "Save"]);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|t| t["transaction"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Open form", "Save"]
+    );
     // The recorded responses feed correlation, as for a HAR file.
-    assert!(plan.to_string().contains("\"_csrf\":\"${spring_csrf_token}\""), "{plan:#}");
-    let dir = temp("plan");
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    assert!(
+        plan.to_string()
+            .contains("\"_csrf\":\"${spring_csrf_token}\""),
+        "{plan:#}"
+    );
+    // It reads as the import representation and prints, as `bt record` does with it.
+    bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap();
 
     let mut next = proxy::ProxyOptions::new(0);
     next.ca_dir = ca_dir;
@@ -215,13 +320,16 @@ fn websocket_upgrade_retains_wire_opcodes_and_assembles_fragmented_data() {
     let address = upstream.local_addr().unwrap();
     // Two masked fragments of the text "ab", followed by a ping and a close.
     let outgoing = [
-        0x01, 0x81, 0, 0, 0, 0, b'a', 0x80, 0x81, 0, 0, 0, 0, b'b', 0x89, 0x81, 0, 0, 0, 0, 0xff, 0x88, 0x80, 0, 0, 0,
-        0,
+        0x01, 0x81, 0, 0, 0, 0, b'a', 0x80, 0x81, 0, 0, 0, 0, b'b', 0x89, 0x81, 0, 0, 0, 0, 0xff,
+        0x88, 0x80, 0, 0, 0, 0,
     ];
     let incoming = [0x82, 2, 0, 0xff, 0x8a, 1, 0xff, 0x88, 0];
     let peer = std::thread::spawn(move || {
         let mut stream = BufReader::new(upstream.accept().unwrap().0);
-        stream.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         assert!(read_headers(&mut stream).starts_with("GET /stream HTTP/1.1"));
         stream.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").unwrap();
         let mut wire = [0; 27];
@@ -234,17 +342,25 @@ fn websocket_upgrade_retains_wire_opcodes_and_assembles_fragmented_data() {
     options.ca_dir = ca.path().to_owned();
     let recording = proxy::start(options).unwrap();
     let mut stream = BufReader::new(TcpStream::connect(recording.address).unwrap());
-    stream.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     write!(stream.get_mut(), "GET ws://{address}/stream HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
     assert!(read_headers(&mut stream).starts_with("HTTP/1.1 101"));
     stream.get_mut().write_all(&outgoing).unwrap();
-    stream.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
+    stream
+        .get_mut()
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
     let mut received = Vec::new();
     stream.read_to_end(&mut received).unwrap();
     assert_eq!(received, incoming);
     peer.join().unwrap();
     let har: serde_json::Value = serde_json::from_str(&recording.stop()).unwrap();
-    let messages = har["log"]["entries"][0]["_webSocketMessages"].as_array().unwrap();
+    let messages = har["log"]["entries"][0]["_webSocketMessages"]
+        .as_array()
+        .unwrap();
     let trail = |direction| {
         messages
             .iter()
@@ -271,14 +387,16 @@ fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
         when_read
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("proxy buffered the open event stream");
-        tcp.write_all(b"data: second\n\ndata: never dispatched").unwrap();
+        tcp.write_all(b"data: second\n\ndata: never dispatched")
+            .unwrap();
     });
     let dir = tempfile::tempdir().unwrap();
     let mut options = proxy::ProxyOptions::new(0);
     options.ca_dir = dir.path().to_owned();
     let recording = proxy::start(options).unwrap();
     let mut tcp = std::net::TcpStream::connect(recording.address).unwrap();
-    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
     write!(
         tcp,
         "POST http://{address}/feed HTTP/1.0\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n"
@@ -301,12 +419,12 @@ fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
     assert_eq!(events[1]["event"], "message");
     assert_eq!(events[1]["id"], "7");
     let converted = har::convert(&har::parse(&text).unwrap(), &har::Options::default());
-    let ts = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let ts = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
     assert!(ts.contains("vu.sseConnect(") && ts.contains("vu.sseClose("));
     assert!(ts.contains("new Uint8Array([255,0])"), "{ts}");
     assert_eq!(ts.matches("vu.sseReceive(").count(), 2);
     assert_eq!(
-        bt_recorder::recorded::from_har(&root, &converted.recorded, "proxy")[0]
+        bt_import::recorded::from_har(&root, &converted.recorded, "proxy")[0]
             .server_sent_events
             .len(),
         2

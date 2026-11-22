@@ -4,7 +4,7 @@
 //! thread's pool for the length of one read: only one connection on a thread is being read at
 //! any instant, so a few buffers serve every connection. TLS sessions retain their own internal
 //! buffers. The HTTP parser keeps bytes of its own
-//! only while a response head is split across reads, and a body only when a step asked for it.
+//! only while a response head is split across reads, and a body only when a request asked for it.
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
@@ -26,7 +26,10 @@ pub struct Buffers {
 
 impl Buffers {
     pub fn take(&self) -> Vec<u8> {
-        self.free.borrow_mut().pop().unwrap_or_else(|| vec![0; BUFFER])
+        self.free
+            .borrow_mut()
+            .pop()
+            .unwrap_or_else(|| vec![0; BUFFER])
     }
 
     pub fn put(&self, buffer: Vec<u8>) {
@@ -108,21 +111,41 @@ impl Write for TryWriter<'_> {
 
 impl LeanConn {
     pub fn tls_version(&self) -> Option<String> {
-        self.tls.as_ref().and_then(|tls| tls.protocol_version()).map(|v| format!("{v:?}"))
+        self.tls
+            .as_ref()
+            .and_then(|tls| tls.protocol_version())
+            .map(|v| format!("{v:?}"))
     }
 
     /// Continue an already negotiated TLS connection without a second handshake.
     pub fn from_tls(tcp: TcpStream, session: rustls::ClientConnection) -> Self {
-        Self { tcp, tls: Some(Box::new(session)), closed: false, used: false }
+        Self {
+            tcp,
+            tls: Some(Box::new(session)),
+            closed: false,
+            used: false,
+        }
     }
 
-    pub async fn connect(tcp: TcpStream, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
-        let mut conn = LeanConn { tcp, tls: None, closed: false, used: false };
+    pub async fn connect(
+        tcp: TcpStream,
+        tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>,
+        buffers: &Buffers,
+    ) -> Result<LeanConn, String> {
+        let mut conn = LeanConn {
+            tcp,
+            tls: None,
+            closed: false,
+            used: false,
+        };
         if let Some((config, name)) = tls {
             let host = name.to_str().into_owned();
-            let session = rustls::ClientConnection::new(config, name).map_err(|e| format!("TLS setup for {host} failed: {e}"))?;
+            let session = rustls::ClientConnection::new(config, name)
+                .map_err(|e| format!("TLS setup for {host} failed: {e}"))?;
             conn.tls = Some(Box::new(session));
-            conn.handshake(buffers).await.map_err(|e| format!("TLS handshake with {host} failed: {e}"))?;
+            conn.handshake(buffers)
+                .await
+                .map_err(|e| format!("TLS handshake with {host} failed: {e}"))?;
         }
         Ok(conn)
     }
@@ -144,7 +167,14 @@ impl LeanConn {
                     let mut slice = &net[..n];
                     let mut outcome = Ok(());
                     while !slice.is_empty() && outcome.is_ok() {
-                        outcome = tls.read_tls(&mut slice).map_err(|e| e.to_string()).and_then(|_| tls.process_new_packets().map(|_| ()).map_err(|e| e.to_string()));
+                        outcome = tls
+                            .read_tls(&mut slice)
+                            .map_err(|e| e.to_string())
+                            .and_then(|_| {
+                                tls.process_new_packets()
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
                     }
                     outcome
                 }
@@ -159,14 +189,18 @@ impl LeanConn {
     /// Sends whatever TLS has ready. Returns the bytes written.
     async fn flush_tls(&mut self) -> Result<u64, String> {
         let mut sent = 0;
-        let Some(tls) = self.tls.as_mut() else { return Ok(0) };
+        let Some(tls) = self.tls.as_mut() else {
+            return Ok(0);
+        };
         while tls.wants_write() {
             match tls.write_tls(&mut TryWriter(&self.tcp)) {
                 Ok(n) => {
                     crate::startup::byte_sent();
                     sent += n as u64;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.tcp.writable().await.map_err(|e| e.to_string())?,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.tcp.writable().await.map_err(|e| e.to_string())?
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -179,7 +213,10 @@ impl LeanConn {
             // rustls buffers what it encrypts; hand it a record's worth at a time.
             while !data.is_empty() {
                 let tls = self.tls.as_mut().expect("tls");
-                let n = tls.writer().write(&data[..data.len().min(16 * 1024)]).map_err(|e| e.to_string())?;
+                let n = tls
+                    .writer()
+                    .write(&data[..data.len().min(16 * 1024)])
+                    .map_err(|e| e.to_string())?;
                 data = &data[n..];
                 sent += self.flush_tls().await?;
             }
@@ -192,7 +229,9 @@ impl LeanConn {
                     data = &data[n..];
                     sent += n as u64;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.tcp.writable().await.map_err(|e| e.to_string())?,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.tcp.writable().await.map_err(|e| e.to_string())?
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -200,7 +239,15 @@ impl LeanConn {
     }
 
     /// Sends one request and reads its response. `head` is the request line and headers.
-    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, mode: crate::http::BodyMode, capture: bool) -> Result<Reply, Failure> {
+    pub async fn exchange(
+        &mut self,
+        buffers: &Buffers,
+        head: &[u8],
+        body: &[u8],
+        head_method: bool,
+        mode: crate::http::BodyMode,
+        capture: bool,
+    ) -> Result<Reply, Failure> {
         let reused = self.used;
         self.used = true;
         self.closed = true; // until the response is complete and the connection is known to be reusable
@@ -219,7 +266,13 @@ impl LeanConn {
         loop {
             let read = match self.receive(buffers, &mut |plain| parser.feed(plain)).await {
                 Ok(read) => read,
-                Err(Received::Io(e)) => return Err(if reused && received == 0 { Failure::Stale } else { Failure::Error(e) }),
+                Err(Received::Io(e)) => {
+                    return Err(if reused && received == 0 {
+                        Failure::Stale
+                    } else {
+                        Failure::Error(e)
+                    });
+                }
                 Err(Received::Data(e)) => return Err(Failure::Error(e)),
             };
             received += read.bytes;
@@ -232,10 +285,10 @@ impl LeanConn {
             }
             if parser.done() {
                 self.closed = read.eof || !parser.keep_alive;
-                if !self.closed {
-                    if let Some(tls) = self.tls.as_mut() {
-                        prepare_tls_for_idle(tls);
-                    }
+                if !self.closed
+                    && let Some(tls) = self.tls.as_mut()
+                {
+                    prepare_tls_for_idle(tls);
                 }
                 return Ok(Reply {
                     status: parser.status,
@@ -252,24 +305,17 @@ impl LeanConn {
         }
     }
 
-    /// Whether TLS negotiated HTTP/2 (ALPN `h2`).
-    pub fn alpn_h2(&self) -> bool {
-        self.tls.as_ref().is_some_and(|tls| tls.alpn_protocol() == Some(b"h2"))
-    }
-
-    pub fn peer_certificates(&self) -> Vec<rustls::pki_types::CertificateDer<'static>> {
-        self.tls.as_ref().and_then(|tls| tls.peer_certificates()).map(|c| c.to_vec()).unwrap_or_default()
-    }
-
-    /// Writes `data` (encrypted when this is TLS). Returns the bytes on the wire.
-    pub async fn send(&mut self, data: &[u8]) -> Result<u64, String> {
-        self.write(data).await
-    }
-
     /// Waits for data, reads what has arrived and hands the plaintext to `feed`, in pieces.
-    pub async fn receive(&mut self, buffers: &Buffers, feed: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<Arrived, Received> {
+    pub async fn receive(
+        &mut self,
+        buffers: &Buffers,
+        feed: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<Arrived, Received> {
         loop {
-            self.tcp.readable().await.map_err(|e| Received::Io(e.to_string()))?;
+            self.tcp
+                .readable()
+                .await
+                .map_err(|e| Received::Io(e.to_string()))?;
             let mut net = buffers.take();
             let n = match self.tcp.try_read(&mut net) {
                 Ok(n) => n,
@@ -291,7 +337,14 @@ impl LeanConn {
                     let mut outcome = Ok(());
                     'records: while outcome.is_ok() {
                         if !slice.is_empty() {
-                            outcome = tls.read_tls(&mut slice).map_err(|e| e.to_string()).and_then(|_| tls.process_new_packets().map(|_| ()).map_err(|e| e.to_string()));
+                            outcome = tls
+                                .read_tls(&mut slice)
+                                .map_err(|e| e.to_string())
+                                .and_then(|_| {
+                                    tls.process_new_packets()
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                });
                         }
                         loop {
                             // Feed authenticated plaintext directly to the parser before
@@ -323,8 +376,17 @@ impl LeanConn {
             };
             buffers.put(net);
             fed.map_err(Received::Data)?;
-            let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) { self.flush_tls().await.map_err(Received::Io)? } else { 0 };
-            return Ok(Arrived { bytes: n as u64, sent, eof, at });
+            let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
+                self.flush_tls().await.map_err(Received::Io)?
+            } else {
+                0
+            };
+            return Ok(Arrived {
+                bytes: n as u64,
+                sent,
+                eof,
+                at,
+            });
         }
     }
 }
@@ -386,7 +448,22 @@ struct Parser {
 
 impl Parser {
     fn new(head_method: bool, want_body: bool) -> Parser {
-        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, limit: crate::http::BODY_LIMIT, on_error: false, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
+        Parser {
+            framing: Framing::Head,
+            partial: Vec::new(),
+            status: 0,
+            headers: None,
+            keep_alive: true,
+            head_method,
+            want_body,
+            limit: crate::http::BODY_LIMIT,
+            on_error: false,
+            body: Vec::new(),
+            body_bytes: 0,
+            first_byte: None,
+            capture: false,
+            raw_head: None,
+        }
     }
 
     fn done(&self) -> bool {
@@ -407,7 +484,8 @@ impl Parser {
     fn keep(&mut self, data: &[u8]) {
         self.body_bytes += data.len() as u64;
         if self.want_body && self.body.len() < self.limit {
-            self.body.extend_from_slice(&data[..data.len().min(self.limit - self.body.len())]);
+            self.body
+                .extend_from_slice(&data[..data.len().min(self.limit - self.body.len())]);
         }
     }
 
@@ -457,7 +535,10 @@ impl Parser {
                         Chunk::Size(size) => match byte {
                             b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
                                 let digit = (byte as char).to_digit(16).unwrap_or(0) as u64;
-                                *size = size.checked_mul(16).and_then(|s| s.checked_add(digit)).ok_or("a chunk size is too large")?;
+                                *size = size
+                                    .checked_mul(16)
+                                    .and_then(|s| s.checked_add(digit))
+                                    .ok_or("a chunk size is too large")?;
                                 data = &data[1..];
                             }
                             b';' | b' ' | b'\t' => {
@@ -480,7 +561,11 @@ impl Parser {
                             if byte != b'\n' {
                                 return Err("the chunked body is damaged".into());
                             }
-                            *state = if *size == 0 { Chunk::Trailer(0) } else { Chunk::Data(*size) };
+                            *state = if *size == 0 {
+                                Chunk::Trailer(0)
+                            } else {
+                                Chunk::Data(*size)
+                            };
                             data = &data[1..];
                         }
                         Chunk::Data(left) => {
@@ -493,11 +578,19 @@ impl Parser {
                             data = &data[take..];
                         }
                         Chunk::DataCr | Chunk::DataLf => {
-                            let expected = if matches!(state, Chunk::DataCr) { b'\r' } else { b'\n' };
+                            let expected = if matches!(state, Chunk::DataCr) {
+                                b'\r'
+                            } else {
+                                b'\n'
+                            };
                             if byte != expected {
                                 return Err("the chunked body is damaged".into());
                             }
-                            *state = if matches!(state, Chunk::DataCr) { Chunk::DataLf } else { Chunk::Size(0) };
+                            *state = if matches!(state, Chunk::DataCr) {
+                                Chunk::DataLf
+                            } else {
+                                Chunk::Size(0)
+                            };
                             data = &data[1..];
                         }
                         Chunk::Trailer(line) => {
@@ -521,9 +614,14 @@ impl Parser {
     fn head(&mut self, data: &[u8]) -> Result<Option<usize>, String> {
         let mut storage = [httparse::EMPTY_HEADER; 96];
         let mut response = httparse::Response::new(&mut storage);
-        let used = match response.parse(data).map_err(|e| format!("the response is not valid HTTP: {e}"))? {
+        let used = match response
+            .parse(data)
+            .map_err(|e| format!("the response is not valid HTTP: {e}"))?
+        {
             httparse::Status::Complete(used) => used,
-            httparse::Status::Partial if data.len() > HEAD_LIMIT => return Err("the response headers are larger than 64 KB".into()),
+            httparse::Status::Partial if data.len() > HEAD_LIMIT => {
+                return Err("the response headers are larger than 64 KB".into());
+            }
             httparse::Status::Partial => return Ok(None),
         };
         let status = response.code.unwrap_or(0);
@@ -536,11 +634,22 @@ impl Parser {
         let mut chunked = false;
         let mut keep_alive = response.version == Some(1);
         for header in response.headers.iter() {
-            let (Ok(name), Ok(value)) = (HeaderName::from_bytes(header.name.as_bytes()), HeaderValue::from_bytes(header.value)) else { continue };
+            let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(header.name.as_bytes()),
+                HeaderValue::from_bytes(header.value),
+            ) else {
+                continue;
+            };
             if name == http::header::CONTENT_LENGTH {
-                length = std::str::from_utf8(header.value).ok().and_then(|v| v.trim().parse::<u64>().ok());
+                length = std::str::from_utf8(header.value)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok());
             } else if name == http::header::TRANSFER_ENCODING {
-                chunked = header.value.to_ascii_lowercase().windows(7).any(|w| w == b"chunked");
+                chunked = header
+                    .value
+                    .to_ascii_lowercase()
+                    .windows(7)
+                    .any(|w| w == b"chunked");
             } else if name == http::header::CONNECTION {
                 let value = header.value.to_ascii_lowercase();
                 if value.windows(5).any(|w| w == b"close") {
@@ -590,42 +699,69 @@ mod tests {
                 let mut roots = rustls::RootCertStore::empty();
                 roots.add(cert.cert.der().clone()).unwrap();
                 let client_config = rustls::ClientConfig::builder_with_provider(provider.clone())
-                    .with_protocol_versions(&[version]).unwrap()
-                    .with_root_certificates(roots).with_no_client_auth();
+                    .with_protocol_versions(&[version])
+                    .unwrap()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
                 let server_config = rustls::ServerConfig::builder_with_provider(provider)
-                    .with_protocol_versions(&[version]).unwrap().with_no_client_auth()
-                    .with_single_cert(vec![cert.cert.der().clone()], PrivateKeyDer::Pkcs8(
-                        PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()))).unwrap();
-                let mut client = rustls::ClientConnection::new(Arc::new(client_config), "localhost".try_into().unwrap()).unwrap();
+                    .with_protocol_versions(&[version])
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        vec![cert.cert.der().clone()],
+                        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                            cert.signing_key.serialize_der(),
+                        )),
+                    )
+                    .unwrap();
+                let mut client = rustls::ClientConnection::new(
+                    Arc::new(client_config),
+                    "localhost".try_into().unwrap(),
+                )
+                .unwrap();
                 let mut server = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
                 for _ in 0..10 {
                     let mut wire = Vec::new();
-                    while client.wants_write() { client.write_tls(&mut wire).unwrap(); }
+                    while client.wants_write() {
+                        client.write_tls(&mut wire).unwrap();
+                    }
                     let mut input = wire.as_slice();
                     while !input.is_empty() {
-                        server.read_tls(&mut input).unwrap(); server.process_new_packets().unwrap();
+                        server.read_tls(&mut input).unwrap();
+                        server.process_new_packets().unwrap();
                     }
                     let mut wire = Vec::new();
-                    while server.wants_write() { server.write_tls(&mut wire).unwrap(); }
+                    while server.wants_write() {
+                        server.write_tls(&mut wire).unwrap();
+                    }
                     let mut input = wire.as_slice();
                     while !input.is_empty() {
-                        client.read_tls(&mut input).unwrap(); client.process_new_packets().unwrap();
+                        client.read_tls(&mut input).unwrap();
+                        client.process_new_packets().unwrap();
                     }
-                    if !client.is_handshaking() && !server.is_handshaking() && !client.wants_write() { break; }
+                    if !client.is_handshaking() && !server.is_handshaking() && !client.wants_write()
+                    {
+                        break;
+                    }
                 }
                 assert!(!client.is_handshaking() && !server.is_handshaking());
                 // A partial post-handshake message must survive too.
-                if version.version == rustls::ProtocolVersion::TLSv1_3 { server.refresh_traffic_keys().unwrap(); }
+                if version.version == rustls::ProtocolVersion::TLSv1_3 {
+                    server.refresh_traffic_keys().unwrap();
+                }
                 for round in 0..2 {
                     let body = vec![b'a' + round; 32768];
                     server.writer().write_all(&body).unwrap();
                     let mut wire = Vec::new();
-                    while server.wants_write() { server.write_tls(&mut wire).unwrap(); }
+                    while server.wants_write() {
+                        server.write_tls(&mut wire).unwrap();
+                    }
                     let (first, rest) = wire.split_at(split);
                     for part in [first, rest] {
                         let mut input = part;
                         while !input.is_empty() {
-                            client.read_tls(&mut input).unwrap(); client.process_new_packets().unwrap();
+                            client.read_tls(&mut input).unwrap();
+                            client.process_new_packets().unwrap();
                         }
                         prepare_tls_for_idle(&mut client);
                         prepare_tls_for_idle(&mut client);
@@ -636,7 +772,9 @@ mod tests {
                         match reader.fill_buf() {
                             Ok(bytes) => {
                                 assert!(!bytes.is_empty(), "idle hint must not signal EOF");
-                                let n = bytes.len(); received.extend_from_slice(bytes); reader.consume(n);
+                                let n = bytes.len();
+                                received.extend_from_slice(bytes);
+                                reader.consume(n);
                             }
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                             Err(e) => panic!("{e}"),
@@ -671,7 +809,11 @@ mod tests {
         for cut in 1..whole.len() {
             let p = parse(&[&whole[..cut], &whole[cut..]]);
             assert!(p.done(), "cut at {cut}");
-            assert_eq!((p.status, &p.body[..]), (201, &b"Wikipedia "[..]), "cut at {cut}");
+            assert_eq!(
+                (p.status, &p.body[..]),
+                (201, &b"Wikipedia "[..]),
+                "cut at {cut}"
+            );
         }
         let bytes: Vec<&[u8]> = whole.chunks(1).collect();
         assert_eq!(&parse(&bytes).body[..], b"Wikipedia ");

@@ -1,7 +1,7 @@
 //! `vu.retry` against an in-process HTTP server.
 //! `/fail…` answers 500, `/flaky<N>-<key>` answers 500 the first N times that exact path is
 //! asked for and 200 after, `/slow…` answers after 50 ms; anything else answers 200 at once.
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use bytes::Bytes;
 use http_body_util::Full;
@@ -25,15 +25,21 @@ fn server() -> (String, Seen) {
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            let asked: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let (log, asked) = (log.clone(), asked.clone());
-                tokio::spawn(async move {
-                    let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                let asked: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let (log, asked) = (log.clone(), asked.clone());
+                    tokio::spawn(async move {
+                        let _ = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(move |r: hyper::Request<hyper::body::Incoming>| {
@@ -50,8 +56,14 @@ fn server() -> (String, Seen) {
                                         tokio::time::sleep(Duration::from_millis(50)).await;
                                     }
                                     let fails = path.starts_with("/fail")
-                                        || path.strip_prefix("/flaky").and_then(|rest| rest.split('-').next()?.parse::<usize>().ok()).is_some_and(|n| times <= n);
-                                    let mut response = Response::new(Full::new(Bytes::from_static(b"ok")));
+                                        || path
+                                            .strip_prefix("/flaky")
+                                            .and_then(|rest| {
+                                                rest.split('-').next()?.parse::<usize>().ok()
+                                            })
+                                            .is_some_and(|n| times <= n);
+                                    let mut response =
+                                        Response::new(Full::new(Bytes::from_static(b"ok")));
                                     if fails {
                                         *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
                                     }
@@ -60,9 +72,9 @@ fn server() -> (String, Seen) {
                             }),
                         )
                         .await;
-                });
-            }
-        })
+                    });
+                }
+            })
     });
     (format!("http://{}", rx.recv().unwrap()), seen)
 }
@@ -72,19 +84,29 @@ fn server() -> (String, Seen) {
 fn fixture_with(flow: Value, loops: u64, users: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
     let (base, seen) = server();
     let dir = common::temp_dir("retry");
-    let plan = common::plan(&base, &[("main", flow)], json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": users}], "loops": loops}]}));
+    let plan = common::plan(
+        &base,
+        &[("main", flow)],
+        json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": users}], "loops": loops}]}),
+    );
     let loaded = common::load(&dir, &plan);
     (dir, loaded, seen)
 }
 
-/// As the YAML plans these tests came from: one user, going on after a failed request
+/// One user, going on after a failed request
 /// (`onError: continue`).
 fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
     fixture_with(common::flow_on_error("continue", body), loops, 1)
 }
 
 fn options(csv: Option<PathBuf>) -> Options {
-    Options { csv, ..common::options("test") }
+    {
+        let mut options = common::options("test");
+        if let Some(path) = csv {
+            options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
+        }
+        options
+    }
 }
 
 fn run(p: &bt_plan::Loaded) -> Summary {
@@ -92,9 +114,16 @@ fn run(p: &bt_plan::Loaded) -> Summary {
 }
 
 /// Runs with a CSV file; returns its rows as (name, success, attempt).
-fn run_csv(dir: &std::path::Path, p: &bt_plan::Loaded) -> (Summary, String, Vec<(String, bool, String)>) {
+fn run_csv(
+    dir: &std::path::Path,
+    p: &bt_plan::Loaded,
+) -> (Summary, String, Vec<(String, bool, String)>) {
     let csv = dir.join("results.csv");
-    let s = bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options(Some(csv.clone()))).unwrap();
+    let s = bt_engine::run(
+        Arc::new(bt_engine::compile(p).unwrap()),
+        &options(Some(csv.clone())),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&csv).unwrap();
     let header = text.lines().next().unwrap().to_owned();
     let rows = text
@@ -102,7 +131,11 @@ fn run_csv(dir: &std::path::Path, p: &bt_plan::Loaded) -> (Summary, String, Vec<
         .skip(1)
         .map(|line| {
             let fields: Vec<&str> = line.split(',').collect();
-            (fields[2].to_owned(), fields[4] == "true", fields.get(12).unwrap_or(&"-").to_string())
+            (
+                fields[2].to_owned(),
+                fields[4] == "true",
+                fields.get(12).unwrap_or(&"-").to_string(),
+            )
         })
         .collect();
     (s, header, rows)
@@ -110,14 +143,23 @@ fn run_csv(dir: &std::path::Path, p: &bt_plan::Loaded) -> (Summary, String, Vec<
 
 /// Requests for this path, or for paths under it (`/fail` counts `/fail-bg`).
 fn count(seen: &Seen, prefix: &str) -> usize {
-    seen.lock().unwrap().iter().filter(|(p, _)| p == prefix || p.starts_with(&format!("{prefix}-"))).count()
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p == prefix || p.starts_with(&format!("{prefix}-")))
+        .count()
 }
 
 fn times(seen: &Seen, prefix: &str) -> Vec<Instant> {
-    seen.lock().unwrap().iter().filter(|(p, _)| p.starts_with(prefix)).map(|(_, at)| *at).collect()
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p.starts_with(prefix))
+        .map(|(_, at)| *at)
+        .collect()
 }
 
-fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::metrics::Stats> {
+fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::Stats> {
     s.entries.get(&(kind, name.to_owned()))
 }
 
@@ -141,14 +183,34 @@ fn success_on_a_retry_runs_the_steps_again_and_numbers_the_attempts() {
     );
     let (s, header, rows) = run_csv(&dir, &p);
     // Two failed attempts, the third passes; the request after the retry runs once.
-    assert_eq!((count(&seen, "/a"), count(&seen, "/flaky2-x"), count(&seen, "/b"), count(&seen, "/after")), (3, 3, 1, 1));
+    assert_eq!(
+        (
+            count(&seen, "/a"),
+            count(&seen, "/flaky2-x"),
+            count(&seen, "/b"),
+            count(&seen, "/after")
+        ),
+        (3, 3, 1, 1)
+    );
     assert_eq!(recorded(&s, "/flaky2-x"), (3, 2));
     assert_eq!(recorded(&s, "/a"), (3, 0));
     assert!(header.ends_with(",error,attempt"), "{header}");
-    let attempts: Vec<(&str, &str)> = rows.iter().map(|(name, _, attempt)| (name.as_str(), attempt.as_str())).collect();
+    let attempts: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(name, _, attempt)| (name.as_str(), attempt.as_str()))
+        .collect();
     assert_eq!(
         attempts,
-        [("/a", "1"), ("/flaky2-x", "1"), ("/a", "2"), ("/flaky2-x", "2"), ("/a", "3"), ("/flaky2-x", "3"), ("/b", "3"), ("/after", "")]
+        [
+            ("/a", "1"),
+            ("/flaky2-x", "1"),
+            ("/a", "2"),
+            ("/flaky2-x", "2"),
+            ("/a", "3"),
+            ("/flaky2-x", "3"),
+            ("/b", "3"),
+            ("/after", "")
+        ]
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -180,7 +242,14 @@ fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_e
     // `continue`: the requests after the retry still run, but not the rest of a failed attempt.
     let (dir, p, seen) = fixture_with(flow("continue"), 2, 1);
     let s = run(&p);
-    assert_eq!((count(&seen, "/fail"), count(&seen, "/never"), count(&seen, "/after")), (6, 0, 2));
+    assert_eq!(
+        (
+            count(&seen, "/fail"),
+            count(&seen, "/never"),
+            count(&seen, "/after")
+        ),
+        (6, 0, 2)
+    );
     assert_eq!(recorded(&s, "/fail"), (6, 6));
     std::fs::remove_dir_all(dir).unwrap();
     // The flow's `onError: stop` (the next iteration) applies once all attempts failed.
@@ -208,14 +277,31 @@ fn report_last_records_only_the_last_attempt() {
         1,
     );
     let (s, _, rows) = run_csv(&dir, &p);
-    assert_eq!((count(&seen, "/a"), count(&seen, "/flaky2-x"), count(&seen, "/fail")), (3, 3, 2));
+    assert_eq!(
+        (
+            count(&seen, "/a"),
+            count(&seen, "/flaky2-x"),
+            count(&seen, "/fail")
+        ),
+        (3, 3, 2)
+    );
     // Only the passing attempt counts, and of the one that never passed only the final one.
     assert_eq!(recorded(&s, "/a"), (1, 0));
     assert_eq!(recorded(&s, "/flaky2-x"), (1, 0));
     assert_eq!(recorded(&s, "/fail"), (1, 1));
     assert_eq!(s.requests(), 3);
-    let attempts: Vec<(&str, bool, &str)> = rows.iter().map(|(n, ok, a)| (n.as_str(), *ok, a.as_str())).collect();
-    assert_eq!(attempts, [("/a", true, "3"), ("/flaky2-x", true, "3"), ("/fail", false, "2")]);
+    let attempts: Vec<(&str, bool, &str)> = rows
+        .iter()
+        .map(|(n, ok, a)| (n.as_str(), *ok, a.as_str()))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            ("/a", true, "3"),
+            ("/flaky2-x", true, "3"),
+            ("/fail", false, "2")
+        ]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -236,7 +322,10 @@ fn nested_report_last_keeps_inner_attempts_of_the_outer_last_attempt_only() {
     assert_eq!(count(&seen, "/fail"), 4);
     // The outer retry's first attempt is dropped whole; its last keeps both inner attempts.
     assert_eq!(recorded(&s, "/fail"), (2, 2));
-    assert_eq!(rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+    assert_eq!(
+        rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+        ["1", "2"]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -261,11 +350,19 @@ fn waits_grow_with_backoff_and_random_waits_stay_in_range() {
     assert_eq!(backoff.len(), 3);
     for (gap, want) in backoff.iter().zip([60, 120, 240]) {
         let want = Duration::from_millis(want);
-        assert!(*gap >= want && *gap < want + Duration::from_millis(60), "{backoff:?}");
+        assert!(
+            *gap >= want && *gap < want + Duration::from_millis(60),
+            "{backoff:?}"
+        );
     }
     let random = gaps(times(&seen, "/fail-random"));
     assert_eq!(random.len(), 2);
-    assert!(random.iter().all(|g| *g >= Duration::from_millis(40) && *g < Duration::from_millis(90)), "{random:?}");
+    assert!(
+        random
+            .iter()
+            .all(|g| *g >= Duration::from_millis(40) && *g < Duration::from_millis(90)),
+        "{random:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -282,7 +379,11 @@ fn a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time() {
     let s = run(&p);
     let pay = stats(&s, Kind::Transaction, "Pay").unwrap();
     assert_eq!((pay.count, pay.errors), (1, 0), "the last attempt passed");
-    assert!(pay.min_ms() >= 80.0, "the wait between attempts is in its time: {} ms", pay.min_ms());
+    assert!(
+        pay.min_ms() >= 80.0,
+        "the wait between attempts is in its time: {} ms",
+        pay.min_ms()
+    );
     let never = stats(&s, Kind::Transaction, "Never").unwrap();
     assert_eq!((never.count, never.errors), (1, 1));
     // A transaction inside the retry is a result of each attempt.
@@ -308,7 +409,14 @@ fn a_retry_that_passed_is_not_a_failure_of_the_iteration() {
         1,
     );
     run(&p);
-    assert_eq!((count(&seen, "/after"), count(&seen, "/fail"), count(&seen, "/never")), (1, 2, 0));
+    assert_eq!(
+        (
+            count(&seen, "/after"),
+            count(&seen, "/fail"),
+            count(&seen, "/never")
+        ),
+        (1, 2, 0)
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -350,7 +458,14 @@ fn stop_inside_a_retry_is_not_a_failure() {
     );
     run(&p);
     // The first attempt failed, the second reached `vu.stop('iteration')`: no third attempt.
-    assert_eq!((count(&seen, "/flaky1-stop"), count(&seen, "/stop"), count(&seen, "/after")), (2, 1, 0));
+    assert_eq!(
+        (
+            count(&seen, "/flaky1-stop"),
+            count(&seen, "/stop"),
+            count(&seen, "/after")
+        ),
+        (2, 1, 0)
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -368,67 +483,16 @@ fn retries_in_parallel_branches_and_a_failing_branch_ends_the_attempt() {
         1,
     );
     let s = run(&p);
-    assert_eq!((count(&seen, "/flaky1-p1"), count(&seen, "/flaky2-p2"), count(&seen, "/ok")), (2, 3, 1));
+    assert_eq!(
+        (
+            count(&seen, "/flaky1-p1"),
+            count(&seen, "/flaky2-p2"),
+            count(&seen, "/ok")
+        ),
+        (2, 3, 1)
+    );
     // A failed branch fails the attempt; the other branch drains, then the whole parallel runs again.
     assert_eq!((count(&seen, "/flaky1-q"), count(&seen, "/slow-q")), (2, 2));
     assert_eq!(s.errors(), 4);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-// Static checks of native plan data, as importers produce and check it.
-#[test]
-fn check_rejects_wrong_use() {
-    let dir = common::temp_dir("retry-check");
-    let plan = json!({
-        "version": 3,
-        "name": "Wrong",
-        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
-        "shared": {"transactions": {"give-up": {"steps": [{"endIfFailed": "test"}]}}},
-        "flows": {"main": {"steps": [
-            {"retry": {"times": 0, "steps": [{"request": {"path": "/a"}}]}},
-            {"retry": {"times": 1, "backoff": 0.5, "wait": {"min": "2s", "max": "1s"}, "steps": [{"request": {"path": "/a"}}]}},
-            {"retry": {"times": 1, "backoff": 2, "steps": []}},
-            {"background": {"name": "Poll", "steps": [{"endIfFailed": "iteration"}, {"call": "give-up"}]}},
-        ]}},
-    });
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
-    let codes: Vec<(&str, String)> = loaded.diagnostics.iter().map(|d| (d.code, d.path.clone())).collect();
-    let has = |code: &str, at: &str| codes.iter().any(|(c, p)| *c == code && p.contains(at));
-    assert!(has("retry-times", "steps[0]"), "{codes:?}");
-    assert!(has("retry-backoff", "steps[1]"), "{codes:?}");
-    assert!(has("retry-wait", "steps[1]"), "{codes:?}");
-    assert!(has("retry-backoff", "steps[2]"), "{codes:?}");
-    assert!(has("empty-steps", "steps[2]"), "{codes:?}");
-    assert_eq!(codes.iter().filter(|(c, _)| *c == "end-if-failed-background").count(), 2, "{codes:?}");
-    assert!(loaded.has_errors());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn check_warns_about_an_end_if_failed_that_never_acts() {
-    // Of the same steps in two flows, only the one under `onError: stop` (the default) can
-    // never reach its `endIfFailed`.
-    let dir = common::temp_dir("retry-check");
-    let steps = |name: &str| {
-        json!([
-            {"request": {"path": format!("/fail-{name}")}},
-            {"request": {"path": format!("/between-{name}")}},
-            {"endIfFailed": "user"},
-            {"request": {"path": format!("/after-{name}")}},
-        ])
-    };
-    let plan = json!({
-        "version": 3,
-        "name": "Unreached",
-        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
-        "flows": {
-            "goes-on": {"onError": "continue", "steps": steps("continue")},
-            "halts": {"steps": steps("stop")},
-        },
-        "tests": {"test": {"duration": "1m", "flows": [{"flow": "goes-on", "loops": 3}, {"flow": "halts", "loops": 3}]}},
-    });
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
-    let unreached: Vec<&str> = loaded.diagnostics.iter().filter(|d| d.code == "end-if-failed-unreached").map(|d| d.path.as_str()).collect();
-    assert_eq!(unreached, ["flows.halts.steps[2].endIfFailed"], "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();
 }

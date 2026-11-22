@@ -234,7 +234,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
         const sampleName = value(options, "name") ?? target;
         result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
-        result.rec = name(value(options, "id")) || name(value(options, "rec")) || undefined; // `id`, or the old `rec`; the field keeps its name
+        result.rec = name(value(options, "id")) || undefined; // the field keeps its old name `rec`
         const after = property(options, "after");
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
         return result;
@@ -534,14 +534,14 @@ function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: 
   if (trailing?.length) end = trailing[trailing.length - 1].end;
   return { start: last && !hasComma && index > 0 ? props[index - 1].end : property.getFullStart(), end };
 }
-/** The text of a step as a copy of it: without the `id` (or old `rec`) of its requests, as a recording
+/** The text of a step as a copy of it: without the `id` of its requests, as a recording
  *  belongs to the request it was made from. */
 function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): string {
   const base = item.getStart(root), cuts: { start: number; end: number }[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
       for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
-        argument.properties.forEach((p, index) => { if (p.name && ["id", "rec"].includes(name(p.name))) cuts.push(propertyRange(text, argument, index)); });
+        argument.properties.forEach((p, index) => { if (p.name && name(p.name) === "id") cuts.push(propertyRange(text, argument, index)); });
       }
     }
     ts.forEachChild(n, visit);
@@ -551,14 +551,14 @@ function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): st
   for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
   return code;
 }
-/** Each `id` (or old `rec`) property written as a literal on a request call (`vu.get(…, { id })`),
+/** Each `id` property written as a literal on a request call (`vu.get(…, { id })`),
  *  in file order. */
 function requestIdProperties(root: ts.SourceFile): { id: string; object: ts.ObjectLiteralExpression; index: number }[] {
   const out: { id: string; object: ts.ObjectLiteralExpression; index: number }[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
       for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
-        argument.properties.forEach((p, index) => { if (p.name && ["id", "rec"].includes(name(p.name)) && ts.isPropertyAssignment(p) && name(p.initializer)) out.push({ id: name(p.initializer), object: argument, index }); });
+        argument.properties.forEach((p, index) => { if (p.name && name(p.name) === "id" && ts.isPropertyAssignment(p) && name(p.initializer)) out.push({ id: name(p.initializer), object: argument, index }); });
       }
     }
     ts.forEachChild(n, visit);
@@ -566,7 +566,7 @@ function requestIdProperties(root: ts.SourceFile): { id: string; object: ts.Obje
   visit(root);
   return out;
 }
-/** The request ids (`id`, or the old `rec`) written in a TypeScript file, in order. */
+/** The request ids (`id`) written in a TypeScript file, in order. */
 export function requestIds(text: string): string[] {
   return requestIdProperties(parse(text, "flow.ts")).map((found) => found.id);
 }

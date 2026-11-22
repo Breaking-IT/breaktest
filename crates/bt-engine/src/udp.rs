@@ -70,27 +70,39 @@ impl From<Options> for Operation {
         };
         let mut port = None;
         let mut bind_port = None;
-        for (name, min, value, out) in [("port", 1, o.port, &mut port), ("bindPort", 0, o.bind_port, &mut bind_port)] {
+        for (name, min, value, out) in [
+            ("port", 1, o.port, &mut port),
+            ("bindPort", 0, o.bind_port, &mut bind_port),
+        ] {
             let Some(value) = value else { continue };
-            *out = value.as_u64().filter(|p| (min..=65_535).contains(p)).map(|p| p as u16);
+            *out = value
+                .as_u64()
+                .filter(|p| (min..=65_535).contains(p))
+                .map(|p| p as u16);
             if out.is_none() {
-                checked(Err(format!("{name} must be an integer from {min} to 65535, got {value}")));
+                checked(Err(format!(
+                    "{name} must be an integer from {min} to 65535, got {value}"
+                )));
             }
         }
         let bind_address = o.bind_address.and_then(|value| {
             let ip = value.as_str().and_then(|text| text.parse().ok());
             if ip.is_none() {
-                checked(Err(format!("bindAddress must be an IPv4 or IPv6 address, got {value}")));
+                checked(Err(format!(
+                    "bindAddress must be an IPv4 or IPv6 address, got {value}"
+                )));
             }
             ip
         });
-        let timeout = o.timeout.and_then(|value| match serde_json::from_value::<Dur>(value) {
-            Ok(duration) => Some(duration.0),
-            Err(error) => {
-                checked(Err(format!("timeout is invalid: {error}")));
-                None
-            }
-        });
+        let timeout = o
+            .timeout
+            .and_then(|value| match serde_json::from_value::<Dur>(value) {
+                Ok(duration) => Some(duration.0),
+                Err(error) => {
+                    checked(Err(format!("timeout is invalid: {error}")));
+                    None
+                }
+            });
         Self {
             name: o.name,
             socket_id: o.socket_id,
@@ -167,7 +179,10 @@ struct Connected {
 /// An ICMP report that a datagram sent earlier on a connected socket was not delivered.
 fn refusal(error: &io::Error) -> bool {
     use io::ErrorKind::*;
-    matches!(error.kind(), ConnectionRefused | ConnectionReset | HostUnreachable | NetworkUnreachable)
+    matches!(
+        error.kind(),
+        ConnectionRefused | ConnectionReset | HostUnreachable | NetworkUnreachable
+    )
 }
 
 impl Connected {
@@ -185,15 +200,29 @@ impl Connected {
         }
         let peers = lookup_host((host.as_str(), port))
             .await?
-            .filter(|peer| op.bind_address.is_none_or(|ip| ip.is_ipv4() == peer.is_ipv4()))
+            .filter(|peer| {
+                op.bind_address
+                    .is_none_or(|ip| ip.is_ipv4() == peer.is_ipv4())
+            })
             .collect();
-        Self::connect(host.clone(), op.bind_address, op.bind_port.unwrap_or(0), peers).await
+        Self::connect(
+            host.clone(),
+            op.bind_address,
+            op.bind_port.unwrap_or(0),
+            peers,
+        )
+        .await
     }
 
     /// Connect to the first address that accepts a socket. The others stay as fallbacks:
     /// connecting a UDP socket sends nothing, so only a later refusal shows that nothing
     /// listens on an address (`localhost` resolving to `::1` before an IPv4-only server).
-    async fn connect(host: String, bind_address: Option<IpAddr>, bind_port: u16, peers: Vec<SocketAddr>) -> io::Result<Self> {
+    async fn connect(
+        host: String,
+        bind_address: Option<IpAddr>,
+        bind_port: u16,
+        peers: Vec<SocketAddr>,
+    ) -> io::Result<Self> {
         let mut last = io::Error::other("no remote address matches the UDP bind address family");
         let mut peers = peers.into_iter();
         while let Some(peer) = peers.next() {
@@ -236,7 +265,10 @@ impl Connected {
     fn can_replace(self: &Rc<Self>) -> bool {
         // Only the slot and this operation may still own the socket. A shared write
         // finishing after its receiver must release the old port before a rebind.
-        self.refused.get() && !self.answered.get() && !self.rest.is_empty() && Rc::strong_count(self) == 2
+        self.refused.get()
+            && !self.answered.get()
+            && !self.rest.is_empty()
+            && Rc::strong_count(self) == 2
     }
 
     /// Clear a delivery failure reported for an earlier datagram, so that it is not
@@ -281,7 +313,13 @@ impl Connected {
     }
 
     /// Send the payload, if any, and wait for the response the operation asks for.
-    async fn run(&self, op: &Operation, transfer: &mut Transfer, end: Instant, keep_body: bool) -> io::Result<Option<Datagram>> {
+    async fn run(
+        &self,
+        op: &Operation,
+        transfer: &mut Transfer,
+        end: Instant,
+        keep_body: bool,
+    ) -> io::Result<Option<Datagram>> {
         let result = async {
             if let Some(payload) = &op.payload {
                 transfer.sent += timeout_at(end, self.send(payload))
@@ -295,10 +333,18 @@ impl Connected {
             // A refusal that arrives while only receiving belongs to an earlier send:
             // a datagram can still come, so the wait keeps its deadline.
             let patient = op.payload.is_none();
-            timeout_at(end, self.receive(op.matcher.as_deref().unwrap_or_default(), end, keep_body, patient))
-                .await
-                .map_err(|_| self.timed_out())?
-                .map(Some)
+            timeout_at(
+                end,
+                self.receive(
+                    op.matcher.as_deref().unwrap_or_default(),
+                    end,
+                    keep_body,
+                    patient,
+                ),
+            )
+            .await
+            .map_err(|_| self.timed_out())?
+            .map(Some)
         }
         .await;
         if result.as_ref().is_err_and(refusal) {
@@ -325,24 +371,45 @@ impl Connected {
         self.socket.send(payload).await
     }
 
-    async fn receive(&self, matcher: &[u8], deadline: Instant, keep_body: bool, patient: bool) -> io::Result<Datagram> {
+    async fn receive(
+        &self,
+        matcher: &[u8],
+        deadline: Instant,
+        keep_body: bool,
+        patient: bool,
+    ) -> io::Result<Datagram> {
         // One scratch buffer per worker. Copy only the matching datagram, and never
         // hold the scratch borrow across an await or retain 64 KiB per waiting VU.
         thread_local! { static BUFFER: RefCell<Box<[u8]>> = RefCell::new(vec![0; MAX_V6].into_boxed_slice()); }
         let finder = memchr::memmem::Finder::new(matcher);
         loop {
-            self.socket.readable().await?;
-            let packet: io::Result<Option<Datagram>> = BUFFER.with(|buffer| {
-                let mut buffer = buffer.borrow_mut();
-                let count = self.socket.try_recv(&mut buffer)?;
-                self.answered.set(true);
-                self.refused.set(false);
-                let data = &buffer[..count];
-                Ok(finder.find(data).map(|_| Datagram {
-                    size: count,
-                    body: keep_body.then(|| Bytes::copy_from_slice(data)),
-                }))
-            });
+            use tokio::io::Interest;
+            let ready = self
+                .socket
+                .ready(Interest::READABLE | Interest::ERROR)
+                .await?;
+            let packet: io::Result<Option<Datagram>> = if ready.is_readable() {
+                BUFFER.with(|buffer| {
+                    let mut buffer = buffer.borrow_mut();
+                    let count = self.socket.try_recv(&mut buffer)?;
+                    self.answered.set(true);
+                    self.refused.set(false);
+                    let data = &buffer[..count];
+                    Ok(finder.find(data).map(|_| Datagram {
+                        size: count,
+                        body: keep_body.then(|| Bytes::copy_from_slice(data)),
+                    }))
+                })
+            } else {
+                // Linux can signal a connected UDP refusal with EPOLLERR alone.
+                // Clear cached error readiness on a spurious or already-consumed event.
+                self.socket.try_io(Interest::ERROR, || {
+                    Err(self
+                        .socket
+                        .take_error()?
+                        .unwrap_or_else(|| io::ErrorKind::WouldBlock.into()))
+                })
+            };
             match packet {
                 Ok(Some(bytes)) => return Ok(bytes),
                 Ok(None) if Instant::now() >= deadline => return Err(self.timed_out()),
@@ -502,7 +569,9 @@ impl Sockets {
             Some(
                 timeout_at(end, lease.slot.operation.lock())
                     .await
-                    .map_err(|_| late("UDP socket was busy with another operation until the timeout"))?,
+                    .map_err(|_| {
+                        late("UDP socket was busy with another operation until the timeout")
+                    })?,
             )
         };
         let existing = lease.slot.connected.borrow().clone();
@@ -525,23 +594,36 @@ impl Sockets {
             connection.clear_stale_error();
             // Only an exclusive operation replaces the socket other operations share.
             if exclusive.is_some() && connection.can_replace() {
-                let (host, bind, rest) = (connection.host.clone(), connection.bind, connection.rest.clone());
+                let (host, bind, rest) = (
+                    connection.host.clone(),
+                    connection.bind,
+                    connection.rest.clone(),
+                );
                 // Only a fixed local port has to be released before rebinding.
                 lease.previous = lease.slot.connected.take().filter(|_| bind.port() == 0);
                 drop(connection);
                 let ip = (!bind.ip().is_unspecified()).then_some(bind.ip());
                 let next = timeout_at(end, Connected::connect(host, ip, bind.port(), rest))
                     .await
-                    .map_err(|_| late("UDP fallback socket could not be opened before the timeout"))??;
+                    .map_err(|_| {
+                        late("UDP fallback socket could not be opened before the timeout")
+                    })??;
                 connection = Rc::new(next);
                 lease.slot.connected.replace(Some(connection.clone()));
                 lease.previous = None;
             }
             transfer.peer = Some(connection.peer);
-            match connection.run(op, transfer, end, op.keep_body() || inspect_body).await {
+            match connection
+                .run(op, transfer, end, op.keep_body() || inspect_body)
+                .await
+            {
                 // The refused payload is still at hand: send it to the next address.
-                Err(error) if refusal(&error) && op.payload.is_some() && exclusive.is_some()
-                    && connection.can_replace() => {
+                Err(error)
+                    if refusal(&error)
+                        && op.payload.is_some()
+                        && exclusive.is_some()
+                        && connection.can_replace() =>
+                {
                     if Instant::now() >= end {
                         return Err(connection.timed_out());
                     }
@@ -609,7 +691,11 @@ mod tests {
 
     /// A loopback address nothing listens on: sending to it is refused.
     async fn closed_port() -> SocketAddr {
-        UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
     }
 
     fn with_socket(id: &str, connected: Connected) -> Sockets {
@@ -629,13 +715,20 @@ mod tests {
             let (count, peer) = server.recv_from(&mut buffer).await.unwrap();
             server.send_to(&buffer[..count], peer).await.unwrap();
         };
-        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await, live]).await.unwrap();
+        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await, live])
+            .await
+            .unwrap();
         let sockets = with_socket("s", connected);
-        let op = operation(serde_json::json!({"socketId": "s", "timeout": "2s"}), Some("hello"));
+        let op = operation(
+            serde_json::json!({"socketId": "s", "timeout": "2s"}),
+            Some("hello"),
+        );
         let mut transfer = Transfer::default();
         let (reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(sockets.exchange(&op, &mut transfer, false), echo)
-        }).await.expect("fallback peer did not receive a datagram");
+        })
+        .await
+        .expect("fallback peer did not receive a datagram");
         assert_eq!(reply.unwrap().unwrap().body.unwrap(), "hello");
         assert_eq!(transfer.peer, Some(live));
         assert_eq!(transfer.sent, 2 * "hello".len());
@@ -645,9 +738,14 @@ mod tests {
     async fn send_only_on_an_idle_socket_advances_after_a_refusal() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let live = server.local_addr().unwrap();
-        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await, live]).await.unwrap();
+        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await, live])
+            .await
+            .unwrap();
         let sockets = with_socket("s", connected);
-        let op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false}), Some("hello"));
+        let op = operation(
+            serde_json::json!({"socketId":"s", "waitForResponse":false}),
+            Some("hello"),
+        );
         let send = || async {
             let mut transfer = Transfer::default();
             sockets.exchange(&op, &mut transfer, false).await.unwrap();
@@ -661,12 +759,19 @@ mod tests {
         let fallback = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                if send().await == live { break; }
+                if send().await == live {
+                    break;
+                }
             }
         };
-        tokio::time::timeout(Duration::from_secs(2), fallback).await.expect("idle sender never tried the next address");
+        tokio::time::timeout(Duration::from_secs(2), fallback)
+            .await
+            .expect("idle sender never tried the next address");
         let mut buffer = [0; 5];
-        let received = tokio::time::timeout(Duration::from_secs(2), server.recv(&mut buffer)).await.unwrap().unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(2), server.recv(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(&buffer[..received], b"hello");
     }
 
@@ -675,15 +780,36 @@ mod tests {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let peer = server.local_addr().unwrap();
         // The explicit IPv4 bind cannot connect to this synthetic IPv6 alternative.
-        let connected = Connected::connect("host".into(), Some(peer.ip()), 0, vec![peer, "[::1]:9".parse().unwrap()]).await.unwrap();
+        let connected = Connected::connect(
+            "host".into(),
+            Some(peer.ip()),
+            0,
+            vec![peer, "[::1]:9".parse().unwrap()],
+        )
+        .await
+        .unwrap();
         let original_port = connected.socket.local_addr().unwrap().port();
         connected.refused.set(true);
         let sockets = with_socket("s", connected);
-        let op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false}), Some("hello"));
-        assert!(sockets.exchange(&op, &mut Transfer::default(), false).await.is_err());
-        sockets.exchange(&op, &mut Transfer::default(), false).await.unwrap();
+        let op = operation(
+            serde_json::json!({"socketId":"s", "waitForResponse":false}),
+            Some("hello"),
+        );
+        assert!(
+            sockets
+                .exchange(&op, &mut Transfer::default(), false)
+                .await
+                .is_err()
+        );
+        sockets
+            .exchange(&op, &mut Transfer::default(), false)
+            .await
+            .unwrap();
         let mut packet = [0; 5];
-        let (_, from) = tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet)).await.unwrap().unwrap();
+        let (_, from) = tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(&packet, b"hello");
         assert_eq!(from.port(), original_port);
     }
@@ -695,18 +821,34 @@ mod tests {
         let first_peer = first.local_addr().unwrap();
         let next_peer = next.local_addr().unwrap();
         // Pin the port the OS assigned to this socket for subsequent binds.
-        let mut connected = Connected::connect("host".into(), Some(first_peer.ip()), 0, vec![first_peer, next_peer]).await.unwrap();
+        let mut connected = Connected::connect(
+            "host".into(),
+            Some(first_peer.ip()),
+            0,
+            vec![first_peer, next_peer],
+        )
+        .await
+        .unwrap();
         connected.bind = connected.socket.local_addr().unwrap();
         let local_port = connected.bind.port();
         let sockets = with_socket("s", connected);
         let receive = operation(serde_json::json!({"socketId":"s", "timeout":"100ms"}), None);
-        let send = operation(serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"1s"}), Some("x"));
+        let send = operation(
+            serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"1s"}),
+            Some("x"),
+        );
         let mut transfer = Transfer::default();
         {
             let mut waiting = std::pin::pin!(sockets.exchange(&receive, &mut transfer, false));
             assert!(futures_util::poll!(&mut waiting).is_pending());
             // Model a refusal delivered while the receive owns the socket.
-            sockets.0.borrow()["s"].connected.borrow().as_ref().unwrap().refused.set(true);
+            sockets.0.borrow()["s"]
+                .connected
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .refused
+                .set(true);
             let mut shared = Transfer::default();
             sockets.exchange(&send, &mut shared, false).await.unwrap();
             assert_eq!(shared.peer, Some(first_peer));
@@ -716,7 +858,11 @@ mod tests {
         assert_eq!(idle.peer, Some(next_peer));
         for server in [first, next] {
             let mut packet = [0];
-            let (_, from) = tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet)).await.unwrap().unwrap();
+            let (_, from) =
+                tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet))
+                    .await
+                    .unwrap()
+                    .unwrap();
             assert_eq!(from.port(), local_port);
         }
     }
@@ -724,8 +870,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn send_only_times_out_when_the_socket_stays_unwritable() {
-        use std::os::fd::OwnedFd;
         use std::io::Write;
+        use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
         // Force write readiness to stay pending. A full Unix stream reliably returns
         // WouldBlock here, whereas a full UDP queue can report ENOBUFS or drop packets.
@@ -741,37 +887,76 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         let peer: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let socket = UdpSocket::from_std(OwnedFd::from(writer).into()).unwrap();
-        let sockets = with_socket("s", Connected {
-            socket, host: "host".into(), peer, bind: peer, rest: vec![],
-            answered: Cell::new(false), refused: Cell::new(false),
-        });
-        let mut op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"20ms"}), None);
+        let sockets = with_socket(
+            "s",
+            Connected {
+                socket,
+                host: "host".into(),
+                peer,
+                bind: peer,
+                rest: vec![],
+                answered: Cell::new(false),
+                refused: Cell::new(false),
+            },
+        );
+        let mut op = operation(
+            serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"20ms"}),
+            None,
+        );
         op.payload = Some(payload.to_vec());
         let mut transfer = Transfer::default();
-        let error = tokio::time::timeout(Duration::from_secs(2), sockets.exchange(&op, &mut transfer, false))
-            .await.expect("write exceeded the sampler deadline").unwrap_err();
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            sockets.exchange(&op, &mut transfer, false),
+        )
+        .await
+        .expect("write exceeded the sampler deadline")
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert_eq!(transfer.sent, 0);
     }
 
     #[tokio::test]
     async fn an_earlier_refusal_does_not_fail_a_later_receive_but_fails_its_own_send() {
-        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await]).await.unwrap();
+        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await])
+            .await
+            .unwrap();
         let sockets = with_socket("s", connected);
         let mut transfer = Transfer::default();
-        let send = operation(serde_json::json!({"socketId": "s", "waitForResponse": false}), Some("lost"));
-        assert!(sockets.exchange(&send, &mut transfer, false).await.unwrap().is_none());
+        let send = operation(
+            serde_json::json!({"socketId": "s", "waitForResponse": false}),
+            Some("lost"),
+        );
+        assert!(
+            sockets
+                .exchange(&send, &mut transfer, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
         // The refusal of that datagram is no failure of this wait: it runs to its deadline.
-        let receive = operation(serde_json::json!({"socketId": "s", "timeout": "100ms"}), None);
+        let receive = operation(
+            serde_json::json!({"socketId": "s", "timeout": "100ms"}),
+            None,
+        );
         let started = Instant::now();
-        let error = sockets.exchange(&receive, &mut transfer, false).await.unwrap_err();
+        let error = sockets
+            .exchange(&receive, &mut transfer, false)
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
         assert!(started.elapsed() >= Duration::from_millis(100));
         // A send that waits is refused itself and fails at once.
-        let ask = operation(serde_json::json!({"socketId": "s", "timeout": "5s"}), Some("ask"));
+        let ask = operation(
+            serde_json::json!({"socketId": "s", "timeout": "5s"}),
+            Some("ask"),
+        );
         let started = Instant::now();
-        let error = sockets.exchange(&ask, &mut transfer, false).await.unwrap_err();
+        let error = sockets
+            .exchange(&ask, &mut transfer, false)
+            .await
+            .unwrap_err();
         assert!(refusal(&error), "{error}");
         assert!(started.elapsed() < Duration::from_secs(2));
     }
@@ -779,17 +964,30 @@ mod tests {
     #[tokio::test]
     async fn a_busy_socket_holds_an_operation_no_longer_than_its_timeout() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let connected = Connected::connect("host".into(), None, 0, vec![server.local_addr().unwrap()]).await.unwrap();
+        let connected =
+            Connected::connect("host".into(), None, 0, vec![server.local_addr().unwrap()])
+                .await
+                .unwrap();
         let sockets = with_socket("s", connected);
-        let receive = operation(serde_json::json!({"socketId": "s", "timeout": "400ms"}), None);
-        let ask = operation(serde_json::json!({"socketId": "s", "timeout": "50ms"}), Some("ask"));
+        let receive = operation(
+            serde_json::json!({"socketId": "s", "timeout": "400ms"}),
+            None,
+        );
+        let ask = operation(
+            serde_json::json!({"socketId": "s", "timeout": "50ms"}),
+            Some("ask"),
+        );
         let (mut first, mut second) = (Transfer::default(), Transfer::default());
         let queued = async {
             let started = Instant::now();
-            let error = sockets.exchange(&ask, &mut second, false).await.unwrap_err();
+            let error = sockets
+                .exchange(&ask, &mut second, false)
+                .await
+                .unwrap_err();
             (error, started.elapsed())
         };
-        let (_, (error, waited)) = tokio::join!(sockets.exchange(&receive, &mut first, false), queued);
+        let (_, (error, waited)) =
+            tokio::join!(sockets.exchange(&receive, &mut first, false), queued);
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("busy"), "{error}");
         assert!(waited < Duration::from_millis(300), "{waited:?}");
@@ -803,8 +1001,11 @@ mod tests {
         let sockets = Sockets::default();
         let mut transfer = Transfer::default();
         let open = |id: usize, close: bool| {
-            operation(serde_json::json!({"host": "127.0.0.1", "port": port, "socketId": id.to_string(),
-                "waitForResponse": false, "closeSocket": close}), Some("x"))
+            operation(
+                serde_json::json!({"host": "127.0.0.1", "port": port, "socketId": id.to_string(),
+                "waitForResponse": false, "closeSocket": close}),
+                Some("x"),
+            )
         };
         // Hostname lookup yields, so opens for different IDs overlap on the same VU.
         let opens = (0..MAX_OPEN + 8).map(|id| {
@@ -816,22 +1017,49 @@ mod tests {
         });
         let results = futures_util::future::join_all(opens).await;
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), MAX_OPEN);
-        assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.to_string().contains("closeSocket")));
+        assert!(
+            results
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .all(|e| e.to_string().contains("closeSocket"))
+        );
         let missing = operation(serde_json::json!({"socketId":"unknown"}), None);
-        assert!(sockets.exchange(&missing, &mut transfer, false).await.unwrap_err().to_string().contains("not open"));
+        assert!(
+            sockets
+                .exchange(&missing, &mut transfer, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not open")
+        );
         let refused = results.iter().position(Result::is_err).unwrap();
         let admitted = results.iter().position(Result::is_ok).unwrap();
-        let error = sockets.exchange(&open(refused, false), &mut transfer, false).await.unwrap_err();
+        let error = sockets
+            .exchange(&open(refused, false), &mut transfer, false)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("closeSocket"), "{error}");
-        let close = operation(serde_json::json!({"socketId":admitted.to_string(), "waitForResponse":false, "closeSocket":true}), Some("x"));
-        sockets.exchange(&close, &mut transfer, false).await.unwrap();
-        sockets.exchange(&open(refused, false), &mut transfer, false).await.unwrap();
+        let close = operation(
+            serde_json::json!({"socketId":admitted.to_string(), "waitForResponse":false, "closeSocket":true}),
+            Some("x"),
+        );
+        sockets
+            .exchange(&close, &mut transfer, false)
+            .await
+            .unwrap();
+        sockets
+            .exchange(&open(refused, false), &mut transfer, false)
+            .await
+            .unwrap();
     }
 
     #[test]
     fn cancelling_a_pending_lookup_releases_the_named_slot() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all().max_blocking_threads(1).build().unwrap();
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
         runtime.block_on(async {
             // Hold the DNS worker so the exchange is cancelled at a known point.
             let (release, hold) = std::sync::mpsc::channel::<()>();
@@ -842,7 +1070,10 @@ mod tests {
             });
             running.await.unwrap();
             let sockets = Sockets::default();
-            let op = operation(serde_json::json!({"host":"localhost", "port":9, "socketId":"s"}), Some("x"));
+            let op = operation(
+                serde_json::json!({"host":"localhost", "port":9, "socketId":"s"}),
+                Some("x"),
+            );
             let mut transfer = Transfer::default();
             {
                 let mut opening = std::pin::pin!(sockets.exchange(&op, &mut transfer, false));
@@ -858,14 +1089,33 @@ mod tests {
     #[tokio::test]
     async fn unusable_option_values_fail_the_operation_and_name_the_value() {
         for (options, part) in [
-            (serde_json::json!({"host": "127.0.0.1", "port": "NaN"}), "port must be an integer from 1 to 65535, got \"NaN\""),
-            (serde_json::json!({"host": "127.0.0.1", "port": 70000}), "got 70000"),
-            (serde_json::json!({"host": "127.0.0.1", "port": 9, "bindPort": 1.5}), "bindPort"),
-            (serde_json::json!({"host": "127.0.0.1", "port": 9, "bindAddress": "localhost"}), "bindAddress"),
-            (serde_json::json!({"host": "127.0.0.1", "port": 9, "timeout": "later"}), "timeout"),
+            (
+                serde_json::json!({"host": "127.0.0.1", "port": "NaN"}),
+                "port must be an integer from 1 to 65535, got \"NaN\"",
+            ),
+            (
+                serde_json::json!({"host": "127.0.0.1", "port": 70000}),
+                "got 70000",
+            ),
+            (
+                serde_json::json!({"host": "127.0.0.1", "port": 9, "bindPort": 1.5}),
+                "bindPort",
+            ),
+            (
+                serde_json::json!({"host": "127.0.0.1", "port": 9, "bindAddress": "localhost"}),
+                "bindAddress",
+            ),
+            (
+                serde_json::json!({"host": "127.0.0.1", "port": 9, "timeout": "later"}),
+                "timeout",
+            ),
         ] {
             let error = Sockets::default()
-                .exchange(&operation(options, Some("x")), &mut Transfer::default(), false)
+                .exchange(
+                    &operation(options, Some("x")),
+                    &mut Transfer::default(),
+                    false,
+                )
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);

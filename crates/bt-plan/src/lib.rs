@@ -9,8 +9,8 @@ pub mod load;
 pub mod model;
 pub mod pack;
 pub mod pattern;
-pub mod template;
 pub mod sse;
+pub mod template;
 pub mod validate;
 pub mod values;
 
@@ -42,27 +42,40 @@ fn finish(mut loaded: Loaded) -> Loaded {
 /// Every static check, diagnostics in file order and each once.
 pub(crate) fn finish_checks(loaded: &mut Loaded) {
     validate::validate(loaded);
-    loaded.diagnostics.sort_by(|a, b| (&a.file, a.line, a.column, a.severity, a.code, &a.message).cmp(&(&b.file, b.line, b.column, b.severity, b.code, &b.message)));
+    loaded.diagnostics.sort_by(|a, b| {
+        (&a.file, a.line, a.column, a.severity, a.code, &a.message)
+            .cmp(&(&b.file, b.line, b.column, b.severity, b.code, &b.message))
+    });
     loaded.diagnostics.dedup();
 }
 
-/// The JSON Schema of the plan data (what a project's configuration resolves to).
+/// The JSON Schema of the plan data (what a project's configuration resolves to), with the
+/// types a flow's requests and pauses take in TypeScript (`Request`, `Think`), which the
+/// plan itself does not hold.
 pub fn schema() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(model::Plan)).expect("schema")
+    let mut generator = schemars::SchemaGenerator::default();
+    let mut schema =
+        serde_json::to_value(generator.root_schema_for::<model::Plan>()).expect("schema");
+    generator.subschema_for::<model::Request>();
+    generator.subschema_for::<model::Think>();
+    let definitions = schema["$defs"].as_object_mut().expect("definitions");
+    for (name, definition) in generator.take_definitions(true) {
+        definitions.entry(name).or_insert(definition);
+    }
+    schema
 }
 
-pub mod condition;
-
 pub mod editor_support;
-pub mod starter_project;
 
 /// Database-owned entries directly inside a project's results directory.
 pub fn stored_result_entry(root: &std::path::Path, path: &std::path::Path) -> bool {
     let results = root.join("results");
-    path.parent() == Some(results.as_path()) && (
-        (path.file_name().is_some_and(|n| n == "index.json") && results.join(".index.lock").is_file())
-        || path.join("bundle.json").is_file() || path.join("data/bundle.json").is_file()
-        || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file())
-    )
+    path.parent() == Some(results.as_path())
+        && ((path.file_name().is_some_and(|n| n == "index.json")
+            && results.join(".index.lock").is_file())
+            || path.join("bundle.json").is_file()
+            || path.join("data/bundle.json").is_file()
+            || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file()))
 }
+pub mod ts_syntax;
 pub mod typescript;

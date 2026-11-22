@@ -202,7 +202,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
     f.write("breaktest.config.ts","import {defineProject} from 'breaktest'; import a from './a';import b from './b';import c from './c';export default defineProject({tests:{all:{duration:'1s',flows:[{flow:a,loops:1},{flow:b,loops:1},{flow:c,loops:1}]}}});");
     f.write("shared.ts","import {env} from 'breaktest';globalThis.__initCount=(globalThis.__initCount||0)+1;export const path=env('PATH');");
     for name in ["a", "b", "c"] {
-        f.write(&format!("{name}.ts"),&format!("import {{flow}} from 'breaktest';import {{path}} from './shared';export default flow({{name:'{name}'}},async vu=>{{await vu.get(path,{{rec:'{name}'}});}});"));
+        f.write(&format!("{name}.ts"),&format!("import {{flow}} from 'breaktest';import {{path}} from './shared';export default flow({{name:'{name}'}},async vu=>{{await vu.get(path,{{id:'{name}'}});}});"));
     }
     let project = typescript::prepare(&f.0).unwrap();
     let script = project.evaluation_script_with_inputs(&std::collections::BTreeMap::from([(
@@ -230,12 +230,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
         .unwrap()
         .flows
         .into_values()
-        .map(|f| {
-            let bt_plan::model::Step::Script(s) = &f.steps[0] else {
-                panic!()
-            };
-            s.inline.clone().unwrap()
-        })
+        .map(|f| f.script.inline.unwrap())
         .collect::<Vec<_>>();
     let runtime = format!(
         "(async()=>{{const calls=[];const vu={{get:async(path,opts,site)=>calls.push({{path,source:site.source}})}};for(const source of {}){{const main=new Function(source+';return main;')();await main(vu);}}process.stdout.write(JSON.stringify({{count:globalThis.__initCount,calls}}));}})().catch(e=>{{console.error(e);process.exit(1)}})",
@@ -262,7 +257,10 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
     }
     assert_eq!(
         project.recording_uses(),
-        typescript::RecordingUses { ids: vec!["a".into(), "b".into(), "c".into()], uncertain: vec![] }
+        typescript::RecordingUses {
+            ids: vec!["a".into(), "b".into(), "c".into()],
+            uncertain: vec![]
+        }
     );
 }
 
@@ -321,8 +319,10 @@ export default defineProject({secrets:['TOKEN'],profiles:{local:{headers:{Author
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     assert_eq!(loaded.required_secrets, ["TOKEN"]);
     bt_plan::archive::entry_path(&output).unwrap();
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&bt_plan::archive::read(&output.join("breaktest.project.json")).unwrap()).unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &bt_plan::archive::read(&output.join("breaktest.project.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         metadata["requiredSecretBindings"],
         serde_json::json!(["TOKEN"])
@@ -346,24 +346,31 @@ export default defineProject({secrets:['TOKEN'],profiles:{local:{headers:{Author
 
 #[test]
 fn unsupported_vu_receiver_forms_have_actionable_diagnostics() {
-    for body in ["const {get} = user; await get('/');", "await user['get']('/');", "user = other; await user.get('/');"] {
+    for body in [
+        "const {get} = user; await get('/');",
+        "await user['get']('/');",
+        "user = other; await user.get('/');",
+    ] {
         let f = Fixture::new();
         f.write("breaktest.config.ts", &format!("import {{flow}} from 'breaktest'; export default flow({{}}, async (user) => {{{body}}});"));
-        let errors = typescript::prepare(&f.0).err().expect("unsafe receiver must be diagnosed");
+        let errors = typescript::prepare(&f.0).expect_err("unsafe receiver must be diagnosed");
         assert_eq!(errors[0].code, "ts-unsupported");
         assert!(errors[0].message.contains("VU"), "{:?}", errors);
     }
 }
 
 #[test]
-fn request_ids_are_read_as_id_or_the_old_rec() {
+fn request_ids_are_read_from_the_id_option() {
     let f = Fixture::new();
-    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {rec: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {id: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
     let project = typescript::prepare(&f.0).unwrap();
     let uses = project.recording_uses();
     let mut ids = uses.ids.clone();
     ids.sort();
-    assert_eq!((ids, uses.certain()), (vec!["a".to_owned(), "b".to_owned()], true));
+    assert_eq!(
+        (ids, uses.certain()),
+        (vec!["a".to_owned(), "b".to_owned()], true)
+    );
 }
 
 #[test]
@@ -372,14 +379,23 @@ fn spreads_inside_headers_query_or_json_leave_the_recordings_in_use_known() {
     f.write("shared/headers.ts", "export const browserHeaders = { accept: 'text/html' };\nexport const apiHeaders = { ...browserHeaders, accept: 'application/json' };\n");
     f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {apiHeaders, browserHeaders} from './shared/headers';\nconst base = {q: '1'};\nexport default flow({}, async vu => {\n  await vu.get('/a', {id: 'a', headers: {...browserHeaders}});\n  await vu.post('/b', {id: `b`, headers: {...apiHeaders, 'x-token': vu.vars.t}, query: {...base}, json: {...vu.state, [vu.vars.k]: 1}});\n  await vu.get('/c');\n});\n");
     let uses = typescript::prepare(&f.0).unwrap().recording_uses();
-    assert_eq!(uses, typescript::RecordingUses { ids: vec!["a".into(), "b".into()], uncertain: vec![] });
+    assert_eq!(
+        uses,
+        typescript::RecordingUses {
+            ids: vec!["a".into(), "b".into()],
+            uncertain: vec![]
+        }
+    );
 }
 
 #[test]
 fn options_spread_from_a_constant_object_are_read_through() {
     let f = Fixture::new();
-    f.write("shared/options.ts", "export const loginOptions = { id: 'login', headers: { accept: 'application/json' } };\n");
-    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {loginOptions} from './shared/options';\nconst common = {rec: 'old'};\nconst home = {...common, name: 'Home'};\nexport default flow({}, async vu => {\n  const local = {id: 'local'};\n  await vu.post('/login', {...loginOptions, json: {}});\n  await vu.get('/', home);\n  await vu.get('/l', {...local} as const);\n  await vu.request('GET', '/x', loginOptions);\n});\n");
+    f.write(
+        "shared/options.ts",
+        "export const loginOptions = { id: 'login', headers: { accept: 'application/json' } };\n",
+    );
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {loginOptions} from './shared/options';\nconst common = {id: 'old'};\nconst home = {...common, name: 'Home'};\nexport default flow({}, async vu => {\n  const local = {id: 'local'};\n  await vu.post('/login', {...loginOptions, json: {}});\n  await vu.get('/', home);\n  await vu.get('/l', {...local} as const);\n  await vu.request('GET', '/x', loginOptions);\n});\n");
     let uses = typescript::prepare(&f.0).unwrap().recording_uses();
     assert!(uses.certain(), "{uses:?}");
     assert_eq!(uses.ids, ["login", "old", "local", "login"]);
@@ -388,7 +404,10 @@ fn options_spread_from_a_constant_object_are_read_through() {
 #[test]
 fn an_id_only_a_run_can_know_names_the_request() {
     let cases = [
-        ("await vu.get('/a', {id: vu.vars.which});", "id: vu.vars.which"),
+        (
+            "await vu.get('/a', {id: vu.vars.which});",
+            "id: vu.vars.which",
+        ),
         ("await vu.get('/a', {...options()});", "...options()"),
         ("await vu.get('/a', {[key]: 'x'});", "[key]"),
         ("await vu.get('/a', made);", "made"),
@@ -398,11 +417,22 @@ fn an_id_only_a_run_can_know_names_the_request() {
     for (request, shown) in cases {
         let f = Fixture::new();
         f.write("flows/f.ts", &format!("import {{flow, type VU}} from 'breaktest';\nconst options = () => ({{id: 'x'}});\nconst key = 'id';\nconst args = ['/a'] as const;\nconst changed = {{id: 'a'}};\nchanged.id = 'b';\nexport default flow({{}}, async (vu: VU) => {{\n  const made = options();\n  {request}\n}});\n"));
-        f.write("breaktest.config.ts", "import f from './flows/f';\nexport default f;\n");
+        f.write(
+            "breaktest.config.ts",
+            "import f from './flows/f';\nexport default f;\n",
+        );
         let uses = typescript::prepare(&f.0).unwrap().recording_uses();
         assert_eq!(uses.uncertain.len(), 1, "{request}: {uses:?}");
-        assert!(uses.uncertain[0].starts_with("flows/f.ts:9:9: ") && uses.uncertain[0].contains(shown), "{request}: {:?}", uses.uncertain);
-        assert!(uses.reason().contains("flows/f.ts:9:9"), "{}", uses.reason());
+        assert!(
+            uses.uncertain[0].starts_with("flows/f.ts:9:9: ") && uses.uncertain[0].contains(shown),
+            "{request}: {:?}",
+            uses.uncertain
+        );
+        assert!(
+            uses.reason().contains("flows/f.ts:9:9"),
+            "{}",
+            uses.reason()
+        );
     }
 }
 
@@ -410,18 +440,29 @@ fn an_id_only_a_run_can_know_names_the_request() {
 fn two_call_sites_with_one_id_warn_naming_both_places() {
     let f = Fixture::new();
     f.write("breaktest.config.ts", "import {flow} from 'breaktest'; import {again} from './again'; export default flow({}, async vu => { for (let i = 0; i < 2; i++) { await vu.get('/a', {id: 'home'}); } await again(vu); await vu.post('/b', {id: 'other', json: {id: 'home'}}); });");
-    f.write("again.ts", "import type {VU} from 'breaktest'; export async function again(vu: VU) { await vu.get('/c', {rec: 'home'}); await vu.get('/d', {id: 'unique'}); }");
+    f.write("again.ts", "import type {VU} from 'breaktest'; export async function again(vu: VU) { await vu.get('/c', {id: 'home'}); await vu.get('/d', {id: 'unique'}); }");
     let project = typescript::prepare(&f.0).unwrap();
     let found = project.duplicate_ids();
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, bt_plan::Severity::Warning);
     assert_eq!(found[0].code, "duplicate-id");
     // Modules are read in path order: `again.ts` has the first place, the entry the second.
-    assert!(found[0].file.ends_with("breaktest.config.ts") && found[0].line == 1, "{found:?}");
-    assert!(found[0].message.contains("`home`") && found[0].message.contains("again.ts:1:"), "{}", found[0].message);
+    assert!(
+        found[0].file.ends_with("breaktest.config.ts") && found[0].line == 1,
+        "{found:?}"
+    );
+    assert!(
+        found[0].message.contains("`home`") && found[0].message.contains("again.ts:1:"),
+        "{}",
+        found[0].message
+    );
     // `bt check` reports it, as a warning: the project is still accepted.
     let loaded = bt_plan::check(&f.0);
-    assert!(loaded.diagnostics.iter().any(|d| d.code == "duplicate-id"), "{:?}", loaded.diagnostics);
+    assert!(
+        loaded.diagnostics.iter().any(|d| d.code == "duplicate-id"),
+        "{:?}",
+        loaded.diagnostics
+    );
     assert!(!loaded.has_errors());
 }
 
@@ -447,17 +488,36 @@ export default flow({}, async (user) => {
     f.write("breaktest.config.ts", source);
     let project = typescript::prepare(&f.0).unwrap();
     let code = &project.files[0].code;
-    for wrapped in ["() => user.get(\"/a\"", "() => alias.post(\"/c\"", "() => user.request(\"HEAD\", \"/d\"", "() => user.get(\"/j\""] {
+    for wrapped in [
+        "() => user.get(\"/a\"",
+        "() => alias.post(\"/c\"",
+        "() => user.request(\"HEAD\", \"/d\"",
+        "() => user.get(\"/j\"",
+    ] {
         assert!(code.contains(wrapped), "{wrapped}: {code}");
     }
     assert_eq!(code.matches("() =>").count(), 5, "{code}");
-    for kept in ["() => user.get(\"/b\"", "other.get(\"/e\")", "user.sleep(\"1s\")", "[user.get(\"/f\"", "[user.get(\"/g\"", "Promise.all([user.get(\"/h\"", "other.parallel([user.get(\"/i\"", "user.parallel([user.parallel([() => user.get(\"/j\""] {
+    for kept in [
+        "() => user.get(\"/b\"",
+        "other.get(\"/e\")",
+        "user.sleep(\"1s\")",
+        "[user.get(\"/f\"",
+        "[user.get(\"/g\"",
+        "Promise.all([user.get(\"/h\"",
+        "other.parallel([user.get(\"/i\"",
+        "user.parallel([user.parallel([() => user.get(\"/j\"",
+    ] {
         assert!(code.contains(kept), "{kept}: {code}");
     }
     // The site of a wrapped request still names its place in the file as written.
     let start = source.find("user.get('/a')").unwrap();
     let end = start + "user.get('/a')".len();
-    assert!(code.split_whitespace().collect::<String>().contains(&format!("\"breaktest.config.ts\",\"{start}\",\"{end}\"")), "{code}");
+    assert!(
+        code.split_whitespace()
+            .collect::<String>()
+            .contains(&format!("\"breaktest.config.ts\",\"{start}\",\"{end}\"")),
+        "{code}"
+    );
 }
 
 /// The declaration of the project's variables: all-match extractors are `string[]` (or
@@ -467,8 +527,14 @@ export default flow({}, async (user) => {
 fn vars_declaration_lists_known_variables() {
     let flow = r#"await vu.get("/a", { extract: { items: { jsonpath: "$.a[*]", which: "all" }, token: { jsonpath: "$.t" }, "both": { css: "a", match: "all" } } });
 await vu.get("/b", { extract: { both: { css: "b" } } });"#;
-    let text = bt_plan::typescript::vars_declaration([("flow.ts", flow), ("other.ts", "export const x = 1;")]);
-    assert_eq!(text, "// Generated by bt from the project's variables.\n// `bt init-types` writes it and `bt check --typecheck` refreshes it; do not edit.\ndeclare module \"breaktest\" {\n    interface KnownVars {\n        /** extracted by GET /a, flow.ts line 1 */\n        \"token\": string;\n    }\n    interface ListVars {\n        /** extracted by GET /a, flow.ts line 1 (list: all matches); extracted by GET /b, flow.ts line 2 */\n        \"both\": string | string[];\n        /** extracted by GET /a, flow.ts line 1 (list: all matches) */\n        \"items\": string[];\n    }\n}\n");
+    let text = bt_plan::typescript::vars_declaration([
+        ("flow.ts", flow),
+        ("other.ts", "export const x = 1;"),
+    ]);
+    assert_eq!(
+        text,
+        "// Generated by bt from the project's variables.\n// `bt init-types` writes it and `bt check --typecheck` refreshes it; do not edit.\ndeclare module \"breaktest\" {\n    interface KnownVars {\n        /** extracted by GET /a, flow.ts line 1 */\n        \"token\": string;\n    }\n    interface ListVars {\n        /** extracted by GET /a, flow.ts line 1 (list: all matches); extracted by GET /b, flow.ts line 2 */\n        \"both\": string | string[];\n        /** extracted by GET /a, flow.ts line 1 (list: all matches) */\n        \"items\": string[];\n    }\n}\n"
+    );
     assert!(text.starts_with(bt_plan::typescript::VARS_MARKER));
 }
 
@@ -476,7 +542,8 @@ await vu.get("/b", { extract: { both: { css: "b" } } });"#;
 /// project and its expected declaration are shared with apps/studio/tests/ts-service.test.ts.
 #[test]
 fn vars_declaration_of_the_shared_project_matches_studio() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/studio/tests/fixtures/vars-project");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/studio/tests/fixtures/vars-project");
     let expected = std::fs::read_to_string(root.join("expected-vars.d.ts")).unwrap();
     assert_eq!(bt_plan::typescript::vars_declaration_of(&root), expected);
 }
@@ -484,7 +551,9 @@ fn vars_declaration_of_the_shared_project_matches_studio() {
 #[test]
 fn only_unobserved_udp_bodies_get_the_discard_hint() {
     let f = Fixture::new();
-    f.write("breaktest.config.ts", r#"import {flow} from 'breaktest';
+    f.write(
+        "breaktest.config.ts",
+        r#"import {flow} from 'breaktest';
 export default flow({}, async vu => {
   await vu.udpSend({payload:"unused"});
   const size = (await vu.udpReceive({socketId:"meta"})).size;
@@ -498,17 +567,23 @@ export default flow({}, async vu => {
 export const probe = flow({}, async vu => {
   const dynamic = await vu.udpReceive({socketId:"eval"});
   return eval("dynamic.bytes()");
-});"#);
+});"#,
+    );
     let project = typescript::prepare(&f.0).unwrap();
     let code = &project.files[0].code;
     assert_eq!(code.matches("}, \"metadata\")").count(), 3, "{code}");
-    assert!(code.contains("\"read\" })") && code.contains("\"escaped\" })"), "{code}");
+    assert!(
+        code.contains("\"read\" })") && code.contains("\"escaped\" })"),
+        "{code}"
+    );
 }
 
 #[test]
 fn udp_transfers_only_a_proven_one_time_bytes_read() {
     let f = Fixture::new();
-    f.write("breaktest.config.ts", r#"import {flow} from 'breaktest';
+    f.write(
+        "breaktest.config.ts",
+        r#"import {flow} from 'breaktest';
 export default flow({}, async vu => {
   const once = await vu.udpSend({payload:"one"});
   const unique = once.bytes();
@@ -523,7 +598,8 @@ export default flow({}, async vu => {
   const read = () => { const e = callback.bytes(); return e; };
   const ordinary = {udpSend: async () => ({bytes: () => 1})};
   const mock = await ordinary.udpSend(); const custom = mock.bytes();
-});"#);
+});"#,
+    );
     let project = typescript::prepare(&f.0).unwrap();
     let code = &project.files[0].code;
     assert!(code.contains("\"one\" }, \"readOnce\")"), "{code}");
@@ -534,7 +610,9 @@ export default flow({}, async vu => {
 #[test]
 fn websocket_response_body_hints_follow_the_actual_uses() {
     let f = Fixture::new();
-    f.write("breaktest.config.ts", r#"import { flow } from "breaktest";
+    f.write(
+        "breaktest.config.ts",
+        r#"import { flow } from "breaktest";
 export default flow({}, async vu => {
     const metadata = await vu.wsSend({socketId:"ws",payload:"size"});
     console.log(metadata.size);
@@ -543,7 +621,8 @@ export default flow({}, async vu => {
     console.log(bytes);
     const escaped = await vu.wsReceive({socketId:"keep"});
     return escaped;
-});"#);
+});"#,
+    );
     let project = typescript::prepare(&f.0).unwrap();
     let code = &project.files[0].code;
     assert_eq!(code.matches("}, \"metadata\")").count(), 1, "{code}");

@@ -19,7 +19,11 @@ pub struct Closing(AtomicBool);
 /// The title to show: the one asked for, or the default when it is blank.
 fn shown_title(title: &str) -> &str {
     let title = title.trim();
-    if title.is_empty() { DEFAULT_TITLE } else { title }
+    if title.is_empty() {
+        DEFAULT_TITLE
+    } else {
+        title
+    }
 }
 
 /// Opens the validation window, or brings it to the front when it is open.
@@ -29,7 +33,9 @@ pub async fn validation_window(app: AppHandle, title: String) -> Result<(), Stri
         let _ = window.set_title(shown_title(&title));
         let _ = window.unminimize();
         let _ = window.show();
-        return window.set_focus().map_err(|e| format!("cannot show the validation window: {e}"));
+        return window
+            .set_focus()
+            .map_err(|e| format!("cannot show the validation window: {e}"));
     }
     let window = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::default())
         .title(shown_title(&title))
@@ -39,7 +45,9 @@ pub async fn validation_window(app: AppHandle, title: String) -> Result<(), Stri
         .map_err(|e| format!("cannot open the validation window: {e}"))?;
     let handle = app.clone();
     window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) && !handle.state::<Closing>().0.load(Ordering::SeqCst) {
+        if matches!(event, WindowEvent::Destroyed)
+            && !handle.state::<Closing>().0.load(Ordering::SeqCst)
+        {
             let _ = handle.emit_to(MAIN, "bt-validation-closed", ());
         }
     });
@@ -48,12 +56,16 @@ pub async fn validation_window(app: AppHandle, title: String) -> Result<(), Stri
 
 #[tauri::command]
 pub fn validation_window_title(app: AppHandle, title: String) {
-    if let Some(window) = app.get_webview_window(LABEL) { let _ = window.set_title(shown_title(&title)); }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.set_title(shown_title(&title));
+    }
 }
 
 #[tauri::command]
 pub fn validation_window_close(app: AppHandle) {
-    if let Some(window) = app.get_webview_window(LABEL) { let _ = window.close(); }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.close();
+    }
 }
 
 /// Brings the main window to the front: the detached window asked to show a request in the editor.
@@ -67,17 +79,26 @@ pub fn focus_main(app: AppHandle) {
 
 /// The Studio is its main window: when that closes, the validation window closes with it.
 pub fn install(app: &AppHandle) {
-    let Some(main) = app.get_webview_window(MAIN) else { return };
+    let Some(main) = app.get_webview_window(MAIN) else {
+        return;
+    };
     let handle = app.clone();
     main.on_window_event(move |event| {
-        if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) { closing(&handle); }
+        if matches!(
+            event,
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+        ) {
+            closing(&handle);
+        }
     });
 }
 
 /// Marks the Studio as closing and closes the validation window.
 pub fn closing(app: &AppHandle) {
     app.state::<Closing>().0.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(LABEL) { let _ = window.close(); }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.close();
+    }
 }
 
 #[cfg(test)]
@@ -95,7 +116,14 @@ mod tests {
 
     fn capability(text: &str) -> (Vec<String>, Vec<String>) {
         let capability: serde_json::Value = serde_json::from_str(text).unwrap();
-        let list = |key: &str| capability[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let list = |key: &str| {
+            capability[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
         (list("windows"), list("permissions"))
     }
     fn allow(command: &str) -> String {
@@ -108,7 +136,11 @@ mod tests {
         let main = include_str!("main.rs");
         let start = main.find("generate_handler![").unwrap() + "generate_handler![".len();
         let list = &main[start..start + main[start..].find(']').unwrap()];
-        let mut handled: Vec<&str> = list.split(',').map(|path| path.trim().rsplit("::").next().unwrap()).filter(|name| !name.is_empty()).collect();
+        let mut handled: Vec<&str> = list
+            .split(',')
+            .map(|path| path.trim().rsplit("::").next().unwrap())
+            .filter(|name| !name.is_empty())
+            .collect();
         let mut known = COMMANDS.to_vec();
         handled.sort_unstable();
         known.sort_unstable();
@@ -129,9 +161,18 @@ mod tests {
         // It follows the main window over events, reads a recording for a request's details,
         // titles itself and notes that it loaded. The engine, the plan, the files, the agent
         // chat and the dialogs are the main window's.
-        let (windows, mut permissions) = capability(include_str!("../capabilities/validation.json"));
+        let (windows, mut permissions) =
+            capability(include_str!("../capabilities/validation.json"));
         assert_eq!(windows, [LABEL]);
         permissions.sort_unstable();
-        assert_eq!(permissions, ["allow-note", "allow-recorded-read", "allow-validation-window-title", "core:event:default"]);
+        assert_eq!(
+            permissions,
+            [
+                "allow-note",
+                "allow-recorded-read",
+                "allow-validation-window-title",
+                "core:event:default"
+            ]
+        );
     }
 }

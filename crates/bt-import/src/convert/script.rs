@@ -19,8 +19,20 @@ impl Converter<'_> {
             self.record(element, Outcome::Review(reason));
             return None;
         }
-        let language = if element.class.starts_with("BeanShell") { "beanshell".to_owned() } else { element.given("scriptLanguage").unwrap_or("groovy").trim().to_lowercase() };
-        let hash: String = Sha256::digest(source.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let language = if element.class.starts_with("BeanShell") {
+            "beanshell".to_owned()
+        } else {
+            element
+                .given("scriptLanguage")
+                .unwrap_or("groovy")
+                .trim()
+                .to_lowercase()
+        };
+        let hash: String = Sha256::digest(source.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let stem = format!("scripts/{}-{}", slug(&element.name), &hash[..8]);
         let index = match self.scripts.get(&hash) {
             Some(index) => *index,
@@ -33,34 +45,57 @@ impl Converter<'_> {
                 };
                 let original = format!("{stem}.{extension}");
                 // A script assertion fails its request through the response, not by throwing.
-                let assertion = if element.class.ends_with("Assertion") { "// In JMeter this was an assertion: set `response.ok = false` and `response.message` to fail the request.\n" } else { "" };
+                let assertion = if element.class.ends_with("Assertion") {
+                    "// In JMeter this was an assertion: set `response.ok = false` and `response.message` to fail the request.\n"
+                } else {
+                    ""
+                };
                 let placeholder = format!(
                     "// Not translated yet. The original {language} script is in {}.\n{assertion}// Translate it to the plan's JavaScript (see the script API), then remove this line:\nfail(\"script not translated yet: {}\");\n",
                     original.trim_start_matches("scripts/"),
                     original.trim_start_matches("scripts/")
                 );
-                self.files.push((original.clone(), format!("{source}\n").into_bytes()));
-                self.files.push((format!("{stem}.js"), placeholder.into_bytes()));
-                self.report.scripts.push(Script { hash: hash.clone(), language, lines: source.lines().count(), file: original, status: "untranslated", uses: 0, element: element.class.clone(), name: element.name.clone() });
-                self.scripts.insert(hash.clone(), self.report.scripts.len() - 1);
+                self.files
+                    .push((original.clone(), format!("{source}\n").into_bytes()));
+                self.files
+                    .push((format!("{stem}.js"), placeholder.into_bytes()));
+                self.report.scripts.push(Script {
+                    hash: hash.clone(),
+                    language,
+                    lines: source.lines().count(),
+                    file: original,
+                    status: "untranslated",
+                    uses: 0,
+                    element: element.class.clone(),
+                    name: element.name.clone(),
+                });
+                self.scripts
+                    .insert(hash.clone(), self.report.scripts.len() - 1);
                 self.report.scripts.len() - 1
             }
         };
         self.report.scripts[index].uses += 1;
-        let file = self.report.scripts[index].file.rsplit_once('.').map(|(stem, _)| stem.trim_end_matches(".jmeter").to_owned()).unwrap_or_default();
+        let file = self.report.scripts[index]
+            .file
+            .rsplit_once('.')
+            .map(|(stem, _)| stem.trim_end_matches(".jmeter").to_owned())
+            .unwrap_or_default();
         self.record(element, Outcome::Review(format!("the script is not translated: the original is in {}, and a TODO(bt import) comment marks where it ran", self.report.scripts[index].file)));
         Some(json!({ "file": format!("{file}.js") }))
     }
 
     /// A pre- or post-processor script as a `before` / `after` hook.
     pub(super) fn hook(&mut self, element: &Element) -> Option<Value> {
-        self.script_file(element).map(|script| json!({ "script": script }))
+        self.script_file(element)
+            .map(|script| json!({ "script": script }))
     }
 
     /// A JSR223 sampler reports its own timed sample, including placeholder failures.
     pub(super) fn script_step(&mut self, element: &Element) -> Vec<Value> {
         match self.script_file(element) {
-            Some(script) => vec![json!({ "sample": {"name": text(&element.name), "script": script} })],
+            Some(script) => {
+                vec![json!({ "sample": {"name": text(&element.name), "script": script} })]
+            }
             None => vec![self.not_converted(element)],
         }
     }

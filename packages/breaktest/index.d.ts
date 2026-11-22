@@ -117,8 +117,6 @@ declare module "breaktest" {
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
         id?: string;
-        /** @deprecated The old name of `id`; still read. When both are given, `id` wins. */
-        rec?: string;
         /** Append query parameters. An undefined value fails the request. */
         query?: Readonly<Record<string, string>>;
         /** Choose which request samples to record. Defaults to "always". */
@@ -538,7 +536,7 @@ declare module "breaktest" {
     export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
     /** A native configuration template for profile/auth fields. In a flow use vu.secret(). */
     export function secret(name: string): string;
-    /** Read a configuration parameter supplied with --param or --params, using the fallback when absent.
+    /** Read a configuration parameter supplied with --param or --param-file, using the fallback when absent.
      * @example env("BASE_URL", "http://localhost")
      */
     export function env(name: string, fallback?: string): string;

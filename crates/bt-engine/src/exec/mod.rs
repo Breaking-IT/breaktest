@@ -2,8 +2,8 @@
 
 use crate::http::{Client, Prepared, Response};
 use crate::metrics::{Kind, Recorder, Sample};
-use crate::program::*;
 use crate::program::OnError;
+use crate::program::*;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::HeaderValue;
@@ -14,23 +14,22 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-mod request;
-mod data;
-mod flow;
-mod extract;
 mod assert;
-mod workload;
 mod background;
-mod retry;
+mod data;
+mod extract;
+mod flow;
 mod inspect;
 mod jsflow;
+mod request;
+mod retry;
 pub(crate) mod socket_sample;
+mod workload;
 pub(crate) use jsflow::{reset_flow_caches, site_known};
 
 pub use background::{Backgrounds, Held};
-pub use retry::Attempt;
 pub use inspect::{Inspect, SNAPSHOTS};
-
+pub use retry::Attempt;
 
 /// Why an iteration ends early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +51,18 @@ struct Tx {
     received: Cell<u64>,
 }
 
+impl<'a> Sample<'a> {
+    /// The result ran in `tx`, when there is one.
+    fn in_transaction(self, tx: Option<&'a Tx>) -> Self {
+        Sample {
+            parent: tx.map(|t| t.name.as_str()),
+            transaction_id: tx.map(|t| t.id.as_str()),
+            transaction_started: tx.map(|t| t.started),
+            ..self
+        }
+    }
+}
+
 /// A worker-wide stop signal for load-test users.
 pub struct RunStop {
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -60,22 +71,28 @@ pub struct RunStop {
 
 impl RunStop {
     pub fn new(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
-        Self { flag, signal: Default::default() }
+        Self {
+            flag,
+            signal: Default::default(),
+        }
     }
 
     async fn wait(&self) {
-        let mut signal = self.signal.get_or_init(|| {
-            let (sender, receiver) = tokio::sync::watch::channel(false);
-            let flag = self.flag.clone();
-            // Poll once per worker. Sleeping users are woken only when Stop arrives.
-            tokio::task::spawn_local(async move {
-                while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                sender.send_replace(true);
-            });
-            receiver
-        }).clone();
+        let mut signal = self
+            .signal
+            .get_or_init(|| {
+                let (sender, receiver) = tokio::sync::watch::channel(false);
+                let flag = self.flag.clone();
+                // Poll once per worker. Sleeping users are woken only when Stop arrives.
+                tokio::task::spawn_local(async move {
+                    while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    sender.send_replace(true);
+                });
+                receiver
+            })
+            .clone();
         let _ = signal.wait_for(|stopped| *stopped).await;
     }
 }
@@ -118,8 +135,8 @@ pub struct User<'p> {
     pub background: Option<Box<Backgrounds<'p>>>,
     /// The user's object in its flow (`vu`), kept across iterations.
     pub js_vu: RefCell<Option<v8::Global<v8::Object>>>,
-    pub js_names: RefCell<std::collections::HashMap<usize,String>>,
-    pub js_background_keys: RefCell<std::collections::HashMap<String,usize>>,
+    pub js_names: RefCell<std::collections::HashMap<usize, String>>,
+    pub js_background_keys: RefCell<std::collections::HashMap<String, usize>>,
     /// The test is ending for this user (its hard stop, or Stop in a validation): a request
     /// cancelled now is interrupted, not failed. Set and cleared by the runner around the
     /// cancellation only; read only when a sent request is dropped.
@@ -138,13 +155,16 @@ pub(super) struct Seen<'r> {
 
 impl Seen<'_> {
     pub(super) fn json(&self) -> Option<&serde_json::Value> {
-        self.json.get_or_init(|| serde_json::from_str(&self.text).ok()).as_ref()
+        self.json
+            .get_or_init(|| serde_json::from_str(&self.text).ok())
+            .as_ref()
     }
 }
 
 impl<'p> User<'p> {
     pub(crate) fn run_stopped(&self) -> bool {
-        self.run_stop.is_some_and(|stop| stop.flag.load(std::sync::atomic::Ordering::Relaxed))
+        self.run_stop
+            .is_some_and(|stop| stop.flag.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     async fn pause(&self, duration: Duration) {
@@ -159,9 +179,19 @@ impl<'p> User<'p> {
     }
 
     /// A validation run does not wait for think time, delays or pacing, unless asked to.
-    pub(super) fn skips_pauses(&self) -> bool { self.verbose && !self.program.think_time }
+    pub(super) fn skips_pauses(&self) -> bool {
+        self.verbose && !self.program.think_time
+    }
 
-    pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError, scripts: Option<Rc<RefCell<crate::script::Engine>>>, id: u64, verbose: bool) -> User<'p> {
+    pub fn new(
+        program: &'p Program,
+        client: Client,
+        recorder: Rc<RefCell<Recorder>>,
+        on_error: OnError,
+        scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+        id: u64,
+        verbose: bool,
+    ) -> User<'p> {
         User {
             run_stop: None,
             validation_flow: None,
@@ -171,7 +201,14 @@ impl<'p> User<'p> {
             udp: Default::default(),
             sse: Default::default(),
             websockets: Default::default(),
-            rng: RefCell::new(program.seed.map(|seed| fastrand::Rng::with_seed(seed ^ id.wrapping_mul(0x9e3779b97f4a7c15))).unwrap_or_default()),
+            rng: RefCell::new(
+                program
+                    .seed
+                    .map(|seed| {
+                        fastrand::Rng::with_seed(seed ^ id.wrapping_mul(0x9e3779b97f4a7c15))
+                    })
+                    .unwrap_or_default(),
+            ),
             recorder,
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),
             profile_data: &[],
@@ -186,7 +223,7 @@ impl<'p> User<'p> {
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
             me: std::rc::Weak::new(),
-            background: program.background.then(|| Box::new(Backgrounds::new())),
+            background: program.has_flows().then(|| Box::new(Backgrounds::new())),
             js_vu: RefCell::new(None),
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
@@ -195,7 +232,15 @@ impl<'p> User<'p> {
     }
 
     fn script_call(&self) -> crate::script::Call<'_> {
-        crate::script::Call { params: Some(&self.program.params), user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), state: self.script.as_deref() }
+        crate::script::Call {
+            params: Some(&self.program.params),
+            user: self.id,
+            iteration: self.iteration.get(),
+            verbose: self.verbose,
+            info_log: self.program.info_log,
+            client: Some(&self.client),
+            state: self.script.as_deref(),
+        }
     }
 
     /// A `stop.*()` a script asked for, once.
@@ -208,7 +253,10 @@ impl<'p> User<'p> {
     }
 
     fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
-        self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow, transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started), response_stats: None, source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        self.recorder.borrow_mut().record(&Sample {
+            flow: self.validation_flow,
+            ..Sample::failed_request(name, error).in_transaction(tx)
+        });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -235,9 +283,20 @@ impl<'p> User<'p> {
             match seg {
                 Seg::Call(function, arguments) => {
                     let arguments: Vec<String> = arguments.iter().map(|a| self.render(a)).collect();
-                    let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get(), slots: &self.program.slots, vars: &self.vars, extra: &self.extra, params: &self.program.params };
+                    let mut context = crate::functions::Context {
+                        rng: &mut self.rng.borrow_mut(),
+                        user: self.id,
+                        iteration: self.iteration.get(),
+                        slots: &self.program.slots,
+                        vars: &self.vars,
+                        extra: &self.extra,
+                        params: &self.program.params,
+                    };
                     if let Err(error) = function(&mut context, &arguments, out) {
-                        self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow, transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
+                        self.recorder.borrow_mut().record(&Sample {
+                            flow: self.validation_flow,
+                            ..Sample::failed_request("Template function", &error)
+                        });
                     }
                 }
                 plain => Tpl::segment_into(plain, &self.vars.borrow(), &self.program.vars, out),
@@ -246,8 +305,20 @@ impl<'p> User<'p> {
     }
 
     /// Runs the request's extractors and checks; returns what is wrong, if anything.
-    fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration, prepared: Option<&Prepared>) -> Vec<String> {
-        let seen = Seen { response, text: response_text(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
+    fn evaluate(
+        &self,
+        request: &Request,
+        response: &Response,
+        elapsed: Duration,
+        prepared: Option<&Prepared>,
+    ) -> Vec<String> {
+        let seen = Seen {
+            response,
+            text: response_text(&response.body),
+            json: std::cell::OnceCell::new(),
+            elapsed,
+            prepared,
+        };
         let mut problems = Vec::new();
         // As in JMeter: extractors first, so assertions see what this response set.
         self.extract(request, &seen, &mut problems);
@@ -265,6 +336,13 @@ fn response_text(body: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 
+fn json_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod response_text_tests {
     use super::response_text;
@@ -273,17 +351,27 @@ mod response_text_tests {
     #[test]
     fn valid_utf8_stays_borrowed() {
         for text in ["", "ASCII response", "Café 日本語 🦀", "embedded\0nul"] {
-            assert!(matches!(response_text(text.as_bytes()), Cow::Borrowed(value) if value == text));
+            assert!(
+                matches!(response_text(text.as_bytes()), Cow::Borrowed(value) if value == text)
+            );
         }
         let large = "response body ".repeat(8192);
-        assert!(matches!(response_text(large.as_bytes()), Cow::Borrowed(value) if value.as_ptr() == large.as_ptr()));
+        assert!(
+            matches!(response_text(large.as_bytes()), Cow::Borrowed(value) if value.as_ptr() == large.as_ptr())
+        );
     }
 
     #[test]
     fn malformed_utf8_preserves_lossy_replacement() {
         let cases: &[&[u8]] = &[
-            b"before\xffafter", b"\x80\xbf", b"\xc0\xaf", b"\xed\xa0\x80",
-            b"\xf4\x90\x80\x80", b"\xe2\x82", b"\xf0\x9f\xa6", b"\xe2(\xa1",
+            b"before\xffafter",
+            b"\x80\xbf",
+            b"\xc0\xaf",
+            b"\xed\xa0\x80",
+            b"\xf4\x90\x80\x80",
+            b"\xe2\x82",
+            b"\xf0\x9f\xa6",
+            b"\xe2(\xa1",
         ];
         for body in cases {
             assert_eq!(response_text(body), String::from_utf8_lossy(body));
@@ -293,12 +381,5 @@ mod response_text_tests {
         let mut body = vec![b'a'; 65536];
         body.extend_from_slice(b"\xf0\x9f");
         assert_eq!(response_text(&body), String::from_utf8_lossy(&body));
-    }
-}
-
-fn json_text(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(text) => text.clone(),
-        other => other.to_string(),
     }
 }

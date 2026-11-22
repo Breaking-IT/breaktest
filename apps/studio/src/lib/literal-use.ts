@@ -11,7 +11,7 @@ import type { OutlineNode } from "./backend.ts";
 
 export type LiteralTarget = { label: string; line: number; count: number };
 /** Request options that are not sent, or are code: left alone. */
-const NOT_SENT = ["name", "id", "rec", "extract", "check", "assert", "after", "before", "report", "response", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "useHeaders"];
+const NOT_SENT = ["name", "id", "extract", "check", "assert", "after", "before", "report", "response", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "useHeaders"];
 
 /** Occurrences of `needle` in `text` outside `${…}` (a reference stays as it is). */
 function spots(text: string, needle: string): number[] {

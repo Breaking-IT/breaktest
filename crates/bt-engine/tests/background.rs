@@ -1,7 +1,7 @@
 //! `vu.background` (JMeter's fork controller) against an in-process HTTP server.
 //! `/slow…` answers after 50 ms, `/fail…` with 500, anything else at once with 200.
-use bt_engine::metrics::Kind;
-use bt_engine::{Options, Summary};
+use bt_engine::Kind;
+use bt_engine::Summary;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, StatusCode, service::service_fn};
@@ -20,14 +20,20 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let log = log.clone();
-                tokio::spawn(async move {
-                    let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let _ = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(move |r: hyper::Request<hyper::body::Incoming>| {
@@ -37,7 +43,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                                     if path.starts_with("/slow") {
                                         tokio::time::sleep(Duration::from_millis(50)).await;
                                     }
-                                    let mut response = Response::new(Full::new(Bytes::from_static(b"ok")));
+                                    let mut response =
+                                        Response::new(Full::new(Bytes::from_static(b"ok")));
                                     if path.starts_with("/fail") {
                                         *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
                                     }
@@ -46,9 +53,9 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             }),
                         )
                         .await;
-                });
-            }
-        })
+                    });
+                }
+            })
     });
     (format!("http://{}", rx.recv().unwrap()), seen)
 }
@@ -57,7 +64,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
 fn fixture_flow(flow: Value, loops: u64) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
     let (base, seen) = server();
     let dir = common::temp_dir("background");
-    let plan = common::plan(&base, &[("main", flow)], json!({"duration": "1m", "flows": [{"flow": "main", "loops": loops}]}));
+    let plan = common::plan(
+        &base,
+        &[("main", flow)],
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": loops}]}),
+    );
     let loaded = common::load(&dir, &plan);
     (dir, loaded, seen)
 }
@@ -72,12 +83,18 @@ fn run(p: &bt_plan::Loaded) -> Summary {
 }
 
 fn count(seen: &Arc<Mutex<Vec<String>>>, prefix: &str) -> usize {
-    seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count()
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.starts_with(prefix))
+        .count()
 }
 
 /// Samples recorded for an unnamed GET request to `path`, and how many failed.
 fn recorded(s: &Summary, path: &str) -> (u64, u64) {
-    s.entries.get(&(Kind::Request, path.to_owned())).map_or((0, 0), |stats| (stats.count, stats.errors))
+    s.entries
+        .get(&(Kind::Request, path.to_owned()))
+        .map_or((0, 0), |stats| (stats.count, stats.errors))
 }
 
 #[test]
@@ -127,8 +144,15 @@ fn iteration_end_stops_after_the_request_in_flight_or_cancels_it() {
     let (dir, p, seen) = fixture(&body("stop"), 2);
     let s = run(&p);
     let sent = count(&seen, "/slow");
-    assert!((2..20).contains(&sent), "two short iterations, not 1000 requests: {sent}");
-    assert_eq!(recorded(&s, "/slow"), (sent as u64, 0), "every request sent was finished and recorded");
+    assert!(
+        (2..20).contains(&sent),
+        "two short iterations, not 1000 requests: {sent}"
+    );
+    assert_eq!(
+        recorded(&s, "/slow"),
+        (sent as u64, 0),
+        "every request sent was finished and recorded"
+    );
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
     std::fs::remove_dir_all(dir).unwrap();
     // cancel: the request in flight is dropped; in a TypeScript flow it is recorded once, as
@@ -138,9 +162,15 @@ fn iteration_end_stops_after_the_request_in_flight_or_cancels_it() {
     std::thread::sleep(Duration::from_millis(100));
     let sent = count(&seen, "/slow") as u64;
     let (count, errors) = recorded(&s, "/slow");
-    assert!((2..20).contains(&sent), "two short iterations, not 1000 requests: {sent}");
+    assert!(
+        (2..20).contains(&sent),
+        "two short iterations, not 1000 requests: {sent}"
+    );
     assert_eq!(count, sent, "every request sent is recorded once");
-    assert_eq!(errors, 2, "the one in flight at the end of each iteration was cancelled");
+    assert_eq!(
+        errors, 2,
+        "the one in flight at the end of each iteration was cancelled"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -203,7 +233,11 @@ fn if_running_restart_starts_again_and_skip_does_not() {
     };
     let (dir, p, seen) = fixture(&body("restart"), 1);
     run(&p);
-    assert_eq!(count(&seen, "/begin"), 3, "restarted each time it was started");
+    assert_eq!(
+        count(&seen, "/begin"),
+        3,
+        "restarted each time it was started"
+    );
     std::fs::remove_dir_all(dir).unwrap();
     let (dir, p, seen) = fixture(&body("skip"), 1);
     run(&p);
@@ -225,13 +259,23 @@ fn on_error_continues_by_default_or_ends_the_branch_or_the_iteration() {
             "#
         )
     };
-    let cases = [("continue", 1, 1), ("stop", 0, 1), ("endIteration", 0, 0), ("endIterationNow", 0, 0)];
+    let cases = [
+        ("continue", 1, 1),
+        ("stop", 0, 1),
+        ("endIteration", 0, 0),
+        ("endIterationNow", 0, 0),
+    ];
     for (on_error, after_failure, main_end) in cases {
         let (dir, p, seen) = fixture(&body(on_error), 1);
         let s = run(&p);
         assert_eq!(count(&seen, "/after-failure"), after_failure, "{on_error}");
         assert_eq!(count(&seen, "/main-end"), main_end, "{on_error}");
-        assert_eq!(s.errors(), 1, "{on_error}: the failure is recorded once: {:?}", common::reasons(&s));
+        assert_eq!(
+            s.errors(),
+            1,
+            "{on_error}: the failure is recorded once: {:?}",
+            common::reasons(&s)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -257,23 +301,6 @@ fn background_failures_do_not_follow_the_workload_error_policy() {
 }
 
 #[test]
-fn checks_keep_loop_control_inside_the_background() {
-    // A static check of native plan data, as importers produce and check it.
-    let dir = common::temp_dir("background-check");
-    let plan = json!({
-        "version": 3,
-        "name": "B",
-        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
-        "flows": {"main": {"steps": [
-            {"repeat": {"count": 2, "steps": [{"background": {"name": "B", "steps": [{"stop": "loop"}]}}]}},
-        ]}},
-    });
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
-    assert!(loaded.diagnostics.iter().any(|d| d.code == "loop-control"), "{:?}", loaded.diagnostics);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
     // Validation skips pauses, so a keep-alive loop spins; it still ends with its iteration.
     let (dir, p, seen) = fixture(
@@ -290,9 +317,16 @@ fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
         "#,
         1,
     );
-    let target = bt_engine::Target { validate: true, ..Default::default() };
-    let options = Options { validate: true, ..common::options("test") };
-    let s = bt_engine::run(Arc::new(bt_engine::compile_for(&p, &target).unwrap()), &options).unwrap();
+    let target = bt_engine::Target {
+        validate: true,
+        ..Default::default()
+    };
+    let options = common::options("test").validate(true);
+    let s = bt_engine::run(
+        Arc::new(bt_engine::compile_for(&p, &target).unwrap()),
+        &options,
+    )
+    .unwrap();
     assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
     let pings = count(&seen, "/ping");
     assert!((1..1000).contains(&pings), "{pings}");

@@ -2,11 +2,6 @@
 
 use super::*;
 
-/// Older spelling of `from`: `body` or `responseHeaders`.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ExtractInput { Body, ResponseHeaders }
-
 /// The text an extractor reads, or an assertion tests.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -14,7 +9,7 @@ pub enum Input {
     /// `body`, `headers` (response headers), `status`, `url` (after redirects) or
     /// `requestHeaders` (the request head as sent, cookies included).
     Named(InputName),
-    /// The value of a variable, for example `{variable: page}`.
+    /// The value of a variable, for example `{ variable: "page" }`.
     Variable(VariableInput),
 }
 
@@ -69,12 +64,9 @@ pub enum Compat {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Extract {
     /// The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or
-    /// `{variable: name}`.
+    /// `{ variable: "name" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Input>,
-    /// Older spelling of `from` (`responseHeaders` is `from: headers`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<ExtractInput>,
     /// Regular expression; Perl and Java syntax (look-around, literal `{`) is accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<String>,
@@ -111,7 +103,12 @@ pub struct Extract {
     pub template: Option<String>,
     /// Which match to take: `first` (default), `random`, `all` (an array in match order),
     /// or a number starting at 1. `match` is the older spelling.
-    #[serde(default, rename = "which", alias = "match", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "which",
+        alias = "match",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub which: Option<Scalar>,
     /// Whether finding nothing fails the request. Default: true, unless `default` is given.
     /// `false` leaves the variable as it was, as JMeter does.
@@ -126,13 +123,9 @@ pub struct Extract {
 }
 
 impl Extract {
-    /// The input as `from`, whichever way it was written.
+    /// The text to read: `from`, or the body.
     pub fn input(&self) -> Input {
-        match (&self.from, self.source) {
-            (Some(from), _) => from.clone(),
-            (None, Some(ExtractInput::ResponseHeaders)) => Input::Named(InputName::Headers),
-            (None, _) => Input::Named(InputName::Body),
-        }
+        self.from.clone().unwrap_or(Input::Named(InputName::Body))
     }
 }
 

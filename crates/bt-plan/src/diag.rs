@@ -21,7 +21,7 @@ pub struct Diagnostic {
     /// 1-based; 0 when the place is unknown.
     pub line: usize,
     pub column: usize,
-    /// Where in the document, for example `flows.checkout.steps[2].request.path`.
+    /// Where in the document, for example `profiles.local.http.baseUrl`.
     pub path: String,
 }
 
@@ -32,7 +32,15 @@ impl fmt::Display for Diagnostic {
             Severity::Warning => "warning",
             Severity::Info => "info",
         };
-        write!(f, "{}:{}:{}: {severity}: {} [{}]", self.file.display(), self.line, self.column, self.message, self.code)?;
+        write!(
+            f,
+            "{}:{}:{}: {severity}: {} [{}]",
+            self.file.display(),
+            self.line,
+            self.column,
+            self.message,
+            self.code
+        )?;
         if !self.path.is_empty() {
             write!(f, "\n    at {}", self.path)?;
         }

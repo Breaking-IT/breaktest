@@ -1,0 +1,338 @@
+//! The saved runs of a results directory (by default `results/` beside a project): the
+//! catalog (`index.json` and each run's `run.json`) over the sealed run databases of
+//! `bt-local-db`, their dashboards, edits, and portable `.btresult` archives.
+//!
+//! `bt run` saves a run with [`Run`]; `bt results` and Studio read and change the catalog
+//! with the functions here. Readers open only the selected run. A catalog write holds an
+//! interprocess lock across read and rename, so several processes may use one directory.
+mod archive;
+mod dashboard;
+mod dashboard_cache;
+mod edit;
+mod record;
+mod run;
+
+pub use edit::Edit;
+pub use record::{
+    Aggregate, ChartWindow, Dashboard, RunRecord, RunStatus, ScatterPoint, Series,
+    SeriesStatistics, Statistics, Totals, WindowStatistics,
+};
+pub use run::Run;
+use run::{detail, inspect};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Inside the crate a failure is its message; the public functions return [`Error`].
+type Result<T, E = String> = std::result::Result<T, E>;
+
+/// Why reading or changing saved results failed, as a message for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(String);
+
+impl Error {
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(message: String) -> Error {
+        Error(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Error {
+        Error(message.to_owned())
+    }
+}
+
+impl From<Error> for String {
+    fn from(error: Error) -> String {
+        error.0
+    }
+}
+
+/// The results directory of a project (its folder or a file in it): `results/` beside it.
+pub fn directory(project: &Path) -> PathBuf {
+    if project.is_dir() {
+        project
+    } else {
+        project.parent().unwrap_or(Path::new("."))
+    }
+    .join("results")
+}
+
+fn read(path: &Path) -> Result<Value> {
+    if path.is_symlink() {
+        return Err(format!("invalid metadata link: {}", path.display()));
+    }
+    serde_json::from_reader(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn catalog(root: &Path) -> Result<Vec<Value>> {
+    let path = root.join("index.json");
+    if path.is_symlink() {
+        return Err("Invalid catalog symlink".into());
+    }
+    match File::open(&path) {
+        Ok(file) => serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let dir = path.parent().ok_or("missing result directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
+    tmp.flush()
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn lock_file(path: &Path) -> Result<File> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok(lock)
+}
+
+fn lock_catalog(root: &Path) -> Result<File> {
+    let lock = lock_file(&root.join(".index.lock"))?;
+    edit::recover_index(root)?;
+    Ok(lock)
+}
+
+fn catalog_entry(mut record: Value) -> Value {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("thresholdBaseline");
+    }
+    record
+}
+
+fn persist(root: &Path, entry: &Value, write_metadata: bool) -> Result<()> {
+    let id = entry["id"].as_str().ok_or("missing run ID")?;
+    let _lock = lock_catalog(root)?;
+    let mut list = catalog(root)?;
+    if write_metadata {
+        atomic_json(&root.join(id).join("run.json"), entry)?;
+    } else if !root.join(id).is_dir()
+        || list
+            .iter()
+            .any(|r| r["id"] == id && r["status"] != "unfinalized")
+    {
+        return Ok(());
+    }
+    list.retain(|row| row["id"] != id);
+    list.push(catalog_entry(entry.clone()));
+    list.sort_by_key(|row| std::cmp::Reverse(row["startedMs"].as_i64()));
+    atomic_json(&root.join("index.json"), &list)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn check_bundle(root: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err("invalid run ID".into());
+    }
+    let dir = root.join(id);
+    if dir.is_symlink()
+        || !(dir.join("bundle.json").is_file() || dir.join("data/bundle.json").is_file())
+    {
+        return Err("This run has no sealed bundle".into());
+    }
+    Ok(())
+}
+
+/// A sealed run's dashboard, from the cache beside the run when it is current.
+pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    Ok(Dashboard(dashboard_cache::get(root, id)?))
+}
+
+/// A sealed run's final statistics per request and per transaction.
+pub fn statistics(root: &Path, id: &str) -> Result<Statistics, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    serde_json::from_value(detail(root, id)?).map_err(|e| Error(e.to_string()))
+}
+
+/// Statistics of the samples between `range[0]` and `range[1]`, in seconds from the run start.
+pub fn window_statistics(
+    root: &Path,
+    id: &str,
+    range: [f64; 2],
+) -> Result<WindowStatistics, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    match dashboard::load(root, id, Some(range), false)? {
+        Value::Array(rows) => Ok(WindowStatistics(rows)),
+        _ => Err("missing window statistics".into()),
+    }
+}
+
+/// The stored samples of one series, the latest first when there are more than fit (4096),
+/// within `range` (seconds from the run start) or the whole run.
+pub fn scatter(
+    root: &Path,
+    id: &str,
+    series: &Series,
+    range: Option<[f64; 2]>,
+) -> Result<Vec<ScatterPoint>, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    Ok(dashboard::scatter(root, id, series, range)?)
+}
+
+/// The chart of `range` (seconds from the run start) in intervals of `width` seconds.
+pub fn chart_window(
+    root: &Path,
+    id: &str,
+    range: [f64; 2],
+    width: f64,
+) -> Result<ChartWindow, Error> {
+    Ok(ChartWindow(dashboard::chart_window(
+        root, id, range, width,
+    )?))
+}
+
+/// One saved run's record, as [`list`] gives it.
+pub fn record(root: &Path, id: &str) -> Result<RunRecord, Error> {
+    list(root)?
+        .into_iter()
+        .find(|record| record.id() == id)
+        .ok_or_else(|| Error(format!("no saved run {id} in {}", root.display())))
+}
+
+/// Renames, trims, clears data of or deletes saved runs.
+pub fn edit(root: &Path, edit: Edit) -> Result<(), Error> {
+    Ok(edit::edit_history(root, edit)?)
+}
+
+/// Writes one saved run to the portable archive `file` (`.btresult`).
+pub fn export(root: &Path, id: &str, file: &Path) -> Result<(), Error> {
+    Ok(archive::export_file(root, id, file)?)
+}
+
+/// Adds the run in the archive `file` to the results directory `root` (created when missing)
+/// and gives its record. Importing the same run again changes nothing.
+pub fn import(root: &Path, file: &Path) -> Result<RunRecord, Error> {
+    let archive = File::open(file).map_err(|e| Error(format!("{}: {e}", file.display())))?;
+    Ok(RunRecord::from_value(archive::import(root, archive)?))
+}
+
+/// The saved runs, the latest first. Listing also reconciles what an interrupted run or edit
+/// left: an ended run that never finalized is listed as `interrupted` (or by its sealed data),
+/// and a run that cannot be read as `unreadable`.
+pub fn list(root: &Path) -> Result<Vec<RunRecord>, Error> {
+    let _view = edit::read_publication(root)?;
+    if root.join(edit::PENDING).exists() {
+        drop(lock_catalog(root)?);
+    }
+    let list = catalog(root)?;
+    if !root.is_dir() {
+        return Ok(list.into_iter().map(RunRecord::from_value).collect());
+    }
+    let cached: std::collections::HashMap<_, _> = list
+        .into_iter()
+        .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row)))
+        .collect();
+    let mut list = Vec::new();
+    // Discover published bundles and reconcile interrupted catalog writes.
+    for dir in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let dir = dir.map_err(|e| e.to_string())?;
+        if !dir.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let id = dir.file_name().to_string_lossy().into_owned();
+        if !valid_id(&id) {
+            continue;
+        }
+        if let Some(row) = cached.get(&id).filter(|row| row["status"] != "unfinalized") {
+            list.push(row.clone());
+            continue;
+        }
+        let path = dir.path();
+        let metadata = path.join("run.json");
+        let sealed = path.join("bundle.json").is_file() || path.join("data/bundle.json").is_file();
+        if !metadata.is_file() && !sealed {
+            continue;
+        }
+        let record = (|| {
+            let mut row = if metadata.is_file() {
+                read(&metadata)?
+            } else {
+                inspect(root, &id)?.0
+            };
+            if row["id"] != id {
+                return Err(format!("metadata identity mismatch in {id}"));
+            }
+            if row["status"] == "unfinalized" {
+                let Some(_owner) = edit::interrupted_writer(&path)? else {
+                    return Ok(row);
+                };
+                row = read(&metadata)?;
+                if row["status"] != "unfinalized" {
+                    return Ok(row);
+                }
+                if !path.join("bundle.json").is_file() && !path.join("data/bundle.json").is_file() {
+                    row["status"] = json!("interrupted");
+                    return Ok(row);
+                }
+                let imported = inspect(root, &id)?.0;
+                for field in ["totals", "maxVus", "status"] {
+                    row[field] = imported[field].clone();
+                }
+            }
+            if row["status"] != "unfinalized" {
+                persist(root, &row, false)?;
+            }
+            Ok(row)
+        })();
+        list.push(catalog_entry(record.unwrap_or_else(
+            |error| json!({"id":id,"name":id,"status":"unreadable","error":error}),
+        )));
+    }
+    list.sort_by_key(|row| std::cmp::Reverse(row["startedMs"].as_i64()));
+    Ok(list.into_iter().map(RunRecord::from_value).collect())
+}

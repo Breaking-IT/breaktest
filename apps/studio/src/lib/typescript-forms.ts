@@ -1,6 +1,6 @@
 /** Forms for TypeScript steps. A request, pause, transaction or parallel written as plain data
- *  is shown to the form inspector as the same step in plan form; a form edit is written back
- *  into the source, changing only the options that changed. Code is never evaluated. */
+ *  is shown to the form inspector as its options; a form edit is written back into the source,
+ *  changing only the options that changed. Code is never evaluated. */
 import ts from "typescript";
 import { getIn, isObject, plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
@@ -9,8 +9,9 @@ import { HTTP_METHODS, RESERVED, camelCase, headerSet, spanOf, typescriptOutline
 /** A step as the form inspector reads it. */
 export type FormModel = {
   kind: "request" | "think" | "transaction" | "parallel" | "headerProfile" | "flow" | "test" | "profile";
-  /** A plan with the step as the only step of one flow (or with the test, profile or header
-   *  set), as plain data, and the item's path in it. */
+  /** The item as plain data, and its path in it: a step as `{ [kind]: value }` (the options of
+   *  a request, the pause, `{ name }` of a transaction, `{ maxConcurrency? }` of a parallel), a
+   *  test, profile or header set in a plan. */
   data: Json; path: string[];
   /** What the form leaves to the code, in words for the user. */
   notes: string[];
@@ -26,7 +27,6 @@ type Fields = Record<string, Value>;
 class Code extends Error {}
 
 const STALE = "The file changed since this form opened. Reload before editing.";
-const PATH = ["flows", "flow", "steps", "0"];
 const source = (text: string) => ts.createSourceFile("flow.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const keyOf = (name: ts.PropertyName): string | null => ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : null;
 
@@ -290,8 +290,6 @@ function read(text: string, node: OutlineNode, project: FormProject = {}): { kin
   } catch { return null; }
   return null;
 }
-
-const wrap = (kind: FormModel["kind"], fields: Fields): unknown => kind === "think" ? fields : { [kind]: kind === "request" ? fields : { ...fields, steps: [] } };
 
 /** A shared header set: the object of `const name = { … }`, the sets it builds on (spread first)
  *  and its own headers. */
@@ -611,7 +609,7 @@ function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: s
   return defaults;
 }
 
-/** The step as a plan for the form inspector, or null when it is edited as code. */
+/** The item as a form model for the form inspector, or null when it is edited as code. */
 export function formModel(text: string, node: OutlineNode, project: FormProject = {}): FormModel | null {
   const named = namedAt(text, node);
   if (named) {
@@ -623,7 +621,7 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
+  return { kind: step.kind, data: model(step.kind === "think" ? step.fields : { [step.kind]: step.fields }), path: [step.kind], ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };
@@ -632,7 +630,7 @@ const lineIndent = (text: string, at: number) => /^[ \t]*/.exec(text.slice(text.
 
 /** The order the recorder writes a request's options in; a key not named here is "the rest",
  *  after these and before `after`. */
-const OPTION_ORDER = [["name"], ["id", "rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
+const OPTION_ORDER = [["name"], ["id"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
 const optionRank = (key: string | null): number | undefined => { const rank = OPTION_ORDER.findIndex((keys) => key !== null && keys.includes(key)); return rank < 0 ? undefined : rank; };
 type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string; headerOwner?: ts.ObjectLiteralExpression };
 /** Sets, adds or removes one property of an object in the source. */
@@ -739,7 +737,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   const step = read(current, node, project);
   if (!step) throw new Error("This step is edited as code.");
   const { kind, call, method, root, codes } = step;
-  const item = (form as { flows?: { flow?: { steps?: unknown[] } } })?.flows?.flow?.steps?.[0] as Record<string, unknown> | undefined;
+  const item = form as Record<string, unknown> | null;
   const next = (kind === "think" ? item : item?.[kind]) as Fields | undefined;
   if (!next || typeof next !== "object") throw new Error("The form produced no step.");
   const before = step.fields, edits: Edit[] = [], indent = lineIndent(current, call.getStart(root));
@@ -752,7 +750,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (next.delay !== undefined || next.pacing !== undefined) throw new Error("A transaction has no delay or pacing in TypeScript. Add a pause step before it.");
     if (!same(before.name, next.name)) replace(call.arguments[0], String(next.name ?? ""));
   } else if (kind === "parallel") {
-    const unknown = Object.keys(next).find((k) => k !== "maxConcurrency" && k !== "steps");
+    const unknown = Object.keys(next).find((k) => k !== "maxConcurrency");
     if (unknown) throw new Error(`\`${unknown}\` is not available for parallel steps in TypeScript.`);
     if (!same(before.maxConcurrency, next.maxConcurrency)) {
       const options = call.arguments[1], value = next.maxConcurrency;

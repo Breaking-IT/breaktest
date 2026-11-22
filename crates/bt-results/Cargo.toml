@@ -1,0 +1,26 @@
+[package]
+name = "bt-results"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bt-engine.workspace = true
+bt-local-db.workspace = true
+bt-writer-db.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+tempfile.workspace = true
+zip = { workspace = true, features = ["deflate"] }
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

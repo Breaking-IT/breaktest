@@ -1,0 +1,628 @@
+//! Reconstruct Studio's reporting intervals from a sealed Enterprise bundle.
+use super::{Result, ScatterPoint, Series as ScatterSeries, read, run as native};
+use bt_local_db::Embedded;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+const SECOND: i64 = 1_000_000;
+const PG_EPOCH_MS: i64 = 946_684_800_000;
+type Series = (&'static str, String, Option<String>);
+
+struct Window {
+    origin: i64,
+    end: i64,
+    width: i64,
+}
+impl Window {
+    fn open(db: &Embedded, id: &str, metadata: &Value, series: usize) -> Result<Self> {
+        let bundle = db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
+        let origin = metadata["trimOriginUs"]
+            .as_i64()
+            .or_else(|| bundle["origin_us"].as_i64())
+            .ok_or("missing bundle start")?;
+        let query = format!("/runs/{id}/query");
+        let bounds = db.admin(&query, &json!({"table":"summary_bounds"}))?;
+        let latest = db.admin(&query, &json!({"table":"live_window"}))?;
+        let recorded_end = metadata["endedMs"]
+            .as_i64()
+            .map(|ms| (ms - PG_EPOCH_MS) * 1000)
+            .or_else(|| bundle["frontier_us"].as_i64())
+            .unwrap_or(origin);
+        let end = recorded_end
+            .max(latest["latest_us"].as_i64().unwrap_or(origin) + 1)
+            .max(bounds["max_us"].as_i64().unwrap_or(origin) + 1)
+            .max(origin + 1000);
+        // Short runs keep one-second intervals. Long or many-series runs return
+        // bounded chart data, independently of the number of physical samples.
+        let target = (48_000 / series.max(1)).clamp(1, 3600) as i64;
+        let width = (((end - origin - 1) / (target * SECOND)) + 1) * SECOND;
+        Ok(Self { origin, end, width })
+    }
+    fn range(&self, [from, to]: [f64; 2]) -> Result<(i64, i64)> {
+        if !from.is_finite() || !to.is_finite() || to <= from {
+            return Err("Invalid chart time range".into());
+        }
+        let at = |seconds: f64| {
+            self.origin
+                .saturating_add((seconds * SECOND as f64).round() as i64)
+                .clamp(self.origin, self.end)
+        };
+        Ok((
+            if from <= 0. {
+                self.origin / 1000 * 1000
+            } else {
+                at(from)
+            },
+            at(to),
+        ))
+    }
+    fn start(&self) -> i64 {
+        self.origin / self.width * self.width
+    }
+    fn slot(&self, time: i64) -> usize {
+        ((time - self.start()).max(0) / self.width) as usize
+    }
+}
+
+#[derive(Default)]
+struct Measures {
+    count: i64,
+    errors: i64,
+    weighted_ms: f64,
+    observed: i64,
+    min: Option<f64>,
+    max: Option<f64>,
+}
+impl Measures {
+    fn add(
+        &mut self,
+        count: i64,
+        errors: i64,
+        mean: Option<f64>,
+        min: Option<f64>,
+        max: Option<f64>,
+    ) {
+        self.count += count;
+        self.errors += errors;
+        if let Some(mean) = mean {
+            self.weighted_ms += mean * count as f64;
+            self.observed += count;
+        }
+        if let Some(min) = min {
+            self.min = Some(self.min.map_or(min, |v| v.min(min)));
+        }
+        if let Some(max) = max {
+            self.max = Some(self.max.map_or(max, |v| v.max(max)));
+        }
+    }
+    fn include_seconds(&mut self, stats: &bt_local_db::RequestTiming) {
+        self.count += stats.count;
+        self.errors += stats.errors;
+        self.observed += stats.observed;
+        self.weighted_ms += stats.sum as f64;
+        if let Some(min) = stats.min {
+            self.min = Some(self.min.unwrap_or(f64::INFINITY).min(min as f64));
+        }
+        if let Some(max) = stats.max {
+            self.max = Some(self.max.unwrap_or(f64::NEG_INFINITY).max(max as f64));
+        }
+    }
+    fn mean(&self) -> Option<f64> {
+        (self.observed > 0).then(|| self.weighted_ms / self.observed as f64)
+    }
+    fn row(self, (kind, name, parent): Series) -> Value {
+        json!({"kind":kind,"name":name,"parent":parent,"count":self.count,"errors":self.errors,
+            "avgMs":self.mean(),"minMs":self.min,"maxMs":self.max})
+    }
+}
+fn number(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str()?.parse().ok())
+}
+fn rows(answer: &Value) -> Result<&Vec<Value>> {
+    answer["rows"]
+        .as_array()
+        .ok_or_else(|| "missing database rows".into())
+}
+
+fn metadata(root: &Path, id: &str) -> Result<Value> {
+    let path = root.join(id).join("run.json");
+    if path.is_file() {
+        read(&path)
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+pub(super) fn scatter(
+    root: &Path,
+    id: &str,
+    series: &ScatterSeries,
+    range: Option<[f64; 2]>,
+) -> Result<Vec<ScatterPoint>> {
+    let db = Embedded::open(root, native::key()?, true)?;
+    let window = Window::open(&db, id, &metadata(root, id)?, 1)?;
+    let (start, end) = match range {
+        Some(r) => window.range(r)?,
+        None => (window.origin / 1000 * 1000, window.end),
+    };
+    native::scatter_points(&db, &format!("/runs/{id}/query"), series, start, end)
+}
+
+/// The dashboard (`range` none), or the statistics of a time window.
+pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool) -> Result<Value> {
+    let db = Embedded::open(root, native::key()?, true)?;
+    let metadata = metadata(root, id)?;
+    let custom = custom_keys(&db, id, &metadata)?;
+    if let Some(range) = range {
+        return window_stats(
+            &db,
+            id,
+            &metadata,
+            &custom,
+            range,
+            &super::archive::bundle_dir(root, id),
+        );
+    }
+    let (_, detail) = native::statistics(&db, id)?;
+    let requests = detail["requests"].as_array().ok_or("missing requests")?;
+    let transactions = detail["transactions"]
+        .as_array()
+        .ok_or("missing transactions")?;
+    let w = Window::open(&db, id, &metadata, requests.len() + transactions.len())?;
+    let kind = |key: &(String, Option<String>)| {
+        if custom.contains(key) {
+            "custom"
+        } else {
+            "request"
+        }
+    };
+    let chart = chart_ticks(&db, id, &w, w.origin, &custom, requests.len(), compact)?;
+    let Chart {
+        ticks,
+        labels,
+        http,
+        failures,
+        ..
+    } = chart;
+    let elapsed = metadata["seconds"]
+        .as_f64()
+        .unwrap_or((w.end - w.origin) as f64 / SECOND as f64);
+    let mut summary_rows = Vec::new();
+    for (rows, is_tx) in [(requests, false), (transactions, true)] {
+        for r in rows {
+            let key = (
+                r["name"].as_str().unwrap_or_default().into(),
+                r["parent"].as_str().map(str::to_owned),
+            );
+            summary_rows.push(json!({"kind":if is_tx{"transaction"}else{kind(&key)},"name":key.0,"parent":key.1,"count":r["count"],"errors":r["errors"],
+                "avgMs":r["avg"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
+        }
+    }
+    let errors = db.admin(
+        &format!("/runs/{id}/query"),
+        &json!({"table":"requests_error",
+        "start_us":w.origin / 1000 * 1000,"end_us":w.end,"latest":true,"limit":20}),
+    )?;
+    let errors: Vec<_> = rows(&errors)?.iter().map(|r| {
+        let request = r[12].as_str().unwrap_or_default();
+        let (headers, body) = request.split_once("\r\n\r\n")
+            .or_else(|| request.split_once("\n\n")).unwrap_or((request, ""));
+        json!({
+            "type": "sample", "kind": "request", "ok": false,
+            "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
+            "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
+            "status": r[6].as_str().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0),
+            "error": r[11].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||r[10].as_str().unwrap_or("")),
+            "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
+            "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
+        })
+    }).collect();
+    let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
+        "summary":{"type":"summary","thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    dashboard["ticks"] = Value::Array(ticks);
+    dashboard["finalStatistics"] = detail;
+    if compact {
+        dashboard["series"] = json!(labels);
+    }
+    Ok(dashboard)
+}
+fn custom_keys(
+    db: &Embedded,
+    id: &str,
+    metadata: &Value,
+) -> Result<BTreeSet<(String, Option<String>)>> {
+    let mut custom: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    if let Some(keys) = metadata["customSeries"].as_array() {
+        for key in keys {
+            if let Some(name) = key[0].as_str() {
+                custom.insert((name.to_owned(), key[1].as_str().map(str::to_owned)));
+            }
+        }
+    } else {
+        custom = db.custom_series(id)?;
+    }
+    Ok(custom)
+}
+
+fn visit_seconds(
+    db: &Embedded,
+    id: &str,
+    start: i64,
+    end: i64,
+    series: usize,
+    mut visit: impl FnMut(i64, &str, Option<&str>, &bt_local_db::RequestTiming),
+) -> Result<()> {
+    if db.visit_request_seconds(id, start, end, &mut visit)? {
+        return Ok(());
+    }
+    // Retained SQL snapshots use the public Enterprise table representation.
+    let mut left = start;
+    let batch = (16_384 / series.max(1)).clamp(1, 3600) as i64 * SECOND;
+    while left < end {
+        let right = left.saturating_add(batch).min(end);
+        let answer = db.admin(
+            &format!("/runs/{id}/query"),
+            &json!({"table":"requests_aggregated_1s","start_us":left,"end_us":right}),
+        )?;
+        for row in rows(&answer)? {
+            let stats = bt_local_db::RequestTiming {
+                count: row[3].as_i64().unwrap_or_default(),
+                errors: row[4].as_i64().unwrap_or_default(),
+                sum: number(&row[6][0]).unwrap_or_default() as i64,
+                observed: number(&row[7][0]).unwrap_or_default() as i64,
+                min: number(&row[8]).map(|n| n as i64),
+                max: number(&row[9]).map(|n| n as i64),
+            };
+            visit(
+                row[0].as_i64().ok_or("Invalid request timestamp")?,
+                row[1].as_str().unwrap_or_default(),
+                row[2].as_str(),
+                &stats,
+            );
+        }
+        left = right;
+    }
+    Ok(())
+}
+
+fn window_stats(
+    db: &Embedded,
+    id: &str,
+    metadata: &Value,
+    custom: &BTreeSet<(String, Option<String>)>,
+    [from, to]: [f64; 2],
+    bundle: &Path,
+) -> Result<Value> {
+    let w = Window::open(db, id, metadata, 1)?;
+    let (start, end) = w.range([from, to])?;
+    let mut result = Vec::new();
+    if end <= start {
+        return Ok(json!(result));
+    }
+    if metadata["rawCleared"] == true || !Embedded::has_request_blocks(bundle)? {
+        let mut groups = BTreeMap::<Series, Measures>::new();
+        let first = start.div_euclid(SECOND) * SECOND;
+        visit_seconds(db, id, first, end, 1, |_, name, parent, s| {
+            let key = (name.to_owned(), parent.map(str::to_owned));
+            let kind = if custom.contains(&key) {
+                "custom"
+            } else {
+                "request"
+            };
+            let group = groups.entry((kind, key.0, key.1)).or_default();
+            group.include_seconds(s);
+        })?;
+        let covered_start = first.max(w.origin);
+        let covered_end = (((end - 1).div_euclid(SECOND) + 1) * SECOND).min(w.end);
+        let covered_seconds = (covered_end - covered_start).max(1) as f64 / SECOND as f64;
+        for (key, stats) in groups {
+            let mut row = stats.row(key);
+            row["perSecond"] = json!(row["count"].as_f64().unwrap_or(0.) / covered_seconds);
+            row["reasons"] = json!({});
+            result.push(row);
+        }
+    }
+    for row in db.window_histograms(id, start, end)? {
+        let transaction = row["transaction"].as_str().map(str::to_owned);
+        let sampler = row["sampler"].as_str().map(str::to_owned);
+        // A sampler row is a request or custom sample under its transaction, if any.
+        let (kind, name, parent) = match sampler {
+            None => ("transaction", transaction.unwrap_or_default(), None),
+            Some(name) if custom.contains(&(name.clone(), transaction.clone())) => {
+                ("custom", name, transaction)
+            }
+            Some(name) => ("request", name, transaction),
+        };
+        let bins: Vec<(i64, u64)> =
+            serde_json::from_value(row["bins"].clone()).map_err(|e| e.to_string())?;
+        let n: u64 = bins.iter().map(|b| b.1).sum();
+        let at = |rank: u64| {
+            let mut seen = 0;
+            bins.iter()
+                .find(|b| {
+                    seen += b.1;
+                    seen > rank
+                })
+                .map(|b| b.0 as f64)
+        };
+        // Interpolated like the final statistics (percentile_cont).
+        let quantile = |pct: f64| {
+            let position = n.checked_sub(1)? as f64 * pct;
+            let (low, high) = (at(position.floor() as u64)?, at(position.ceil() as u64)?);
+            Some(low + (high - low) * position.fract())
+        };
+        let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
+        result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],
+            "avgMs":(n>0).then(||sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
+            "maxMs":bins.last().map(|b|b.0),"perSecond":row["count"].as_f64().unwrap_or(0.)/((end-start) as f64/SECOND as f64),"reasons":{}}));
+    }
+    Ok(json!(result))
+}
+
+type Observations = BTreeMap<(&'static str, String), BTreeMap<i64, (f64, i64)>>;
+struct Chart {
+    observed: Observations,
+    ticks: Vec<Value>,
+    labels: Vec<Series>,
+    http: i64,
+    failures: i64,
+}
+
+fn chart_ticks(
+    db: &Embedded,
+    id: &str,
+    w: &Window,
+    from: i64,
+    custom: &BTreeSet<(String, Option<String>)>,
+    request_series: usize,
+    compact: bool,
+) -> Result<Chart> {
+    let kind = |key: &(String, Option<String>)| {
+        if custom.contains(key) {
+            "custom"
+        } else {
+            "request"
+        }
+    };
+    let path = format!("/runs/{id}/query");
+    let query = |table: &str, start: i64, end: i64, mut options: Value| {
+        options["table"] = json!(table);
+        options["start_us"] = json!(start);
+        options["end_us"] = json!(end);
+        db.admin(&path, &options)
+    };
+    let first_slot = w.slot(from);
+    let slot = |time| w.slot(time).saturating_sub(first_slot);
+    let n = slot(w.end - 1) + 1;
+    let mut buckets: Vec<BTreeMap<Series, Measures>> = Vec::with_capacity(n);
+    buckets.resize_with(n, BTreeMap::new);
+    // Enterprise raw mode plots latency at observed timestamps and keeps a
+    // separate regular time axis for rates. Never retain these outside deep zoom.
+    let raw_latency = w.width < SECOND && w.end - from <= 5 * SECOND;
+    let mut observed = Observations::new();
+    let first_second = from.div_euclid(SECOND) * SECOND;
+    if w.width < SECOND {
+        db.visit_raw_timings(
+            id,
+            if from == w.origin {
+                from / 1000 * 1000
+            } else {
+                from
+            },
+            w.end,
+            |time, name, parent, failed, ms| {
+                let key = (name.to_owned(), parent.map(str::to_owned));
+                if raw_latency && let Some(ms) = ms {
+                    let point = observed
+                        .entry((kind(&key), key.0.clone()))
+                        .or_default()
+                        .entry(time)
+                        .or_default();
+                    point.0 += ms as f64;
+                    point.1 += 1;
+                }
+                let value = ms.map(|n| n as f64);
+                buckets[slot(time)]
+                    .entry((kind(&key), key.0, key.1))
+                    .or_default()
+                    .add(1, i64::from(failed), value, value, value);
+            },
+        )?;
+    } else {
+        visit_seconds(
+            db,
+            id,
+            first_second,
+            w.end,
+            request_series,
+            |time, name, parent, stats| {
+                let key = (name.to_owned(), parent.map(str::to_owned));
+                buckets[slot(time)]
+                    .entry((kind(&key), key.0, key.1))
+                    .or_default()
+                    .include_seconds(stats);
+            },
+        )?;
+    }
+    let tx = query(
+        "transaction_live",
+        if from == w.origin {
+            from / 1000 * 1000
+        } else {
+            from
+        },
+        w.end,
+        json!({"bucket_us":if raw_latency {1} else {w.width}}),
+    )?;
+    for r in rows(&tx)? {
+        let stat = buckets[slot(r[0].as_i64().ok_or("invalid transaction time")?)]
+            .entry((
+                "transaction",
+                r[1].as_str().unwrap_or_default().into(),
+                None,
+            ))
+            .or_default();
+        let mean = number(&r[3])
+            .zip(number(&r[4]))
+            .and_then(|(sum, n)| (n > 0.).then(|| sum / n));
+        if raw_latency
+            && let (Some(sum), Some(n)) = (number(&r[3]), r[4].as_i64())
+            && n > 0
+        {
+            observed
+                .entry(("transaction", r[1].as_str().unwrap_or_default().into()))
+                .or_default()
+                .insert(r[0].as_i64().unwrap(), (sum, n));
+        }
+        stat.add(
+            r[2].as_i64().unwrap_or(0),
+            r[8].as_i64().unwrap_or(0),
+            mean,
+            number(&r[5]),
+            number(&r[6]),
+        );
+    }
+    let vus = query(
+        "virtual_users_totals",
+        if from == w.origin {
+            from / 1000 * 1000
+        } else {
+            from
+        },
+        w.end,
+        json!({"bucket_us":w.width}),
+    )?;
+    let mut users = vec![None; n];
+    for r in rows(&vus)? {
+        users[slot(r[0].as_i64().ok_or("invalid VU time")?)] = r[1].as_i64();
+    }
+    // A VU count stays in effect until the next report. Carry the latest
+    // preceding report into a zoom window that starts between VU updates.
+    let mut active = 0;
+    let mut right = from;
+    let mut lookback = SECOND;
+    while right > w.origin {
+        let left = (right - lookback).max(w.origin);
+        let prior = query(
+            "virtual_users_totals",
+            left,
+            right,
+            json!({"bucket_us":1000}),
+        )?;
+        if let Some(value) = rows(&prior)?.last().and_then(|row| row[1].as_i64()) {
+            active = value;
+            break;
+        }
+        right = left;
+        lookback = lookback.saturating_mul(2);
+    }
+    let (mut http, mut failures) = (0, 0);
+    let mut ticks = Vec::with_capacity(n);
+    let mut series_ids = BTreeMap::<Series, usize>::new();
+    let mut labels = Vec::new();
+    for (i, bucket) in buckets.into_iter().enumerate() {
+        active = users[i].unwrap_or(active);
+        let mut series = Vec::with_capacity(bucket.len());
+        for (key, stat) in bucket {
+            if key.0 == "request" {
+                http += stat.count;
+            }
+            if key.0 != "transaction" {
+                failures += stat.errors;
+            }
+            if compact {
+                let id = *series_ids.entry(key.clone()).or_insert_with(|| {
+                    labels.push(key);
+                    labels.len() - 1
+                });
+                series.push(json!([
+                    id,
+                    stat.count,
+                    stat.errors,
+                    stat.mean(),
+                    stat.min,
+                    stat.max
+                ]));
+            } else {
+                series.push(stat.row(key));
+            }
+        }
+        let until = (w.origin.div_euclid(w.width) * w.width
+            + (first_slot as i64 + i as i64 + 1) * w.width)
+            .min(w.end);
+        let mut tick = json!({"type":"tick","seconds":(until-w.origin) as f64/SECOND as f64,
+            "users":active,"requests":http,"errors":failures,"finished":i+1==n});
+        tick["rows"] = Value::Array(series);
+        ticks.push(tick);
+    }
+    Ok(Chart {
+        observed,
+        ticks,
+        labels,
+        http,
+        failures,
+    })
+}
+
+pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -> Result<Value> {
+    let _view = super::edit::read_publication(root)?;
+    super::check_bundle(root, id)?;
+    let db = Embedded::open(root, native::key()?, true)?;
+    let metadata = metadata(root, id)?;
+    let mut w = Window::open(&db, id, &metadata, 1)?;
+    let (start, end) = w.range(range)?;
+    if end <= start || !width.is_finite() || width <= 0. {
+        return Err("Invalid chart range or interval".into());
+    }
+    let mut step = (width * SECOND as f64).round() as i64;
+    if step < SECOND
+        && (metadata["rawCleared"] == true
+            || !Embedded::has_request_blocks(&super::archive::bundle_dir(root, id))?)
+    {
+        step = SECOND;
+    }
+    if step > w.end.saturating_sub(w.origin).max(SECOND) {
+        step = w.end.saturating_sub(w.origin).max(SECOND);
+    }
+    if step <= 0 || (end - start) / step > 4100 {
+        return Err("Too many chart intervals".into());
+    }
+    w.width = step;
+    // Keep the entire edge buckets for aggregates, whose samples cannot be split.
+    let from = if step >= SECOND {
+        (start.div_euclid(step) * step).max(w.origin)
+    } else {
+        start.max(w.origin)
+    };
+    w.end = if step >= SECOND {
+        ((end - 1).div_euclid(step) * step)
+            .saturating_add(step)
+            .min(w.end)
+    } else {
+        end
+    };
+    let keys = custom_keys(&db, id, &metadata)?;
+    let chart = chart_ticks(&db, id, &w, from, &keys, 1, false)?;
+    let observed = chart
+        .observed
+        .into_iter()
+        .map(|((kind, name), points)| {
+            let points: Vec<_> = points
+                .into_iter()
+                .map(|(at, (sum, n))| {
+                    [
+                        (at - w.origin).max(0) as f64 / SECOND as f64,
+                        sum / n as f64,
+                    ]
+                })
+                .collect();
+            (kind, name, points)
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"observed":observed,"ticks":chart.ticks,"start":(from-w.origin) as f64/SECOND as f64,"width":step as f64/SECOND as f64}),
+    )
+}

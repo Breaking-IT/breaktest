@@ -1,11 +1,11 @@
 # The store of recordings
 
 A HAR import (`bt import-har`, `bt record`, Studio's import into a new project or an open
-project) gives every request a readable `id` (`api-csrf`; `rec` is the old name, still read) and keeps what was recorded for it: the request
+project) gives every request a readable `id` (`api-csrf`) and keeps what was recorded for it: the request
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
 
-Code: `crates/bt-recorder/src/recorded.rs`.
+Code: `crates/bt-import/src/recorded.rs`.
 
 ## Where
 
@@ -14,8 +14,8 @@ Code: `crates/bt-recorder/src/recorded.rs`.
 | Project folder (`breaktest.config.ts`) | `recorded/` in the project folder |
 | Single project file `shop.ts` | `shop.recorded/` beside it |
 
-A project folder that already has the store `breaktest.config.recorded/` of earlier versions keeps
-using it. A single file gets a folder named after the file, not a shared `recorded/`: two files
+Imports always make or extend a project folder, so they write to `recorded/`; a single file's
+store is for plans written by hand. A single file gets a folder named after the file, not a shared `recorded/`: two files
 in one folder each number their ids on their own, so a shared folder would mix them up.
 The API of the id is in [TYPESCRIPT.md](TYPESCRIPT.md#requests).
 
@@ -111,7 +111,7 @@ Requests and recordings are matched by id only.
 - Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
   *Remove orphaned recordings* deletes every recording no request names, after a question.
   `bt check` lists them as `orphaned-recording` warnings. Both read the source without running
-  it: a request names a recording with a string literal `id` (or `rec`) in its options, also
+  it: a request names a recording with a string literal `id` in its options, also
   through a spread or a variable of a constant object of the project. A spread inside
   `headers`, `query` or `json` (how imports share header sets) changes nothing. When a
   request's id cannot be known that way (`id: vu.vars.x`, options built by a function, a

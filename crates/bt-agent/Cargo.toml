@@ -3,9 +3,14 @@ name = "bt-agent"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
-bt-engine = { path = "../bt-engine" }
-bt-recorder = { path = "../bt-recorder" }
-bt-plan = { path = "../bt-plan" }
-serde_json = "1"
+bt-check.workspace = true
+bt-import.workspace = true
+bt-plan.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

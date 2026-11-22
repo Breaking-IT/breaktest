@@ -22,7 +22,7 @@ function resolve(from: string, relative: string): string {
   }
   return out.join("/");
 }
-/** A warning for each request whose literal `id` (or old `rec`) an earlier request call site already has; it
+/** A warning for each request whose literal `id` an earlier request call site already has; it
  *  names both places. A call in a loop or a shared function is one site, so the unexpanded outline is read. */
 export function duplicateIds(
   outline: OutlineNode[],
@@ -57,17 +57,11 @@ export function duplicateIds(
   visit(outline);
   return out;
 }
-/** What Studio says about a plan in the YAML format, which it no longer opens. */
-export const YAML_UNSUPPORTED =
-  "YAML plans are no longer supported; open a TypeScript project (breaktest.config.ts)";
-const isYaml = (path: string) => /\.ya?ml$/i.test(path);
-/** The file a path opens: a `.ts` (or `.js`) file as it is, a folder by its `breaktest.config.ts`.
- *  A YAML plan, or a folder that only has a `breaktest.yaml`, is refused with `YAML_UNSUPPORTED`. */
+/** The file a path opens: a `.ts` (or `.js`) file as it is, a folder by its `breaktest.config.ts`. */
 export async function projectFile(
-  api: Pick<Transport, "readFile" | "listFiles">,
+  api: Pick<Transport, "readFile">,
   path: string,
 ): Promise<string> {
-  if (isYaml(path)) throw new Error(YAML_UNSUPPORTED);
   if (isTypeScript(path)) return path;
   const folder = path.replace(/[\\/]+$/, "");
   const config = `${folder}/breaktest.config.ts`;
@@ -77,19 +71,6 @@ export async function projectFile(
   } catch {
     /* not there: say why below */
   }
-  let names: string[] = [];
-  try {
-    names = (await api.listFiles(folder))
-      .filter((entry) => !entry.dir)
-      .map((entry) => entry.name);
-  } catch {
-    /* no folder */
-  }
-  if (
-    names.some(isYaml) &&
-    names.some((name) => /^breaktest\.ya?ml$/i.test(name))
-  )
-    throw new Error(YAML_UNSUPPORTED);
   throw new Error(
     `${path} is not a TypeScript project: open a folder with a breaktest.config.ts, or a .ts file`,
   );
@@ -237,9 +218,7 @@ export function withTypeScript(api: Transport): Backend {
     buffers: Record<string, string>,
   ): Promise<Checked> {
     if (!isTypeScript(path))
-      throw new Error(
-        isYaml(path) ? YAML_UNSUPPORTED : `${path} is not a TypeScript file`,
-      );
+      throw new Error(`${path} is not a TypeScript file`);
     const round = ++generation,
       snapshot = new Map(modules);
     const stamps = new Map<string, string>(),

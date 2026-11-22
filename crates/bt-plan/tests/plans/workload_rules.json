@@ -10,22 +10,9 @@
   },
   "flows": {
     "main": {
-      "steps": [
-        {
-          "request": {
-            "path": "/"
-          }
-        },
-        {
-          "throttle": "fast"
-        },
-        {
-          "throttle": {
-            "rate": "10/s",
-            "scope": "user"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     }
   },
   "tests": {

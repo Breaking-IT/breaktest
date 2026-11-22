@@ -52,35 +52,63 @@ pub struct Threshold {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ThresholdScope { Request, Transaction }
+pub enum ThresholdScope {
+    Request,
+    Transaction,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ThresholdAggregation { Combined, Individual }
+pub enum ThresholdAggregation {
+    Combined,
+    Individual,
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ThresholdMetric {
-    MinMs, AvgMs, P50Ms, P75Ms, P90Ms, P95Ms, P99Ms, MaxMs, FailedCount, ErrorPct, PeakRpm,
+    MinMs,
+    AvgMs,
+    P50Ms,
+    P75Ms,
+    P90Ms,
+    P95Ms,
+    P99Ms,
+    MaxMs,
+    FailedCount,
+    ErrorPct,
+    PeakRpm,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 pub enum ThresholdCondition {
     #[default]
-    #[serde(rename = "<=")] AtMost,
-    #[serde(rename = "<")] Less,
-    #[serde(rename = ">=")] AtLeast,
-    #[serde(rename = ">")] Greater,
-    #[serde(rename = "==")] Equal,
-    #[serde(rename = "!=")] Unequal,
+    #[serde(rename = "<=")]
+    AtMost,
+    #[serde(rename = "<")]
+    Less,
+    #[serde(rename = ">=")]
+    AtLeast,
+    #[serde(rename = ">")]
+    Greater,
+    #[serde(rename = "==")]
+    Equal,
+    #[serde(rename = "!=")]
+    Unequal,
 }
 
 impl std::fmt::Display for ThresholdCondition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use ThresholdCondition::*;
         f.write_str(match self {
-            AtMost => "<=", Less => "<", AtLeast => ">=", Greater => ">",
-            Equal => "==", Unequal => "!=",
+            AtMost => "<=",
+            Less => "<",
+            AtLeast => ">=",
+            Greater => ">",
+            Equal => "==",
+            Unequal => "!=",
         })
     }
 }
@@ -119,8 +147,8 @@ pub struct Workload {
     /// `closed` (default) or `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WorkloadModel>,
-    /// The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:
-    /// `{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its
+    /// The load over time. Closed: `{ users: 50, ramp: "1m", hold: "5m" }`. Open:
+    /// `{ rate: 1, rampTo: 5, ramp: "2m" }`. A stage starts when the one before it finished its
     /// ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends
     /// on 0 users or a rate of 0: then the entry is done. Closed model default: one user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,7 +161,7 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Dur>,
     /// Closed model: time from the start of one iteration to the start of the next:
-    /// `15s`, or `{min: 10s, max: 20s, distribution: random}`.
+    /// `"15s"`, or `{ min: "10s", max: "20s", distribution: "random" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pacing: Option<Pacing>,
     /// Open model: `even` spacing (default) or `random` arrivals.
@@ -210,14 +238,25 @@ impl Rate {
     pub fn per_second(&self) -> Result<f64, String> {
         match self {
             Rate::PerSecond(n) if *n >= 0.0 && n.is_finite() => Ok(*n),
-            Rate::PerSecond(n) => Err(format!("`{n}` is not a rate; write a number of users per second that is not negative")),
+            Rate::PerSecond(n) => Err(format!(
+                "`{n}` is not a rate; write a number of users per second that is not negative"
+            )),
             Rate::Text(text) => {
-                let count = text.split_once('/').map_or(text.as_str(), |(count, _)| count).trim();
+                let count = text
+                    .split_once('/')
+                    .map_or(text.as_str(), |(count, _)| count)
+                    .trim();
                 if count.parse::<f64>().is_ok_and(|n| n == 0.0) {
                     return Ok(0.0);
                 }
                 if let Ok(n) = text.trim().parse::<f64>() {
-                    return if n >= 0.0 && n.is_finite() { Ok(n) } else { Err(format!("`{text}` is not a rate; write a number of users per second that is not negative, or for example 6/min")) };
+                    return if n >= 0.0 && n.is_finite() {
+                        Ok(n)
+                    } else {
+                        Err(format!(
+                            "`{text}` is not a rate; write a number of users per second that is not negative, or for example 6/min"
+                        ))
+                    };
                 }
                 crate::duration::parse_rate(text)
             }
@@ -263,7 +302,11 @@ impl Pacing {
             Pacing::Fixed(d) => ShapedDelay::Fixed(*d),
             Pacing::Spec(spec) => {
                 let max = spec.max.unwrap_or(spec.min);
-                match spec.distribution.unwrap_or(if spec.max.is_some() { Distribution::Random } else { Distribution::Fixed }) {
+                match spec.distribution.unwrap_or(if spec.max.is_some() {
+                    Distribution::Random
+                } else {
+                    Distribution::Fixed
+                }) {
                     Distribution::Fixed => ShapedDelay::Fixed(spec.min),
                     Distribution::Random => ShapedDelay::Random(Range { min: spec.min, max }),
                     Distribution::Gaussian => ShapedDelay::Gaussian(Range { min: spec.min, max }),
@@ -276,42 +319,10 @@ impl Pacing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RateScope {
-    /// Shared by every user (of the workload, or that runs the step).
+    /// Shared by every user of the workload.
     Workload,
     /// Each user keeps to the rate on its own.
     User,
-}
-
-/// Wait so that the users reaching this step pass it at most at a rate. Write `120/min`, or
-/// `{ rate: 120/min, scope: user }`. JMeter: a Constant Throughput Timer placed inside a
-/// controller.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum Throttle {
-    Rate(String),
-    Full(ThrottleSpec),
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThrottleSpec {
-    /// Most passes per time, for example `120/min`.
-    pub rate: String,
-    /// `workload` (default): shared by every user that runs this step. `user`: per user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<RateScope>,
-}
-
-impl Throttle {
-    pub fn rate(&self) -> &str {
-        match self {
-            Throttle::Rate(rate) => rate,
-            Throttle::Full(spec) => &spec.rate,
-        }
-    }
-    pub fn per_user(&self) -> bool {
-        matches!(self, Throttle::Full(ThrottleSpec { scope: Some(RateScope::User), .. }))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -328,14 +339,14 @@ pub enum Arrivals {
     Random,
 }
 
-/// What a user does after a failed request, sample or script step.
+/// What a user does after a failed request or a script error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum OnError {
     /// End the iteration; the user starts its next one.
     #[default]
     Stop,
-    /// Go on with the next step.
+    /// Go on with the flow.
     Continue,
     /// End the user: it starts no further iteration.
     StopUser,

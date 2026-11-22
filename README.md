@@ -8,7 +8,7 @@ works on a project beside you.
 The command is `bt`. BreakTest is the platform; this is its engine and Studio.
 
 A test is a **TypeScript project**: a folder with `breaktest.config.ts`. That is the only
-format; there are no YAML plans. The engine strips the TypeScript itself, so Node is not
+format. The engine strips the TypeScript itself, so Node is not
 needed to run a project (only for the optional `--typecheck`).
 
 ## Quick start
@@ -66,7 +66,6 @@ bt check my-test                        # syntax, imports, references, files, va
 bt validate my-test                     # every flow once, one user, each request shown
 bt validate my-test --test smoke        # the flows of one test
 bt run my-test --test load              # the load test
-bt studio my-test                       # Studio in the browser
 ```
 
 The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference is the
@@ -83,26 +82,30 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing and `maxRate` never apply |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
-| `bt import-har <file.har>` | Creates a TypeScript project from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
-| `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL") |
+| `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
+| `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
+| `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
-| `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a project; type a name and Enter to start a transaction |
-| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--params file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
-| `bt studio <project>` | Serves Studio for a local project in the browser |
-| `bt init-types [dir]` | Writes editor declarations and `tsconfig.json` without overwriting files |
+| `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
+| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
+| `bt init-types [project]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
 | `bt schema` | JSON Schema of the data a project's configuration resolves to |
 
-`<project>` is the folder, its `breaktest.config.ts`, or a `.btz` archive. An old project
-folder that only has a `breaktest.yaml`, or a `.yaml` file, is refused with an error: YAML
-plans were removed on 2026-11-17 and there is no converter. Import the recording or JMX again,
-or write the flows in TypeScript.
+`<project>` is the folder, its `breaktest.config.ts`, or a `.btz` archive; where it is
+optional (`[project]`) it defaults to the current folder.
 
-Common options of `validate` and `run`: `--param NAME=VALUE` and `--params file.json` (read
-by `env()` in the configuration), `--secret NAME=VALUE` and `--secrets file.json` (read by
-`vu.secret()`), `--insecure` (accept any TLS certificate), `--csv`, `--events`, `--control`,
-`--db-url`.
+Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file file.json`
+(read by `env()` in the configuration; `check` takes them too), `--secret NAME=VALUE` and
+`--secret-file file.json` (read by `vu.secret()`), `--insecure` (accept any TLS certificate),
+`--csv`, `--events`, `--control`, `--db-url`.
+
+`--format json` (before or after the command) prints JSON instead of text for programs:
+`check` its diagnostics, `validate` and `run` JSON lines (as `--events`), `results` and
+`results show` the runs and statistics, the importers and `pack` what they wrote. `schema`,
+`results dashboard`, `import-har --info` and `--correlations` print JSON either way. Errors
+and progress always go to standard error.
 
 ## Studio
 
@@ -114,7 +117,6 @@ curl and JMX; the recording proxy with transaction markers; and the **Chat** wit
 coding agent.
 
 ```bash
-bt studio my-test                       # in the browser
 cd apps/studio && pnpm install && pnpm tauri dev    # the desktop app (needs Node and pnpm)
 ```
 
@@ -124,7 +126,7 @@ loads the interface from the dev server and shows a blank window without it). St
 (`cargo build --release -p bt-cli`). In development it uses whichever of `target/release/bt`
 and `target/debug/bt` was built last (release on a tie); `BT_BIN=/absolute/path/to/bt` chooses
 one. `pnpm dev` alone serves the interface in a browser with stand-in data, for interface
-work. The browser version (`bt studio`) does not launch local chat CLIs.
+work; it does not launch local chat CLIs.
 
 Open **Engine log** in the validation window or Run view to follow engine messages and
 `logs.info`, `logs.warn`, and `logs.error` output. The Info, Warning, and Error filters switch independently. Each view retains
@@ -152,7 +154,10 @@ entry without overwriting existing ones. Validation is bounded; load runs need `
 
 ## Recording and importing
 
-`bt import-har recording.har --out shop.ts --host shop.example.com` writes a project; every
+`bt import-har recording.har --out shop --host shop.example.com` writes the project folder `shop/`:
+`breaktest.config.ts` with the recording's profile and a test, and the flow `flows/recording.ts`.
+Every import of a recording (HAR, curl, `bt record`, Studio) has this layout, and `--into <project>`
+adds the flow to an existing project the same way. Every
 request gets an `id` and its recording is kept in `recorded/<id>.json` for comparison
 ([the store](docs/RECORDED-STORE.md)). Pauses between transactions follow the recording
 (`--delay as-recorded`) or are fixed, random or gaussian; with `--think-variables` they refer
@@ -166,8 +171,8 @@ rule files. A curl command, or a recording made through the proxy, becomes a pro
 way:
 
 ```bash
-bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json"' --out cart.ts
-bt record --port 8888 --out breaktest.config.ts --host .shop.example.com
+bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json"' --out cart
+bt record --port 8888 --out shop --host .shop.example.com
 ```
 
 The proxy reuses a valid recorder CA and its matching signing key from the configured folder. In desktop Studio, select **Proxy Record** and choose
@@ -203,8 +208,12 @@ Each load run gets a unique directory under the project's `results/`. Studio val
 
 ```bash
 bt run my-test --test load --results-dir /tmp/load-results --run-name "Checkout baseline" --description "Warm cache"
-bt results --results-dir /tmp/load-results
-bt results my-test --run-id RUN_ID
+bt results --results-dir /tmp/load-results          # the saved runs, the latest first
+bt results show RUN_ID my-test                       # one run and its final statistics
+bt results show RUN_ID my-test --from 60 --to 300    # statistics of that time window
+bt results export RUN_ID baseline.btresult my-test   # one portable file
+bt results import baseline.btresult --results-dir /tmp/other-results
+bt results dashboard RUN_ID my-test                  # the dashboard's time series, as JSON
 bt run my-test --test load --no-db
 ```
 
@@ -215,8 +224,10 @@ intervals. Open a stored run in **Results** to see the same dashboard with its s
 
 In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
 
-To share a run, select it in **Results**, open **Edit**, and choose **Export result…**.
-The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen. The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
+To share a run, select it in **Results**, open **Edit**, and choose **Export result…**
+(or `bt results export`).
+The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen (or run
+`bt results import`). The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
 
 `results/index.json` holds the overview across runs. Each run's `run.json` holds its
 metadata alongside the portable Enterprise bundle in `data/`. A graceful stop drains
@@ -319,15 +330,15 @@ crates/bt-plan           project loader: TypeScript parsing and checks, resolved
 crates/bt-engine         the load engine: compiler, HTTP client, flow runtime, runner, results
 crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
 crates/bt-writer-csv     streaming CSV request and transaction results
-crates/bt-import         JMX to project conversion (bt import-jmx)
-crates/bt-recorder       HAR import, curl import, recording proxy, correlation, the store of recordings
+crates/bt-codegen        TypeScript output: the import representation and its emitter, editing breaktest.config.ts, the starter project
+crates/bt-import         every conversion: HAR, curl, correlation, the store of recordings, JMX, k6
+crates/bt-recorder       the recording proxy and its certificate authority (bt record)
 crates/bt-agent          agent server (MCP) and guide for the chat and `bt mcp`
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 packages/breaktest       the `breaktest` declarations (index.d.ts, native.d.ts)
 schemas/                 generated JSON Schema (`bt schema`)
 examples/                typescript, shop, uploads, benchmark-rust
-benches/                 benchmark harnesses; each runs TypeScript projects
 tools/                   JMX survey and conversion helpers
 ```
 
@@ -346,9 +357,6 @@ cargo test
 
 - [TypeScript guide](docs/TYPESCRIPT.md), [execution contract](docs/typescript/EXECUTION-CONTRACT.md)
 - [Agent chat](docs/AGENT-CHAT.md), [the store of recordings](docs/RECORDED-STORE.md)
-- [TypeScript implementation status](docs/typescript/IMPLEMENTATION.md) and the
-  [plan and decisions](docs/PLAN-TYPESCRIPT.md), including the 2026-11-17 removal of YAML plans
-- Benchmarks: [benches/typescript](benches/typescript/README.md),
-  [benches/http](benches/http/README.md)
-- The work-package documents (`docs/PLAN.md`, `docs/WP*-RESULTS.md`, ...) record how the engine
-  was built while it still had YAML plans; each says so at the top.
+- Benchmarks: the harnesses and their results live on the `benchmarks` branch
+- The plans, work-package results and reviews that recorded how the engine was built are in
+  the git history (removed on 2026-11-21)

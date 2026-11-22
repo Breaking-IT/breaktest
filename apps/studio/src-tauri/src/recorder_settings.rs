@@ -41,10 +41,10 @@ fn write(path: &Path, settings: &RecorderSettings, replace: bool) -> Result<(), 
         temp.as_file().sync_all()?;
         if replace {
             temp.persist(path)?;
-        } else if let Err(error) = temp.persist_noclobber(path) {
-            if error.error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error.error);
-            }
+        } else if let Err(error) = temp.persist_noclobber(path)
+            && error.error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error.error);
         }
         Ok(())
     };

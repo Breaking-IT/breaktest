@@ -10,7 +10,7 @@ pub struct Request {
     pub route: Option<Arc<crate::settings::HttpSettings>>,
     pub header_names: Option<Arc<std::collections::HashMap<HeaderName, String>>>,
     pub source_path: Vec<String>,
-    /// The `id` option (or the deprecated `rec`); only a validation run shows it.
+    /// The `id` option; only a validation run shows it.
     pub id: Option<Box<str>>,
     pub name: Tpl,
     pub method: Method,
@@ -40,10 +40,14 @@ pub struct Request {
 pub enum Body {
     None,
     Text(Tpl),
-    Json(Json),
+    Json(serde_json::Value),
     Form(Vec<(String, Tpl)>),
     File(Bytes),
-    Multipart { fields: Vec<(String, Tpl)>, files: Vec<Upload>, browser_compatible: bool },
+    Multipart {
+        fields: Vec<(String, Tpl)>,
+        files: Vec<Upload>,
+        browser_compatible: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -55,11 +59,6 @@ pub struct Upload {
     pub bytes: Bytes,
 }
 
-#[derive(Clone)]
-pub enum Json {
-    Literal(serde_json::Value),
-}
-
 impl Compiler<'_> {
     /// The request a flow's requests start from: the flow's settings (its profile with its
     /// overrides) and headers, sent to the base URL. Each request of the flow copies it and
@@ -68,30 +67,70 @@ impl Compiler<'_> {
         // The settings of the flow this request is compiled in, and whether they are the run's.
         let settings = self.contexts[self.context].settings.clone();
         let own = self.context != 0;
-        let target = format!("{}/", settings.http.base_url.as_deref().unwrap_or("").trim_end_matches('/'));
+        let target = format!(
+            "{}/",
+            settings
+                .http
+                .base_url
+                .as_deref()
+                .unwrap_or("")
+                .trim_end_matches('/')
+        );
         // Later sources replace earlier ones: the profile with the flow's overrides.
         let mut merged: IndexMap<String, (HeaderName, String, String)> = IndexMap::new();
         for (key, value) in settings.headers.iter() {
             match HeaderName::from_bytes(key.as_bytes()) {
                 Ok(header) => {
-                    merged.insert(key.to_ascii_lowercase(), (header, key.clone(), value.clone()));
+                    merged.insert(
+                        key.to_ascii_lowercase(),
+                        (header, key.clone(), value.clone()),
+                    );
                 }
-                Err(_) => self.errors.push(format!("`{key}` is not a valid header name")),
+                Err(_) => self
+                    .errors
+                    .push(format!("`{key}` is not a valid header name")),
             }
         }
-        let header_names = merged.values().any(|(header,name,_)| header.as_str() != name).then(|| Arc::new(merged.values().map(|(header, name, _)| (header.clone(), name.clone())).collect()));
-        let headers: Vec<(HeaderName, Tpl)> = merged.into_values().map(|(header, _, value)| (header, self.tpl(&value))).collect();
+        let header_names = merged
+            .values()
+            .any(|(header, name, _)| header.as_str() != name)
+            .then(|| {
+                Arc::new(
+                    merged
+                        .values()
+                        .map(|(header, name, _)| (header.clone(), name.clone()))
+                        .collect(),
+                )
+            });
+        let headers: Vec<(HeaderName, Tpl)> = merged
+            .into_values()
+            .map(|(header, _, value)| (header, self.tpl(&value)))
+            .collect();
         let flow_route = self.contexts[self.context].route.clone();
         // The flow overrides connection settings of the run's profile.
         let route = (!Arc::ptr_eq(&flow_route, &self.contexts[0].route)).then_some(flow_route);
         let base = &self.contexts[0].settings.http;
-        let flow_auth = (own && settings.http.auth != base.auth).then(|| settings.http.auth.clone());
+        let flow_auth =
+            (own && settings.http.auth != base.auth).then(|| settings.http.auth.clone());
         // Where the flow's settings differ from the run's, the request carries the flow's
         // value. A value the flow's profile leaves unset is the built-in default, not what
         // the run's profile says: profiles stand alone.
-        let flow_connect = (own && settings.http.connect_timeout != base.connect_timeout).then(|| settings.http.connect_timeout.map_or(CONNECT_TIMEOUT, |d| d.0));
-        let flow_timeout = (own && settings.http.response_timeout != base.response_timeout).then(|| settings.http.response_timeout.map_or(RESPONSE_TIMEOUT, |d| d.0));
-        let flow_version = (own && settings.http.version != base.version).then(|| settings.http.version.unwrap_or(m::HttpVersion::Auto));
+        let flow_connect =
+            (own && settings.http.connect_timeout != base.connect_timeout).then(|| {
+                settings
+                    .http
+                    .connect_timeout
+                    .map_or(CONNECT_TIMEOUT, |d| d.0)
+            });
+        let flow_timeout =
+            (own && settings.http.response_timeout != base.response_timeout).then(|| {
+                settings
+                    .http
+                    .response_timeout
+                    .map_or(RESPONSE_TIMEOUT, |d| d.0)
+            });
+        let flow_version = (own && settings.http.version != base.version)
+            .then(|| settings.http.version.unwrap_or(m::HttpVersion::Auto));
         let auth = flow_auth.map(|rules| self.auth(&rules));
         Some(Request {
             auth,
@@ -123,20 +162,48 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
-    pub(super) fn http_settings(&mut self, http: &m::HttpSettings) -> crate::settings::HttpSettings {
-        let proxy = http.proxy.as_ref().map(|p| crate::settings::ProxySetting::parse(&p.url, p.username.as_deref(), p.password.as_deref(), &p.exclude))
-            .or_else(|| std::env::var("BT_STUDIO_PROXY").ok().map(|url| crate::settings::ProxySetting::parse(&url, None, None, &[])))
+    pub(super) fn http_settings(
+        &mut self,
+        http: &m::HttpSettings,
+    ) -> crate::settings::HttpSettings {
+        let proxy = http
+            .proxy
+            .as_ref()
+            .map(|p| {
+                crate::settings::ProxySetting::parse(
+                    &p.url,
+                    p.username.as_deref(),
+                    p.password.as_deref(),
+                    &p.exclude,
+                )
+            })
+            .or_else(|| {
+                self.default_proxy
+                    .map(|url| crate::settings::ProxySetting::parse(url, None, None, &[]))
+            })
             .and_then(|result| match result {
-            Ok(p) => Some(p), Err(e) => { self.errors.push(e); None }
-        });
+                Ok(p) => Some(p),
+                Err(e) => {
+                    self.errors.push(e);
+                    None
+                }
+            });
         crate::settings::HttpSettings {
             keep_alive: http.keep_alive.unwrap_or(true),
             // Script flows can issue concurrent requests even without an explicit limit.
             // Use the HTTP/1 pool default and negotiate multiplexing for HTTP/2 and HTTP/3.
-            max_connections_per_host: Some(http.max_connections_per_host.unwrap_or(6) as usize),
+            max_connections_per_host: http
+                .max_connections_per_host
+                .map_or(crate::settings::DEFAULT_MAX_CONNECTIONS_PER_HOST, |n| {
+                    n as usize
+                }),
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
-            hosts: http.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))).collect(),
+            hosts: http
+                .hosts
+                .iter()
+                .filter_map(|(name, address)| address.parse().ok().map(|ip| (name.clone(), ip)))
+                .collect(),
         }
     }
 }

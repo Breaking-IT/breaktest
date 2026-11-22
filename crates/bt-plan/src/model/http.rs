@@ -58,7 +58,9 @@ impl HttpSettings {
         let mut hosts = base.hosts.clone();
         hosts.extend(self.hosts.iter().map(|(k, v)| (k.clone(), v.clone())));
         HttpSettings {
-            max_connections_per_host: self.max_connections_per_host.or(base.max_connections_per_host),
+            max_connections_per_host: self
+                .max_connections_per_host
+                .or(base.max_connections_per_host),
             response: self.response.or(base.response),
             base_url: self.base_url.clone().or_else(|| base.base_url.clone()),
             connect_timeout: self.connect_timeout.or(base.connect_timeout),
@@ -66,11 +68,21 @@ impl HttpSettings {
             follow_redirects: self.follow_redirects.or(base.follow_redirects),
             version: self.version.or(base.version),
             keep_alive: self.keep_alive.or(base.keep_alive),
-            source_address: self.source_address.clone().or_else(|| base.source_address.clone()),
+            source_address: self
+                .source_address
+                .clone()
+                .or_else(|| base.source_address.clone()),
             proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
             hosts,
-            auth: if self.auth.is_empty() { base.auth.clone() } else { self.auth.clone() },
-            client_certificate: self.client_certificate.clone().or_else(|| base.client_certificate.clone()),
+            auth: if self.auth.is_empty() {
+                base.auth.clone()
+            } else {
+                self.auth.clone()
+            },
+            client_certificate: self
+                .client_certificate
+                .clone()
+                .or_else(|| base.client_certificate.clone()),
         }
     }
 }
@@ -137,4 +149,3 @@ pub enum HttpVersion {
     #[serde(rename = "3")]
     Http3,
 }
-

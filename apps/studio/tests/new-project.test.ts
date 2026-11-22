@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newSingleFileProject, newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
+import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { typescriptOutline, isTypeScript, typeScriptProjectName } from "../src/lib/typescript-plan.ts";
 import { projectLabel } from "../src/lib/recent-plans.ts";
 
@@ -46,4 +46,14 @@ test("recent projects use the declared name or the folder when the name is unava
   assert.equal(projectLabel(path, typeScriptProjectName("export default defineProject({ name: title })", path)), "benchmart");
   assert.equal(projectLabel("C:\\projects\\benchmart\\breaktest.config.ts", "breaktest.config.ts"), "benchmart");
   assert.equal(projectLabel("/projects/smoke.ts"), "smoke.ts");
+});
+
+test("an imported project runs its flow module, as the desktop import lays it out", () => {
+  const { config, flow } = importedProject("Shop", "recorded-shop");
+  assert.match(config, /import \{ recordedShop \} from "\.\/flows\/recorded-shop";/);
+  assert.match(config, /"recorded-shop": \{/);
+  assert.match(config, /flow: recordedShop,/);
+  assert.match(flow, /export const recordedShop = flow\(/);
+  assert.deepEqual(typescriptOutline(config, "breaktest.config.ts").diagnostics, []);
+  assert.deepEqual(typescriptOutline(flow, "flows/recorded-shop.ts").diagnostics, []);
 });

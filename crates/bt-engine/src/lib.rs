@@ -1,24 +1,41 @@
 //! The load engine: compiles a plan and runs its scenarios.
+//!
+//! The public surface is what this file re-exports: [`compile`] / [`compile_for`] a loaded
+//! plan into a [`Program`], [`run`] it with [`Options`] into a [`Summary`], and hand results
+//! to [`sink`]s. Everything else is internal.
 
-pub mod csvrows;
-pub mod exec;
-pub mod functions;
-pub mod http;
-pub mod hpack;
-pub mod lean;
-pub mod lean_h2;
-pub mod metrics;
-pub mod program;
-pub mod runner;
-pub mod script;
-pub mod settings;
+mod csvrows;
+mod error;
+mod exec;
+mod functions;
+mod http;
+mod lean;
+mod metrics;
+mod program;
+mod runner;
+mod script;
+mod settings;
+mod sse;
 pub mod startup;
-pub mod thresholds;
+mod thresholds;
 mod udp;
 mod websocket;
-mod sse;
-pub mod xpath;
+mod xpath;
 
-pub use metrics::Summary;
-pub use program::{Program, Target, compile, compile_for};
-pub use runner::{Options, run, run_selected};
+pub use bt_sink as sink;
+pub use error::EngineError;
+pub use metrics::{Kind, Stats, Summary};
+pub use program::{OnError, Overrides, Program, Shape, Target, compile, compile_for};
+pub use runner::{
+    Options, ScatterSeries, ScatterSubscription, run, run_controlled, run_selected, scatter_channel,
+};
+pub use script::evaluate_project;
+
+/// Internals the engine's own integration tests drive directly: the HTTP client and how many
+/// exchanges validation runs captured. Not part of the API.
+#[doc(hidden)]
+pub mod testing {
+    pub use crate::exec::SNAPSHOTS;
+    pub use crate::http::{BodyMode, Client, Net, Prepared, Tls, Versions};
+    pub use crate::settings::HttpSettings;
+}
