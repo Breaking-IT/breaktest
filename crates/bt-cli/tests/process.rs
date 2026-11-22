@@ -2488,6 +2488,45 @@ fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
     assert_eq!(recovered, [(10_000, true), (20_000, false)]);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn studio_load_run_can_open_more_sockets_than_its_inherited_soft_limit() {
+    use std::os::unix::process::CommandExt;
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(250));
+    edit_config(&plan, "pacing: '10ms'", "stages: [{ users: 64 }], loops: 1");
+    edit_config(&plan, "127.0.0.1", "localhost");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"));
+    child
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--workers", "1", "--no-db", "--events"])
+        .env("BT_STUDIO_RUN_DETAILS", "1");
+    // Limit only the child. Its 32 descriptors cannot serve 64 simultaneous requests.
+    unsafe {
+        child.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 32,
+                rlim_max: 128,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let output = child.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = events(output.stdout);
+    let summary = events.last().unwrap();
+    assert_eq!(summary["requests"], 64);
+    assert_eq!(summary["errors"], 0);
+}
+
 #[test]
 fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
