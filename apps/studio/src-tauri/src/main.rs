@@ -221,7 +221,7 @@ fn har_correlations(
     options: bt_import::har::Options,
 ) -> Result<Vec<bt_import::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options)
+    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options).map_err(|e| e.to_string())
 }
 
 /// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its

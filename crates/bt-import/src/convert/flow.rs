@@ -887,7 +887,7 @@ impl Converter<'_> {
             None => Err(format!(
                 "`{raw}` cannot be found without the folder of the plan"
             )),
-            Some(path) => crate::jmx::read(&path),
+            Some(path) => crate::jmx::read(&path).map_err(|e| e.to_string()),
         };
         let source = match read {
             Ok(source) => source,

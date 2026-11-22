@@ -18,4 +18,5 @@ pub fn har_import_project(
         &flow,
         options,
     )
+    .map_err(|e| e.to_string())
 }

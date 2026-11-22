@@ -16,6 +16,7 @@
 //! the recording proxy and JMX import of BreakTest archives share it. Each importer applies the
 //! result to its own output with [`Applied`].
 
+use crate::Error;
 use bt_plan::pattern::{Pattern, TemplatePart, parse_template};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -165,7 +166,7 @@ pub fn builtin_rules() -> Vec<Rule> {
 /// `extractorType` (`REGEX` or `JSON_PATH`), `responseField` (`BODY` or `HEADERS`),
 /// `expression`, and optionally `template` (default `$1$`), `maxMatches` (default 1) and
 /// `enabled` (default true; a rule switched off is left out).
-pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
+pub fn parse_rules(text: &str) -> Result<Vec<Rule>, Error> {
     let root: Value =
         serde_json::from_str(text).map_err(|e| format!("not a correlation rule file: {e}"))?;
     let mut raw: Vec<(String, RawRule)> = Vec::new();
@@ -195,7 +196,7 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
     let mut seen = HashSet::new();
     for (group, r) in raw {
         if !seen.insert(r.id.clone()) {
-            return Err(format!("rule `{}` appears twice", r.id));
+            return Err(format!("rule `{}` appears twice", r.id).into());
         }
         if !r.enabled {
             continue;
@@ -204,7 +205,8 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             return Err(format!(
                 "rule `{}`: `{}` is not a variable name",
                 r.id, r.variable_name
-            ));
+            )
+            .into());
         }
         let field = match r.response_field.to_ascii_uppercase().as_str() {
             "BODY" => Field::Body,
@@ -213,7 +215,8 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 return Err(format!(
                     "rule `{}`: responseField `{other}` is not BODY or HEADERS",
                     r.id
-                ));
+                )
+                .into());
             }
         };
         let find = match r.extractor_type.to_ascii_uppercase().as_str() {
@@ -244,7 +247,8 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 return Err(format!(
                     "rule `{}`: extractorType `{other}` is not REGEX or JSON_PATH",
                     r.id
-                ));
+                )
+                .into());
             }
         };
         let tag = match &find {
@@ -294,11 +298,10 @@ pub fn disabled_rules(text: &str) -> Vec<String> {
 
 /// The built-in rules followed by those of each file, a later rule replacing one with the same id.
 /// A file's `disabledRules` removes those rules from what came before it.
-pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, String> {
+pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, Error> {
     let mut rules = builtin_rules();
     for file in files {
-        let text = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let text = std::fs::read_to_string(file).map_err(crate::error::io("cannot read", file))?;
         let disabled = disabled_rules(&text);
         rules.retain(|r| !disabled.contains(&r.id));
         for rule in parse_rules(&text).map_err(|e| format!("{}: {e}", file.display()))? {

@@ -7,6 +7,7 @@
 //! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
 //! extractors and variables.
 
+use crate::Error;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -163,19 +164,23 @@ pub fn host_of(url: &str) -> String {
     }
 }
 
-pub fn parse(json: &str) -> Result<Har, String> {
+pub fn parse(json: &str) -> Result<Har, Error> {
     from_root(&root(json)?)
 }
 
 /// The HAR file as JSON: what [`from_root`] reads and the store of recordings is made from.
-pub fn root(json: &str) -> Result<Value, String> {
-    serde_json::from_str(json).map_err(|e| format!("not a HAR file: {e}"))
+pub fn root(json: &str) -> Result<Value, Error> {
+    serde_json::from_str(json).map_err(|e| Error::NotAHar {
+        detail: e.to_string(),
+    })
 }
 
-pub fn from_root(root: &Value) -> Result<Har, String> {
+pub fn from_root(root: &Value) -> Result<Har, Error> {
     let list = root["log"]["entries"]
         .as_array()
-        .ok_or("not a HAR file: it has no log.entries")?;
+        .ok_or_else(|| Error::NotAHar {
+            detail: "it has no log.entries".into(),
+        })?;
     let mut entries = Vec::with_capacity(list.len());
     for (index, node) in list.iter().enumerate() {
         let request = &node["request"];
@@ -1237,7 +1242,7 @@ fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::
 }
 
 /// The correlations proposed for a recording with these options (hosts decide what is kept).
-pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, String> {
+pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, Error> {
     let stripped;
     let har = if options.include_sec_headers {
         har

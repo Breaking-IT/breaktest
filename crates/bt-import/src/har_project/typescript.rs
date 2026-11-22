@@ -12,6 +12,7 @@
 //! way.
 
 use super::{ProjectImported, Recording, Source, record, write_all};
+use crate::Error;
 use bt_codegen::config::{Config, Edits, Object, inner, literal};
 use bt_plan::ts_syntax::{property, quote};
 use std::collections::BTreeSet;
@@ -131,7 +132,7 @@ fn add_curl_profile(
 
 /// The configuration of a new project for a recording: its name and profile, no tests. The
 /// think time variables are left out: the import adds them as it does to an open project.
-fn new_config(plan: &serde_json::Value) -> Result<String, String> {
+fn new_config(plan: &serde_json::Value) -> Result<String, Error> {
     let mut plan = plan.clone();
     for profile in plan["profiles"]
         .as_object_mut()
@@ -146,7 +147,7 @@ fn new_config(plan: &serde_json::Value) -> Result<String, String> {
 }
 
 /// Checks the flow ID and its module before the recorder starts listening.
-pub fn recording_flow_id(root: &Path, flow: &str) -> Result<String, String> {
+pub fn recording_flow_id(root: &Path, flow: &str) -> Result<String, Error> {
     let flow = super::flow_id(flow)?;
     if root
         .join(format!("flows/{flow}.ts"))
@@ -179,7 +180,7 @@ pub fn import(
     config_path: &Path,
     flow: &str,
     new: bool,
-) -> Result<ProjectImported, String> {
+) -> Result<ProjectImported, Error> {
     let config_name = config_path.display().to_string();
     let root = config_path.parent().ok_or("the project has no folder")?;
     let relative = format!("flows/{flow}.ts");
@@ -377,7 +378,7 @@ pub fn import(
         }
         written.undo();
         restore_starter();
-        Err(why)
+        Err(why.into())
     };
     if !new && let Err(e) = std::fs::write(config_path, &edited) {
         return undo(

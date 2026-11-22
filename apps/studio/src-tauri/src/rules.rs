@@ -89,7 +89,9 @@ fn strip_enabled(data: &mut Value) {
 fn validate(data: &Value) -> Result<(), String> {
     let mut all = data.clone();
     strip_enabled(&mut all);
-    bt_import::correlate::parse_rules(&all.to_string()).map(|_| ())
+    bt_import::correlate::parse_rules(&all.to_string())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Writes the user's (`scope` = `user`) or the project's rule file, after checking it.
