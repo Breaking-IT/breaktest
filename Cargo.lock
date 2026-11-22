@@ -356,6 +356,7 @@ dependencies = [
  "bt-check",
  "bt-import",
  "bt-plan",
+ "bt-test-support",
  "serde_json",
 ]
 
@@ -382,6 +383,7 @@ dependencies = [
  "bt-plan",
  "bt-recorder",
  "bt-results",
+ "bt-test-support",
  "bt-writer-csv",
  "bt-writer-db",
  "chrono",
@@ -400,6 +402,7 @@ name = "bt-codegen"
 version = "0.0.0"
 dependencies = [
  "bt-plan",
+ "bt-test-support",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -419,6 +422,7 @@ dependencies = [
  "brotli",
  "bt-plan",
  "bt-sink",
+ "bt-test-support",
  "bt-writer-csv",
  "bt-writer-db",
  "bytes",
@@ -472,6 +476,7 @@ version = "0.0.0"
 dependencies = [
  "bt-codegen",
  "bt-plan",
+ "bt-test-support",
  "encoding_rs",
  "oxc_allocator",
  "oxc_ast",
@@ -511,6 +516,7 @@ dependencies = [
 name = "bt-plan"
 version = "0.0.0"
 dependencies = [
+ "bt-test-support",
  "csv",
  "encoding_rs",
  "fancy-regex",
@@ -544,6 +550,7 @@ dependencies = [
  "bt-codegen",
  "bt-import",
  "bt-plan",
+ "bt-test-support",
  "bytes",
  "flate2",
  "futures-util",
@@ -598,6 +605,7 @@ dependencies = [
  "bt-plan",
  "bt-recorder",
  "bt-results",
+ "bt-test-support",
  "chrono",
  "libc",
  "serde",
@@ -610,10 +618,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-test-support"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "bt-writer-csv"
 version = "0.0.0"
 dependencies = [
  "bt-sink",
+ "bt-test-support",
 ]
 
 [[package]]
