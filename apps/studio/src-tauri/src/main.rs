@@ -11,6 +11,8 @@
 mod agents;
 mod bridge;
 mod engine;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_limit;
 mod har_project;
 mod menu;
 mod record;
@@ -818,6 +820,10 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
 }
 
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Err(error) = file_limit::raise() {
+        eprintln!("Warning: cannot raise Studio's open-file limit: {error}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())

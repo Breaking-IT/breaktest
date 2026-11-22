@@ -99,41 +99,6 @@ impl Run {
     }
 }
 
-/// Studio launched from Finder can inherit a low soft limit. Socket and result-file
-/// descriptors share that budget. Adjust only the load engine, within its inherited hard limit.
-#[cfg(target_os = "macos")]
-fn studio_file_limit() -> std::io::Result<()> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    let mut ceiling: libc::c_int = 0;
-    let mut size = std::mem::size_of_val(&ceiling);
-    // Darwin may report an unlimited hard limit but rejects values above kern.maxfilesperproc.
-    // Both calls write into the typed outputs provided here.
-    unsafe {
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0
-            || libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&raw mut ceiling).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            ) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let target = limit.rlim_max.min(ceiling.max(0) as libc::rlim_t);
-        if limit.rlim_cur < target {
-            limit.rlim_cur = target;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Where results go besides the screen.
 #[derive(clap::Args)]
 struct Store {
@@ -474,13 +439,6 @@ fn execute(
     // reads none of it.
     let studio_proxy = std::env::var("BT_STUDIO_PROXY").ok();
     let studio_run_details = std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
-    #[cfg(target_os = "macos")]
-    if studio_run_details
-        && !validate
-        && let Err(error) = studio_file_limit()
-    {
-        eprintln!("Cannot raise the load engine's open-file limit: {error}");
-    }
     let studio_info_log = std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1");
     let program = match bt_engine::compile_for(
         &loaded,
