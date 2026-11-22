@@ -25,12 +25,14 @@ declare const xml: import("breaktest").Xml;
  *  `algorithm` is MD5, SHA-1, SHA-256, SHA-384 or SHA-512 (case and hyphens do not matter).
  * @example hash("SHA-256", "abc") */
 declare function hash(algorithm: string, data: string | Uint8Array | ArrayBuffer, encoding?: "hex" | "base64"): string;
+/** The raw bytes of a message digest. */
 declare function hash(algorithm: string, data: string | Uint8Array | ArrayBuffer, encoding: "bytes"): Uint8Array;
 
 /** Keyed digest (HMAC) of `data`. `algorithm` is as for `hash`, with or without an `Hmac`
  *  prefix (`"HmacSHA256"`); `encoding` defaults to `"hex"`.
  * @example hmac("HmacSHA256", secret, payload, "base64") */
 declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer, data: string | Uint8Array | ArrayBuffer, encoding?: "hex" | "base64"): string;
+/** The raw bytes of a keyed digest (HMAC) of `data`. */
 declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer, data: string | Uint8Array | ArrayBuffer, encoding: "bytes"): Uint8Array;
 
 /** Format a date (or Unix milliseconds; now when omitted) in Java pattern letters and the
@@ -46,12 +48,15 @@ declare function parseDate(value: string, pattern: string): Date;
 /** The variables of the running user, as `vu.vars`. Kept for projects written by earlier
  *  importers; new code reads and assigns `vu.vars`. */
 declare const vars: {
+    /** The value, or undefined when the variable is not set. */
     get(name: string): string | undefined;
     /** Set a variable; `null` or `undefined` removes it. */
     put(name: string, value: unknown): void;
     /** Same as `put`. */
     set(name: string, value: unknown): void;
+    /** Whether the variable is set. */
     has(name: string): boolean;
+    /** Remove the variable. */
     remove(name: string): void;
 };
 
@@ -137,6 +142,7 @@ declare module "breaktest" {
         get(name: string): string | undefined;
         /** Store a value; `null` or `undefined` removes it. */
         set(name: string, value: string | number | boolean | null | undefined): void;
+        /** Remove the value. */
         remove(name: string): void;
     }
     /** `files`: text files relative to the project folder; they can also be written by `append`. */
@@ -149,12 +155,15 @@ declare module "breaktest" {
         append(path: string, data: string): void;
     }
     export interface CookieInit {
+        /** The cookie name. */
         name: string;
+        /** The cookie value. */
         value: string;
         /** Required, for example "example.com". */
         domain: string;
         /** Defaults to "/". */
         path?: string;
+        /** Send it only over HTTPS. Defaults to false. */
         secure?: boolean;
     }
     /** The cookies of one virtual user. */
@@ -162,6 +171,7 @@ declare module "breaktest" {
         /** The value of the cookie that would be sent to `url`, or undefined. Without `url`, the first
          *  cookie with this name. */
         get(name: string, url?: string): string | undefined;
+        /** Add a cookie, or replace the one with the same name, domain and path. */
         set(cookie: CookieInit): void;
         /** Remove every cookie. */
         clear(): void;
@@ -178,6 +188,7 @@ declare module "breaktest" {
         first(path: string): XmlNode | undefined;
         /** An attribute of this node's element, or undefined. */
         attr(name: string): string | undefined;
+        /** The markup, as `xml`. */
         toString(): string;
     }
     export interface Xml {
