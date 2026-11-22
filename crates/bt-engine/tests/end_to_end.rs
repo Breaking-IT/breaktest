@@ -4,6 +4,7 @@ mod common;
 
 use bt_engine::Kind;
 use bt_engine::{Options, Summary};
+use bt_test_support::ForwardProxy;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -322,86 +323,22 @@ fn uploads_and_character_sets_go_out_as_a_browser_sends_them() {
     assert_eq!(summary.requests(), 5);
 }
 
-/// A minimal forward proxy: passes requests on unchanged and counts them. With `CONNECT` it
-/// opens a tunnel. It insists on the credentials `proxyuser:proxypass`.
-fn proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = seen.clone();
-    std::thread::spawn(move || {
-        for client in listener.incoming().flatten() {
-            let counter = counter.clone();
-            std::thread::spawn(move || {
-                let mut client = client;
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if client.read(&mut byte).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    head.push(byte[0]);
-                }
-                let text = String::from_utf8_lossy(&head).into_owned();
-                // proxyuser:proxypass
-                if !text
-                    .to_ascii_lowercase()
-                    .contains("proxy-authorization: basic chjvehl1c2vyonbyb3h5cgfzcw==")
-                {
-                    let _ = client.write_all(
-                        b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n",
-                    );
-                    return;
-                }
-                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let first = text.lines().next().unwrap_or("");
-                let target = first.split(' ').nth(1).unwrap_or("");
-                let tunnel = first.starts_with("CONNECT ");
-                // Hold the CONNECT handshake until the client times it out. With plain
-                // HTTP, the client has already connected and is waiting for a response.
-                if tunnel && target == "stall.invalid:443" {
-                    client
-                        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
-                        .unwrap();
-                    let _ = client.read(&mut byte);
-                    return;
-                }
-                let authority = if tunnel {
-                    target.to_owned()
-                } else {
-                    target
-                        .trim_start_matches("http://")
-                        .split('/')
-                        .next()
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                let Ok(mut server) = std::net::TcpStream::connect(&authority) else {
-                    return;
-                };
-                if tunnel {
-                    let _ = client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
-                } else {
-                    let _ = server.write_all(&head);
-                }
-                let (mut client_read, mut server_write) =
-                    (client.try_clone().unwrap(), server.try_clone().unwrap());
-                std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut client_read, &mut server_write);
-                });
-                let _ = std::io::copy(&mut server, &mut client);
-            });
-        }
-    });
-    (port, seen)
+/// A forward proxy that insists on the credentials `proxyuser:proxypass` and holds the CONNECT
+/// handshake to `stall.invalid:443` until the client times it out.
+fn proxy() -> ForwardProxy {
+    // Base64 of proxyuser:proxypass.
+    ForwardProxy::start_with(
+        Some("cHJveHl1c2VyOnByb3h5cGFzcw=="),
+        Some("stall.invalid:443"),
+    )
 }
 
 #[test]
 fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
     let base = server();
     let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
-    let (proxy_port, through_proxy) = proxy();
+    let proxy = proxy();
+    let proxy_port = proxy.port();
     // `direct.test` does not exist in DNS: the plan gives it an address, and it bypasses the proxy.
     let main = common::flow_on_error(
         "continue",
@@ -427,7 +364,7 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
         );
     }
     // Three proxied requests per iteration; the direct one never reached the proxy.
-    assert!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+    assert!(proxy.served() >= 2);
     assert_eq!(count(&summary, Kind::Request, "Unreachable"), (2, 2));
     assert!(summary.to_string().contains("timed out"), "{summary}");
     assert!(
@@ -535,9 +472,10 @@ fn removed_cache_settings_fail_with_a_clear_message() {
             "cacheExpires",
         ),
     ];
+    let dir = common::temp_dir("removed-cache");
     for (place, profiles, flow, key) in plans {
         let plan = json!({"version": 3, "name": "Old", "profiles": profiles, "flows": {"main": flow}, "tests": {"one": {"duration": "1s", "flows": [{"flow": "main", "loops": 1}]}}});
-        let loaded = bt_plan::from_json(std::path::Path::new("/tmp/bt-removed-cache.json"), &plan);
+        let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
         let expected = format!(
             "`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key"
         );
@@ -553,14 +491,8 @@ fn removed_cache_settings_fail_with_a_clear_message() {
 
 #[test]
 fn csv_contains_every_request_and_transaction() {
-    let path = std::env::temp_dir().join(format!(
-        "bt-csv-e2e-{}-{}.csv",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = common::temp_dir("csv-e2e");
+    let path = dir.join("results.csv");
     let opts = options().sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path.clone())));
     let summary = run("csv-results", &shop(&server()), opts);
     let count: u64 = summary.entries.values().map(|entry| entry.count).sum();
@@ -572,7 +504,6 @@ fn csv_contains_every_request_and_transaction() {
     assert_eq!(contents.lines().count() as u64, count + 1);
     assert!(contents.contains(",request,Home,Open homepage,true,200,"));
     assert!(contents.contains(",transaction,Open homepage,,true,,"));
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

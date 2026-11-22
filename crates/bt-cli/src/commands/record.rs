@@ -1,7 +1,7 @@
 //! `bt record`: record a flow through the local proxy, then import it like a HAR file.
 use super::Format;
 use super::import::{PauseArgs, RecordingTarget, correlation_files};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(clap::Args)]
@@ -177,11 +177,23 @@ impl Record {
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
         let text = recording.stop();
-        if let Err(e) = bt_import::har_project::write_all(&[(har_path.clone(), text.into_bytes())])
-        {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+        // The capture cannot be made again: never lose it to a file that appeared meanwhile.
+        let har_path = match keep_capture(&har_path, text.as_bytes()) {
+            Ok(kept) => {
+                if kept != har_path {
+                    eprintln!(
+                        "note: {} could not be written; the recording was saved as {} instead",
+                        har_path.display(),
+                        kept.display()
+                    );
+                }
+                kept
+            }
+            Err(e) => {
+                eprintln!("error: cannot save the recording: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         let options = recorder::Options {
             name,
             delay,
@@ -200,6 +212,85 @@ impl Record {
         };
         let code = target.import(format, source, &flow);
         eprintln!("recording kept in {}", har_path.display());
+        if code != ExitCode::SUCCESS {
+            eprintln!(
+                "import it again with `bt import-har {}`",
+                har_path.display()
+            );
+        }
         code
+    }
+}
+
+/// Writes the capture to `wanted` without replacing anything: if `wanted` is taken or cannot
+/// be written, to `<stem>-2.har`, `<stem>-3.har`… beside it, and as a last resort to the
+/// temporary directory. Returns where it went.
+fn keep_capture(wanted: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    let stem = wanted
+        .file_stem()
+        .map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
+    let ext = wanted
+        .extension()
+        .map_or_else(|| "har".into(), |e| e.to_string_lossy().into_owned());
+    let siblings = (2..100).map(|n| wanted.with_file_name(format!("{stem}-{n}.{ext}")));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let fallback =
+        std::env::temp_dir().join(format!("bt-recording-{}-{stamp}.{ext}", std::process::id()));
+    let mut last = None;
+    for path in std::iter::once(wanted.to_path_buf())
+        .chain(siblings)
+        .chain(std::iter::once(fallback))
+    {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            last = Some(e);
+            continue;
+        }
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
+        match written {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => {
+                // A partly written file of ours is not a recording; leave nothing behind.
+                let _ = std::fs::remove_file(&path);
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| ErrorKind::Other.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_capture;
+
+    #[test]
+    fn a_taken_destination_keeps_the_capture_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let wanted = dir.path().join("flows/shop.har");
+        assert_eq!(keep_capture(&wanted, b"first").unwrap(), wanted);
+        let second = keep_capture(&wanted, b"second").unwrap();
+        assert_eq!(second, dir.path().join("flows/shop-2.har"));
+        assert_eq!(std::fs::read(&wanted).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+    }
+
+    #[test]
+    fn an_unwritable_folder_falls_back_to_the_temporary_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "").unwrap();
+        let kept = keep_capture(&blocker.join("x.har"), b"capture").unwrap();
+        assert!(kept.starts_with(std::env::temp_dir()), "{}", kept.display());
+        assert_eq!(std::fs::read(&kept).unwrap(), b"capture");
+        std::fs::remove_file(kept).unwrap();
     }
 }

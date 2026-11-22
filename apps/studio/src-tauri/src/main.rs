@@ -45,7 +45,7 @@ fn read_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn create_project(parent: PathBuf, name: String) -> Result<PathBuf, String> {
-    bt_codegen::starter::create(&parent, &name)
+    bt_codegen::starter::create(&parent, &name).map_err(|e| e.to_string())
 }
 
 /// A file or folder beside the plan, for the explorer's file tree.
@@ -116,7 +116,7 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 
 #[tauri::command]
 fn enable_editor_support(dir: String) -> Result<String, String> {
-    bt_plan::editor_support::enable(Path::new(&dir))
+    bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
 /// The files and folders under `dir` (the project folder, or the folder of a plan file).
@@ -268,7 +268,7 @@ fn har_correlations(
     options: bt_import::har::Options,
 ) -> Result<Vec<bt_import::correlate::Proposal>, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options)
+    bt_import::har::proposals(&bt_import::har::parse(&json)?, &options).map_err(|e| e.to_string())
 }
 
 /// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its
@@ -905,6 +905,7 @@ fn main() {
             rules::rules_files,
             menu::menu_recent,
             menu::menu_state,
+            menu::license_text,
             validation_window::validation_window,
             validation_window::validation_window_title,
             validation_window::validation_window_close,
@@ -927,8 +928,7 @@ mod script_file_tests {
     use super::*;
     #[test]
     fn a_save_over_a_file_changed_on_disk_is_refused() {
-        let dir = std::env::temp_dir().join(format!("bt-save-plan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bt_test_support::TestDir::new("save-plan");
         let path = dir.join("flows/a.ts").to_string_lossy().into_owned();
         // A new file, in a folder that does not exist yet.
         save_plan(path.clone(), "one".into(), None).unwrap();
@@ -946,7 +946,6 @@ mod script_file_tests {
         std::fs::write(&path, "agent").unwrap();
         save_plan(path.clone(), "mine".into(), Some("agent".into())).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -983,9 +982,7 @@ mod jmx_tests {
     use super::*;
     #[test]
     fn opening_a_jmx_converts_it_beside_itself_and_opens_the_plan() {
-        let dir = std::env::temp_dir().join(format!("bt-studio-jmx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = bt_test_support::TestDir::new("studio-jmx");
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
@@ -1040,7 +1037,6 @@ mod jmx_tests {
         .unwrap();
         assert!(error.contains("has no enabled thread group"), "{error}");
         assert!(!dir.join("included-plan").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -1083,8 +1079,7 @@ mod project_tests {
 
     #[test]
     fn the_file_tree_lists_folders_first_and_skips_hidden_files() {
-        let dir = std::env::temp_dir().join(format!("bt-studio-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bt_test_support::TestDir::new("studio-files");
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join("breaktest.config.ts"), "export default {};\n").unwrap();
@@ -1103,7 +1098,6 @@ mod project_tests {
                 .children
                 .is_empty()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -1111,11 +1105,8 @@ mod project_tests {
 mod typescript_import_tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("bt-studio-ts-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> bt_test_support::TestDir {
+        bt_test_support::TestDir::new(&format!("studio-ts-{name}"))
     }
 
     fn har(dir: &Path) -> String {
@@ -1215,7 +1206,6 @@ mod typescript_import_tests {
         .unwrap();
         assert!(error.contains("an import makes a project"), "{error}");
         assert!(!dir.join("shop.json").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1256,6 +1246,5 @@ mod typescript_import_tests {
             "{text}"
         );
         assert!(bt_plan::typescript::prepare(&config).is_ok());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

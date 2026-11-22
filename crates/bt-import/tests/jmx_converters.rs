@@ -1,5 +1,5 @@
-//! WP7: one hand-written JMX per converter in `fixtures/`. Each plan must pass `bt check`,
-//! and the test pins what the JMeter elements became.
+//! JMX converters: one hand-written JMX per converter in `fixtures/`. Each plan must pass
+//! `bt check`, and the test pins what the JMeter elements became.
 mod common;
 
 use serde_json::{Value, json};

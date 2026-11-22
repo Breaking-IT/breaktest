@@ -17,10 +17,8 @@ fn http(plan: &Value) -> &Value {
     &plan["profiles"]["recorded"]["http"]
 }
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-curl-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> bt_test_support::TestDir {
+    bt_test_support::TestDir::new(&format!("curl-{name}"))
 }
 
 #[test]

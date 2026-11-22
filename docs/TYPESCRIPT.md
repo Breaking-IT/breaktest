@@ -493,6 +493,22 @@ that names it, which usually means the extractor that should have set it found n
 `vu.state` is a mutable object of the user's own (give `state: () => ({...})` in the flow's options
 for a typed one). `vu.id` and `vu.iteration` identify the user and the loop.
 
+### Helpers
+
+Besides `vu`, flows have these globals (declared in `packages/breaktest/index.d.ts`, so they
+type-check). `atob`, `btoa`, `crypto`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`,
+`structuredClone` and `console` are the standard ones.
+
+- `hash(algorithm, data, encoding?)` and `hmac(algorithm, key, data, encoding?)`: MD5, SHA-1,
+  SHA-256, SHA-384, SHA-512; `data` is text or bytes; `encoding` is `"hex"` (default), `"base64"`
+  or `"bytes"`.
+- `format(date, pattern)` and `parseDate(text, pattern)`: Java pattern letters (`yyyy-MM-dd HH:mm`).
+- `cookies` (also `vu.cookies`): `get(name, url?)`, `set({ name, value, domain, path?, secure? })`, `clear()`.
+- `files`: `read(path)`, `lines(path)`, `append(path, text)`, relative to the project.
+- `xml.parse(text)`: nodes with `find(xpath)`, `first(xpath)`, `attr(name)`, `text`, `xml`.
+- `shared`: `get`, `set`, `remove` text values across all users.
+- `fail(message)` stops the flow with an error; `vars` is the older spelling of `vu.vars`.
+
 ## Control flow
 
 ```ts

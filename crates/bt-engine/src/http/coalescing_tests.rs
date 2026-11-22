@@ -1,7 +1,7 @@
 use super::*;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioExecutor;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},

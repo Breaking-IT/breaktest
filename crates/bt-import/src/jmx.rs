@@ -1,6 +1,7 @@
 //! Reads a JMX file, or a BreakTest archive (a ZIP with `testplan.jmx` inside), into a tree
 //! of elements with their properties.
 
+use crate::Error;
 use std::io::Read;
 
 /// A property value: text, a nested element, or a list of named properties.
@@ -172,12 +173,12 @@ fn recordings<R: std::io::Read + std::io::Seek>(
     out
 }
 
-pub fn read(path: &std::path::Path) -> Result<Source, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+pub fn read(path: &std::path::Path) -> Result<Source, Error> {
+    let bytes = std::fs::read(path).map_err(crate::error::io("cannot read", path))?;
     read_bytes(&bytes)
 }
 
-pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
+pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
     if !bytes.starts_with(b"PK") {
         return Ok(Source {
             root: parse(bytes)?,
@@ -212,10 +213,9 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
     }
     let plan = plan.ok_or_else(|| {
         if zip.file_names().any(|n| n == "manifest.json") {
-            "this is a BreakTest plan archive (.btz) made by `bt pack`; run it with `bt run`"
-                .to_owned()
+            Error::PlanArchive
         } else {
-            "the archive has no testplan.jmx".to_owned()
+            "the archive has no testplan.jmx".into()
         }
     })?;
     let recorded = recordings(&mut zip, &manifests);
@@ -226,7 +226,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
     })
 }
 
-fn parse(bytes: &[u8]) -> Result<Element, String> {
+fn parse(bytes: &[u8]) -> Result<Element, Error> {
     let text = String::from_utf8_lossy(bytes);
     // XML 1.1 and a few control characters JMeter writes are not accepted by the parser.
     let text = text.replacen("<?xml version=\"1.1\"", "<?xml version=\"1.0\"", 1);
@@ -250,14 +250,19 @@ fn parse(bytes: &[u8]) -> Result<Element, String> {
         nodes_limit: u32::MAX,
         ..Default::default()
     };
-    let document = roxmltree::Document::parse_with_options(&text, options)
-        .map_err(|e| format!("not valid XML: {e}"))?;
+    let document = roxmltree::Document::parse_with_options(&text, options).map_err(|source| {
+        let at = source.pos();
+        Error::Xml {
+            line: at.row,
+            column: at.col,
+            source,
+        }
+    })?;
     let root = document.root_element();
     if root.tag_name().name() != "jmeterTestPlan" {
-        return Err(format!(
-            "not a JMeter test plan: the root element is <{}>",
-            root.tag_name().name()
-        ));
+        return Err(Error::NotAJmeterPlan {
+            root: root.tag_name().name().to_owned(),
+        });
     }
     let tree = root
         .children()

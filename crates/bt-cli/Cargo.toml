@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [[bin]]
 name = "bt"
@@ -35,6 +36,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 bt-codegen.workspace = true
+bt-test-support.workspace = true
 tempfile.workspace = true
 
 [lints]

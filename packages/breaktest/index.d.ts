@@ -3,6 +3,63 @@
 declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
 declare const log: typeof logs;
 
+/** Stop the flow with an error. The importers write `fail("script not translated yet")` where
+ *  they could not translate a script. */
+declare function fail(message: unknown): never;
+
+/** Values shared by every virtual user of the run, as text by name. Set or remove a value in
+ *  one place (for example a setup flow) and read it in another.
+ * @example shared.set("token", "abc"); shared.get("token"); */
+declare const shared: import("breaktest").Shared;
+
+/** Read data files of the project, relative to the project folder. */
+declare const files: import("breaktest").Files;
+
+/** The cookie jar of the running user; the same jar as `vu.cookies`. */
+declare const cookies: import("breaktest").CookieJar;
+
+/** Parse XML and query it with XPath. */
+declare const xml: import("breaktest").Xml;
+
+/** Hex, base64 or raw bytes of a message digest; `encoding` defaults to `"hex"`.
+ *  `algorithm` is MD5, SHA-1, SHA-256, SHA-384 or SHA-512 (case and hyphens do not matter).
+ * @example hash("SHA-256", "abc") */
+declare function hash(algorithm: string, data: string | Uint8Array | ArrayBuffer, encoding?: "hex" | "base64"): string;
+/** The raw bytes of a message digest. */
+declare function hash(algorithm: string, data: string | Uint8Array | ArrayBuffer, encoding: "bytes"): Uint8Array;
+
+/** Keyed digest (HMAC) of `data`. `algorithm` is as for `hash`, with or without an `Hmac`
+ *  prefix (`"HmacSHA256"`); `encoding` defaults to `"hex"`.
+ * @example hmac("HmacSHA256", secret, payload, "base64") */
+declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer, data: string | Uint8Array | ArrayBuffer, encoding?: "hex" | "base64"): string;
+/** The raw bytes of a keyed digest (HMAC) of `data`. */
+declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer, data: string | Uint8Array | ArrayBuffer, encoding: "bytes"): Uint8Array;
+
+/** Format a date (or Unix milliseconds; now when omitted) in Java pattern letters and the
+ *  machine's time zone.
+ * @example format(new Date(), "yyyy-MM-dd HH:mm:ss.SSS") */
+declare function format(date: Date | number | undefined, pattern: string): string;
+
+/** Parse text written in Java pattern letters (machine's time zone unless the pattern has an
+ *  offset). Throws when the text does not match.
+ * @example parseDate("2024-02-29", "yyyy-MM-dd") */
+declare function parseDate(value: string, pattern: string): Date;
+
+/** The variables of the running user, as `vu.vars`. Kept for projects written by earlier
+ *  importers; new code reads and assigns `vu.vars`. */
+declare const vars: {
+    /** The value, or undefined when the variable is not set. */
+    get(name: string): string | undefined;
+    /** Set a variable; `null` or `undefined` removes it. */
+    put(name: string, value: unknown): void;
+    /** Same as `put`. */
+    set(name: string, value: unknown): void;
+    /** Whether the variable is set. */
+    has(name: string): boolean;
+    /** Remove the variable. */
+    remove(name: string): void;
+};
+
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {
     import type * as Native from "breaktest/native";
@@ -79,6 +136,65 @@ declare module "breaktest" {
      *  are arrays. */
     export type Vars = Record<string, string> & KnownVars & ListVars;
     export type Check = Native.Assert;
+    /** `shared`: text values visible to every virtual user. */
+    export interface Shared {
+        /** The value, or undefined when none is set. */
+        get(name: string): string | undefined;
+        /** Store a value; `null` or `undefined` removes it. */
+        set(name: string, value: string | number | boolean | null | undefined): void;
+        /** Remove the value. */
+        remove(name: string): void;
+    }
+    /** `files`: text files relative to the project folder; they can also be written by `append`. */
+    export interface Files {
+        /** The whole file. Throws when it cannot be read. */
+        read(path: string): string;
+        /** The lines of the file, without line terminators or a final empty line. */
+        lines(path: string): string[];
+        /** Add text to the end of the file, creating it if needed. */
+        append(path: string, data: string): void;
+    }
+    export interface CookieInit {
+        /** The cookie name. */
+        name: string;
+        /** The cookie value. */
+        value: string;
+        /** Required, for example "example.com". */
+        domain: string;
+        /** Defaults to "/". */
+        path?: string;
+        /** Send it only over HTTPS. Defaults to false. */
+        secure?: boolean;
+    }
+    /** The cookies of one virtual user. */
+    export interface CookieJar {
+        /** The value of the cookie that would be sent to `url`, or undefined. Without `url`, the first
+         *  cookie with this name. */
+        get(name: string, url?: string): string | undefined;
+        /** Add a cookie, or replace the one with the same name, domain and path. */
+        set(cookie: CookieInit): void;
+        /** Remove every cookie. */
+        clear(): void;
+    }
+    /** A node of an XML document, or a document. */
+    export interface XmlNode {
+        /** The text content. */
+        readonly text: string;
+        /** The markup of this node. */
+        readonly xml: string;
+        /** Nodes matching an XPath expression, relative to this node. */
+        find(path: string): XmlNode[];
+        /** The first match of `find`, or undefined. */
+        first(path: string): XmlNode | undefined;
+        /** An attribute of this node's element, or undefined. */
+        attr(name: string): string | undefined;
+        /** The markup, as `xml`. */
+        toString(): string;
+    }
+    export interface Xml {
+        /** Parse a document. Throws when it is not well-formed. */
+        parse(source: string): XmlNode;
+    }
     export interface SampleContext {
         /** Add a failure; never clear an existing one. Valid only during after(). */
         fail(message: string): void;
@@ -378,6 +494,12 @@ declare module "breaktest" {
          * @example await vu.delete("/cart/42");
          */
         delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP HEAD request. A relative path uses the profile’s baseUrl.
+         * @example await vu.head("/health");
+         */
+        head<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** The cookies of this virtual user; the same jar as the global `cookies`. */
+        readonly cookies: CookieJar;
         /** Send an HTTP POST request. A relative path uses the profile’s baseUrl.
          * @example await vu.post("/cart", { json: { productId: 42, quantity: 1 } });
          */

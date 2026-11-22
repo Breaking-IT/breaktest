@@ -1,96 +1,34 @@
 //! End-to-end checks use the real CLI, V8, HTTP executor and JSON writer boundary.
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    path::PathBuf,
-    process::{Command, Output},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+use bt_test_support::{HttpServer, Response, TestDir};
+use std::process::{Command, Output};
 struct Fixture {
-    dir: PathBuf,
+    dir: TestDir,
     base: String,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "bt-cli-ts-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let thread = std::thread::spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut socket, _)) => {
-                        std::thread::spawn(move || {
-                            socket.set_nonblocking(false).unwrap();
-                            socket
-                                .set_read_timeout(Some(Duration::from_secs(3)))
-                                .unwrap();
-                            let mut bytes = Vec::new();
-                            let mut byte = [0];
-                            while socket.read(&mut byte).unwrap_or(0) > 0 {
-                                bytes.push(byte[0]);
-                                if bytes.ends_with(b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                            let request = String::from_utf8_lossy(&bytes);
-                            let n = request
-                                .lines()
-                                .find_map(|l| {
-                                    l.to_lowercase()
-                                        .strip_prefix("content-length:")
-                                        .and_then(|s| s.trim().parse::<usize>().ok())
-                                })
-                                .unwrap_or(0);
-                            let mut body = vec![0; n];
-                            let _ = socket.read_exact(&mut body);
-                            let response = if request.starts_with("GET /secret") {
-                                if request
-                                    .to_ascii_lowercase()
-                                    .contains("authorization: bearer fixture-runtime-only-token")
-                                {
-                                    r#"{"authenticated":true}"#
-                                } else {
-                                    r#"{"authenticated":false}"#
-                                }
-                            } else if request.starts_with("GET /list") {
-                                r#"{"products":[{"id":"p1"},{"id":"p2"},{"id":"p3"}]}"#
-                            } else if request.starts_with("POST ") {
-                                r#"{"id":"order1"}"#
-                            } else {
-                                r#"{"products":[{"id":"p1"}],"ok":true}"#
-                            };
-                            let _ = write!(
-                                socket,
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                response.len(),
-                                response
-                            );
-                        });
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        let server = HttpServer::start(|request| {
+            let body = if request.method == "GET" && request.target.starts_with("/secret") {
+                if request
+                    .header("authorization")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("bearer fixture-runtime-only-token"))
+                {
+                    r#"{"authenticated":true}"#
+                } else {
+                    r#"{"authenticated":false}"#
                 }
-            }
+            } else if request.method == "GET" && request.target.starts_with("/list") {
+                r#"{"products":[{"id":"p1"},{"id":"p2"},{"id":"p3"}]}"#
+            } else if request.method == "POST" {
+                r#"{"id":"order1"}"#
+            } else {
+                r#"{"products":[{"id":"p1"}],"ok":true}"#
+            };
+            Response::json(body).close()
         });
         Self {
-            dir,
-            base,
-            stop,
-            thread: Some(thread),
+            dir: TestDir::new("cli-ts"),
+            base: server.base_url(),
         }
     }
     fn write(&self, name: &str, source: &str) {
@@ -104,13 +42,6 @@ impl Fixture {
             .current_dir(&self.dir)
             .output()
             .unwrap()
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread.take().unwrap().join().unwrap();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 fn summary(output: &Output) -> serde_json::Value {

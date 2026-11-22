@@ -1,3 +1,4 @@
+use bt_test_support::{HttpServer, Response, TestDir};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,30 +52,26 @@ fn edit_config(plan: &Path, from: &str, to: &str) {
     std::fs::write(plan, text.replace(from, to)).unwrap();
 }
 
-fn fixture() -> (PathBuf, PathBuf) {
+fn fixture() -> (TestDir, PathBuf, PathBuf) {
     fixture_with_delay(Duration::ZERO)
 }
 
-fn fixture_with_delay(delay: Duration) -> (PathBuf, PathBuf) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            let mut buf = [0; 4096];
-            let _ = socket.read(&mut buf);
-            std::thread::sleep(delay);
-            let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-        }
+/// A project against a server that answers `ok` after `delay`: its folder, the configuration's
+/// path and the path for a CSV file.
+fn fixture_with_delay(delay: Duration) -> (TestDir, PathBuf, PathBuf) {
+    let server = HttpServer::start(move |_| {
+        std::thread::sleep(delay);
+        Response::ok("ok").close()
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-process-{}-{}",
-        std::process::id(),
-        address.port()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    let plan = project(&dir, address, VISIT, "{ flow: main, pacing: '10ms' }");
-    (plan, dir.join("results.csv"))
+    let dir = TestDir::new("process");
+    let plan = project(
+        &dir,
+        server.address(),
+        VISIT,
+        "{ flow: main, pacing: '10ms' }",
+    );
+    let csv = dir.join("results.csv");
+    (dir, plan, csv)
 }
 
 fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
@@ -87,7 +84,7 @@ fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
 
 #[test]
 fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
-    let (plan, csv) = fixture();
+    let (_dir, plan, csv) = fixture();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_bt"))
             .arg("validate")
@@ -124,12 +121,11 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
     assert_eq!(String::from_utf8_lossy(&contents).lines().count(), 3);
     assert!(!run().status.success());
     assert_eq!(std::fs::read(&csv).unwrap(), contents);
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn load_run_uses_the_selected_tests_metrics_precision() {
-    let (plan, _) = fixture_with_delay(Duration::from_micros(2500));
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_micros(2500));
     let dir = plan.parent().unwrap();
     edit_config(
         &plan,
@@ -198,12 +194,11 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
         assert_eq!(request["count"], 1);
         assert_eq!(request["avgMs"].as_f64().unwrap(), elapsed / ticks_per_ms);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second() {
-    let (plan, _) = fixture_with_delay(Duration::from_millis(35));
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(35));
     edit_config(&plan, "duration: '30s'", "duration: '3s'");
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .env("BT_STUDIO_RUN_DETAILS", "1")
@@ -251,7 +246,6 @@ fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second(
     }
     let summary = events.iter().find(|e| e["type"] == "summary").unwrap();
     assert_eq!(total, summary["requests"].as_u64().unwrap());
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -366,7 +360,7 @@ fn standalone_stop_wakes_sleep_and_skips_the_next_request() {
 }
 
 fn check_load_stop(during_sleep: bool) {
-    let (plan, csv) = fixture();
+    let (_dir, plan, csv) = fixture();
     // Stop during an iteration must skip the rest of the flow and pending ramp-up users.
     if during_sleep {
         write_flow(
@@ -460,12 +454,11 @@ fn check_load_stop(during_sleep: bool) {
         std::fs::read_to_string(&csv).unwrap().lines().count() as u64,
         rows + 1
     );
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_skips_think_time_and_streams_before_slow_response() {
-    let (plan, csv) = fixture_with_delay(Duration::from_secs(3));
+    let (_dir, plan, csv) = fixture_with_delay(Duration::from_secs(3));
     write_flow(&plan, &format!("  await vu.sleep('30s');\n{VISIT}"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate")
@@ -510,12 +503,11 @@ fn validation_skips_think_time_and_streams_before_slow_response() {
     assert!(events.iter().any(|e| e["type"] == "sample"));
     assert_eq!(events.last().unwrap()["type"], "summary");
     assert!(!csv.exists());
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_error_override_and_source_paths_work_with_duplicate_names() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     write_flow(
         &plan,
         "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Same', check: { status: 201 } });\n    await vu.get('/', { name: 'Same' });\n  });",
@@ -579,12 +571,11 @@ fn validation_error_override_and_source_paths_work_with_duplicate_names() {
                 && e["name"] == "Visit")
         );
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     edit_config(
         &plan,
         "import { defineProject }",
@@ -677,7 +668,6 @@ fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
             .unwrap();
         assert!(!failed.status.success());
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -741,12 +731,7 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
             socket.write_all(body).unwrap();
         }
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-stats-{}-{}",
-        std::process::id(),
-        address.port()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bt_test_support::TestDir::new("stats");
     let plan = project(
         &dir,
         address,
@@ -833,12 +818,11 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
         assert!((stats["totalMs"].as_f64().unwrap() - total).abs() < 0.001);
         assert_eq!(event["responseBody"].as_str().unwrap().len(), 314);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
-    let (plan, csv) = fixture();
+fn response_retention_is_visible_in_validation_and_report_filters_csv() {
+    let (_dir, plan, csv) = fixture();
     write_flow(
         &plan,
         r#"  await vu.transaction('Visit', async () => {
@@ -876,12 +860,11 @@ fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
     let rows = std::fs::read_to_string(csv).unwrap();
     assert!(!rows.contains("Hidden"), "{rows}");
     assert_eq!(rows.lines().count(), 6, "{rows}");
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_csv_stdout_contains_only_csv() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate")
         .arg(&plan)
@@ -907,7 +890,6 @@ fn validation_csv_stdout_contains_only_csv() {
         .unwrap();
     assert!(!conflict.status.success());
     assert!(conflict.stdout.is_empty());
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -931,12 +913,7 @@ fn validation_stop_interrupts_parallel_requests_and_skips_teardown() {
         let mut byte = [0];
         let _ = socket.read(&mut byte);
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-cancel-{}-{}",
-        std::process::id(),
-        address.port()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bt_test_support::TestDir::new("cancel");
     let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
     edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
     write_module(
@@ -1011,7 +988,6 @@ export default flow({
     );
     assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 1);
     server.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1045,12 +1021,7 @@ fn validation_stopped_after_a_real_failure_still_fails() {
             });
         }
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-stop-failed-{}-{}",
-        std::process::id(),
-        address.port()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bt_test_support::TestDir::new("stop-failed");
     let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
     edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
     write_module(
@@ -1104,12 +1075,11 @@ export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
         (Some(1), Some(1), Some(1)),
         "{summary}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn validate_without_tests_runs_each_flow_once() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     let config = std::fs::read_to_string(&plan).unwrap();
     let config = format!(
         "{}  flows: {{ main, second }},\n  tests: {{}},\n}});\n",
@@ -1148,7 +1118,6 @@ fn validate_without_tests_runs_each_flow_once() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("test"));
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1188,8 +1157,7 @@ fn import_curl_sends_what_the_command_sends() {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
-    let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("curl-cli");
     let _ = std::fs::remove_dir_all(dir.join("plan"));
     let plan = dir.join("plan");
     let command = format!(
@@ -1239,7 +1207,6 @@ fn import_curl_sends_what_the_command_sends() {
         "{sent}"
     );
     assert!(sent.ends_with("{\"n\":1}"), "{sent}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A server that hands out a new CSRF token with every form and accepts only the latest.
@@ -1297,8 +1264,7 @@ fn token_server() -> std::net::SocketAddr {
 #[test]
 fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
     let address = token_server();
-    let dir = std::env::temp_dir().join(format!("bt-har-correlate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("har-correlate");
     let har = serde_json::json!({"log": {"entries": [
         {"startedDateTime": "2026-11-10T10:00:00.000Z", "time": 20, "serverIPAddress": "127.0.0.1",
          "request": {"method": "GET", "url": format!("http://{address}/form"), "headers": []},
@@ -1362,15 +1328,12 @@ fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
     let proposals: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(proposals[0]["id"], "spring-csrf-token@0:1");
     assert_eq!(proposals[0]["targetLabels"][0], "POST /save");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     let address = token_server();
-    let dir = std::env::temp_dir().join(format!("bt-record-cli-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("record-cli");
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .args(["record", "--port", "0", "--name", "Shop", "--out"])
         .arg(dir.join("plan"))
@@ -1505,12 +1468,11 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
             .contains("live-token-"),
         "{form}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn validation_events_carry_the_variables_after_each_request_and_what_it_changed() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     edit_config(
         &plan,
         "' } } },",
@@ -1590,12 +1552,11 @@ fn validation_events_carry_the_variables_after_each_request_and_what_it_changed(
         .find(|e| e["type"] == "sample" && e["kind"] == "transaction")
         .unwrap();
     assert!(transaction.get("variables").is_none() && transaction.get("rec").is_none());
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validate_waits_for_think_time_only_with_think_time() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     write_flow(&plan, &format!("  await vu.sleep('3s');\n{VISIT}"));
     let run = |extra: &[&str]| {
         let started = Instant::now();
@@ -1622,7 +1583,6 @@ fn validate_waits_for_think_time_only_with_think_time() {
         honoured >= Duration::from_secs(3),
         "--think-time did not wait: {honoured:?}"
     );
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 /// A HAR of two transactions, ten seconds apart, whose requests go to the fixture server.
@@ -1648,7 +1608,7 @@ fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
 
 #[test]
 fn imported_think_time_variables_drive_the_pause_under_think_time() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     let har = two_transaction_har(&plan);
     // A new project each time: its configuration has the variables, its flow uses them.
     let out = plan.with_file_name("imported");
@@ -1812,12 +1772,11 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
         "a",
     ]);
     assert!(!ok && stderr.contains("`--think-min-var` and `--think-max-var` do not apply to the fixed delay, which uses `--think-var`"), "{stderr}");
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn websocket_validation_captures_a_rejection_body_sent_after_the_headers() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
@@ -1885,12 +1844,11 @@ export default flow({{ name: "main", onError: "continue" }}, async vu => {{
             .any(|e| e["type"] == "sample" && e["name"] == "Read rejected handshake"),
         "{events:?}"
     );
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn validation_events_carry_the_request_as_sent() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     write_flow(
         &plan,
         "  await vu.transaction('Visit', async () => {\n    await vu.post('/submit', { name: 'Home', headers: { 'X-Sent': 'hello' }, body: 'a=1&b=2' });\n    await vu.post('/bin', { name: 'Bin', body: { file: 'bin.dat' } });\n  });",
@@ -1927,7 +1885,6 @@ fn validation_events_carry_the_request_as_sent() {
     assert!(binary["requestBody"].is_null());
     assert_eq!(binary["requestBodyBase64"], "/wCA");
     assert_eq!(binary["requestBodySize"], 3);
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1964,11 +1921,7 @@ fn validation_events_keep_complete_text_and_image_bodies() {
             socket.write_all(body).unwrap();
         }
     });
-    let dir = std::env::temp_dir().join(format!(
-        "bt-validation-bodies-{}-{}",
-        std::process::id(),
-        address.port()
-    ));
+    let dir = bt_test_support::TestDir::new("validation-bodies");
     let plan = project(
         &dir,
         address,
@@ -2010,13 +1963,11 @@ fn validation_events_keep_complete_text_and_image_bodies() {
     );
     assert_eq!(samples[2]["responseImage"]["mimeType"], "image/jpeg");
     assert_eq!(samples[2]["responseImage"]["base64"], "/9j/AQ==");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn a_project_checks_the_same_from_inside_its_folder() {
-    let dir = std::env::temp_dir().join(format!("bt-process-relative-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bt_test_support::TestDir::new("process-relative");
     project(
         &dir,
         "localhost",
@@ -2024,11 +1975,11 @@ fn a_project_checks_the_same_from_inside_its_folder() {
         "{ flow: main, loops: 1 }",
     );
     for (folder, target) in [
-        (&dir, "breaktest.config.ts"),
-        (&dir, "./breaktest.config.ts"),
-        (&dir, "."),
-        (&dir.join("flows"), "../breaktest.config.ts"),
-        (&dir.join("flows"), ".."),
+        (dir.to_path_buf(), "breaktest.config.ts"),
+        (dir.to_path_buf(), "./breaktest.config.ts"),
+        (dir.to_path_buf(), "."),
+        (dir.join("flows"), "../breaktest.config.ts"),
+        (dir.join("flows"), ".."),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_bt"))
             .current_dir(folder)
@@ -2046,16 +1997,13 @@ fn a_project_checks_the_same_from_inside_its_folder() {
         let report: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(report["errors"], 0, "{target}: {text}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A folder with only a `breaktest.yaml` is not a project: every command says it needs a
 /// `breaktest.config.ts`, and nothing is written.
 #[test]
 fn a_folder_without_a_typescript_config_is_not_a_project() {
-    let dir = std::env::temp_dir().join(format!("bt-process-no-config-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("process-no-config");
     std::fs::write(dir.join("breaktest.yaml"), "name: P\n").unwrap();
     let before: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -2091,12 +2039,11 @@ fn a_folder_without_a_typescript_config_is_not_a_project() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(before.len(), after.len(), "nothing was written: {after:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     write_flow(
         &plan,
         "  await vu.get('/', { name: 'Wrong status', check: { status: 201 } });",
@@ -2130,12 +2077,11 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
             .starts_with("HTTP/1.1 200"),
         "{error}"
     );
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
     edit_config(
         &plan,
@@ -2192,12 +2138,11 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
             && report.contains("Threshold FAIL: Request Fail › Home"),
         "{report}"
     );
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
-    let (plan, _) = fixture_with_delay(Duration::from_millis(5));
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(5));
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
     edit_config(
         &plan,
@@ -2277,7 +2222,6 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
         .output()
         .unwrap();
     assert!(!bad.status.success());
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -2547,7 +2491,7 @@ fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
 #[test]
 fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     let dir = plan.parent().unwrap();
     write_flow(
         &plan,
@@ -2725,12 +2669,11 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     assert_eq!(results()[0]["status"], "interrupted");
     edit(json!({"action":"delete","ids":[orphan]}), true);
     assert_eq!(results(), json!([]));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn default_local_results_never_block_a_run_but_requested_storage_does() {
-    let (plan, _) = fixture();
+    let (_dir, plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
     edit_config(
         &plan,
@@ -2760,5 +2703,4 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
             !String::from_utf8_lossy(&required.stderr).contains("running without local results")
         );
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }

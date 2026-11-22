@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 yawc.workspace = true
@@ -63,6 +64,7 @@ socket2 = "0.6"
 # The engine integration tests write through the real sinks.
 bt-writer-db.workspace = true
 bt-writer-csv.workspace = true
+bt-test-support.workspace = true
 rcgen.workspace = true
 ureq.workspace = true
 hyper = { workspace = true, features = ["server"] }

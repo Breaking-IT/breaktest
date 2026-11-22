@@ -124,13 +124,17 @@ tool/error rendering data, the agent server's check, validate and recording tool
 projects, and an authenticated socket fixture. The counts that earlier versions of this
 document listed belonged to the YAML implementation.
 
-Authenticated end-to-end tests passed on 2026-11-11 using Codex CLI 0.166.0 and
-Claude Code 2.1.317 in the packaged macOS application, against the then YAML plans (the
-report is historical: the live-buffer editing it describes was replaced by direct file editing
-of TypeScript projects, and YAML was removed on 2026-11-17). Both edited the plan, updated the
-visible outline, validated, read the actual response body and counts, and repeated the
-workflow after resuming the same session.
-The end-to-end report is in the git history. The test exposed and fixed a Codex
-MCP approval configuration omission; a regression test covers initial and resumed
-launches. The current workflow (direct file editing of a TypeScript project) has not been
-rerun end to end with the real CLIs.
+An ignored test, `real_agents_edit_validate_and_resume` in
+`apps/studio/src-tauri/src/agent_chat_e2e.rs`, runs real chat turns with the signed-in CLIs: the
+same command line, instruction, permissions and event parsing as Studio, on a small TypeScript
+project whose target is a local HTTP server. The agent adds a body check to the flow and
+validates it (the request must reach the server), then a resumed turn in the same CLI session
+must still know which file it changed. It spends model tokens, so run it by hand:
+
+```sh
+cargo build -p bt-cli
+BT_E2E_AGENTS=codex,claude cargo test -p bt-studio real_agents -- --ignored --nocapture
+```
+
+It passed on 2026-11-22 with Codex CLI 0.169.0 and Claude Code 2.1.330. The Studio window
+itself (rendering, file reload, undo) is covered by the automated tests above, not by this run.

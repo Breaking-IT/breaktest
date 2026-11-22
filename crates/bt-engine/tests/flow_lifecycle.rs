@@ -5,10 +5,7 @@ use http_body_util::Full;
 use hyper::{Response, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 mod common;
 
@@ -60,9 +57,13 @@ fn plan_data(flows: &[(&str, Value)], test: Value) -> (Value, Arc<Mutex<Vec<Stri
 fn fixture(
     flows: &[(&str, Value)],
     test: Value,
-) -> (PathBuf, bt_plan::Loaded, Arc<Mutex<Vec<String>>>) {
+) -> (
+    bt_test_support::TestDir,
+    bt_plan::Loaded,
+    Arc<Mutex<Vec<String>>>,
+) {
     let (plan, seen) = plan_data(flows, test);
-    let dir = common::temp_dir("wp2");
+    let dir = common::temp_dir("flow-lifecycle");
     let loaded = common::load(&dir, &plan);
     (dir, loaded, seen)
 }
@@ -85,7 +86,7 @@ main.__options = {
     teardown: async (vu) => { await vu.get('/user-teardown-' + vu.state.ready); },
 };"#,
     );
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         &[
             ("before", common::flow("await vu.get('/test-setup');")),
             ("after", common::flow("await vu.get('/test-teardown');")),
@@ -104,7 +105,6 @@ main.__options = {
             "/test-teardown"
         ]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -121,7 +121,7 @@ main.__options = {{
     teardown: async (vu) => {{ await vu.get('/teardown'); }},
 }};"#
         ));
-        let (dir, p, seen) = fixture(
+        let (_dir, p, seen) = fixture(
             &[("main", main)],
             json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}),
         );
@@ -134,7 +134,6 @@ main.__options = {{
             log.iter().filter(|s| *s == "/body").count(),
             if action == "user" { 1 } else { 3 }
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -155,7 +154,7 @@ for (let i = 0; i < 3; i++) {
 await vu.get('/end');
 "#,
     );
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         &[("main", main)],
         json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2}]}),
     );
@@ -167,7 +166,6 @@ await vu.get('/end');
             "/once", "/0/1", "/1/1", "/2/1", "/end", "/0/1", "/1/1", "/2/1", "/end"
         ]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -190,7 +188,7 @@ main.__options = {
     teardown: async (vu) => { await vu.get('/cleanup'); },
 };"#,
         );
-        let (dir, p, seen) = fixture(
+        let (_dir, p, seen) = fixture(
             &[("main", main)],
             json!({"duration": duration, "flows": [workload]}),
         );
@@ -204,13 +202,12 @@ main.__options = {
         assert_eq!(count("/setup"), count("/cleanup"), "{duration}: {log:?}");
         // A user whose setup ends at the hard stop does not start the body any more.
         assert!(count("/body") > 0 && count("/body") <= count("/setup"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
 #[test]
 fn test_setup_failure_skips_load_but_still_cleans_up() {
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         &[
             (
                 "before",
@@ -225,7 +222,6 @@ fn test_setup_failure_skips_load_but_still_cleans_up() {
     );
     assert_eq!(run(&p).errors(), 1);
     assert_eq!(*seen.lock().unwrap(), vec!["/setup-failed", "/cleanup"]);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -239,12 +235,11 @@ fn test_lifecycle_supports_http2_connection_tasks() {
         json!({"setup": ["before"], "teardown": ["after"], "duration": "30s", "flows": [{"flow": "main", "loops": 1}]}),
     );
     plan["profiles"]["local"]["http"]["version"] = json!("2");
-    let dir = common::temp_dir("wp2-h2");
+    let dir = common::temp_dir("flow-lifecycle-h2");
     let p = common::load(&dir, &plan);
     assert_eq!(run(&p).errors(), 0);
     assert_eq!(
         *seen.lock().unwrap(),
         vec!["/setup-h2", "/body-h2", "/cleanup-h2"]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }

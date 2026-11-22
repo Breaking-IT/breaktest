@@ -54,7 +54,7 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
 }
 /// Runs test `test` of the plan, loaded from a new folder.
 fn run(plan: &Value) -> Summary {
-    let loaded = common::load(&common::temp_dir("wp1"), plan);
+    let loaded = common::load(&common::temp_dir("http-connections"), plan);
     bt_engine::run(
         Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
         &Options::new()
@@ -72,7 +72,7 @@ fn plan(url: &str, http: Value, body: &str) -> Value {
 }
 fn plan_with(url: &str, mut http: Value, main: Value, loops: u32) -> Value {
     http["baseUrl"] = json!(url);
-    json!({"version":3,"name":"WP1","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
+    json!({"version":3,"name":"Connections","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
 }
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
@@ -192,7 +192,7 @@ fn an_invalid_connection_limit_is_rejected_before_running() {
         common::flow("await vu.get('/');"),
         1,
     );
-    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"), &plan);
+    let loaded = bt_plan::from_json(&common::temp_dir("invalid").join("plan.json"), &plan);
     assert!(
         loaded
             .diagnostics

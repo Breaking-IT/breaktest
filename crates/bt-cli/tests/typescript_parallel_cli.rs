@@ -1,63 +1,17 @@
 //! A recorded-style project whose parallel branches are requests written in the array, checked
 //! and validated by the real CLI against a local server.
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
-};
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+use bt_test_support::{HttpServer, Response, TestDir};
+use std::process::Command;
 
 /// Answers every request with 200 and a small JSON body, until the test process ends.
 fn server() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut byte = [0];
-                while socket.read(&mut byte).unwrap_or(0) > 0 {
-                    bytes.push(byte[0]);
-                    if bytes.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                // The request's body is read, so closing does not reset the connection.
-                let request = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-                let length = request
-                    .lines()
-                    .find_map(|l| {
-                        l.strip_prefix("content-length:")
-                            .and_then(|n| n.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                let _ = socket.read_exact(&mut vec![0; length]);
-                let body = r#"{"id":"42"}"#;
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    base
+    HttpServer::start(|_| Response::json(r#"{"id":"42"}"#).close()).base_url()
 }
 
 #[test]
 fn a_project_with_requests_written_in_parallel_arrays_checks_and_validates() {
     let base = server();
-    let dir = std::env::temp_dir().join(format!(
-        "bt-cli-ts-parallel-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = TestDir::new("cli-ts-parallel");
     std::fs::create_dir_all(dir.join("flows")).unwrap();
     std::fs::write(
         dir.join("breaktest.config.ts"),
@@ -143,5 +97,4 @@ export const shop = flow({ name: "shop" }, async (vu) => {
         .find(|e| e["kind"] == "transaction")
         .unwrap_or_else(|| panic!("{stdout}"));
     assert_eq!(transaction["ok"], true, "{stdout}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
