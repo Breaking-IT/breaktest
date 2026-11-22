@@ -19,7 +19,7 @@ test('form changes retain unknown properties, key order and string types',()=>{
   assert.throws(()=>fieldValue('1.5',schemaAt(['profiles','local','http','maxConnectionsPerHost'])),/number/);
 });
 
-test('forms find nested schemas for all the form controls and structured values',()=>{
+test('forms find nested schemas for all parity controls and structured values',()=>{
   for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','flows',0,field])).length);
   for(const field of ['from','which','required','xpath','boundary']) assert.ok(schemaVariants(schemaAt([...path,'extract','token',field])).length);
   const input=schemaAt([...path,'extract','token','from']);
