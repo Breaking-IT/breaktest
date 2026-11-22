@@ -446,6 +446,7 @@ pub fn validate(kind: Kind, reply: &str) -> Result<Reply, String> {
             "put",
             "patch",
             "delete",
+            "head",
             "request",
             "sleep",
             "transaction",
@@ -889,6 +890,10 @@ mod tests {
         assert!(
             refused(Kind::PostProcessor, "{\"after\": \"vu.get(\\\"/x\\\");\"}")
                 .contains("must not call `vu.get`")
+        );
+        assert!(
+            refused(Kind::PostProcessor, "{\"after\": \"vu.head(\\\"/x\\\");\"}")
+                .contains("must not call `vu.head`")
         );
         assert!(
             refused(

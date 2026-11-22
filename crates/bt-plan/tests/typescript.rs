@@ -505,6 +505,16 @@ export default flow({}, async (user) => {
     );
 }
 
+#[test]
+fn head_extractor_names_its_request_in_generated_declarations() {
+    let text = bt_plan::typescript::vars_declaration([(
+        "flow.ts",
+        r#"vu.head("/health", { extract: { tag: { header: "etag" } } });"#,
+    )]);
+    assert!(text.contains("extracted by HEAD /health"));
+    assert!(text.contains("tag"));
+}
+
 /// The declaration of the project's variables: all-match extractors are `string[]` (or
 /// `string | string[]` next to a text source) in `ListVars`, every other known name is `string` in
 /// `KnownVars` with a comment on where it comes from; a file without such words is not parsed.

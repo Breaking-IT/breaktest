@@ -199,7 +199,7 @@ pub fn scan_vars(relative: &str, source: &str) -> Vec<VarItem> {
         Argument, AssignmentTarget, CallExpression, Expression, ObjectExpression,
         ObjectPropertyKind,
     };
-    const METHODS: [&str; 6] = ["get", "post", "put", "patch", "delete", "request"];
+    const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "request"];
     const SHOWN_VALUE: usize = 60;
     struct Scan<'a, 's> {
         source: &'s str,

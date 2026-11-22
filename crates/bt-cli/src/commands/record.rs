@@ -226,7 +226,7 @@ impl Record {
 /// be written, to `<stem>-2.har`, `<stem>-3.har`… beside it, and as a last resort to the
 /// temporary directory. Returns where it went.
 fn keep_capture(wanted: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::{ErrorKind, Write};
+    use std::io::Write;
     let stem = wanted
         .file_stem()
         .map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
@@ -234,38 +234,28 @@ fn keep_capture(wanted: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
         .extension()
         .map_or_else(|| "har".into(), |e| e.to_string_lossy().into_owned());
     let siblings = (2..100).map(|n| wanted.with_file_name(format!("{stem}-{n}.{ext}")));
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let fallback =
-        std::env::temp_dir().join(format!("bt-recording-{}-{stamp}.{ext}", std::process::id()));
-    let mut last = None;
-    for path in std::iter::once(wanted.to_path_buf())
-        .chain(siblings)
-        .chain(std::iter::once(fallback))
-    {
+    for path in std::iter::once(wanted.to_path_buf()).chain(siblings) {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-            && let Err(e) = std::fs::create_dir_all(dir)
+            && std::fs::create_dir_all(dir).is_err()
         {
-            last = Some(e);
             continue;
         }
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
-        match written {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some(e),
-            Err(e) => {
-                // A partly written file of ours is not a recording; leave nothing behind.
-                let _ = std::fs::remove_file(&path);
-                last = Some(e);
-            }
+        let Ok(mut file) = std::fs::File::create_new(&path) else {
+            continue;
+        };
+        if file.write_all(bytes).and_then(|()| file.sync_all()).is_ok() {
+            return Ok(path);
         }
+        drop(file);
+        let _ = std::fs::remove_file(path);
     }
-    Err(last.unwrap_or_else(|| ErrorKind::Other.into()))
+    let mut fallback = tempfile::Builder::new()
+        .prefix("bt-recording-")
+        .suffix(&format!(".{ext}"))
+        .tempfile()?;
+    fallback.write_all(bytes)?;
+    fallback.as_file().sync_all()?;
+    Ok(fallback.into_temp_path().keep()?)
 }
 
 #[cfg(test)]
@@ -283,6 +273,38 @@ mod tests {
         assert_eq!(std::fs::read(&second).unwrap(), b"second");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn open_failure_preserves_existing_captures() {
+        // Limit descriptors only in a child, leaving the parallel test runner unaffected.
+        const CHILD_DIR: &str = "BT_RECORD_TEST_FD_LIMIT_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let wanted = std::path::Path::new(&dir).join("capture.har");
+            let mut descriptors = Vec::new();
+            while let Ok(file) = std::fs::File::open("/dev/null") {
+                descriptors.push(file);
+            }
+            assert!(keep_capture(&wanted, b"new").is_err());
+            drop(descriptors);
+            std::fs::write(wanted.with_extension("tested"), b"").unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wanted = dir.path().join("capture.har");
+        std::fs::write(&wanted, b"original").unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", r#"ulimit -n 32 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD_DIR, dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(wanted.with_extension("tested").exists());
+        assert_eq!(std::fs::read(wanted).unwrap(), b"original");
+    }
+
     #[test]
     fn an_unwritable_folder_falls_back_to_the_temporary_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -291,6 +313,14 @@ mod tests {
         let kept = keep_capture(&blocker.join("x.har"), b"capture").unwrap();
         assert!(kept.starts_with(std::env::temp_dir()), "{}", kept.display());
         assert_eq!(std::fs::read(&kept).unwrap(), b"capture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&kept).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
         std::fs::remove_file(kept).unwrap();
     }
 }

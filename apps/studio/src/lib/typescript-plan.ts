@@ -1,3 +1,4 @@
+import { HTTP_METHODS } from "./http-methods.ts";
 import { isStreamKind, streamLabels } from "./stream-steps.ts";
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
@@ -11,8 +12,7 @@ export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
 export type TypeScriptNode = OutlineNode & { source: SourceSpan; sampleName?: string | null; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
-/** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
-export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
+export { HTTP_METHODS };
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
 export function sourceRevision(text: string): string {
   let a = 2166136261;
