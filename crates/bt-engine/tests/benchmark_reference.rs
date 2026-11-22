@@ -2,10 +2,9 @@
 mod common;
 
 use bt_plan::model::HttpVersion;
+use bt_test_support::HttpServer;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 const CHECKOUT: &str = r#"
 import { defineProject, env, flow } from "breaktest";
@@ -107,56 +106,22 @@ fn fixture_flow_compiles_with_requests_groups_assertions_and_correlations() {
         let program = bt_engine::compile(&load(&path, &[("HTTP_VERSION", version)])).unwrap();
         assert_eq!(program.http_version, expected, "{version}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A local server that answers every request `200 ok` and keeps the bodies it received.
-fn server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let kept = bodies.clone();
-    std::thread::spawn(move || {
-        for socket in listener.incoming().flatten() {
-            let kept = kept.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(socket.try_clone().unwrap());
-                let mut socket = socket;
-                loop {
-                    let mut length = 0;
-                    loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                            return;
-                        }
-                        if line == "\r\n" {
-                            break;
-                        }
-                        if let Some((name, value)) = line.split_once(':')
-                            && name.eq_ignore_ascii_case("content-length")
-                        {
-                            length = value.trim().parse().unwrap();
-                        }
-                    }
-                    let mut body = vec![0; length];
-                    reader.read_exact(&mut body).unwrap();
-                    kept.lock().unwrap().push(String::from_utf8(body).unwrap());
-                    if socket
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    (format!("http://{address}"), bodies)
+fn server() -> (String, HttpServer) {
+    let server = HttpServer::ok();
+    (server.base_url(), server)
+}
+
+/// The bodies of the requests the server received.
+fn bodies(server: &HttpServer) -> Vec<String> {
+    server.requests().iter().map(|r| r.body_text()).collect()
 }
 
 #[test]
 fn generated_fixture_numbers_reach_the_wire_body() {
-    let (base, bodies) = server();
+    let (base, srv) = server();
     let dir = common::temp_dir("fixture-numbers");
     let source = format!(
         r#"import {{ flow, defineProject }} from 'breaktest';
@@ -192,7 +157,7 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
         common::reasons(&summary)
     );
 
-    let bodies = bodies.lock().unwrap();
+    let bodies = bodies(&srv);
     assert_eq!(bodies.len(), 100);
     let mut numbers = std::collections::HashSet::new();
     for body in bodies.iter() {
@@ -218,5 +183,4 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
         numbers.len() > 90,
         "the generator must generate new test data"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }

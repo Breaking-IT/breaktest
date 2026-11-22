@@ -4,65 +4,41 @@
 //! `vu.vars.x`), and for the TypeScript written today from the old output's plan data
 //! (`old.json`). All three run on the engine against a local server that records every
 //! request's headers; an old project keeps running unchanged.
+use bt_test_support::{HttpServer, Response, TestDir};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 
 const TOKEN: &str = "fixture-csrf-token-0001";
-type Seen = Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>;
 
 /// An HTTP/1.1 server on a local port: answers every request with `ok`, `/api/csrf` with the
-/// token in `x-csrf-token`, and keeps the method, target and headers of each.
-fn server() -> (String, Seen) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let seen: Seen = Arc::default();
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let log = log.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut stream = stream;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let target = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
-                    let mut headers = BTreeMap::new();
-                    loop {
-                        let mut header = String::new();
-                        reader.read_line(&mut header).unwrap();
-                        let header = header.trim_end();
-                        if header.is_empty() {
-                            break;
-                        }
-                        let (name, value) = header.split_once(':').unwrap();
-                        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
-                    }
-                    let length: usize = headers
-                        .get("content-length")
-                        .map_or(0, |n| n.parse().unwrap());
-                    reader.read_exact(&mut vec![0; length]).unwrap();
-                    let extra = if target.contains("/api/csrf") {
-                        format!("x-csrf-token: {TOKEN}\r\n")
-                    } else {
-                        String::new()
-                    };
-                    log.lock().unwrap().push((target, headers));
-                    stream
-                        .write_all(
-                            format!("HTTP/1.1 200 OK\r\n{extra}content-length: 2\r\n\r\nok")
-                                .as_bytes(),
-                        )
-                        .unwrap();
-                }
-            });
+/// token in `x-csrf-token`.
+fn server() -> (String, HttpServer) {
+    let server = HttpServer::start(|request| {
+        let response = Response::ok("ok");
+        if request.target.contains("/api/csrf") {
+            response.header("x-csrf-token", TOKEN)
+        } else {
+            response
         }
     });
-    (address, seen)
+    (server.base_url(), server)
+}
+
+/// The method, target and (lower-cased) headers of each request the server kept, taken from it.
+fn take_seen(server: &HttpServer) -> Vec<(String, BTreeMap<String, String>)> {
+    server
+        .take_requests()
+        .into_iter()
+        .map(|r| {
+            let headers = r
+                .headers
+                .iter()
+                .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
+                .collect();
+            (format!("{} {}", r.method, r.target), headers)
+        })
+        .collect()
 }
 
 fn fixture(name: &str) -> String {
@@ -93,9 +69,8 @@ fn run(dir: &Path, file: &str, text: &str, address: &str) {
 
 #[test]
 fn old_and_new_import_output_send_the_same_headers() {
-    let (address, seen) = server();
-    let dir: PathBuf = std::env::temp_dir().join(format!("bt-header-sets-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let (address, server) = server();
+    let dir = TestDir::new("header-sets");
     let options = bt_import::har::Options {
         delay: bt_import::har::Delay::Random {
             min_ms: 1,
@@ -129,10 +104,10 @@ fn old_and_new_import_output_send_the_same_headers() {
         ("old-json.ts", old_emitted),
         ("old.ts", fixture("old.ts")),
     ] {
-        seen.lock().unwrap().clear();
+        server.clear_requests();
         run(&dir, file, &text, &address);
         // Requests that ran in parallel can arrive in any order.
-        let mut requests = std::mem::take(&mut *seen.lock().unwrap());
+        let mut requests = take_seen(&server);
         requests.sort();
         let Some(reference) = &reference else {
             assert_eq!(requests.len(), 20);
@@ -172,7 +147,6 @@ fn old_and_new_import_output_send_the_same_headers() {
         }
         assert_eq!(requests.len(), reference.len(), "{file}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn old_shim(text: &str) -> bool {

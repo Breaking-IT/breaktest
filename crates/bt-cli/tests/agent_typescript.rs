@@ -2,41 +2,16 @@
 //! <folder> --project <config>`), validating against a local test server: the failing check is
 //! found, the file is fixed on disk (as the agent does with its own file tools), and the next
 //! validation passes.
+use bt_test_support::{HttpServer, Response, TestDir};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 fn serve_json() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut byte = [0];
-                while socket.read(&mut byte).unwrap_or(0) > 0 {
-                    bytes.push(byte[0]);
-                    if bytes.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let body = r#"{"products":[{"id":"p1"}]}"#;
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    base
+    HttpServer::start(|_| Response::json(r#"{"products":[{"id":"p1"}]}"#).close()).base_url()
 }
 
 struct Mcp {
@@ -87,8 +62,7 @@ impl Drop for Mcp {
 #[test]
 fn the_chat_agent_server_validates_a_typescript_project_and_sees_the_fix() {
     let base = serve_json();
-    let dir = std::env::temp_dir().join(format!("bt-agent-ts-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TestDir::new("agent-ts");
     std::fs::create_dir_all(dir.join("flows")).unwrap();
     std::fs::write(
         dir.join("breaktest.config.ts"),
@@ -172,5 +146,4 @@ export default flow({ name: "Products" }, async (vu) => {
     assert_eq!(passed["counts"]["requestsFailed"], 0, "{passed}");
     assert!(passed["firstFailure"].is_null(), "{passed}");
     drop(mcp);
-    let _ = std::fs::remove_dir_all(&dir);
 }

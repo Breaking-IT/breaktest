@@ -2,6 +2,7 @@
 
 use bt_engine::Kind;
 use bt_engine::{Options, Summary};
+use bt_test_support::ForwardProxy;
 use serde_json::json;
 
 mod common;
@@ -286,57 +287,11 @@ fn unreachable_advertised_quic_falls_back_to_warm_http2() {
     );
 }
 
-/// A proxy that only opens tunnels (HTTP CONNECT), and counts them.
-fn tunnel_proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let tunnels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = tunnels.clone();
-    std::thread::spawn(move || {
-        for client in listener.incoming().flatten() {
-            let counter = counter.clone();
-            std::thread::spawn(move || {
-                let mut client = client;
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if client.read(&mut byte).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    head.push(byte[0]);
-                }
-                let text = String::from_utf8_lossy(&head).into_owned();
-                let Some(target) = text
-                    .strip_prefix("CONNECT ")
-                    .and_then(|rest| rest.split(' ').next())
-                else {
-                    return;
-                };
-                // The proxy resolves the name itself, as a real one does.
-                let Ok(mut server) =
-                    std::net::TcpStream::connect(target.replace("localhost", "127.0.0.1"))
-                else {
-                    return;
-                };
-                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
-                let (mut client_read, mut server_write) =
-                    (client.try_clone().unwrap(), server.try_clone().unwrap());
-                std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut client_read, &mut server_write);
-                });
-                let _ = std::io::copy(&mut server, &mut client);
-            });
-        }
-    });
-    (port, tunnels)
-}
-
 #[test]
 fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
     let (tcp, udp) = servers();
-    let (proxy_port, tunnels) = tunnel_proxy();
+    let proxy = ForwardProxy::start();
+    let proxy_port = proxy.port();
     let flow = r#"
         await vu.get('https://localhost:TCP/', {name: 'Tunnelled', check: {jsonpath: '$.proto', equals: 'tcp'}});
         await vu.get('https://localhost:TCP/', {name: 'Tunnelled again', check: {jsonpath: '$.proto', equals: 'tcp'}});
@@ -355,11 +310,7 @@ fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Own version"), (4, 0), "{summary}");
     // One tunnel per user: the second request reuses the kept-alive connection inside it.
-    assert_eq!(
-        tunnels.load(std::sync::atomic::Ordering::Relaxed),
-        2,
-        "{summary}"
-    );
+    assert_eq!(proxy.served(), 2, "{summary}");
 }
 
 #[test]
