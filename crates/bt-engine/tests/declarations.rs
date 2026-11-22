@@ -5,7 +5,8 @@
 //!
 //! The runtime side is read from the sources that define it: `FlowVu` and `FlowResponse` in
 //! `crates/bt-engine/src/script/prelude.js`, and the `__host` object that stands in for the
-//! `breaktest` module in `crates/bt-plan/src/typescript.rs`.
+//! `breaktest` module in `crates/bt-plan/src/typescript.rs`. The globals (`hash`, `cookies`, ...)
+//! are the `globalThis.X =` assignments of the prelude against the top-level `declare`s.
 use std::collections::BTreeSet;
 
 const DECLARATIONS: &str = include_str!("../../../packages/breaktest/index.d.ts");
@@ -20,13 +21,27 @@ const VU_UNDECLARED: &[(&str, &str)] = &[
         "the target of the module-level `csv()`, which the compiler calls",
     ),
     ("fail", "internal: throws the message as an error"),
+];
+
+/// Globals the prelude defines that `index.d.ts` does not declare, because TypeScript's own
+/// `lib.es*.d.ts` / `lib.dom.d.ts` already declare them (and the runtime follows those
+/// declarations).
+const GLOBALS_FROM_STANDARD_LIB: &[(&str, &str)] = &[
+    ("atob", "lib.dom"),
+    ("btoa", "lib.dom"),
     (
-        "cookies",
-        "the cookie jar; the global `cookies` is the same one",
+        "crypto",
+        "lib.dom: randomUUID, getRandomValues, subtle.digest",
     ),
+    ("console", "lib.dom; `logs` and `log` are declared here"),
+    ("structuredClone", "lib.dom"),
+    ("TextDecoder", "lib.dom"),
+    ("TextEncoder", "lib.dom"),
+    ("URL", "lib.dom"),
+    ("URLSearchParams", "lib.dom"),
     (
-        "head",
-        "undocumented shortcut for `vu.request(\"HEAD\", ...)`",
+        "vu",
+        "imported from \"breaktest\"; flows do not use it as a global",
     ),
 ];
 
@@ -192,5 +207,58 @@ fn the_parsers_find_the_known_names() {
         "wsConnect",
     ] {
         assert!(flow.contains(name), "{name} in {}", show(&flow));
+    }
+}
+
+#[test]
+fn globals_declared_are_the_globals_the_runtime_has() {
+    const ASSIGNMENT: &str = "globalThis.";
+    let runtime = names(PRELUDE.lines().filter_map(|line| {
+        let name = identifier(line.strip_prefix(ASSIGNMENT)?)?;
+        let after = line[ASSIGNMENT.len() + name.len()..].trim_start();
+        (after.starts_with('=') && !after.starts_with("==") && !name.starts_with("__"))
+            .then_some(name)
+    }));
+    let declared = names(DECLARATIONS.lines().filter_map(|line| {
+        let rest = line.strip_prefix("declare ")?;
+        let rest = ["function ", "const "]
+            .iter()
+            .find_map(|keyword| rest.strip_prefix(keyword))?;
+        identifier(rest)
+    }));
+    let standard: BTreeSet<String> = GLOBALS_FROM_STANDARD_LIB
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .collect();
+    for known in ["hash", "hmac", "cookies", "xml", "shared", "log"] {
+        assert!(runtime.contains(known), "{known} in {}", show(&runtime));
+    }
+
+    let missing: BTreeSet<_> = runtime
+        .difference(&declared)
+        .filter(|n| !standard.contains(*n))
+        .cloned()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the runtime defines the globals {}, but index.d.ts does not declare them; declare them, \
+         or list them in GLOBALS_FROM_STANDARD_LIB with the reason",
+        show(&missing)
+    );
+    let unknown: BTreeSet<_> = declared.difference(&runtime).cloned().collect();
+    assert!(
+        unknown.is_empty(),
+        "index.d.ts declares the globals {}, but the runtime does not define them",
+        show(&unknown)
+    );
+    for (name, reason) in GLOBALS_FROM_STANDARD_LIB {
+        assert!(
+            *name == "vu" || runtime.contains(*name),
+            "the global `{name}` ({reason}) is gone from the runtime: remove it from the list"
+        );
+        assert!(
+            !declared.contains(*name),
+            "the global `{name}` is declared in index.d.ts now: remove it from the list"
+        );
     }
 }
