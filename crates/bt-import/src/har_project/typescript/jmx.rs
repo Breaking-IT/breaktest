@@ -258,7 +258,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         imported.report.record(
             "Editor support",
             "Project",
-            crate::report::Outcome::Review(error),
+            crate::report::Outcome::Review(error.to_string()),
         );
     }
     Ok((module_path, imported.report))

@@ -1557,7 +1557,11 @@ impl Project {
         Ok(loaded)
     }
     /// Packs resolved native data, source files and maps. Listing the archive executes no JS.
-    pub fn pack(&self, evaluated: &str, output: &Path) -> Result<crate::pack::Packed, String> {
+    pub fn pack(
+        &self,
+        evaluated: &str,
+        output: &Path,
+    ) -> Result<crate::pack::Packed, crate::Error> {
         self.pack_with(evaluated, output, &crate::pack::Options::default())
     }
     /// [`Project::pack`] with `--include` globs and `--include-secrets` from `options`
@@ -1567,15 +1571,10 @@ impl Project {
         evaluated: &str,
         output: &Path,
         options: &crate::pack::Options,
-    ) -> Result<crate::pack::Packed, String> {
+    ) -> Result<crate::pack::Packed, crate::Error> {
         let mut warnings = Vec::new();
         let mut external = std::collections::BTreeSet::new();
-        let loaded = self.resolve(evaluated).map_err(|ds| {
-            ds.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
+        let loaded = self.resolve(evaluated).map_err(crate::Error::Diagnostics)?;
         let plan =
             serde_json::to_vec_pretty(loaded.plan.as_ref().unwrap()).map_err(|e| e.to_string())?;
         let mut files = BTreeMap::new();
@@ -1588,12 +1587,12 @@ impl Project {
             for asset in &module.assets {
                 let path = crate::load::normalise(&self.root.join(asset));
                 if !path.starts_with(&self.root) {
-                    return Err(format!("asset {asset} escapes project folder"));
+                    return Err(format!("asset {asset} escapes project folder").into());
                 }
                 if let Ok(real) = path.canonicalize()
                     && !real.starts_with(self.root.canonicalize().map_err(|e| e.to_string())?)
                 {
-                    return Err(format!("asset {asset} symlink escapes project folder"));
+                    return Err(format!("asset {asset} symlink escapes project folder").into());
                 }
                 // `csv(...)` paths: data files, left out with `exclude_data`.
                 if options.exclude_data {
@@ -1609,14 +1608,14 @@ impl Project {
                 return Err(format!(
                     "dynamic resource {} cannot be packed; use a literal project-relative path",
                     reference.relative
-                ));
+                )
+                .into());
             }
             let path = crate::load::normalise(&self.root.join(&reference.relative));
             if !path.starts_with(&self.root) {
-                return Err(format!(
-                    "resource {} escapes project folder",
-                    reference.relative
-                ));
+                return Err(
+                    format!("resource {} escapes project folder", reference.relative).into(),
+                );
             }
             if !options.include_secrets
                 && matches!(
@@ -1627,14 +1626,16 @@ impl Project {
                 return Err(format!(
                     "refusing to embed private-key/certificate resource {} in a TypeScript package",
                     reference.relative
-                ));
+                )
+                .into());
             }
             let real = path.canonicalize().map_err(|e| e.to_string())?;
             if !real.starts_with(self.root.canonicalize().map_err(|e| e.to_string())?) {
                 return Err(format!(
                     "resource {} symlink escapes project folder",
                     reference.relative
-                ));
+                )
+                .into());
             }
             if options.exclude_data && reference.what == "CSV file" {
                 external.insert(reference.relative.clone());
@@ -1658,14 +1659,12 @@ impl Project {
                 if !options.include_secrets {
                     return Err(format!(
                         "refusing to embed private-key/certificate material from {path}; pass --include-secrets to pack it"
-                    ));
+                    ).into());
                 }
                 warnings.push(format!("{path} looks like a private key or certificate and is packed (--include-secrets): whoever has the archive has it"));
             }
             if ["breaktest.project.json", "breaktest.resolved.json"].contains(&path.as_str()) {
-                return Err(format!(
-                    "asset {path} collides with reserved package metadata"
-                ));
+                return Err(format!("asset {path} collides with reserved package metadata").into());
             }
         }
         let original: Value = serde_json::from_str(evaluated).map_err(|e| e.to_string())?;

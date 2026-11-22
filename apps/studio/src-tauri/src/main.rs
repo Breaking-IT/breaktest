@@ -116,7 +116,7 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 
 #[tauri::command]
 fn enable_editor_support(dir: String) -> Result<String, String> {
-    bt_plan::editor_support::enable(Path::new(&dir))
+    bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
 /// The files and folders under `dir` (the project folder, or the folder of a plan file).
