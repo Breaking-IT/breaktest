@@ -18,7 +18,7 @@
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+  let { onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
     node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
     /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
     config?: string;
@@ -28,6 +28,7 @@
     onOpenFile?: (file: string) => void;
     /** Files were added to the project. */
     onFilesChanged?: () => void;
+    onRenameTest?: (from:string, to:string)=>void;
     onRenameProfile?: (from:string, to:string)=>void;
   } = $props();
 
@@ -306,7 +307,7 @@
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

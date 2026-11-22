@@ -120,6 +120,7 @@ fn new_user_each_iteration_loses_the_session() {
     // carry it over, so asking for the previous order in the next iteration is refused.
     let main = common::flow(
         r#"
+        await vu.get('/api/home', {name: vu.vars.orderId ? 'Returning user' : 'New user'});
         await vu.get(`/api/orders/${vu.vars.orderId ?? 'none'}`, {name: 'Previous order', check: {status: [200, 401]}, extract: {seen: {jsonpath: '$.status', default: 'refused'}}});
         await vu.get('/api/home', {name: `Seen ${vu.vars.seen}`});
         await vu.post('/api/checkout', {name: 'Pay', json: {email: 'a@b.c'}, extract: {orderId: {jsonpath: '$.id'}}});
@@ -136,7 +137,11 @@ fn new_user_each_iteration_loses_the_session() {
     let keep = run("keep", &plan(false), options());
     // First iteration has no order yet; the next two see their own order.
     assert_eq!(count(&keep, Kind::Request, "Seen paid").0, 2, "{keep}");
-    let fresh = run("fresh", &plan(true), options());
+    let mut fresh_flow = main.clone();
+    fresh_flow["newUserEachIteration"] = json!(true);
+    let fresh_plan = single(&base, fresh_flow, once(3));
+    let fresh = run("fresh", &fresh_plan, options());
+    assert_eq!(count(&fresh, Kind::Request, "New user").0, 3, "{fresh}");
     assert_eq!(count(&fresh, Kind::Request, "Seen refused").0, 3, "{fresh}");
 }
 

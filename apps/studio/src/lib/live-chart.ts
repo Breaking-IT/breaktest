@@ -1,7 +1,7 @@
 import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 
-export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
+export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors";
 export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
@@ -12,7 +12,7 @@ const metricFormats = new Map<number, Intl.NumberFormat>();
 export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
   if (value == null) return "—";
   if (unit === "RPS") return rateFormat.format(value);
-  if (unit === "TPS") return transactionRateFormat.format(value);
+  if (unit === "TPS" || unit === "samples/s") return transactionRateFormat.format(value);
   const digits = unit === "ms" ? timingDecimals : 2;
   let format = metricFormats.get(digits);
   if (!format) {
@@ -134,7 +134,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   type Group = keyof typeof names;
   const rates = (name?: string, group:Group="requests"): Series => {
     return {
-      name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
+      name: name ?? "Requests per second", unit: group === "custom" ? "samples/s" : group === "transactions" ? "TPS" : "RPS",
       avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(alreadyBucketed ? .000001 : 1,end-start) : null,
       values: buckets.map(b => {
         const count = name === undefined ? b.count : b[group].get(name)?.count ?? 0;
@@ -165,6 +165,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   };
   const requests = [...names.requests].sort();
   const transactions = [...names.transactions].sort();
+  const custom = [...names.custom].sort();
   const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
   const overviewRate = { ...rates(), color: "#41ae86" };
   const latency=times();
@@ -176,7 +177,10 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     { title: "RPS per request", series: requests.map(n=>rates(n)) },
     { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
-    ...(names.custom.size ? [{ title: "Custom sample response time", series: [...names.custom].sort().map(n => times(n, "custom")) }] : []),
+    ...(custom.length ? [
+      { title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
+      { title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
+    ] : []),
   ] };
 }
 
@@ -223,12 +227,14 @@ export function compactLiveTicks(ticks: Tick[]): Tick[] {
   return [...older,...recent];
 }
 
+export const scatterLimit = 100_000;
+
 /** Merge the DB snapshot with the live tail. The store's durations are in
  * milliseconds. Preserve live microseconds and genuine same-millisecond twins. */
 export function mergeScatterSamples(history: RawPoint[], live: RawPoint[]): RawPoint[] {
-  const limit = 4096;
-  if (!history.length || (live.length === limit && live[0][0] > history[history.length - 1][0])) return live;
-  if (!live.length || history[history.length - 1][0] < live[0][0]) return [...history, ...live].slice(-limit);
+  if (!history.length) return live.slice(0, scatterLimit);
+  if (history.length === scatterLimit && (!live.length || history[history.length - 1][0] < live[0][0])) return history;
+  if (!live.length || history[history.length - 1][0] < live[0][0]) return [...history, ...live].slice(0, scatterLimit);
   const identity = ([at, us, ok]: RawPoint) => at + "/" + Math.floor(us / 1000) + "/" + (ok !== false);
   const counts = new Map<string, number>();
   for (const sample of live) {
@@ -242,5 +248,5 @@ export function mergeScatterSamples(history: RawPoint[], live: RawPoint[]): RawP
     counts.set(key, matches - 1);
     return false;
   });
-  return [...previous, ...live].sort((a,b) => a[0] - b[0]).slice(-limit);
+  return [...previous, ...live].sort((a,b) => a[0] - b[0]).slice(0, scatterLimit);
 }

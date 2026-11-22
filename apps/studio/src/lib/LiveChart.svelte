@@ -73,7 +73,10 @@
   // Normalize saved paths against the measured domain once per report. Only their
   // transform and the live edge move between reports.
   const measuredEnd = $derived(running ? Math.max(0.1,reportedEnd) : reportedEnd || 1);
-  const range=$derived<TimeRange>(zoom ?? [0, liveSeconds === undefined ? measuredEnd : Math.max(0.025,liveSeconds)]);
+  // Present the live axis just behind wall time so a one-second sample tween stays near the edge.
+  const liveEdge = $derived(liveSeconds === undefined ? measuredEnd :
+    Math.max(0.025, endpoint.current.time, liveSeconds - Math.min(0.9, liveSeconds * 0.45)));
+  const range=$derived<TimeRange>(zoom ?? [0, liveEdge]);
   const measuredRange=$derived<TimeRange>(zoom ?? [0,measuredEnd]);
   // Only label positions move per frame. Choose labels on a coarser clock.
   const tickEnd = $derived(liveSeconds === undefined || zoom ? measuredEnd : liveTickEnd(range[1]));
@@ -174,6 +177,15 @@
       el.hidePopover();
     }};
   }
+  function isolatedPoints(s:Series) {
+    let path = "";
+    for (let i=0; i<s.values.length; i++) {
+      const value = s.values[i];
+      if (value == null || s.values[i-1] != null || s.values[i+1] != null || (!s.times && i === s.values.length-1)) continue;
+      path += "M"+measuredX(s.times?.[i] ?? times[i]).toFixed(2)+" "+value+"h0";
+    }
+    return path;
+  }
   function path(s:Series) {
     let start = true, d = "";
     s.values.forEach((v,i) => {
@@ -220,6 +232,7 @@
               {#if value!=null && value>0 && i < times.length-1}<rect x={from+0.5} y="0" width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
+          <path d={isolatedPoints(row)} fill="none" stroke={row.color} stroke-width="2.8" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           {/if}
           </g>
@@ -268,7 +281,7 @@
         </tr>
       {/each}
     </tbody></table></div>
-  {:else}<div class="plot empty-plot"><span class="dim">{loading ? "Loading chart…" : "Waiting for samples…"}</span></div>{/if}
+  {:else}<div class="empty-plot"><span class="dim">{loading ? "Loading chart…" : running ? "Waiting for samples…" : "No samples"}</span></div>{/if}
 {/snippet}
 <figure bind:this={card} ondblclick={doubleClick}>
   {#if !expanded}{@render chart()}{/if}
@@ -278,7 +291,8 @@
 {/if}
 <style>
   .plot{position:relative;aspect-ratio:580/184;min-height:126px}
-  .empty-plot{display:grid;place-items:center}
+  .empty-plot{padding:8px 0 2px;font-size:12px}
+  figure:has(.empty-plot){align-self:start}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
   figcaption{display:flex;justify-content:space-between;align-items:center}

@@ -118,9 +118,6 @@ impl User<'_> {
         op: &SocketOperation,
         tx: Option<&Tx>,
     ) -> Option<(NativeResponse, Option<String>)> {
-        if let Some(limit) = &self.max_rate {
-            self.throttle(limit).await;
-        }
         if self.run_stopped() {
             return None;
         }

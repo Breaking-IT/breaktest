@@ -1457,7 +1457,7 @@ impl Emitter<'_> {
                         line(out, depth + 1, &format!("vu.state[{key}] = Date.now();"));
                         line(out, depth, "}");
                     }
-                    _ => self.mark(out, depth, Status::LeftOut, "throttle", &format!("JMeter let all users together pass here at most {rate} (Constant Throughput Timer); a TypeScript flow has no shared limit. A workload's `maxRate` limits a whole flow")),
+                    _ => self.mark(out, depth, Status::LeftOut, "throttle", &format!("JMeter let all users together pass here at most {rate} (Constant Throughput Timer); a TypeScript flow has no shared limit")),
                 }
             }
             Step::EndIfFailed(level) => {

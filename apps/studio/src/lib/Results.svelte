@@ -25,7 +25,7 @@
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
 
   let {
-    onNavigate, onScatter, savedRun=null, runName, onNewRun, historyHeading, historyAction, history, scatterMessage, finalStatistics,
+    onNavigate, onScatter, savedRun=null, runName, onNewRun, historyHeading, historyAction, history, scatterMessage,
     pending,
     phase,
     mode,
@@ -45,7 +45,7 @@
     initialPick = -1,
     onRequestEdit,
     details,
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; finalStatistics?:import("svelte").Snippet; history?:{id:string;rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -354,9 +354,9 @@
     {@render historyHeading?.()}
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
-      {#if summary?.thresholds?.length}<ResultStatus rules={summary.thresholds} name={runName} showLabel />{/if}
+      {#if summary?.thresholds?.length || history?.status === "failed" || (!running && exitCode != null && exitCode !== 0)}<ResultStatus status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds} name={runName} showLabel />{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
-      {#if !history}<RunLog lines={logs} />{/if}
+      {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
       <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedGraphs?.width ?? graphs.autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
@@ -492,7 +492,6 @@
           {/each}
         </tbody>
       </table>
-      {@render finalStatistics?.()}
       <RunErrors errors={runErrors} {plan} {api}/>
       {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}

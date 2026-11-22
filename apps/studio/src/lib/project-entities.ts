@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { indentWidth } from "./editor-files.ts";
 import {
-  parseSource,
+  parseSource, selected, withoutRecordings,
   RESERVED,
   typescriptOutline,
   type TypeScriptNode,
@@ -474,4 +474,59 @@ export function renameProfile(sources: Sources, from: string, to: string): Patch
     if (after !== before) patches.push(valid(file,before,after));
   }
   return patches;
+}
+
+function testProperty(source: string, from: string, to: string) {
+  const root = parseSource(source, "breaktest.config.ts");
+  const tests = collection(root, "tests");
+  const named = tests.properties.map(p => {
+    if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) {
+      throw new Error("Edit computed test names in Code.");
+    }
+    return { key: p.name.text, property: p };
+  });
+  const item = named.find(p => p.key === from)?.property;
+  if (!item) throw new Error("Select the test again.");
+  if (named.some(p => p.key === to)) throw new Error("That test name already exists.");
+  return {root, item};
+}
+
+export function renameTest(sources: Sources, from: string, to: string): Patch[] {
+  to = to.trim();
+  if (!to) throw new Error("Enter a test name.");
+  const source = sources[""];
+  const {root,item} = testProperty(source,from,to);
+  return [valid("", source, source.slice(0,item.name.getStart(root)) + quoted(to,root) + source.slice(item.name.end))];
+}
+
+export function duplicateEntity(sources: Sources, outline: OutlineNode[], node: OutlineNode) {
+  const file = node.file ?? "";
+  const source = sources[file];
+  const taken = new Set(outline.filter(n => n.kind === node.kind).map(n => n.label));
+  let label = node.label + " copy";
+  for (let i = 2; taken.has(label); i++) label = node.label + " copy " + i;
+  let after: string;
+  if (node.kind === "test") {
+    const {root,item} = testProperty(source,node.label,label);
+    const at = item.getStart(root);
+    const indent = source.slice(source.lastIndexOf("\n",at)+1,at).match(/^\s*/)?.[0] ?? "";
+    after = source.slice(0,item.end) + ",\n" + indent + quoted(label,root) + ": " + item.initializer.getText(root) + source.slice(item.end);
+  } else {
+    const {root, syntax} = selected(source,node);
+    const expr = ts.isExportAssignment(syntax) ? syntax.expression : ts.isVariableStatement(syntax) ? syntax.declarationList.declarations[0]?.initializer : undefined;
+    if (!expr || !ts.isCallExpression(expr) || expr.expression.getText(root) !== "flow") throw new Error("Select the flow again.");
+    const options = expr.arguments[0];
+    if (!options || !ts.isObjectLiteralExpression(options)) throw new Error("Edit computed flow options in Code.");
+    const name = options.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText(root).replace(/^['"]|['"]$/g,"") === "name");
+    const insert = options.end - 1;
+    const separator = options.properties.length && !options.properties.hasTrailingComma ? ", " : "";
+    const rename = name && ts.isPropertyAssignment(name)
+      ? {start: name.initializer.getStart(root), end: name.initializer.end, text: quoted(label,root)}
+      : {start: insert, end: insert, text: separator + "name: " + quoted(label,root)};
+    const code = withoutRecordings(root,source,expr,[rename]);
+    let binding = "flowCopy";
+    for (let i = 2; new RegExp("\\b" + binding + "\\b").test(source); i++) binding = "flowCopy" + i;
+    after = source.trimEnd() + "\n\nexport const " + binding + " = " + code + ";\n";
+  }
+  return { label, patches: [valid(file,source,after)] };
 }

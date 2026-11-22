@@ -1,7 +1,6 @@
 //! Checks on tests and their flow entries.
 
 use super::*;
-use crate::duration::parse_rate;
 
 impl Checker<'_> {
     pub(super) fn tests(&mut self) {
@@ -25,6 +24,18 @@ impl Checker<'_> {
                     || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0)
                 {
                     self.error(0, &path, "invalid-threshold", "threshold limits must be finite and nonnegative; errorPct must be between 0 and 100");
+                }
+                if let Some(parent) = &rule.transaction
+                    && (parent.trim().is_empty()
+                        || rule.name.is_none()
+                        || rule.scope != ThresholdScope::Request)
+                {
+                    self.error(
+                        0,
+                        &path,
+                        "invalid-threshold",
+                        "transaction requires an exact request name and enclosing transaction name",
+                    );
                 }
                 if rule.aggregation == Some(ThresholdAggregation::Individual) && rule.name.is_some()
                 {
@@ -142,20 +153,6 @@ impl Checker<'_> {
         w: &Workload,
         test_duration: std::time::Duration,
     ) {
-        match (&w.max_rate, w.rate_scope) {
-            (Some(rate), _) => {
-                if let Err(message) = parse_rate(rate) {
-                    self.error(0, &at(here, &["maxRate"]), "rate", message);
-                }
-            }
-            (None, Some(_)) => self.error(
-                0,
-                &at(here, &["rateScope"]),
-                "workload",
-                "`rateScope` needs `maxRate`",
-            ),
-            (None, None) => {}
-        }
         let stages = at(here, &["stages"]);
         // The last stage holds until the test ends, whatever its `hold` says.
         if let Some(last) = w.stages.last()

@@ -739,16 +739,16 @@ fn apply(
                 }
                 let content = read_file(dir, &file, notes).unwrap_or_default();
                 if rest.starts_with('<') {
-                    command.form.push(Param { name: field.to_owned(), value: content, file_name: None, content_type });
+                    command.form.push(Param { source_file: None, name: field.to_owned(), value: content, file_name: None, content_type });
                 } else {
-                    command.form.push(Param { name: field.to_owned(), value: content, file_name: Some(file_name), content_type });
+                    command.form.push(Param { source_file: Some(file.to_owned()), name: field.to_owned(), value: content, file_name: Some(file_name), content_type });
                 }
             } else {
                 let (text, content_type) = match rest.split_once(";type=") {
                     Some((t, ct)) if name == "form" => (t.to_owned(), Some(ct.to_owned())),
                     _ => (rest.to_owned(), None),
                 };
-                command.form.push(Param { name: field.to_owned(), value: text.trim_matches('"').to_owned(), file_name: None, content_type });
+                command.form.push(Param { source_file: None, name: field.to_owned(), value: text.trim_matches('"').to_owned(), file_name: None, content_type });
             }
         }
         "get" => command.get = true,

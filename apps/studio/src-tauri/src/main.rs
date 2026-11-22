@@ -242,6 +242,78 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
     )
 }
 
+/// Import into an existing editor buffer without writing a project or performing a request.
+#[tauri::command]
+fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String> {
+    use serde_json::{Map, Value, json};
+    let parsed = bt_import::curl::parse(
+        &text,
+        Path::new(&plan).parent().ok_or("Missing project folder")?,
+    )?;
+    let http = &parsed.har.connection;
+    let mut notes = parsed.notes;
+    if http.proxy.is_some()
+        || !http.auth.is_empty()
+        || !http.hosts.is_empty()
+        || http.client_certificate.is_some()
+    {
+        notes.push("Configure the curl authentication, proxy, host mappings or client certificate on the active profile.".into());
+    }
+    let mut calls = Vec::new();
+    for entry in parsed.har.entries {
+        let mut options = Map::new();
+        let headers: Map<_, _> = entry
+            .headers
+            .into_iter()
+            .map(|(k, v)| (k.to_lowercase(), Value::String(v)))
+            .collect();
+        if !headers.is_empty() {
+            options.insert("headers".into(), headers.into());
+        }
+        if let Some(post) = entry.post {
+            if let Some(text) = post.text {
+                options.insert("body".into(), text.into());
+            } else if !post.params.is_empty() {
+                let mut fields = Map::new();
+                let mut files = Vec::new();
+                for p in post.params {
+                    if let Some(file) = p.source_file {
+                        files.push(json!({"name":p.name,"file":file,"filename":p.file_name,"contentType":p.content_type}));
+                    } else {
+                        fields.insert(p.name, p.value.into());
+                    }
+                }
+                options.insert(
+                    "body".into(),
+                    json!({"multipart":{"fields":fields,"files":files}}),
+                );
+            }
+        }
+        if http.follow_redirects {
+            options.insert("followRedirects".into(), true.into());
+        }
+        if let Some(ms) = http.connect_timeout_ms {
+            options.insert("connectTimeout".into(), format!("{ms}ms").into());
+        }
+        if let Some(ms) = http.response_timeout_ms {
+            options.insert("timeout".into(), format!("{ms}ms").into());
+        }
+        if let Some(version) = &http.version {
+            options.insert("version".into(), json!(version));
+        }
+        calls.push(format!(
+            "vu.request({}, {}, {})",
+            json!(entry.method),
+            json!(entry.url),
+            Value::Object(options)
+        ));
+    }
+    if calls.is_empty() {
+        return Err("No requests found in the curl commands.".into());
+    }
+    Ok(json!({"calls":calls,"notes":notes}))
+}
+
 #[derive(Serialize)]
 struct JmxImported {
     path: String,
@@ -532,12 +604,27 @@ fn open_external(target: &std::ffi::OsStr) -> Result<(), String> {
     Ok(())
 }
 
+fn result_size(path: &Path) -> Option<u64> {
+    let meta = path.symlink_metadata().ok()?;
+    if meta.is_symlink() {
+        return Some(0);
+    }
+    if meta.is_file() {
+        return Some(meta.len());
+    }
+    std::fs::read_dir(path).ok()?.try_fold(0u64, |size, entry| {
+        size.checked_add(result_size(&entry.ok()?.path())?)
+    })
+}
+
 /// The saved runs of the project at `path` (its results directory), or what Studio's results
 /// view reads of one of them: its dashboard, the samples of one `series`, or the statistics or
 /// chart of a time `range`.
 #[tauri::command]
 async fn result_history(
     path: String,
+    sizes: Option<bool>,
+    log_offset: Option<u64>,
     id: Option<String>,
     series: Option<bt_results::Series>,
     range: Option<[f64; 2]>,
@@ -545,7 +632,22 @@ async fn result_history(
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
+        if let (Some(offset), Some(id)) = (log_offset, id.as_deref()) {
+            return Ok(tauri::ipc::Response::new(json(&bt_results::log_page(
+                &root, id, offset,
+            )?)?));
+        }
         let text = match (id, series, range, chart_width) {
+            (None, ..) if sizes == Some(true) => {
+                let mut rows = Vec::new();
+                for record in bt_results::list(&root)? {
+                    let bytes = result_size(&root.join(record.id()));
+                    let mut row = serde_json::to_value(record).map_err(|e| e.to_string())?;
+                    row["sizeBytes"] = bytes.into();
+                    rows.push(row);
+                }
+                json(&rows)?
+            }
             (None, ..) => json(&bt_results::list(&root)?)?,
             (Some(id), Some(series), range, _) => {
                 json(&bt_results::scatter(&root, &id, &series, range)?)?
@@ -731,6 +833,7 @@ fn main() {
             har_analyze,
             har_import,
             curl_import,
+            curl_requests,
             har_correlations,
             recorder_settings::recorder_settings_load,
             recorder_settings::recorder_settings_save,
@@ -1031,6 +1134,22 @@ mod typescript_import_tests {
         assert!(error.contains("an import makes a project"), "{error}");
         assert!(!dir.join("shop.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn curl_paste_returns_only_request_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = dir.path().join("breaktest.config.ts");
+        let result = curl_requests(
+            "curl --max-time 2 -H 'X-Test: yes' --data-raw hello https://example.test/a".into(),
+            plan.display().to_string(),
+        )
+        .unwrap();
+        let call = result["calls"][0].as_str().unwrap();
+        assert!(call.contains(r#""POST", "https://example.test/a""#));
+        assert!(call.contains(r#""timeout":"2000ms""#));
+        assert!(call.contains(r#""body":"hello""#));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

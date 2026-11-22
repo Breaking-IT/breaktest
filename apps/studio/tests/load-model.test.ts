@@ -113,7 +113,7 @@ test('the chart follows stages, holds the last one to the test duration and cuts
       { flow: 'browse', name: 'Browsers', stages: [{ users: 10, ramp: '30s', hold: '2m' }, { users: 20, ramp: '1m' }] },
       { flow: 'checkout', model: 'open', stages: [{ rate: '6/min', ramp: '10m' }] },
       { flow: 'smoke' },
-      { flow: 'late', startAfter: '9m', stages: [{ users: 4, ramp: '2m' }] },
+      { flow: 'late', stages: [{ users: 0, hold: '9m' }, { users: 4, ramp: '2m' }] },
     ],
   }, (id) => id === 'checkout' ? 'Purchase' : id);
   assert.equal(duration, 600);
@@ -123,7 +123,7 @@ test('the chart follows stages, holds the last one to the test duration and cuts
   assert.equal(series[1].model, 'open');
   assert.deepEqual(series[1].points, [[0, 0], [0, 0.1], [600, 0.1]]);
   assert.deepEqual(series[2].points, [[0, 0], [0, 1], [600, 1]]);
-  assert.deepEqual(series[3].points, [[540, 0], [600, 2]]);
+  assert.deepEqual(series[3].points, [[0, 0], [540, 0], [600, 2]]);
 });
 
 test('stages that end at zero end the entry; in a sequence the next one starts there', () => {

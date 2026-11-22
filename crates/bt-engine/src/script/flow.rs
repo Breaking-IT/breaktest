@@ -1818,7 +1818,7 @@ pub(super) fn csv_callback(
             let (mut rows, warnings) = crate::csvrows::fit(&path, expected, headers.len(), records);
             for warning in warnings {
                 if runtime.csv_warned.lock().unwrap().insert(warning.clone()) {
-                    eprintln!("warning: {warning}");
+                    crate::run_log::stderr(format_args!("warning: {warning}"));
                 }
             }
             if spec.order == Some(bt_plan::model::CsvOrder::Random) {

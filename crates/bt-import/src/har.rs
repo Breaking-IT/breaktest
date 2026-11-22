@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone)]
 pub struct Param {
+    /// Original local upload path when parsed from curl.
+    pub source_file: Option<String>,
     pub name: String,
     pub value: String,
     pub file_name: Option<String>,
@@ -211,6 +213,7 @@ pub fn from_root(root: &Value) -> Result<Har, String> {
                         params
                             .iter()
                             .map(|param| Param {
+                                source_file: None,
                                 name: text(&param["name"]),
                                 value: text(&param["value"]),
                                 file_name: param["fileName"].as_str().map(str::to_owned),

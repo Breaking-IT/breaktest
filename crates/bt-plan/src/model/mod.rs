@@ -282,6 +282,9 @@ pub struct Flow {
     /// on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_error: Option<OnError>,
+    /// Start each closed-model iteration with a fresh virtual user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_user_each_iteration: Option<bool>,
     /// Profile settings this flow replaces, whichever profile runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Overrides>,

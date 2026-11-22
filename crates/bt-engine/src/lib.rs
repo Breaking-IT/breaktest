@@ -13,6 +13,7 @@ mod lean;
 mod metrics;
 mod program;
 mod runner;
+pub mod run_log;
 mod script;
 mod settings;
 mod sse;

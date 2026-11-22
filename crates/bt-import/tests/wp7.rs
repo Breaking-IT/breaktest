@@ -47,7 +47,7 @@ fn throughput_timers_become_rate_limits_and_timers_take_variables() {
     let (plan, imported) = import("throughput.jmx");
     let workload = &plan["tests"]["load"]["flows"][0];
     // At the top of the thread group: the whole workload's rate.
-    assert_eq!(workload["maxRate"], "120/min", "{:#}", imported.plan);
+    assert!(workload.get("maxRate").is_none());
     assert!(workload.get("rateScope").is_none());
     let steps = steps(&plan);
     // In a controller: one throttle at its start, the rate shared over its two samplers.
@@ -70,10 +70,10 @@ fn throughput_timers_become_rate_limits_and_timers_take_variables() {
         json!({ "random": { "min": "300ms", "max": "500ms" } })
     );
     assert_eq!(steps[5]["think"], "${seconds}000ms");
-    assert_eq!(tally(&imported, "ConstantThroughputTimer").converted, 1);
+    assert_eq!(tally(&imported, "ConstantThroughputTimer").converted, 0);
     assert_eq!(
         tally(&imported, "ConstantThroughputTimer").review,
-        1,
+        2,
         "the split over two samplers is noted"
     );
     assert_eq!(tally(&imported, "PreciseThroughputTimer").converted, 1);
@@ -106,7 +106,7 @@ fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     // closes it.
     assert_eq!(
         by_flow("delayed"),
-        &json!({ "flow": "delayed", "stages": [{ "users": 4, "ramp": "10s", "hold": "110s" }, { "users": 0 }], "startAfter": "30s" })
+        &json!({ "flow": "delayed", "stages": [{ "users": 0, "hold": "30s" }, { "users": 4, "ramp": "10s", "hold": "110s" }, { "users": 0 }] })
     );
     // A phase that keeps the number of users is the `hold` of the stage before it.
     assert_eq!(

@@ -4,6 +4,7 @@
   import EditRun from "./EditRun.svelte";
   import Dropdown from "./Dropdown.svelte";
   import ResultStatus from "./ResultStatus.svelte";
+  import RunLog from "./RunLog.svelte";
   import Results from "./Results.svelte";
   import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
   let {api, plan, tests, revision}: {api:Backend; plan:string; tests:string[]; revision:number} = $props();
@@ -94,9 +95,6 @@
     const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
     return seconds != null && Number.isFinite(seconds) && seconds >= 0 ? formatDuration(seconds) : "—";
   }
-  const fields = [["count","Count"],["errors","Errors"],["min","Min"],["avg","Avg"],["p50","P50"],["p75","P75"],
-    ["p90","P90"],["p95","P95"],["p99","P99"],["max","Max"]] as const;
-  const groups = ["requests","transactions"] as const;
   let rawPoints = $state.raw(new Map<string,RawPoint[]>());
   let scatterMessage = $state("");
   let scatterVersion = 0;
@@ -127,7 +125,7 @@
   {#snippet allRuns()}<button onclick={backToList}>All runs</button>{/snippet}
   {#if transferError}<p class="bad" role="alert">{transferError}</p>{/if}
   {#if selected}
-    {#if !selected.totals || loadError}<header>{@render heading(selected)}{@render allRuns()}</header>{/if}
+    {#if !selected.totals || loadError}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
     {#if selected.error}<p class="bad">{selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError}</p>
     {:else if selected.totals}
@@ -139,22 +137,6 @@
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>
             {#snippet historyHeading()}{#if selected}{@render heading(selected)}{/if}{/snippet}
             {#snippet historyAction()}{@render allRuns()}{/snippet}
-            {#snippet finalStatistics()}
-              {#if data}<details class="final-stats"><summary>Final statistics</summary>
-                {#each groups as group}
-                  {#if data.finalStatistics[group].length}
-                    <h3>{group==="requests" ? "Requests" : "Transactions"}</h3>
-                    <p class="dim">Response times in milliseconds · {number(selected?.totals?.[group].maxRpm)} peak passed per minute</p>
-                    <div class="scroll"><table>
-                      <thead><tr><th>Name</th>{#each fields as [,label]}<th>{label}</th>{/each}</tr></thead>
-                      <tbody><tr><th>Overall</th>{#each fields as [field]}<td>{number(selected?.totals?.[group][field])}</td>{/each}</tr>
-                        {#each data.finalStatistics[group] as row}<tr><th>{row.parent ? row.parent+" / " : ""}{row.name}</th>{#each fields as [field]}<td>{number(row[field])}</td>{/each}</tr>{/each}
-                      </tbody>
-                    </table></div>
-                  {/if}
-                {/each}
-              </details>{/if}
-            {/snippet}
           </Results>
         </div>
       {/key}
@@ -206,7 +188,10 @@
   .scroll { overflow-x:auto } table { border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums }
   th,td { text-align:right;padding:10px;border-bottom:1px solid var(--line);white-space:nowrap }
   th:first-child {text-align:left} thead th,small {color:var(--dim)} small {display:block;white-space:normal;font-weight:normal}
-  .final-stats {margin:14px 0;font-size:12px;}
-  .final-stats summary {cursor:pointer;}
+  .runs tbody tr {position:relative}
+  .runs tbody tr:hover {background:var(--bg)}
+  .runs .name::after {content:"";position:absolute;inset:0;cursor:pointer}
+  .runs tbody td :global(button), .runs tbody input {position:relative;z-index:1}
+  .runs th:nth-child(3),.runs td:nth-child(3) {text-align:center}
   .name {border:none;color:var(--accent);background:none;padding:0}
 </style>

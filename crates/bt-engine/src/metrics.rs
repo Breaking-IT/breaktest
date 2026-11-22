@@ -434,6 +434,7 @@ impl Recorder {
 
     pub fn diagnostic(&mut self, name: &str, message: &str, source_path: Option<&[String]>) {
         self.script_errors += 1;
+        crate::run_log::record(format_args!("[error] {name}: {message}"));
         if self.json {
             println!(
                 "{}",
@@ -726,8 +727,8 @@ impl Recorder {
             }
         }
         if self.retain_summary {
-            // Studio identifies each live series by parent as well as name.
-            let parent = self.window.as_ref().and(sample.parent).map(str::to_owned);
+            // Thresholds and Studio both identify requests by their enclosing transaction.
+            let parent = sample.parent.map(str::to_owned);
             let key = (sample.kind, sample.name.to_owned(), parent);
             let stats = self
                 .entries
@@ -954,7 +955,10 @@ impl fmt::Display for Summary {
                 "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
                 if result.passed { "PASS" } else { "FAIL" },
                 rule.scope,
-                rule.name.as_deref().unwrap_or("(all)"),
+                rule.transaction.as_ref().map_or_else(
+                    || rule.name.as_deref().unwrap_or("(all)").to_owned(),
+                    |tx| format!("{tx} › {}", rule.name.as_deref().unwrap_or("(all)"))
+                ),
                 rule.metric,
                 measured,
                 rule.condition,

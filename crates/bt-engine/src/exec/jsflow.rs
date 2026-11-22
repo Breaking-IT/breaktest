@@ -472,7 +472,6 @@ impl<'p> User<'p> {
                         let ops = &ops;
                         waiting.push(Box::pin(async move{
                             let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
-                            if let Some(limit)=&self.max_rate{self.throttle(limit).await;}
                             if self.run_stopped() { return (resolver,Settle::Undefined,None); }
                             let mut handle=None;
                             let mut responded=false;

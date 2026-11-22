@@ -63,7 +63,7 @@ pub(crate) struct Scope {
     pub extract: Vec<(String, Value)>,
     pub asserts: Vec<Value>,
     /// Rate limits (Constant / Precise Throughput Timer) found at this level, as
-    /// `{rate, scope}`; `walk` turns them into a `throttle` or the workload's `maxRate`.
+    /// `{rate, scope}`; `walk` turns them into a `throttle` step.
     pub throttles: Vec<Value>,
     /// Variables to set back to their default after each request here (see `extractor`).
     pub restore: Vec<(String, Value)>,
@@ -92,10 +92,6 @@ pub(crate) struct Converter<'a> {
     pub base: Option<String>,
     /// Set while `walk` is at the top of a thread group: a rate limit there is the workload's.
     pub at_group_top: bool,
-    /// The rate limit found at the top of the thread group being converted.
-    pub group_rate: Option<Value>,
-    /// Flow id to its workload's rate limit.
-    pub flow_rates: HashMap<String, Value>,
     /// Flow id to the `onError` its thread group settings ask for.
     pub flow_on_error: HashMap<String, &'static str>,
     /// Names of loops whose `__jm__<name>__idx` the plan reads.
@@ -336,6 +332,7 @@ impl<'a> Converter<'a> {
                         Some(limit) => scope.throttles.push(limit),
                         // A target of 0 does nothing in JMeter either.
                         None if child.text("throughput").trim().parse::<f64>() == Ok(0.0) => {}
+                        None if self.at_group_top => {}
                         None => scope.data_steps.push(self.not_converted(child)),
                     }
                 }
@@ -405,15 +402,10 @@ impl<'a> Converter<'a> {
         let mut scope = outer.clone();
         scope.throttles.clear();
         self.collect(children, &mut scope);
-        let top = std::mem::take(&mut self.at_group_top);
+        self.at_group_top = false;
         let throttles = std::mem::take(&mut scope.throttles);
         let mut steps = std::mem::take(&mut scope.data_steps);
-        if top {
-            // At the top of a thread group the limit covers all its requests: `maxRate`.
-            self.group_rate = throttles.into_iter().last();
-        } else {
-            steps.extend(throttles.into_iter().map(throttle_step));
-        }
+        steps.extend(throttles.into_iter().map(throttle_step));
         for child in children {
             let kind = kind(&child.class);
             if matches!(
@@ -645,12 +637,7 @@ impl<'a> Converter<'a> {
             self.path.push(group.name.clone());
             self.data.clear();
             self.at_group_top = true;
-            self.group_rate = None;
             let steps = self.walk(&group.children, &global);
-            let rate = self
-                .group_rate
-                .take()
-                .or_else(|| global.throttles.last().cloned());
             let mut all = std::mem::take(&mut self.data);
             fn mentions(e: &Element, needle: &str) -> bool {
                 fn prop(p: &crate::jmx::Prop, needle: &str) -> bool {
@@ -669,9 +656,6 @@ impl<'a> Converter<'a> {
             all.extend(steps);
             self.path.pop();
             let id = unique(slug(&group.name), &flows);
-            if let Some(rate) = rate {
-                self.flow_rates.insert(id.clone(), rate);
-            }
             flows.insert(
                 id.clone(),
                 json!({ "name": text(&group.name), "steps": all }),
@@ -860,8 +844,6 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         scripts: HashMap::new(),
         base: None,
         at_group_top: false,
-        group_rate: None,
-        flow_rates: HashMap::new(),
         flow_on_error: HashMap::new(),
         indexed: Default::default(),
         foreach_inputs: Default::default(),

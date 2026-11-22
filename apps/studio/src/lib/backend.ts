@@ -143,7 +143,7 @@ export type HistoryEdit =
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
   | {action:"delete"; ids:string[]};
-export type RunRecord = {scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -193,7 +193,7 @@ export interface Backend {
   /** The store of recordings against the plan as it is in the editor (`buffers` as for `check`). */
   recordedStatus(plan: string, buffers: Record<string, string>): Promise<RecordedStatus>;
   /** Removes the recordings no request names; returns their ids. */
-  recordedClean(plan: string, buffers: Record<string, string>): Promise<string[]>;
+  recordedClean(plan: string, buffers: Record<string, string>, only?: string[]): Promise<string[]>;
   /** The user's and the project's rule files that exist, read after the built-in rules. */
   ruleFiles(project: string | null): Promise<string[]>;
   rulesLoad(project: string | null): Promise<RuleSet>;
@@ -237,7 +237,8 @@ export interface Backend {
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   importResult(path:string):Promise<RunRecord|null>;
-  history(path:string):Promise<RunRecord[]>;
+  history(path:string, sizes?:boolean):Promise<RunRecord[]>;
+  runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
   historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
@@ -307,7 +308,7 @@ async function tauriBackend(): Promise<Transport> {
     harImportProject: (path, manifest, flow, options) => invoke("har_import_project", { path, manifest, flow, options }),
     recordedRead: (plan, id) => invoke("recorded_read", { plan, id }),
     recordedStatus: (plan, buffers) => invoke("recorded_status", { plan, buffers }),
-    recordedClean: (plan, buffers) => invoke("recorded_clean", { plan, buffers }),
+    recordedClean: (plan, buffers, only) => invoke("recorded_clean", { plan, buffers, only }),
     ruleFiles: (project) => invoke("rules_files", { project }),
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
@@ -331,7 +332,8 @@ async function tauriBackend(): Promise<Transport> {
       const file = await dialog.open({multiple:false,filters:archiveFilter});
       return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
     },
-    history: path => invoke("result_history", {path}),
+    history: (path,sizes) => invoke("result_history", {path,sizes}),
+    runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
     historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
@@ -466,6 +468,7 @@ function previewBackend(): Transport {
     importResult: async () => {throw new Error("Open Studio to import a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
     history: async () => [],
+    runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
     historicalScatter: async () => [],
     historicalChart: async () => ({ticks:[],start:0,width:1}),
@@ -521,7 +524,7 @@ function previewBackend(): Transport {
     pickRules: async () => "my-rules.json",
     recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
     recordedStatus: async (_plan, buffers) => previewStatus(buffers),
-    recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
+    recordedClean: async (_plan, buffers, only) => { const orphaned = previewStatus(buffers).orphaned.filter(id => !only || only.includes(id)); orphaned.forEach((id) => store.delete(id)); return orphaned; },
     harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}${projectFlowFile(flow)}`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),

@@ -806,12 +806,14 @@ struct State {
     stop: Arc<AtomicBool>,
     queued: AtomicUsize,
     failure: Mutex<Option<String>>,
+    report_shutdown: bool,
     shutdown_progress: Mutex<Option<u64>>,
 }
 
 impl State {
-    fn new(stop: Arc<AtomicBool>, limit: usize) -> Self {
+    fn new(stop: Arc<AtomicBool>, limit: usize, report_shutdown: bool) -> Self {
         Self {
+            report_shutdown,
             limit,
             stop,
             queued: AtomicUsize::new(0),
@@ -833,7 +835,9 @@ impl State {
         let mut progress = self.shutdown_progress.lock().unwrap();
         if let Some(value) = progress.as_mut() {
             *value += 1;
-            eprintln!("BREAKTEST_DB_SHUTDOWN phase={phase} progress={value}");
+            if self.report_shutdown {
+                eprintln!("BREAKTEST_DB_SHUTDOWN phase={phase} progress={value}");
+            }
         }
     }
 }
@@ -911,7 +915,11 @@ impl Writer {
         precision: TimestampPrecision,
         backdated_samples: bool,
     ) -> Result<Writer, String> {
-        let state = Arc::new(State::new(stop, config.queue_bytes));
+        let state = Arc::new(State::new(
+            stop,
+            config.queue_bytes,
+            config.local.is_none() || std::env::var_os("BT_DEBUG_DB_SHUTDOWN").is_some(),
+        ));
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
             let config = Config {
@@ -1540,7 +1548,7 @@ mod tests {
             started: 1,
             finished: 0,
         };
-        let state = Arc::new(State::new(stop.clone(), users().charge()));
+        let state = Arc::new(State::new(stop.clone(), users().charge(), false));
         let (queue, receiver) = channel();
         let sender = Sender {
             queue,

@@ -105,6 +105,7 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
         state: Arc::new(State::new(
             Arc::new(AtomicBool::new(false)),
             DEFAULT_QUEUE_BYTES,
+            true,
         )),
     };
     lane.hello().unwrap();
@@ -176,6 +177,7 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
         state: Arc::new(State::new(
             Arc::new(AtomicBool::new(false)),
             DEFAULT_QUEUE_BYTES,
+            true,
         )),
     };
     lane.hello().unwrap();

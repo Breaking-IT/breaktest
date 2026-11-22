@@ -117,10 +117,14 @@ pub fn recorded_status(plan: String, buffers: HashMap<String, String>) -> Status
 pub fn recorded_clean(
     plan: String,
     buffers: HashMap<String, String>,
+    only: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
-    let status = status(&plan, buffers);
+    let mut status = status(&plan, buffers);
     if let Some(refusal) = status.refusal {
         return Err(refusal);
+    }
+    if let Some(ids) = only {
+        status.store.orphaned.retain(|id| ids.contains(id));
     }
     recorded::remove(Path::new(&status.store.dir), &status.store.orphaned)?;
     Ok(status.store.orphaned)
@@ -212,6 +216,22 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_request_cleans_only_its_unused_recording() {
+        let (dir, plan) = store("targeted");
+        std::fs::write(&plan, flow(&["vu.get('/', { id: 'kb2' })"])).unwrap();
+        let removed = recorded_clean(
+            plan.display().to_string(),
+            HashMap::new(),
+            Some(vec!["ka1".into(), "kb2".into()]),
+        )
+        .unwrap();
+        assert_eq!(removed, ["ka1"]);
+        assert!(recorded_read(plan.display().to_string(), "kc3".into()).is_ok());
+        assert!(recorded_read(plan.display().to_string(), "kb2".into()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn orphans_follow_the_editor_text_and_are_not_removed_from_a_plan_with_errors() {
         let (dir, plan) = store("clean");
         let path = plan.to_string_lossy().into_owned();
@@ -233,10 +253,10 @@ mod tests {
         // A project that cannot be read names no recording: nothing may be removed then.
         let broken = HashMap::from([(path.clone(), "export default flow({".to_owned())]);
         assert!(recorded_status(path.clone(), broken.clone()).plan_errors);
-        assert!(recorded_clean(path.clone(), broken).is_err());
+        assert!(recorded_clean(path.clone(), broken, None).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
         assert_eq!(
-            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            recorded_clean(path.clone(), HashMap::new(), None).unwrap(),
             ["kc3"]
         );
         assert_eq!(
@@ -245,7 +265,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["ka1", "kb2"]
         );
-        assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
+        assert!(
+            recorded_clean(path, HashMap::new(), None)
+                .unwrap()
+                .is_empty()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -256,7 +280,7 @@ mod tests {
         std::fs::write(&old, "version: 3\n").unwrap();
         let status = recorded_status(old.to_string_lossy().into_owned(), HashMap::new());
         assert!(status.plan_errors);
-        assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new()).is_err());
+        assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new(), None).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -328,7 +352,7 @@ mod tests {
             (vec!["kc3".to_owned()], false, vec![])
         );
         assert_eq!(
-            recorded_clean(path.clone(), HashMap::new()).unwrap(),
+            recorded_clean(path.clone(), HashMap::new(), None).unwrap(),
             ["kc3"]
         );
         // An id only a run can know: nothing is removed, and the message says where.
@@ -339,8 +363,8 @@ mod tests {
         );
         assert!(status.plan_errors);
         assert_eq!(status.uncertain.len(), 1, "{:?}", status.uncertain);
-        let refused =
-            recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)])).unwrap_err();
+        let refused = recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)]), None)
+            .unwrap_err();
         assert!(
             refused.contains("shop.ts:5:11") && refused.contains("id: vu.vars.which"),
             "{refused}"

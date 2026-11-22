@@ -196,7 +196,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
     assert_eq!(
         plan["tests"],
-        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true, "maxRate": "60/min"}]}})
+        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true}]}})
     );
     lacks("onError");
     // The disabled sampler, and the UDP sampler and the unknown element, which are not converted.
@@ -249,13 +249,7 @@ fn the_report_accounts_for_every_element() {
     );
     assert_eq!(tally("GenericController").converted, 1);
     assert_eq!(tally("ResultCollector").ignored, 1);
-    // At the top of the thread group the Constant Throughput Timer limits the whole workload.
-    assert_eq!(tally("ConstantThroughputTimer").converted, 1);
-    assert_eq!(
-        imported.plan["tests"]["load"]["flows"][0]["maxRate"], "60/min",
-        "{:#}",
-        imported.plan
-    );
+    assert_eq!(tally("ConstantThroughputTimer").review, 1);
     assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);

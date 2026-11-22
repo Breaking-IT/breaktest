@@ -17,7 +17,7 @@
   import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
-  let { api, initial = null, project = null, newProject = false, flows = [], beforeImport, onJmx, onClose, onImported }: {
+  let { api, initial = null, project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
     /** The open project's manifest or configuration: the recording becomes a new flow of it. */
@@ -27,6 +27,7 @@
     flows?: string[];
     /** Saves the open project before the import changes its files; false stops the import. */
     beforeImport?: () => Promise<boolean>;
+    onCurl?: (source: string) => Promise<void>;
     onJmx: (source: string) => Promise<void>;
     onClose: () => void;
     onImported: (path: string, notes: string[]) => void;
@@ -253,22 +254,17 @@
       problem = "Paste a command that starts with curl.";
       return;
     }
-    let target = curlOut.trim();
-    // No folder yet: ask for the new project's folder.
-    if (!/[\\/]/.test(target)) {
-      const picked = await api.pickFolder();
-      if (!picked) return;
-      target = curlOut = `${picked}/${MANIFEST}`;
-    }
     busy = true;
     problem = "";
     try {
+      if (onCurl) { await onCurl(curlText); return; }
+      const target = curlOut.trim();
       const result = await api.curlImport(curlText, target, curlName);
       onImported(result.path, [`Imported ${result.requests} request${result.requests === 1 ? "" : "s"} from curl`, ...result.notes]);
     } catch (error) {
       problem = String(error);
     }
-    busy = false;
+    finally { busy = false; }
   }
 
   async function browseCurl() {
@@ -421,12 +417,12 @@
         {#if curlText.trim()}
           {#if curlCount}<p class="ok small">{curlCount} curl command{curlCount === 1 ? "" : "s"}</p>{:else}<p class="bad small">No curl command found.</p>{/if}
         {/if}
-        <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the project folder.</p>
-        <label class="row out">
+        <p class="dim small">{onCurl ? "Headers, cookies, body, timeouts and redirects are imported with the request. Authentication, proxy, DNS and client certificates can be set in the profile." : "The new project includes request and connection settings from curl."} Files named with <span class="mono">@file</span> are read from the project folder.</p>
+        {#if !onCurl}<label class="row out">
           <span>New project</span>
           <input class="mono" bind:value={curlOut} placeholder="Choose a folder for the project" />
           <button onclick={browseCurl}>Folder…</button>
-        </label>
+        </label>{/if}
       {:else if step === 1}
         <p>Choose a HAR from the BreakTest HAR Recorder or export one from your browser’s Network tab.</p>
         <div class="file">
@@ -607,7 +603,7 @@
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "curl"}
-        <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
+        <button class="primary" onclick={finishCurl} disabled={busy || !curlCount || (!onCurl && !curlOut.trim())}>{busy ? "Importing…" : onCurl ? "Add requests" : "Create project"}</button>
       {:else if step < 3}
         <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
       {:else}

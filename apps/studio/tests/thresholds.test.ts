@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { savedVerdict, failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -43,4 +43,21 @@ test("a completed run with a missing threshold target can suggest limits for the
   const runs = await savedThresholdRuns(api, ".", "load");
   assert.deepEqual(runs.map(r => r.id), ["no matching samples"]);
   assert.deepEqual(runs[0].observations, [measured]);
+});
+
+test("both stopped runs with saved measurements appear with the selected test first", async () => {
+  const api = {
+    history: async () => ["stress","smoke"].map(test => ({id:test,test,status:"stopped"})),
+    runDetail: async () => ({summary:{thresholdBaseline:[{scope:"request",name:"Home",count:4,values:{p95Ms:10}}]}}),
+  } as unknown as Backend;
+  assert.deepEqual((await savedThresholdRuns(api,".","smoke")).map(run=>run.id), ["smoke","stress"]);
+});
+
+test("older stopped runs compare available measurements using the saved operator", () => {
+  const rule = {scope:"request", metric:"p95Ms", limit:500, observed:62, passed:false, reason:"run stopped early"} as const;
+  for (const [condition,expected] of [["<=",true],["<",true],[">=",false],[">",false],["==",false],["!=",true]] as const) {
+    assert.equal(savedVerdict({...rule, condition}).passed, expected);
+  }
+  assert.equal(savedVerdict({...rule, observed:null}).reason,"no matching samples");
+  assert.equal(savedVerdict({...rule, reason:"a worker failed"}).passed,false);
 });

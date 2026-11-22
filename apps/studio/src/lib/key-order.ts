@@ -4,7 +4,7 @@ import { getIn, isObject, plain, setIn, type Json, type Path } from "./form-valu
 
 const orders: [RegExp, string[]][] = [
   [/^tests\/[^/]+$/, ["duration", "profile", "order", "setup", "teardown", "flows"]],
-  [/^tests\/[^/]+\/flows\/\d+$/, ["flow", "name", "model", "startAfter", "stages", "loops", "duration", "pacing", "arrivals", "maxUsers", "newUserEachIteration", "maxRate", "rateScope"]],
+  [/^tests\/[^/]+\/flows\/\d+$/, ["flow", "name", "model", "stages", "loops", "duration", "pacing", "arrivals", "maxUsers", "newUserEachIteration"]],
   [/^profiles\/[^/]+$/, ["default", "http", "headers", "cookies", "scripts", "variables", "files"]],
   [/^(flows\/[^/]+)?$/, ["name", "profile", "onError", "overrides", "script"]],
 ];

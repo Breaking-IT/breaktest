@@ -150,6 +150,8 @@ test("custom timings have their own series even with the same request name", () 
   const {charts} = runSeries([first]);
   assert.deepEqual(charts[0].series.map(s => s.values), [[1], [10]]);
   assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
+  assert.deepEqual(charts.find(c => c.title === "Custom samples per second")?.series,
+    [{name:"Cart", unit:"samples/s", avg:2, values:[2]}]);
 });
 
 test("compacting a long live run preserves totals and weighted latency while bounding history", async () => {

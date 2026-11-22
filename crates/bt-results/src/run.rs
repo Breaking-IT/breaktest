@@ -244,17 +244,17 @@ impl Run {
 }
 
 const PG_EPOCH_MS: i64 = 946_684_800_000;
-const SCATTER_LIMIT: usize = 4096;
+const SCATTER_LIMIT: usize = 100_000;
 
 pub(super) fn scatter_points(
     db: &bt_local_db::Embedded,
     path: &str,
     series: &Series,
-    start: i64,
-    mut end: i64,
+    mut start: i64,
+    end: i64,
 ) -> Result<Vec<ScatterPoint>> {
     let (kind, name, parent) = series;
-    let (table, filters) = match kind.as_str() {
+    let (table, mut filters) = match kind.as_str() {
         "transaction" => ("transactions", json!({"transaction_name":name})),
         "request" | "custom" => (
             "requests_raw",
@@ -265,26 +265,35 @@ pub(super) fn scatter_points(
     // A request and a custom sample may share a name. The store marks a custom sample
     // that has no HTTP status with this response code.
     let mut columns = vec!["time", "response_time", "success"];
-    if table == "requests_raw" {
+    if kind == "custom" {
+        filters["response_code"] = json!("CUSTOM");
+    } else if kind == "request" {
         columns.push("response_code");
     }
-    let wanted =
-        |row: &Value| table != "requests_raw" || (row[3] == "CUSTOM") == (kind == "custom");
+    let wanted = |row: &Value| kind != "request" || row[3] != "CUSTOM";
     let mut points = Vec::new();
-    let mut span = 1_000_000;
-    // Search backwards so a late-opening chart shows the most recent samples.
-    // Split dense windows and project only the three columns the plot needs.
+    let mut span = 1_000_000i64;
+    // Read consecutive windows. A limited store query sorts only its returned rows,
+    // so split an overflowing window before selecting its earliest timestamps.
     while end > start && points.len() < SCATTER_LIMIT {
-        let left = (end - span).max(start);
+        let right = start.saturating_add(span).min(end);
         let remaining = SCATTER_LIMIT - points.len();
-        let answer = db.admin(
-            path,
-            &json!({"table":table, "filters":filters,
-            "columns":columns, "start_us":left, "end_us":end, "limit":remaining+1}),
-        )?;
+        let batch = remaining.min(8192);
+        let mut query = json!({"table":table, "filters":filters, "columns":columns,
+            "start_us":start, "end_us":right});
+        // At a single timestamp HTTP and custom samples may share a name.
+        // Apply the HTTP-only predicate before truncating those ties.
+        if right - start > 1 || kind != "request" {
+            query["limit"] = json!(if right - start == 1 {
+                remaining
+            } else {
+                batch + 1
+            });
+        }
+        let answer = db.admin(path, &query)?;
         let rows = answer["rows"].as_array().ok_or("Missing scatter rows")?;
-        if rows.len() > remaining && end - left > 1 {
-            span = ((end - left) / 2).max(1);
+        if rows.len() > batch && right - start > 1 {
+            span = ((right - start) / 2).max(1);
             continue;
         }
         for row in rows.iter().filter(|row| wanted(row)).take(remaining) {
@@ -297,10 +306,11 @@ pub(super) fn scatter_points(
                 ok,
             });
         }
-        end = left;
-        span = span.saturating_mul(2);
+        start = right;
+        if rows.len() < batch / 2 || rows.is_empty() {
+            span = span.saturating_mul(2);
+        }
     }
-    points.sort_unstable_by_key(|point| point.at_ms);
     Ok(points)
 }
 

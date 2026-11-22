@@ -20,7 +20,7 @@ test('form changes retain unknown properties, key order and string types',()=>{
 });
 
 test('forms find nested schemas for all parity controls and structured values',()=>{
-  for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','flows',0,field])).length);
+  for(const field of ['pacing','newUserEachIteration','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','flows',0,field])).length);
   for(const field of ['from','which','required','xpath','boundary']) assert.ok(schemaVariants(schemaAt([...path,'extract','token',field])).length);
   const input=schemaAt([...path,'extract','token','from']);
   assert.ok(schemaVariants(input)[variantIndex(input,{variable:'page'})].properties?.variable);
@@ -55,11 +55,11 @@ test('nested lists and map renames preserve sibling checks and key order',()=>{
 });
 
 test('const-based enums choose the existing value and complete all choices',()=>{
-  const scope=schemaAt(['tests','load','flows',0,'rateScope']);
+  const scope=schemaAt(['flows','main','onError']);
   const variants=schemaVariants(scope);
-  assert.equal(variants[variantIndex(scope,'user')].const,'user');
-  assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
-  assert.deepEqual(variants.map((v:any)=>v.const),['workload','user']);
+  assert.equal(variants[variantIndex(scope,'continue')].const,'continue');
+  assert.equal(variants[variantIndex(scope,'stop')].const,'stop');
+  assert.deepEqual(variants.map((v:any)=>v.const),['stop','continue','stopUser','stopTest']);
 });
 
 test('the parallel limit has no default value (every branch at once) and is written only when set',async()=>{

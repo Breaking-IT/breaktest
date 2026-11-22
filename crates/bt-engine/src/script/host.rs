@@ -215,9 +215,14 @@ pub(super) fn log_callback(
     let host = host(scope);
     let level = args.get(0).int32_value(scope).unwrap_or(1);
     let call = call(&host);
-    if level >= 2 || call.verbose || (level == 1 && call.info_log) {
+    let print = level >= 2 || call.verbose || (level == 1 && call.info_log);
+    if print || (level == 1 && crate::run_log::active()) {
         let label = ["debug", "info", "warn", "error"][level.clamp(0, 3) as usize];
-        eprintln!("[{label}] {}", arg(scope, &args, 1));
+        let message = arg(scope, &args, 1);
+        crate::run_log::record(format_args!("[{label}] {message}"));
+        if print {
+            eprintln!("[{label}] {message}");
+        }
     }
 }
 

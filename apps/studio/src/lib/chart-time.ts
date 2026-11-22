@@ -29,9 +29,10 @@ export function timeLabel(seconds:number,startMs:number,absolute:boolean,fractio
   return minutes+"m"+(rest?" "+rest+"s":"");
 }
 
-/** Select a horizontal time range using the SVG's own coordinate system, including letterboxing. */
-export function dragTime(svg:SVGSVGElement, options:{left:number;right:number;top:number;bottom:number;range:TimeRange;select:(r:TimeRange)=>void}) {
-  let start:number|null=null, pointer:number|null=null;
+/** Select time and, optionally, value ranges in SVG coordinates, including letterboxing. */
+export function dragTime(svg:SVGSVGElement, options:{left:number;right:number;top:number;bottom:number;range:TimeRange;select:(r:TimeRange)=>void; vertical?:{range:TimeRange;select:(r:TimeRange)=>void}}) {
+  let start:number|null=null, startY=0, pointer:number|null=null;
+  let domain:TimeRange=[0,1], vertical:TimeRange|undefined;
   const shade=document.createElementNS("http://www.w3.org/2000/svg","rect");
   shade.setAttribute("fill","var(--accent)");shade.setAttribute("opacity",".18");shade.setAttribute("pointer-events","none");
   const position=(e:PointerEvent)=>new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM()!.inverse());
@@ -43,22 +44,36 @@ export function dragTime(svg:SVGSVGElement, options:{left:number;right:number;to
     const preventSelection=(event:Event)=>event.preventDefault();
     document.addEventListener("selectstart",preventSelection);
     releaseSelection=()=>document.removeEventListener("selectstart",preventSelection);
-    start=p.x; pointer=e.pointerId;svg.setPointerCapture(pointer);svg.appendChild(shade);
+    domain=options.range; vertical=options.vertical?.range; startY=p.y; start=p.x; pointer=e.pointerId;svg.setPointerCapture(pointer);svg.appendChild(shade);
     shade.setAttribute("y",String(options.top));shade.setAttribute("height",String(options.bottom-options.top));move(e);
   }
   const clamp=(x:number)=>Math.max(options.left,Math.min(options.right,x));
   function move(e:PointerEvent){
     if(start===null || pointer!==e.pointerId)return;
     e.preventDefault();
-    const x=clamp(position(e).x);
+    const p=position(e), x=clamp(p.x), y=Math.max(options.top,Math.min(options.bottom,p.y));
+    if(vertical) {
+      const hasX=Math.abs(start-x)>=4, hasY=Math.abs(startY-y)>=4;
+      shade.setAttribute("y",String(hasY ? Math.min(startY,y) : options.top));
+      shade.setAttribute("height",String(hasY ? Math.abs(startY-y) : options.bottom-options.top));
+      if(!hasX){shade.setAttribute("x",String(options.left));shade.setAttribute("width",String(options.right-options.left));return;}
+    }
     shade.setAttribute("x",String(Math.min(start,x)));shade.setAttribute("width",String(Math.abs(start-x)));
   }
   function cancel(){releaseSelection?.();releaseSelection=undefined;shade.remove();start=null;pointer=null;}
   function up(e:PointerEvent){
     if(start===null || pointer!==e.pointerId)return;
-    const x=clamp(position(e).x),a=start;cancel();
+    const p=position(e),x=clamp(p.x),a=start;cancel();
+    if(vertical && options.vertical) {
+      const y=Math.max(options.top,Math.min(options.bottom,p.y));
+      if(Math.abs(y-startY)>=4) {
+        const [lo,hi]=vertical;
+        const value=(pixel:number)=>lo+(options.bottom-pixel)*(hi-lo)/(options.bottom-options.top);
+        options.vertical.select([value(Math.max(y,startY)),value(Math.min(y,startY))]);
+      }
+    }
     if(Math.abs(a-x)<4)return;
-    const [lo,hi]=options.range, t=(v:number)=>lo+(v-options.left)*(hi-lo)/(options.right-options.left);
+    const [lo,hi]=domain, t=(v:number)=>lo+(v-options.left)*(hi-lo)/(options.right-options.left);
     options.select([t(Math.min(a,x)),t(Math.max(a,x))]);
   }
   svg.addEventListener("pointerdown",down);svg.addEventListener("pointermove",move);

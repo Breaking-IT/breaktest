@@ -7,10 +7,10 @@
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
-  import { addEntry, addStage, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
+  import { addEntry, addStage, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
 
-  let { outline = [], data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
+  let { onRenameTest, outline = [], data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { onRenameTest?: (from: string,to: string)=>void; outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
   const test: any = $derived(getIn(data, path) ?? {});
@@ -26,6 +26,7 @@
   const closed = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'closed'));
   const open = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'open'));
   const defaultProfile = $derived(profiles.find(p => p.isDefault)?.id ?? (profiles.length === 1 ? profiles[0].id : null));
+  let collapsed = $state<Record<number, boolean>>({});
   let error = $state('');
   let entryErrors = $state<Record<number, string>>({});
 
@@ -75,6 +76,7 @@
 
 <div class="test-editor">
   <div class="fields">
+    <label><span>Name</span><input value={String(path[1])} onchange={e => { const from = String(path[1]); const to = e.currentTarget.value.trim(); e.currentTarget.value = from; if (from !== to) onRenameTest?.(from,to); }} /></label>
     <label><span>Test duration<i title="Required">*</i></span>
       <input class="short" value={show(test.duration)} placeholder="10m" aria-invalid={parseDuration(test.duration) === null}
         onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(data, [...path, 'duration'], v)); }} />
@@ -97,10 +99,6 @@
   {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Virtual users" />{/if}
   {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
 
-  {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && ["lt", "lte", "gt", "gte", "eq", "neq", "limit"].some(key => key in r))}
-    <ThresholdEditor outline={testOutline} test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
-  {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
-
   <h4>Flows <span class="dim">({entries.length})</span></h4>
   {#each entries as entry, i (i)}
     {@const at = entryPath(i)}
@@ -108,8 +106,15 @@
     {@const staged = stagesOf(entry)}
     {@const limit = limitOf(entry)}
     {@const pacing = pacingOf(entry)}
-    <section class="entry" class:focused={focus === i} bind:this={cards[i]}>
+    <section class="entry" class:collapsed={collapsed[i]} class:focused={focus === i} bind:this={cards[i]}>
       <header>
+        <button class="ghost" aria-label={(collapsed[i] ? 'Expand ' : 'Collapse ') + chart.series[i].name} aria-expanded={!collapsed[i]} onclick={() => collapsed[i] = !collapsed[i]}>{collapsed[i] ? '▸' : '▾'}</button>
+        {#if collapsed[i]}
+          {@const series = chart.series[i]}
+          {@const points = [...series.points, ...series.tail]}
+          <strong>{series.name}</strong>
+          <small class="dim">{series.note ? 'Up to ' : ''}{formatDuration(Math.max(0, (points.at(-1)?.[0] ?? 0) - (points[0]?.[0] ?? 0)))} · {points.reduce((peak, [,v]) => Math.max(peak,v), 0).toLocaleString()} max {model === 'closed' ? 'VUs' : 'VUs/s'}</small>
+        {:else}
         <span class="swatch" style:background={COLORS[i % COLORS.length]}></span>
         <Dropdown class="flow" aria-label="Flow" value={show(entry.flow)} onchange={v => act(() => setValue(data, [...at, 'flow'], v), i)} options={[
           ...flows.map(f => ({ value: f.id, label: f.name, hint: f.name !== f.id ? f.id : undefined })),
@@ -121,7 +126,9 @@
           <button class="ghost" aria-label="Move down" disabled={i === entries.length - 1} onclick={() => moveEntry(i, 1)}>↓</button>
           <button class="ghost" aria-label="Remove flow entry" title="Remove this flow from the test" onclick={() => removeEntry(i)}>✕</button>
         </span>
+        {/if}
       </header>
+      {#if !collapsed[i]}
 
       <div class="model" role="radiogroup" aria-label="Load model">
         <button role="radio" aria-checked={model === 'closed'} class:on={model === 'closed'} onclick={() => switchModel(i, 'closed')}>Closed <span class="dim">· a number of users</span></button>
@@ -179,10 +186,14 @@
         </div>
       {/if}
       {#if entryErrors[i]}<p class="error" role="alert">{entryErrors[i]}</p>{/if}
-      <details>
-        <summary>More: start delay, request rate limit, new user each iteration</summary>
-        <SchemaForm {data} path={at} {onEdit} only={['startAfter', 'maxRate', 'rateScope', 'newUserEachIteration']} />
-      </details>
+      {#if model === 'closed'}
+        <label><span>New user each iteration</span>
+          <Dropdown value={show(entry.newUserEachIteration)} unset={entry.newUserEachIteration == null}
+            options={[{value: '', label: 'Use flow setting'}, {value: 'true', label: 'Yes'}, {value: 'false', label: 'No'}]}
+            onchange={v => act(() => setValue(data, [...at,'newUserEachIteration'], v === '' ? undefined : v === 'true'), i)} />
+        </label>
+      {/if}
+      {/if}
     </section>
   {/each}
   {#if !entries.length}<p class="dim">No flows yet: add the flows this test runs.</p>{/if}
@@ -192,6 +203,10 @@
     <summary>Setup and teardown flows</summary>
     <SchemaForm {data} {path} {onEdit} only={['setup', 'teardown']} />
   </details>
+  {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && ["lt", "lte", "gt", "gte", "eq", "neq", "limit"].some(key => key in r))}
+    <ThresholdEditor outline={testOutline} test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
+  {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
+
 </div>
 
 <style>
@@ -203,6 +218,7 @@
   input.short { max-width: 160px; }
   h4 { margin: 16px 0 8px; font-size: 13px; }
   .entry { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+  .entry.collapsed header { margin-bottom: 0; }
   .entry.focused { border-color: var(--accent); }
   .entry header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }

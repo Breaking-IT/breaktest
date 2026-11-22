@@ -183,6 +183,47 @@ fn check_bundle(root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Read a page of the run log. Older results have no log file.
+pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
+    use std::io::Read;
+    let _view = edit::read_publication(root)?;
+    if !valid_id(id) || root.join(id).is_symlink() {
+        return Err("Invalid run ID".into());
+    }
+    let path = root.join(id).join(bt_engine::run_log::FILE);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(json!({"lines":[],"next":null})),
+        Ok(meta) if meta.is_file() => (),
+        _ => return Err("Invalid run log file".into()),
+    }
+    let ioerr = |e: std::io::Error| Error::from(e.to_string());
+    let mut decoder = zstd::Decoder::new(File::open(path).map_err(ioerr)?).map_err(ioerr)?;
+    if offset > 0 {
+        std::io::copy(&mut decoder.by_ref().take(offset), &mut std::io::sink()).map_err(ioerr)?;
+    }
+    const PAGE: usize = 256 * 1024;
+    let mut bytes = Vec::new();
+    decoder
+        .take((PAGE + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(ioerr)?;
+    let more = bytes.len() > PAGE;
+    if more {
+        bytes.truncate(PAGE);
+        if let Some(end) = bytes.iter().rposition(|&b| b == b'\n') {
+            bytes.truncate(end + 1);
+        } else if let Err(err) = std::str::from_utf8(&bytes) {
+            if err.error_len().is_some() {
+                return Err("Invalid UTF-8 in run log".into());
+            }
+            bytes.truncate(err.valid_up_to());
+        }
+    }
+    let next = more.then_some(offset + bytes.len() as u64);
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    Ok(json!({"lines":text.lines().collect::<Vec<_>>(),"next":next}))
+}
+
 /// A sealed run's dashboard, from the cache beside the run when it is current.
 pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
     let _view = edit::read_publication(root)?;
@@ -211,7 +252,7 @@ pub fn window_statistics(
     }
 }
 
-/// The stored samples of one series, the latest first when there are more than fit (4096),
+/// The stored samples of one series, up to the earliest 100,000 by completion time,
 /// within `range` (seconds from the run start) or the whole run.
 pub fn scatter(
     root: &Path,

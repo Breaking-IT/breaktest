@@ -2,7 +2,6 @@
 //! becomes the list of its users' start and stop times, an open one a piecewise-linear rate.
 
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct LoadTest {
     /// The hard stop, counted from the start of the load (after the test's setup flows).
@@ -24,10 +23,6 @@ pub struct Workload {
     pub flow: String,
     pub shape: Shape,
     pub new_user_each_iteration: bool,
-    /// Delay from the run start, or from the end of the workload before it in a sequence.
-    pub start_after: Duration,
-    /// Limit on the requests of this workload.
-    pub max_rate: Option<Throttle>,
 }
 
 /// What a failed request does to the user.
@@ -262,59 +257,6 @@ impl RateSchedule {
     }
 }
 
-/// Clock for limiters: nanoseconds since the first use in this process.
-pub fn clock() -> u64 {
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_nanos() as u64
-}
-
-/// Hands out evenly spaced turns to everyone sharing it: a turn is never earlier than now, and
-/// never closer than `interval` to the one before.
-pub struct Limiter {
-    interval: u64,
-    next: AtomicU64,
-}
-
-impl Limiter {
-    pub fn new(per_second: f64) -> Limiter {
-        Limiter {
-            interval: (1e9 / per_second) as u64,
-            next: AtomicU64::new(0),
-        }
-    }
-
-    /// The clock time of the caller's turn.
-    pub fn turn(&self, now: u64) -> u64 {
-        let mut current = self.next.load(Ordering::Relaxed);
-        loop {
-            let turn = current.max(now);
-            match self.next.compare_exchange_weak(
-                current,
-                turn + self.interval,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return turn,
-                Err(seen) => current = seen,
-            }
-        }
-    }
-}
-
-/// A rate limit as the engine applies it.
-#[derive(Clone)]
-pub enum Throttle {
-    Shared(Arc<Limiter>),
-    /// Each user keeps its own next turn, in `User::turns[slot]`.
-    PerUser {
-        interval: u64,
-        slot: usize,
-    },
-}
-
 /// Run-time changes from the command line, applied to the compiled program.
 #[derive(Default)]
 pub struct Overrides {
@@ -464,31 +406,14 @@ impl Compiler<'_> {
             .get(&w.flow)
             .and_then(|f| f.name.clone())
             .unwrap_or_else(|| w.flow.clone());
-        let max_rate = w
-            .max_rate
-            .as_deref()
-            .and_then(|r| bt_plan::duration::parse_rate(r).ok())
-            .map(|per_second| self.throttle(per_second, w.rate_scope == Some(m::RateScope::User)));
         Workload {
             name: w.name.clone().unwrap_or(flow_name),
             flow: w.flow.clone(),
             shape,
-            new_user_each_iteration: w.new_user_each_iteration.unwrap_or(false),
-            start_after: w.start_after.map(|d| d.0).unwrap_or_default(),
-            max_rate,
-        }
-    }
-
-    /// A limiter; a per-user one takes the next per-user turn slot.
-    pub(super) fn throttle(&mut self, per_second: f64, per_user: bool) -> Throttle {
-        if per_user {
-            self.user_turns += 1;
-            Throttle::PerUser {
-                interval: (1e9 / per_second) as u64,
-                slot: self.user_turns - 1,
-            }
-        } else {
-            Throttle::Shared(Arc::new(Limiter::new(per_second)))
+            new_user_each_iteration: !w.is_open()
+                && w.new_user_each_iteration
+                    .or_else(|| self.plan.flows.get(&w.flow)?.new_user_each_iteration)
+                    .unwrap_or(false),
         }
     }
 }
@@ -603,13 +528,5 @@ mod tests {
                 .length(),
             Duration::from_secs(60)
         );
-    }
-
-    #[test]
-    fn limiter_spaces_turns() {
-        let limiter = Limiter::new(10.0);
-        assert_eq!(limiter.turn(1_000), 1_000);
-        assert_eq!(limiter.turn(1_000), 100_001_000);
-        assert_eq!(limiter.turn(500_000_000), 500_000_000);
     }
 }

@@ -199,10 +199,10 @@ fn spawn_appender() -> mpsc::Sender<Append> {
                         if let Err(error) = written
                             && reported.insert(path.clone())
                         {
-                            eprintln!(
+                            crate::run_log::stderr(format_args!(
                                 "       [error] files.append cannot write {}: {error}",
                                 path.display()
-                            );
+                            ));
                         }
                     }
                     Append::Flush(done) => {

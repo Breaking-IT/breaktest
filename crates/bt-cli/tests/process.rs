@@ -2099,6 +2099,68 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
 }
 
 #[test]
+fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
+    let (plan, _) = fixture();
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        "duration: '5s', thresholds: ['Pass', 'Fail'].map(transaction => ({scope:'request', name:'Home', transaction, metric:'failedCount', lte:0}))",
+    );
+    write_flow(
+        &plan,
+        "await vu.transaction('Pass', async () => {await vu.get('/', {name:'Home'});}); await vu.transaction('Fail', async () => {await vu.get('/', {name:'Home', check:{status:404}});});",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary = events(output.stdout).pop().unwrap();
+    for (parent, errors) in [("Pass", 0.0), ("Fail", 1.0)] {
+        let rule = summary["thresholds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["transaction"] == parent)
+            .unwrap();
+        assert_eq!(rule["observed"], errors);
+        assert_eq!(rule["passed"], errors == 0.0);
+        let row = summary["thresholdBaseline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["transaction"] == parent && r["name"] == "Home")
+            .unwrap();
+        assert_eq!(row["count"], 1);
+    }
+    let text = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load"])
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&text.stdout),
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(
+        report.contains("Threshold PASS: Request Pass › Home")
+            && report.contains("Threshold FAIL: Request Fail › Home"),
+        "{report}"
+    );
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     let (plan, _) = fixture_with_delay(Duration::from_millis(5));
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
@@ -2351,6 +2413,15 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
             assert_eq!(imported, *record);
         }
         assert_eq!(history(standalone.path()), serde_json::json!([record]));
+        let log = bt_results::log_page(&root, id, 0).unwrap();
+        assert!(
+            log["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|line| line.as_str().unwrap().contains("Engine finished"))
+        );
+        assert_eq!(bt_results::log_page(standalone.path(), id, 0).unwrap(), log);
         assert_eq!(studio(standalone.path()), cached);
         check_chart(standalone.path());
 

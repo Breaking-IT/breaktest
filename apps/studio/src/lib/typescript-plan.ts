@@ -536,19 +536,24 @@ function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: 
 }
 /** The text of a step as a copy of it: without the `id` of its requests, as a recording
  *  belongs to the request it was made from. */
-function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): string {
-  const base = item.getStart(root), cuts: { start: number; end: number }[] = [];
+export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node, edits: {start:number; end:number; text:string}[] = []): string {
+  const base = item.getStart(root), cuts: { start: number; end: number; text?: string }[] = [...edits];
   const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
-      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
-        argument.properties.forEach((p, index) => { if (p.name && name(p.name) === "id") cuts.push(propertyRange(text, argument, index)); });
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
+      const method = n.expression.name.text;
+      const options = method === "request" ? n.arguments[2] : HTTP_METHODS.includes(method) ? n.arguments[1]
+        : method === "wsConnect" || method === "sseConnect" ? n.arguments[0] : undefined;
+      if (options && ts.isObjectLiteralExpression(options)) {
+        options.properties.forEach((property, index) => {
+          if (property.name && name(property.name) === "id") cuts.push(propertyRange(text, options, index));
+        });
       }
     }
     ts.forEachChild(n, visit);
   };
   visit(item);
   let code = text.slice(base, item.end);
-  for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
+  for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + (cut.text ?? "") + code.slice(cut.end - base);
   return code;
 }
 /** Each `id` property written as a literal on a request call (`vu.get(…, { id })`),
@@ -666,7 +671,7 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
  *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
  *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
-export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; cursor: number; kind: string } {
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside", requestCalls?: string[]): { text: string; at: number; cursor: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
   if (kind === "wsMatch" && placement === "inside") return addWebSocketMatch(current, target);
@@ -683,7 +688,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
   const wrapped = statement && to.array;
-  const template = statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
+  const template = requestCalls ? requestCalls.map(call => to.array ? call : `await ${call};`).join(to.array ? ",\n" : "\n") : statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
     : !to.array ? `await ${code};` : (isStreamKind(kind) || ["request", "udpSend", "udpReceive"].includes(kind)) ? code : `() => ${code}`;
   const unit = indent.includes("\t") ? "\t" : " ".repeat(indentWidth(current));
   // An indented blank line marks the first place to type inside a new block.

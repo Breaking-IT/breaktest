@@ -237,8 +237,6 @@ pub fn run_controlled(
                         pacing: None,
                     },
                     new_user_each_iteration: false,
-                    start_after: Duration::ZERO,
-                    max_rate: None,
                 })
                 .collect(),
         })
@@ -696,7 +694,7 @@ pub fn run_controlled(
                 if print && ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
                     let seconds = run_started.elapsed().as_secs();
-                    eprintln!(
+                    crate::run_log::stderr(format_args!(
                         "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
                         seconds / 60,
                         seconds % 60,
@@ -704,7 +702,7 @@ pub fn run_controlled(
                         requests,
                         (requests - last) as f64 / 5.0,
                         progress.errors.load(Ordering::Relaxed)
-                    );
+                    ));
                     last = requests;
                 }
             }
@@ -1033,11 +1031,8 @@ pub fn run_controlled(
         None => {}
     }
     let failure = (!failures.is_empty()).then(|| failures.join("; "));
-    let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
     let incomplete = if failure.is_some() {
         Some("a worker failed")
-    } else if stop.load(Ordering::Relaxed) || script_stop.load(Ordering::Relaxed) {
-        Some("run stopped early")
     } else if merged.script_errors > 0
         || matches!(written, Some(Err(_)))
         || matches!(csv_written, Some(Err(_)))
@@ -1046,13 +1041,22 @@ pub fn run_controlled(
     } else {
         None
     };
-    let thresholds = crate::thresholds::evaluate(
+    let scoped = crate::thresholds::scoped_requests(
+        &merged.entries,
+        rules,
+        capture_baseline && incomplete.is_none(),
+        incomplete,
+    );
+    let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
+    let mut thresholds = crate::thresholds::evaluate(
         &entries,
         precision,
         rules,
         capture_baseline && incomplete.is_none(),
         incomplete,
     );
+    thresholds.results.extend(scoped.results);
+    thresholds.baseline.extend(scoped.baseline);
     Ok(Summary {
         thresholds,
         metrics_precision: precision,
@@ -1224,9 +1228,6 @@ impl Worker {
         if let Some(state) = user.script.as_mut() {
             state.workload = workload.name.clone();
         }
-        if !self.validate {
-            user.max_rate = workload.max_rate.clone();
-        }
         user
     }
 
@@ -1362,7 +1363,7 @@ impl Worker {
     }
 
     /// When workload `index` starts: the run start, or in a sequence the end of the workload
-    /// before it, plus its `startAfter`. `None` when the run is stopped while waiting.
+    /// before it. `None` when the run is stopped while waiting.
     async fn start_of(&self, index: usize) -> Option<tokio::time::Instant> {
         let mut base = self.started;
         if let Some(gates) = &self.gates
@@ -1384,9 +1385,7 @@ impl Worker {
                 }
             }
         }
-        Some(tokio::time::Instant::from_std(
-            base + self.workload(index).start_after,
-        ))
+        Some(tokio::time::Instant::from_std(base))
     }
 
     fn task_ended(&self, index: usize) {
@@ -1446,85 +1445,76 @@ impl Worker {
         if !self.wait_until(base + after).await {
             return;
         }
-        let user = crate::exec::Held::new(self.user(workload, index));
-        if let Some(background) = &user.background {
-            background.keep.set(!workload.new_user_each_iteration);
-        }
         let progress = self.recorder.borrow().progress.clone();
-        progress.start_user();
         let flow = &self.program.flows[&workload.flow];
-        // The profile's CSV files give their first row before the flow's setup, and the next
-        // one at the start of every later iteration.
-        let setup = match user.profile_rows() {
-            Ok(()) => self.iteration(&user, &flow.setup).await,
-            other => other,
-        };
-        if matches!(setup, Err(Abort::StopTest)) {
-            self.script_stop.store(true, Ordering::Relaxed);
-        }
         let mut done = 0u64;
-        loop {
+        let can_continue = |done: u64| {
             let now = tokio::time::Instant::now();
-            if setup.is_err()
-                || self.stopping()
-                || iterations.is_some_and(|n| done >= n)
-                || deadline.is_some_and(|d| now >= d)
-                || until.is_some_and(|u| now >= u)
-            {
-                break;
+            !self.stopping()
+                && iterations.is_none_or(|n| done < n)
+                && deadline.is_none_or(|d| now < d)
+                && until.is_none_or(|u| now < u)
+        };
+        loop {
+            let user = crate::exec::Held::new(self.user(workload, index));
+            if let Some(background) = &user.background {
+                background.keep.set(!workload.new_user_each_iteration);
             }
-            let began = tokio::time::Instant::now();
-            if workload.new_user_each_iteration && done > 0 {
-                user.client.reset();
-            }
-            user.iteration.set(done);
-            let rows = if done > 0 {
-                user.profile_rows()
-            } else {
-                Ok(())
+            progress.start_user();
+            let mut outcome = match user.profile_rows() {
+                Ok(()) => self.iteration(&user, &flow.setup).await,
+                error => error,
             };
-            let result = match deadline {
-                _ if rows.is_err() => rows,
-                // At the end of the run, a user stops where it is.
-                Some(deadline) => {
-                    until_deadline(&user, deadline, self.iteration(&user, steps)).await
-                }
-                None => self.iteration(&user, steps).await,
-            };
-            done += 1;
-            match result {
-                Err(Abort::StopUser) => break,
-                Err(Abort::StopTest) => {
-                    self.script_stop.store(true, Ordering::Relaxed);
+            let mut next_user_at = None;
+            while outcome.is_ok() && can_continue(done) {
+                let began = tokio::time::Instant::now();
+                outcome = match deadline {
+                    Some(d) => until_deadline(&user, d, self.iteration(&user, steps)).await,
+                    None => self.iteration(&user, steps).await,
+                };
+                done += 1;
+                if matches!(outcome, Err(Abort::StopUser | Abort::StopTest)) || !can_continue(done)
+                {
                     break;
                 }
-                Ok(()) | Err(Abort::NextIteration | Abort::FailedAttempt) => {}
-            }
-            // Pacing is the time to the start of the next iteration: none after the last.
-            if iterations.is_some_and(|n| done >= n) {
-                break;
-            }
-            if let Some(pacing) = pacing {
-                let next = began + pacing.pick(&mut user.rng.borrow_mut());
+                let next = pacing
+                    .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
+                    .unwrap_or(began);
                 let next = deadline.map_or(next, |d| next.min(d));
                 let next = until.map_or(next, |u| next.min(u));
-                // `keep` background branches go on between iterations.
-                if !user.drive(self.wait_until(next)).await {
+                if workload.new_user_each_iteration {
+                    next_user_at = Some(next);
                     break;
                 }
+                if pacing.is_some() && !user.drive(self.wait_until(next)).await {
+                    break;
+                }
+                if !can_continue(done) {
+                    break;
+                }
+                user.iteration.set(done);
+                outcome = user.profile_rows();
+            }
+            if matches!(outcome, Err(Abort::StopTest)) {
+                self.script_stop.store(true, Ordering::Relaxed);
+            }
+            let stopped = self.stopping();
+            let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+            end_background(&user, self.validate && stopped, ending).await;
+            if matches!(
+                self.iteration(&user, &flow.teardown).await,
+                Err(Abort::StopTest)
+            ) {
+                self.script_stop.store(true, Ordering::Relaxed);
+            }
+            drop(user);
+            progress.users.fetch_sub(1, Ordering::Relaxed);
+            progress.users_finished.fetch_add(1, Ordering::Relaxed);
+            let Some(next) = next_user_at else { break };
+            if !self.wait_until(next).await || !can_continue(done) {
+                break;
             }
         }
-        let stopped = self.stopping();
-        let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
-        end_background(&user, self.validate && stopped, ending).await;
-        if matches!(
-            self.iteration(&user, &flow.teardown).await,
-            Err(Abort::StopTest)
-        ) {
-            self.script_stop.store(true, Ordering::Relaxed);
-        }
-        progress.users.fetch_sub(1, Ordering::Relaxed);
-        progress.users_finished.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.

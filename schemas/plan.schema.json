@@ -151,6 +151,13 @@
             "null"
           ]
         },
+        "transaction": {
+          "description": "Enclosing transaction of the named request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "metric": {
           "$ref": "#/$defs/ThresholdMetric"
         },
@@ -320,35 +327,6 @@
             "boolean",
             "null"
           ]
-        },
-        "startAfter": {
-          "description": "Wait this long before this entry starts: after the run starts, or with\n`order: sequence` after the entry before it has finished. Stages count from here.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "maxRate": {
-          "description": "Most requests per time for this entry, for example `600/min`; requests wait for\ntheir turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "rateScope": {
-          "description": "Who shares `maxRate`: `workload` (default, all its users together) or `user` (each\nuser on its own).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RateScope"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "additionalProperties": false,
@@ -495,20 +473,6 @@
       "enum": [
         "even",
         "random"
-      ]
-    },
-    "RateScope": {
-      "oneOf": [
-        {
-          "description": "Shared by every user of the workload.",
-          "type": "string",
-          "const": "workload"
-        },
-        {
-          "description": "Each user keeps to the rate on its own.",
-          "type": "string",
-          "const": "user"
-        }
       ]
     },
     "Profile": {
@@ -1037,6 +1001,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "newUserEachIteration": {
+          "description": "Start each closed-model iteration with a fresh virtual user.",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "overrides": {

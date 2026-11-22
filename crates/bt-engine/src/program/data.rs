@@ -79,7 +79,7 @@ impl Compiler<'_> {
         let expected = header_len.unwrap_or(names.len());
         let (rows, warnings) = crate::csvrows::fit(&c.file, expected, names.len(), numbered);
         for warning in warnings {
-            eprintln!("warning: {warning}");
+            crate::run_log::stderr(format_args!("warning: {warning}"));
         }
         Some(self.row_source(names, rows, c.order, c.seed, c.sharing, c.on_end))
     }

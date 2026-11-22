@@ -48,6 +48,8 @@ declare module "breaktest/native" {
         "aggregation"?: (ThresholdAggregation) | (null);
         /** Optional exact sample name. Omit to pool all samples of this scope. */
         "name"?: string | null;
+        /** Enclosing transaction of the named request. */
+        "transaction"?: string | null;
         "metric": ThresholdMetric;
         "condition"?: ThresholdCondition;
         "limit": number
@@ -79,13 +81,7 @@ declare module "breaktest/native" {
         /** Open model: most users alive at once, at least 1; arrivals beyond it are dropped and counted. */
         "maxUsers"?: number | null;
         /** Start every iteration as a new user: no cookies, connections or TLS sessions kept. */
-        "newUserEachIteration"?: boolean | null;
-        /** Wait this long before this entry starts: after the run starts, or with `order: sequence` after the entry before it has finished. Stages count from here. */
-        "startAfter"?: (Duration) | (null);
-        /** Most requests per time for this entry, for example `600/min`; requests wait for their turn. JMeter: Constant Throughput Timer, Precise Throughput Timer. */
-        "maxRate"?: string | null;
-        /** Who shares `maxRate`: `workload` (default, all its users together) or `user` (each user on its own). */
-        "rateScope"?: (RateScope) | (null)
+        "newUserEachIteration"?: boolean | null
     };
     export type WorkloadModel = "closed" | "open";
     export type Stage = {
@@ -112,7 +108,6 @@ declare module "breaktest/native" {
     };
     export type Distribution = "fixed" | "random" | "gaussian";
     export type Arrivals = "even" | "random";
-    export type RateScope = ("workload") | ("user");
     export type Profile = {
         /** The profile used when a test names none, and for validation runs. */
         "default"?: boolean;
@@ -241,6 +236,8 @@ declare module "breaktest/native" {
         "profile"?: string | null;
         /** After a failed request or script: `stop` (default) ends the iteration, `continue` goes on. */
         "onError"?: (OnError) | (null);
+        /** Start each closed-model iteration with a fresh virtual user. */
+        "newUserEachIteration"?: boolean | null;
         /** Profile settings this flow replaces, whichever profile runs. */
         "overrides"?: (Overrides) | (null);
         /** The flow's script, starting with `"use flow"`: inline, or a project file. */

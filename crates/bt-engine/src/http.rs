@@ -519,6 +519,7 @@ impl Client {
     }
 
     /// Become a new user: no connections, no cookies.
+    #[cfg(test)]
     pub fn reset(&self) {
         self.idle.borrow_mut().clear();
         self.dedicated.borrow_mut().clear();

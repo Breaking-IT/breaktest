@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -49,6 +49,7 @@
     folder?: string; files?: string[];
     onOpenFile?: (file: string) => void;
     onFilesChanged?: () => void;
+    onRenameTest?: (from:string, to:string)=>void;
     onRenameProfile?: (from:string, to:string)=>void;
     /** The flows a test can choose, by the name its entries write (testFlowChoices); else the outline's. */
     flowChoices?: { id: string; name: string }[];
@@ -437,7 +438,7 @@
     {:else if node.kind === "flow"}
       <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles}/>
     {:else if node.kind === "test"}
-      <TestEditor {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
+      <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
     {:else if node.kind === "think"}
