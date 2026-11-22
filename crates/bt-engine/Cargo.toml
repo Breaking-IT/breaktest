@@ -62,6 +62,7 @@ socket2 = "0.6"
 # The engine integration tests write through the real sinks.
 bt-writer-db.workspace = true
 bt-writer-csv.workspace = true
+bt-test-support.workspace = true
 rcgen.workspace = true
 ureq.workspace = true
 hyper = { workspace = true, features = ["server"] }

@@ -1,30 +1,6 @@
 //! `bt pack`, then `bt check`, `bt validate` and `bt run` on the archive.
-use std::io::{Read, Write};
+use bt_test_support::{HttpServer, TestDir};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
-
-fn server() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            let mut buf = [0; 4096];
-            let n = socket.read(&mut buf).unwrap_or(0);
-            log.lock().unwrap().push(
-                String::from_utf8_lossy(&buf[..n])
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .to_owned(),
-            );
-            let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-        }
-    });
-    (address, seen)
-}
 
 fn bt(args: &[&std::ffi::OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_bt"))
@@ -35,9 +11,9 @@ fn bt(args: &[&std::ffi::OsStr]) -> std::process::Output {
 
 #[test]
 fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
-    let (address, seen) = server();
-    let dir = std::env::temp_dir().join(format!("bt-cli-pack-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let server = HttpServer::ok();
+    let address = server.address();
+    let dir = TestDir::new("cli-pack");
     std::fs::create_dir_all(dir.join("data")).unwrap();
     std::fs::create_dir_all(dir.join("flows")).unwrap();
     std::fs::write(dir.join("data/users.csv"), "name\nann\n").unwrap();
@@ -115,8 +91,8 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
     std::fs::remove_file(&with_key).unwrap();
     #[cfg(unix)]
     {
-        let elsewhere =
-            std::env::temp_dir().join(format!("bt-cli-pack-outside-{}.json", std::process::id()));
+        let outside = TestDir::new("cli-pack-outside");
+        let elsewhere = outside.join("outside.json");
         std::fs::write(&elsewhere, "{}").unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.join("recorded/link.json")).unwrap();
         let link = bt(&[
@@ -213,7 +189,7 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(
-        *seen.lock().unwrap(),
+        server.request_lines(),
         ["GET /acc/ann HTTP/1.1", "GET /acc/ann HTTP/1.1"]
     );
 
@@ -240,14 +216,13 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
         "{}",
         String::from_utf8_lossy(&again.stderr)
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn pack_without_data_reads_the_csv_from_beside_the_archive() {
-    let (address, seen) = server();
-    let dir = std::env::temp_dir().join(format!("bt-cli-pack-no-data-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let server = HttpServer::ok();
+    let address = server.address();
+    let dir = TestDir::new("cli-pack-no-data");
     std::fs::create_dir_all(dir.join("project/data")).unwrap();
     let project = dir.join("project");
     std::fs::write(project.join("data/users.csv"), "name\nann\n").unwrap();
@@ -288,12 +263,12 @@ fn pack_without_data_reads_the_csv_from_beside_the_archive() {
     let validated = bt(&["validate".as_ref(), archive.as_os_str()]);
     assert!(validated.status.success(), "{}", stderr(&validated));
     assert!(
-        seen.lock()
-            .unwrap()
+        server
+            .request_lines()
             .iter()
             .any(|line| line.starts_with("GET /bob ")),
         "{:?}",
-        seen.lock().unwrap()
+        server.request_lines()
     );
     // Packed with the data, the archive holds it and ignores the file beside it.
     let packed = bt(&[
@@ -309,5 +284,4 @@ fn pack_without_data_reads_the_csv_from_beside_the_archive() {
             .get("data/users.csv")
             .is_some()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

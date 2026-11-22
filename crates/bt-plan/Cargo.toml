@@ -31,5 +31,8 @@ oxc_semantic = "0.159"
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 
+[dev-dependencies]
+bt-test-support.workspace = true
+
 [lints]
 workspace = true

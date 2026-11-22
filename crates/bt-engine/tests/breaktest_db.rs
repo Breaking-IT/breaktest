@@ -25,14 +25,6 @@ impl Drop for Store {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn post(url: &str, admin: &str, body: &str) -> serde_json::Value {
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
@@ -50,11 +42,9 @@ fn post(url: &str, admin: &str, body: &str) -> serde_json::Value {
 
 #[test]
 fn a_run_arrives_complete_in_breaktest_db() {
-    let dir = std::env::temp_dir().join(format!("bt-db-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("db-test");
     let (store, url, admin) = if let Ok(binary) = std::env::var("BREAKTEST_DB_BIN") {
-        let port = free_port();
+        let port = bt_test_support::free_port();
         let store = Store(Some(
             Command::new(binary)
                 .args(["serve", dir.to_str().unwrap(), &format!("127.0.0.1:{port}")])

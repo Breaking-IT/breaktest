@@ -12,5 +12,8 @@ bt-import.workspace = true
 bt-plan.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+bt-test-support.workspace = true
+
 [lints]
 workspace = true

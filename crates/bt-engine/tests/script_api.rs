@@ -9,7 +9,6 @@ use http_body_util::Full;
 use hyper::{Response, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 mod common;
@@ -18,16 +17,10 @@ mod common;
 const CHECK: &str = "const check = (ok, what) => { if (!ok) throw new Error(what); };";
 
 struct Fixture {
-    dir: PathBuf,
+    dir: bt_test_support::TestDir,
     loaded: bt_plan::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
@@ -95,7 +88,7 @@ fn fixture(flows: &[(&str, Value)], test: Value, profile: Value) -> Fixture {
     for (key, value) in profile.as_object().unwrap() {
         plan["profiles"]["local"][key] = value.clone();
     }
-    let dir = common::temp_dir("wp6");
+    let dir = common::temp_dir("script-api");
     let loaded = common::load(&dir, &plan);
     Fixture { dir, loaded, seen }
 }

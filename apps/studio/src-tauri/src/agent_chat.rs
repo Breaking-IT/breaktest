@@ -1020,20 +1020,19 @@ mod tests {
     }
     #[test]
     fn exact_session_resume_preserves_mcp_configuration() {
+        let folder = bt_test_support::TestDir::new("plan folder");
+        let config = folder.join("breaktest.config.ts");
         for agent in ["codex", "claude"] {
             let args = arguments(
                 agent,
                 Path::new("/opt/bt"),
-                Path::new("/tmp/plan folder"),
-                Path::new("/tmp/plan folder/breaktest.config.ts"),
+                &folder,
+                &config,
                 Some("specific-session"),
             )
             .unwrap();
-            assert!(
-                args.iter()
-                    .any(|s| s.contains(r#""--project","/tmp/plan folder/breaktest.config.ts""#)),
-                "{args:?}"
-            );
+            let project = format!(r#""--project",{}"#, serde_json::to_string(&config).unwrap());
+            assert!(args.iter().any(|s| s.contains(&project)), "{args:?}");
             assert_eq!(args.last().unwrap(), "specific-session");
             assert!(!args.iter().any(|s| s == "--last"));
             assert!(args.iter().any(|s| s
@@ -1046,15 +1045,10 @@ mod tests {
     }
     #[test]
     fn codex_authorizes_only_the_configured_mcp_server() {
+        let folder = bt_test_support::TestDir::new("plan");
+        let config = folder.join("breaktest.config.ts");
         for session in [None, Some("session-id")] {
-            let args = arguments(
-                "codex",
-                Path::new("/opt/bt"),
-                Path::new("/tmp/plan"),
-                Path::new("/tmp/plan/breaktest.config.ts"),
-                session,
-            )
-            .unwrap();
+            let args = arguments("codex", Path::new("/opt/bt"), &folder, &config, session).unwrap();
             assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
                 && s.contains("default_tools_approval_mode=\"approve\"")));
             assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));

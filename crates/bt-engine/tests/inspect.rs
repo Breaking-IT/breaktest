@@ -3,21 +3,13 @@
 use bt_engine::Options;
 
 mod common;
-use std::io::{Read, Write};
+use bt_test_support::{HttpServer, Response};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 #[test]
 fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            let mut buf = [0; 4096];
-            let _ = socket.read(&mut buf);
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"token\":\"abc\"}");
-        }
-    });
+    let server = HttpServer::start(|_| Response::ok(r#"{"token":"abc"}"#).close());
     let dir = common::temp_dir("inspect");
     let main = common::flow(
         "await vu.get('/login', {id: 'ka1', extract: {token: {jsonpath: '$.token'}}});\nawait vu.get('/fail', {check: {status: 201}});",
@@ -25,7 +17,7 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
     let loaded = common::load(
         &dir,
         &common::plan(
-            &format!("http://{address}"),
+            &server.base_url(),
             &[("main", main)],
             serde_json::json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}),
         ),
@@ -66,5 +58,4 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
     // For the Studio: one before and one after each of the two requests.
     bt_engine::run(validation(), &options(true, true)).unwrap();
     assert_eq!(snapshots(), 4);
-    std::fs::remove_dir_all(dir).unwrap();
 }

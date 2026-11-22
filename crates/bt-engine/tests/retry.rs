@@ -81,7 +81,11 @@ fn server() -> (String, Seen) {
 
 /// A plan with flow `main` (the given flow) run by test `test` with `loops` iterations of
 /// `users` users; its folder; and what the server saw.
-fn fixture_with(flow: Value, loops: u64, users: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
+fn fixture_with(
+    flow: Value,
+    loops: u64,
+    users: u64,
+) -> (bt_test_support::TestDir, bt_plan::Loaded, Seen) {
     let (base, seen) = server();
     let dir = common::temp_dir("retry");
     let plan = common::plan(
@@ -95,7 +99,7 @@ fn fixture_with(flow: Value, loops: u64, users: u64) -> (PathBuf, bt_plan::Loade
 
 /// One user, going on after a failed request
 /// (`onError: continue`).
-fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
+fn fixture(body: &str, loops: u64) -> (bt_test_support::TestDir, bt_plan::Loaded, Seen) {
     fixture_with(common::flow_on_error("continue", body), loops, 1)
 }
 
@@ -212,7 +216,6 @@ fn success_on_a_retry_runs_the_steps_again_and_numbers_the_attempts() {
             ("/after", "")
         ]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -222,7 +225,6 @@ fn requests_outside_a_retry_have_an_empty_attempt() {
     let (_, header, rows) = run_csv(&dir, &p);
     assert!(header.ends_with(",error,attempt"), "{header}");
     assert_eq!(rows[0].2, "");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -240,7 +242,7 @@ fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_e
         )
     };
     // `continue`: the requests after the retry still run, but not the rest of a failed attempt.
-    let (dir, p, seen) = fixture_with(flow("continue"), 2, 1);
+    let (_dir, p, seen) = fixture_with(flow("continue"), 2, 1);
     let s = run(&p);
     assert_eq!(
         (
@@ -251,17 +253,14 @@ fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_e
         (6, 0, 2)
     );
     assert_eq!(recorded(&s, "/fail"), (6, 6));
-    std::fs::remove_dir_all(dir).unwrap();
     // The flow's `onError: stop` (the next iteration) applies once all attempts failed.
-    let (dir, p, seen) = fixture_with(flow("stop"), 2, 1);
+    let (_dir, p, seen) = fixture_with(flow("stop"), 2, 1);
     run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (6, 0));
-    std::fs::remove_dir_all(dir).unwrap();
     // `stopUser`: the user stops after the first retry gave up.
-    let (dir, p, seen) = fixture_with(flow("stopUser"), 2, 1);
+    let (_dir, p, seen) = fixture_with(flow("stopUser"), 2, 1);
     run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (3, 0));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -302,7 +301,6 @@ fn report_last_records_only_the_last_attempt() {
             ("/fail", false, "2")
         ]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -326,14 +324,13 @@ fn nested_report_last_keeps_inner_attempts_of_the_outer_last_attempt_only() {
         rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
         ["1", "2"]
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn waits_grow_with_backoff_and_random_waits_stay_in_range() {
     // `vu.retry` waits a fixed `wait` (times `backoff`); a random wait between attempts is a
     // `vu.sleep` at the start of every attempt but the first.
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         await vu.retry({times: 3, wait: '60ms', backoff: 2}, () => vu.get('/fail-backoff'));
         let attempt = 0;
@@ -363,12 +360,11 @@ fn waits_grow_with_backoff_and_random_waits_stay_in_range() {
             .all(|g| *g >= Duration::from_millis(40) && *g < Duration::from_millis(90)),
         "{random:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time() {
-    let (dir, p, _) = fixture(
+    let (_dir, p, _) = fixture(
         r#"
         await vu.transaction('Pay', () => vu.retry({times: 2, wait: '80ms'}, () => vu.get('/flaky1-pay')));
         await vu.transaction('Never', () => vu.retry({times: 1}, () => vu.get('/fail')));
@@ -389,14 +385,13 @@ fn a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time() {
     // A transaction inside the retry is a result of each attempt.
     let inside = stats(&s, Kind::Transaction, "Inside").unwrap();
     assert_eq!((inside.count, inside.errors), (2, 1));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn a_retry_that_passed_is_not_a_failure_of_the_iteration() {
     // The flow's `onError: stop` (the default): a retry that passed goes on, one that gave up
     // ends the iteration.
-    let (dir, p, seen) = fixture_with(
+    let (_dir, p, seen) = fixture_with(
         common::flow(
             r#"
             await vu.retry({times: 1}, () => vu.get('/flaky1-x'));
@@ -417,14 +412,13 @@ fn a_retry_that_passed_is_not_a_failure_of_the_iteration() {
         ),
         (1, 2, 0)
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn background_failures_do_not_end_the_iteration() {
     // A retry that gives up in a background (`onError: continue`, its default) leaves the
     // flow's `onError: stop` alone.
-    let (dir, p, seen) = fixture_with(
+    let (_dir, p, seen) = fixture_with(
         common::flow(
             r#"
             await vu.background({key: 'Poll', onIterationEnd: 'wait'}, async bg => {
@@ -440,12 +434,11 @@ fn background_failures_do_not_end_the_iteration() {
     let s = run(&p);
     assert_eq!((count(&seen, "/fail-bg"), count(&seen, "/after")), (2, 1));
     assert_eq!(recorded(&s, "/fail-bg"), (2, 2));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn stop_inside_a_retry_is_not_a_failure() {
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         await vu.retry({times: 2}, async () => {
             await vu.get('/flaky1-stop');
@@ -466,12 +459,11 @@ fn stop_inside_a_retry_is_not_a_failure() {
         ),
         (2, 1, 0)
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn retries_in_parallel_branches_and_a_failing_branch_ends_the_attempt() {
-    let (dir, p, seen) = fixture(
+    let (_dir, p, seen) = fixture(
         r#"
         await vu.parallel([
             () => vu.retry({times: 2}, () => vu.get('/flaky1-p1')),
@@ -494,5 +486,4 @@ fn retries_in_parallel_branches_and_a_failing_branch_ends_the_attempt() {
     // A failed branch fails the attempt; the other branch drains, then the whole parallel runs again.
     assert_eq!((count(&seen, "/flaky1-q"), count(&seen, "/slow-q")), (2, 2));
     assert_eq!(s.errors(), 4);
-    std::fs::remove_dir_all(dir).unwrap();
 }

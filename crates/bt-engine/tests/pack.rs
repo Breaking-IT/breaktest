@@ -1,63 +1,12 @@
-//! WP16: pack a TypeScript project into an archive (`.btz`), then check and run it from the
+//! Pack a TypeScript project into an archive (`.btz`), then check and run it from the
 //! archive alone. An archive of a plan in the old text format no longer loads.
 use bt_engine::Options;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use bt_test_support::{HttpServer, TestDir};
+use std::path::Path;
+use std::sync::Arc;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-/// An HTTP/1.1 server that records every request (head and body) and answers `ok`.
-fn server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            let mut data = Vec::new();
-            let mut buf = [0; 8192];
-            let complete = |data: &[u8]| {
-                let text = String::from_utf8_lossy(data);
-                let Some(end) = text.find("\r\n\r\n") else {
-                    return false;
-                };
-                let length = text[..end]
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                    })
-                    .unwrap_or(0);
-                data.len() >= end + 4 + length
-            };
-            while !complete(&data) {
-                match socket.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => data.extend_from_slice(&buf[..n]),
-                }
-            }
-            log.lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&data).into_owned());
-            let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-        }
-    });
-    (format!("http://{address}"), seen)
-}
-
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "bt-pack-{}-{}-{name}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> TestDir {
+    TestDir::new(&format!("pack-{name}"))
 }
 
 fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
@@ -102,7 +51,7 @@ fn manifest(base: &str, profile: &str, project: &str) -> String {
 
 /// A project that reads every kind of file it can pack: profile CSV data, a file read by the
 /// flow, a request body file and an upload.
-fn every_kind(base: &str) -> PathBuf {
+fn every_kind(base: &str) -> TestDir {
     let dir = folder("kinds");
     write(&dir, "data/users.csv", "name\nann\nbob\n");
     write(&dir, "data/extra.txt", "from-a-file");
@@ -135,7 +84,8 @@ export default flow({name:'main'},async vu=>{
 
 #[test]
 fn every_file_kind_runs_from_the_archive_alone() {
-    let (base, seen) = server();
+    let server = HttpServer::ok();
+    let base = server.base_url();
     let dir = every_kind(&base);
     let out = folder("out");
     let archive = out.join("shop.btz");
@@ -169,7 +119,7 @@ fn every_file_kind_runs_from_the_archive_alone() {
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.script_errors, 0, "{summary}");
 
-    let seen = seen.lock().unwrap().join("\n=====\n");
+    let seen = server.request_texts().join("\n=====\n");
     assert!(seen.contains("GET /login/ann"), "{seen}");
     assert!(
         seen.to_ascii_lowercase().contains("x-extra: from-a-file"),
@@ -185,7 +135,6 @@ fn every_file_kind_runs_from_the_archive_alone() {
         std::fs::read_to_string(out.join("log.txt")).unwrap(),
         "ann\n"
     );
-    let _ = std::fs::remove_dir_all(out);
 }
 
 #[test]
@@ -203,8 +152,6 @@ fn the_same_plan_gives_the_same_bytes() {
     );
     assert_eq!(a, b);
     assert_eq!(second.sha256, bt_plan::archive::sha256(&b));
-    let _ = std::fs::remove_dir_all(dir);
-    let _ = std::fs::remove_dir_all(out);
 }
 
 /// Keys and certificates are never packed into a TypeScript archive: not as the profile's
@@ -254,8 +201,6 @@ fn keys_and_certificates_are_not_packed() {
     let refused = pack(&dir, &out.join("a.btz")).unwrap_err();
     assert!(refused.contains("data/extra.txt"), "{refused}");
     assert!(!out.join("a.btz").exists());
-    let _ = std::fs::remove_dir_all(dir);
-    let _ = std::fs::remove_dir_all(out);
 }
 
 #[test]
@@ -316,7 +261,6 @@ fn files_outside_the_plan_folder_are_refused() {
         );
     }
     assert!(!dir.join("a.btz").exists());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A CSV path built at run time cannot be packed: the project does not compile. A file a
@@ -324,7 +268,8 @@ fn files_outside_the_plan_folder_are_refused() {
 /// in `assets`.
 #[test]
 fn paths_built_at_run_time_are_refused_or_declared_as_assets() {
-    let (base, seen) = server();
+    let server = HttpServer::ok();
+    let base = server.base_url();
     let dir = folder("dynamic");
     write(&dir, "data/en.txt", "hello");
     write(&dir, "data/users-en.csv", "name\nann\n");
@@ -364,13 +309,12 @@ fn paths_built_at_run_time_are_refused_or_declared_as_assets() {
     let summary = run_archive(&archive);
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.script_errors, 0, "{summary}");
-    let seen = seen.lock().unwrap();
+    let seen = server.request_texts();
     assert!(
         seen.iter()
             .any(|r| r.starts_with("POST /hi/ann ") && r.ends_with("hello")),
         "{seen:?}"
     );
-    let _ = std::fs::remove_dir_all(out);
 }
 
 #[test]
@@ -413,14 +357,14 @@ fn check_reports_a_damaged_archive_and_a_plan_with_errors_is_not_packed() {
     let refused = pack(&dir, &dir.join("b.btz")).unwrap_err();
     assert!(refused.contains("missing.csv"), "{refused}");
     assert!(!dir.join("b.btz").exists());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A project folder packs from its manifest with its flow and shared modules and the CSV file
 /// a flow reads, and runs from the archive alone.
 #[test]
 fn project_folder_packs_and_runs_from_the_archive() {
-    let (base, seen) = server();
+    let server = HttpServer::ok();
+    let base = server.base_url();
     let dir = folder("project");
     write(&dir, "breaktest.config.ts", manifest(&base, "", ""));
     write(
@@ -439,7 +383,8 @@ fn project_folder_packs_and_runs_from_the_archive() {
         "import {id} from './headers';\nexport async function home(vu: any, name: string) { await vu.get('/home/' + name, {name: 'Home', headers: id}); }\n",
     );
     write(&dir, "data/users.csv", "name\nann\n");
-    let archive = folder("out").join("project.btz");
+    let out = folder("out");
+    let archive = out.join("project.btz");
     let packed = pack(&dir, &archive).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         packed.files,
@@ -464,7 +409,7 @@ fn project_folder_packs_and_runs_from_the_archive() {
     let summary = run_archive(&archive);
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.script_errors, 0, "{summary}");
-    let seen = seen.lock().unwrap();
+    let seen = server.request_texts();
     assert!(
         seen.iter().any(
             |r| r.contains("GET /home/ann") && r.to_ascii_lowercase().contains("x-shared: yes")

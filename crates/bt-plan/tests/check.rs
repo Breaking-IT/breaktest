@@ -116,16 +116,14 @@ fn committed_schema_is_current() {
 }
 
 /// A folder with the files a plan names; the plan stands in it as `plan.json`.
-fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-check-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn folder(name: &str, files: &[(&str, &str)]) -> bt_test_support::TestDir {
+    let dir = bt_test_support::TestDir::new(&format!("check-{name}"));
     for (file, contents) in files {
         let path = dir.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
-    dir.join("plan.json")
+    dir
 }
 
 /// A plan with these profiles and one flow.
@@ -139,7 +137,7 @@ fn profile_plan(profiles: Value) -> Value {
 
 #[test]
 fn profile_files_define_their_variables() {
-    let plan = folder(
+    let dir = folder(
         "profile-files",
         &[
             (
@@ -152,6 +150,7 @@ fn profile_files_define_their_variables() {
             ("data/orders.txt", "order\no1\n"),
         ],
     );
+    let plan = dir.join("plan.json");
     let profiles = json!({"acceptance": {
         "default": true, "http": {"baseUrl": "${baseUrl}"}, "variables": {"key": "k-${region}"},
         "files": ["env/acceptance.json", "env/more.json", "env/region.xml", "data/users.csv", {"file": "data/orders.txt", "sharing": "user", "onEnd": "stopUser"}],
@@ -180,7 +179,7 @@ fn profile_files_define_their_variables() {
 
 #[test]
 fn profile_file_problems_point_at_the_entry() {
-    let plan = folder(
+    let dir = folder(
         "profile-file-problems",
         &[
             ("env/broken.json", "{\"a\": ["),
@@ -192,6 +191,7 @@ fn profile_file_problems_point_at_the_entry() {
             ("data/users.csv", "name,order\nann,o1\n"),
         ],
     );
+    let plan = dir.join("plan.json");
     let profiles = json!({
         "acceptance": {
             "default": true, "http": {"baseUrl": "http://localhost"},

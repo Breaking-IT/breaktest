@@ -85,7 +85,8 @@ fn workload_rules_point_at_the_mistake() {
 
 /// Checks a plan given as JSON text; returns (severity is error, code, path, message).
 fn problems(plan: &str) -> Vec<(bool, &'static str, String, String)> {
-    let loaded = from_json_text(Path::new("/tmp/bt-check-workload.json"), plan);
+    let dir = bt_test_support::TestDir::new("check-workload");
+    let loaded = from_json_text(&dir.join("plan.json"), plan);
     loaded
         .diagnostics
         .iter()

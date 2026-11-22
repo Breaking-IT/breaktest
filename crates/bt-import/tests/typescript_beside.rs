@@ -10,9 +10,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn a_jmx_becomes_a_typescript_project_beside_itself_and_a_second_import_takes_a_new_folder() {
-    let dir = std::env::temp_dir().join(format!("bt-import-beside-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = bt_test_support::TestDir::new("import-beside");
     let source = dir.join("shop.jmx");
     std::fs::copy(fixture("extractors.jmx"), &source).unwrap();
     let (config, imported) = bt_import::import_typescript_beside(&source).unwrap();
@@ -41,5 +39,4 @@ fn a_jmx_becomes_a_typescript_project_beside_itself_and_a_second_import_takes_a_
             .contains("TODO(bt import)")
     );
     assert!(!imported.report.manual.is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
 }

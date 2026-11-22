@@ -4,18 +4,15 @@ use bt_import::har::Options;
 use bt_import::har_project::{self, ProjectImported, Source};
 use bt_import::recorded::{self, Body};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The HAR file `har` imported into a new project in `folder` as the flow `shop`.
 fn create(har: &Path, folder: &Path, options: Options) -> Result<ProjectImported, String> {
     har_project::create(Source::Har { path: har, options }, folder, "shop")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-recorded-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> bt_test_support::TestDir {
+    bt_test_support::TestDir::new(&format!("recorded-{name}"))
 }
 
 /// Three exchanges: JSON with timings, a binary image as base64, and a large text page.
@@ -58,7 +55,6 @@ fn a_typescript_project_has_recorded_beside_its_config() {
     // The store of earlier versions, `breaktest.config.recorded/`, is not read any more.
     std::fs::create_dir_all(dir.join("breaktest.config.recorded")).unwrap();
     assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -88,7 +84,6 @@ fn a_har_import_into_a_typescript_project_stores_a_recording_for_every_request()
         status.orphaned.is_empty() && status.missing.is_empty(),
         "{status:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -188,7 +183,8 @@ fn recordings_are_made_from_the_har_entries_and_read_back_whole() {
     );
     assert!(made[1].request.body.is_none());
 
-    let dir = scratch("roundtrip").join("recorded");
+    let root = scratch("roundtrip");
+    let dir = root.join("recorded");
     recorded::save(&dir, &made).unwrap();
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -245,7 +241,6 @@ fn recordings_are_made_from_the_har_entries_and_read_back_whole() {
             .unwrap_err()
             .contains("cannot name a recording")
     );
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -274,7 +269,8 @@ fn bodies_are_inline_text_or_files_or_left_out_by_size() {
 
 #[test]
 fn the_store_is_compared_with_the_plan_and_orphans_are_removed() {
-    let dir = scratch("status").join("recorded");
+    let root = scratch("status");
+    let dir = root.join("recorded");
     assert_eq!(
         recorded::status(&dir, &["ka1".into()]).missing,
         ["ka1"],
@@ -331,7 +327,6 @@ fn the_store_is_compared_with_the_plan_and_orphans_are_removed() {
     std::fs::remove_file(dir.join("README.txt")).unwrap();
     assert_eq!(recorded::remove(&dir, &["ka1".into()]).unwrap(), 1);
     assert!(!dir.exists());
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 /// The request ids a TypeScript project's requests carry, in order.
@@ -383,7 +378,6 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     )
     .unwrap();
     assert!(bare.join("breaktest.config.ts").is_file() && !bare.join("recorded").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
@@ -435,7 +429,6 @@ fn an_import_never_replaces_a_recording_already_in_the_store() {
         std::fs::read_to_string(store.join("mine.json")).unwrap(),
         "{\"mine\": true}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -462,12 +455,12 @@ fn a_failed_import_leaves_no_recordings_behind() {
     std::fs::write(other.join("flows"), "mine").unwrap();
     assert!(create(&har_file, &other, Options::default()).is_err());
     assert_eq!(listing(&store), before);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn saving_a_recording_again_replaces_it_whole() {
-    let dir = scratch("resave").join("recorded");
+    let root = scratch("resave");
+    let dir = root.join("recorded");
     let mut made = recorded::from_har(&recording(), &[("kc3".into(), 2)], "shop.har");
     recorded::save(&dir, &made).unwrap();
     assert!(dir.join("kc3.response.body").is_file());
@@ -490,12 +483,12 @@ fn saving_a_recording_again_replaces_it_whole() {
             .as_deref(),
         Some("<p>short</p>")
     );
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn only_recordings_count_as_recordings() {
-    let dir = scratch("own-files").join("recorded");
+    let root = scratch("own-files");
+    let dir = root.join("recorded");
     recorded::save(
         &dir,
         &recorded::from_har(
@@ -542,5 +535,4 @@ fn only_recordings_count_as_recordings() {
             "notes.json"
         ]
     );
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
