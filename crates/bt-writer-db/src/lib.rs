@@ -1258,6 +1258,7 @@ fn pump(
     let mut next_lane = 0;
     let mut buffered = 0;
     let mut request_rows = 0;
+    let mut published_users = false;
     let mut published_active_user = false;
     let mut requests = Vec::new();
     let mut transactions = Vec::new();
@@ -1282,7 +1283,10 @@ fn pump(
         let had_requests = request_rows != 0;
         let first_active = !published_active_user
             && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
+        let first_users = !published_users && matches!(&received, Ok(Message::Users { .. }));
+        published_users |= first_users;
         published_active_user |= first_active;
+        let startup_users = first_users || first_active;
         match received {
             Ok(Message::Rows {
                 worker,
@@ -1330,7 +1334,7 @@ fn pump(
         let first_requests = !had_requests && request_rows != 0;
         let now = Instant::now();
         if open
-            && !first_active
+            && !startup_users
             && !first_requests
             && buffered < MAX_BATCH_BYTES
             && now < next_flush
@@ -1338,7 +1342,7 @@ fn pump(
             continue;
         }
         // Publish startup measurements immediately and preserve the regular flush deadline.
-        if !(first_active || first_requests) || now >= next_flush {
+        if !(startup_users || first_requests) || now >= next_flush {
             next_flush = now + Duration::from_secs(1);
         }
         // Complete up to the earliest promise of the workers still running. At the very end

@@ -610,6 +610,18 @@ pub fn run_controlled(
         wants.error_details |= more.error_details;
         wants.response_bodies |= more.response_bodies;
     }
+    // Workers have not started yet. Publish the real baseline even when an open
+    // workload schedules its first arrival several seconds into the run.
+    for (role, sink) in &opened {
+        if matches!(role, Role::Database { local: false }) {
+            sink.users(bt_sink::Users {
+                at: std::time::SystemTime::now(),
+                active: 0,
+                started: 0,
+                finished: 0,
+            });
+        }
+    }
     let counts_users = opened
         .iter()
         .any(|(role, _)| matches!(role, Role::Database { .. }));
