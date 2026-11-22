@@ -1,0 +1,82 @@
+{
+  "requestP99Ms": {
+    "baseline": {
+      "T1-asset01": 1.0,
+      "T1-asset02": 1.0,
+      "T1-asset03": 1.0,
+      "T1-asset04": 2.0,
+      "T1-asset05": 1.0,
+      "T1-asset06": 2.0,
+      "T1-asset07": 2.0,
+      "T1-asset08": 2.0,
+      "T1-asset09": 2.0,
+      "T1-asset10": 2.0,
+      "T1-large": 2.0,
+      "T1-small1k": 1.0,
+      "T1-small4k": 1.0,
+      "T2-asset01": 2.0,
+      "T2-asset02": 2.0,
+      "T2-asset03": 2.0,
+      "T2-asset04": 2.0,
+      "T2-asset05": 2.0,
+      "T2-asset06": 2.0,
+      "T2-asset07": 2.0,
+      "T2-asset08": 2.0,
+      "T2-asset09": 2.0,
+      "T2-asset10": 2.0,
+      "T2-large": 1.0,
+      "T2-small1k": 1.0,
+      "T2-small4k": 1.0
+    },
+    "current": {
+      "T1-asset01": 1.0,
+      "T1-asset02": 1.0,
+      "T1-asset03": 1.0,
+      "T1-asset04": 2.0,
+      "T1-asset05": 1.0,
+      "T1-asset06": 2.0,
+      "T1-asset07": 2.0,
+      "T1-asset08": 2.0,
+      "T1-asset09": 2.0,
+      "T1-asset10": 1.0,
+      "T1-large": 1.0,
+      "T1-small1k": 1.0,
+      "T1-small4k": 1.0,
+      "T2-asset01": 2.0,
+      "T2-asset02": 2.0,
+      "T2-asset03": 2.0,
+      "T2-asset04": 2.0,
+      "T2-asset05": 2.0,
+      "T2-asset06": 2.0,
+      "T2-asset07": 2.0,
+      "T2-asset08": 2.0,
+      "T2-asset09": 2.0,
+      "T2-asset10": 2.0,
+      "T2-large": 1.0,
+      "T2-small1k": 1.0,
+      "T2-small4k": 1.0
+    }
+  },
+  "medians": {
+    "baseline": {
+      "cpuUsPerRequest": 114.08418367346941,
+      "averageRssMiB": 567.6237614329268,
+      "peakRssMiB": 618.578125,
+      "requests": 453544
+    },
+    "current": {
+      "cpuUsPerRequest": 109.53108638021764,
+      "averageRssMiB": 583.7322661042945,
+      "peakRssMiB": 634.765625,
+      "requests": 453505
+    }
+  },
+  "relativePercent": {
+    "cpuUsPerRequest": -3.9909978286592263,
+    "averageRssMiB": 2.837884134854196,
+    "peakRssMiB": 2.6168885296420807,
+    "requests": -0.00859894519605886
+  },
+  "comparisonMode": "revision-ab",
+  "relativePercentDefinition": "100 * (current / baseline - 1)"
+}

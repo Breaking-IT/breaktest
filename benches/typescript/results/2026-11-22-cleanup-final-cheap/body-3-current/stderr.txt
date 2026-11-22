@@ -1,0 +1,7 @@
+BreakTest DB run: /private/tmp/claude-501/-Users-jvangaalen-git-breakingit-breaktest-rs/8ab65286-cc44-4426-b30a-cd542e555046/scratchpad/bench-final/cheap/body-3-current/results/bt-8f1e89a72fa406a667780d86fabc0d8fa2304d3cc6dfc729
+BREAKTEST_DB_SHUTDOWN phase=teardown progress=1
+BREAKTEST_DB_SHUTDOWN phase=final_flush progress=2
+BREAKTEST_DB_SHUTDOWN phase=batch_ack progress=3
+BREAKTEST_DB_SHUTDOWN phase=finish progress=4
+BREAKTEST_DB_SHUTDOWN phase=finish_ack progress=5
+BREAKTEST_DB_SHUTDOWN phase=complete progress=6
