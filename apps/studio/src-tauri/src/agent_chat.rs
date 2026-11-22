@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, State};
+#[cfg(test)]
+#[path = "agent_chat_e2e.rs"]
+mod e2e;
 #[path = "chat_edits.rs"]
 mod edits;
 #[path = "chat_history.rs"]
