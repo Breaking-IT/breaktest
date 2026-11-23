@@ -443,6 +443,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-util",
+ "h2",
  "h3",
  "h3-quinn",
  "hdrhistogram",

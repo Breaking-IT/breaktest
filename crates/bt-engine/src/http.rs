@@ -9,7 +9,7 @@ use bt_plan::model::AuthMechanism;
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::client::conn::{http1, http2};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -29,6 +29,7 @@ mod cookies;
 mod dns;
 mod event_stream;
 mod exchange;
+mod h2_client;
 mod ntlm_auth;
 mod pool;
 mod request;
@@ -192,7 +193,7 @@ impl ResponseStats {
 enum Transport {
     H3(H3Sender),
     Lean(Box<LeanConn>),
-    H2(http2::SendRequest<Full<Bytes>>),
+    H2(h2_client::H2Client),
 }
 
 #[derive(Default)]
@@ -445,16 +446,6 @@ impl Client {
         self.cookies.borrow_mut().clear();
         self.challenges.borrow_mut().clear();
     }
-}
-
-fn describe(error: &hyper::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(inner) = source {
-        text = format!("{text}: {inner}");
-        source = inner.source();
-    }
-    text
 }
 
 #[cfg(test)]

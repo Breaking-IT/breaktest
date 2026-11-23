@@ -70,12 +70,7 @@ impl Client {
             &origin.host,
             tls.get_ref().1.peer_certificates().unwrap_or_default(),
         ));
-        let (sender, connection) = http2::handshake(LocalExec, TokioIo::new(tls))
-            .await
-            .map_err(|e| describe(&e))?;
-        tokio::task::spawn_local(async move {
-            let _ = connection.await;
-        });
+        let sender = h2_client::H2Client::handshake(tls).await?;
         Ok(Conn {
             transport: Transport::H2(sender),
             info,

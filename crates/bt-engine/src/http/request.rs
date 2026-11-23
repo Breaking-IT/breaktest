@@ -1,35 +1,57 @@
-//! Putting a request together: its headers, the HTTP/1.1 head and the hyper request.
+//! Putting a request together: its headers, the HTTP/1.1 head and the HTTP/2 request.
 
 use super::*;
 
 impl Client {
-    pub(super) fn build(
+    pub(super) fn build_h2(
         &self,
         request: &Prepared,
         origin: &Origin,
-        http2: bool,
-    ) -> Result<(Request<Full<Bytes>>, u64), String> {
-        let path = match request.url.query() {
-            Some(query) => format!("{}?{query}", request.url.path()),
-            None => request.url.path().to_owned(),
-        };
-        // HTTP/2 carries scheme and authority in the request; HTTP/1.1 sends the path and a Host header.
-        let target = if http2 {
-            request.url.as_str().to_owned()
-        } else {
-            path.clone()
-        };
-        let mut builder = Request::builder()
+    ) -> Result<(Request<Bytes>, u64), String> {
+        let mut headers = self.headers(request, origin, false, true)?;
+        let sent = (request.method.as_str().len()
+            + request.url[url::Position::BeforePath..url::Position::AfterQuery].len()
+            + 12) as u64
+            + request.body.len() as u64
+            + header_bytes(&headers);
+        for name in [
+            "keep-alive",
+            "proxy-connection",
+            "transfer-encoding",
+            "upgrade",
+        ] {
+            headers.remove(name);
+        }
+        if headers
+            .get(http::header::TE)
+            .is_some_and(|v| v != "trailers")
+        {
+            headers.remove(http::header::TE);
+        }
+        if let Some(connection) = headers.remove(http::header::CONNECTION)
+            && let Ok(names) = connection.to_str()
+        {
+            for name in names.split(',') {
+                headers.remove(name.trim());
+            }
+        }
+        if !request.body.is_empty()
+            || !matches!(
+                request.method,
+                Method::GET | Method::HEAD | Method::DELETE | Method::CONNECT
+            )
+        {
+            headers
+                .entry(http::header::CONTENT_LENGTH)
+                .or_insert_with(|| request.body.len().into());
+        }
+        let mut built = Request::builder()
             .method(request.method.clone())
-            .uri(target);
-        let mut sent =
-            (request.method.as_str().len() + path.len() + 12) as u64 + request.body.len() as u64;
-        let headers = self.headers(request, origin, !http2, true)?;
-        sent += header_bytes(&headers);
-        *builder.headers_mut().ok_or("invalid request")? = headers;
-        let built = builder
-            .body(Full::new(request.body.clone()))
+            .uri(request.url.as_str())
+            .version(http::Version::HTTP_2)
+            .body(request.body.clone())
             .map_err(|e| format!("invalid request: {e}"))?;
+        *built.headers_mut() = headers;
         Ok((built, sent))
     }
 
