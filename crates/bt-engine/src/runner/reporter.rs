@@ -90,7 +90,6 @@ impl Reporter {
         std::thread::spawn(move || {
             let mut last = crate::metrics::RequestTotals::default();
             let mut last_report = run_started;
-            let mut ticks = 0u64;
             let send_users = |users: Users| {
                 if let Some(sinks) = &users_to {
                     for (_, sink) in sinks.iter() {
@@ -247,12 +246,19 @@ impl Reporter {
                     })
                 );
             };
-            let period = Duration::from_millis(200);
-            let mut next_tick = Instant::now() + period;
+            let text_period = Duration::from_secs(5);
+            let mut next_text = progress
+                .text_workers
+                .as_ref()
+                .map(|_| run_started + text_period);
+            let mut next_users = Instant::now() + Duration::from_secs(1);
             let mut next_ui = ((events || users_to.is_some()) && !range_details)
                 .then(|| Instant::now() + Duration::from_secs(1));
             loop {
-                let wake = next_ui.map_or(next_tick, |ui| ui.min(next_tick));
+                let wake = next_ui
+                    .into_iter()
+                    .chain(next_text)
+                    .fold(next_users, Instant::min);
                 match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                     Ok(Report::FirstUser { instant, at }) => {
                         send_users(Users {
@@ -292,15 +298,11 @@ impl Reporter {
                     report_tick(false, false);
                     next_ui = Some(now + Duration::from_secs(1));
                 }
-                if now < next_tick {
-                    continue;
-                }
-                next_tick = now + period;
-                ticks += 1;
-                if ticks.is_multiple_of(5) {
+                if now >= next_users {
                     report_users(&progress);
+                    next_users = now + Duration::from_secs(1);
                 }
-                if ticks.is_multiple_of(25)
+                if next_text.is_some_and(|deadline| now >= deadline)
                     && let Some(workers) = &progress.text_workers
                 {
                     let mut total = crate::metrics::RequestTotals::default();
@@ -324,7 +326,7 @@ impl Reporter {
                     let percent = 100.0 * total.errors as f64 / total.count.max(1) as f64;
                     let seconds = (now - run_started).as_secs();
                     let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
-                    if ticks == 25 {
+                    if last_report == run_started {
                         crate::run_log::stderr(format_args!(
                             "{:<19}  {:>7}  {:>7}  {:>11}  {:>10}  {:>10}  Total errors (%)",
                             "Timestamp (local)",
@@ -343,6 +345,7 @@ impl Reporter {
                     ));
                     last = total;
                     last_report = now;
+                    next_text = Some(now + text_period);
                 }
             }
             // Flush the workers' partial interval, including runs shorter than one second.

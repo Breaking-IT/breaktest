@@ -151,10 +151,15 @@ fn vu_members_declared_are_the_members_the_runtime_has() {
 
 #[test]
 fn response_members_declared_are_the_members_the_runtime_has() {
-    let declared = declared_members(
+    let mut declared = declared_members(
         &block(DECLARATIONS, "export interface Response<", "    }"),
         8,
     );
+    // HTTP and UDP share a runtime prototype. HTTP adds request metadata to the base type.
+    declared.extend(declared_members(
+        &block(DECLARATIONS, "export interface HttpResponse<", "    }"),
+        8,
+    ));
     let runtime = runtime_members(&block(PRELUDE, "const FlowResponse=freeze({", "});"), 4);
     assert_eq!(
         show(&declared),
