@@ -136,13 +136,16 @@ impl<'p> User<'p> {
         }
         let mut headers = Vec::with_capacity(request.headers.len());
         for (name, value) in &request.headers {
-            let text = self.render(value);
-            headers.push((
-                name.clone(),
-                HeaderValue::from_str(&text).map_err(|_| {
-                    format!("header `{name}` has a value that cannot be sent: {text:?}")
-                })?,
-            ));
+            let header = match value {
+                HeaderTemplate::Literal(value) => value.clone(),
+                HeaderTemplate::Template(tpl) => {
+                    let text = self.render(tpl);
+                    HeaderValue::from_str(&text).map_err(|_| {
+                        format!("header `{name}` has a value that cannot be sent: {text:?}")
+                    })?
+                }
+            };
+            headers.push((name.clone(), header));
         }
         // Text is sent in the request's character set: UTF-8 unless the plan names another.
         let encode = |text: String| -> Vec<u8> {

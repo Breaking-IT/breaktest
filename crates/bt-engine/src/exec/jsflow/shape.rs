@@ -134,7 +134,7 @@ impl<'p> User<'p> {
                         .keys()
                         .any(|key| name.as_str().eq_ignore_ascii_case(key))
                     {
-                        *value = Tpl::literal("");
+                        *value = HeaderTemplate::literal("");
                     }
                 }
             }
@@ -161,7 +161,7 @@ impl<'p> User<'p> {
                     .iter_mut()
                     .find(|(n, _)| n.as_str().eq_ignore_ascii_case(k))
                 {
-                    *value = Tpl::literal(&scalar(v));
+                    *value = HeaderTemplate::literal(&scalar(v));
                 }
             }
         }
@@ -188,7 +188,7 @@ impl<'p> User<'p> {
             for (k, v) in h {
                 let name = http::HeaderName::from_bytes(k.as_bytes()).map_err(|e| e.to_string())?;
                 headers.retain(|(n, _)| n != name);
-                headers.push((name, Tpl::literal(&scalar(v))));
+                headers.push((name, HeaderTemplate::literal(&scalar(v))));
             }
         }
         let body = flow_body(o, &mut headers, &self.program.script_dir)?;
@@ -394,13 +394,16 @@ pub(super) struct Shape {
 thread_local! {static FLOW_SHAPES:RefCell<std::collections::HashMap<(u64,String,Value),Shape>>=RefCell::default();}
 fn flow_body(
     o: &Value,
-    headers: &mut Vec<(http::HeaderName, Tpl)>,
+    headers: &mut Vec<(http::HeaderName, HeaderTemplate)>,
     dir: &std::path::Path,
 ) -> Result<Body, String> {
     let native = o.get("body");
     if let Some(json) = o.get("json").or_else(|| native.and_then(|v| v.get("json"))) {
         if !headers.iter().any(|(h, _)| h == http::header::CONTENT_TYPE) {
-            headers.push((http::header::CONTENT_TYPE, Tpl::literal("application/json")));
+            headers.push((
+                http::header::CONTENT_TYPE,
+                HeaderTemplate::literal("application/json"),
+            ));
         }
         return Ok(Body::Json(json.clone()));
     }
@@ -411,7 +414,7 @@ fn flow_body(
         if !headers.iter().any(|(h, _)| h == http::header::CONTENT_TYPE) {
             headers.push((
                 http::header::CONTENT_TYPE,
-                Tpl::literal("application/x-www-form-urlencoded"),
+                HeaderTemplate::literal("application/x-www-form-urlencoded"),
             ));
         }
         return Ok(Body::Form(

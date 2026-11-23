@@ -258,8 +258,8 @@ impl<'p> User<'p> {
                     .find(|(header, _)| header.as_str().eq_ignore_ascii_case(name))
                 {
                     Some((_, kept)) => match value {
-                        Value::String(text) => set_literal(kept, text),
-                        other => set_literal(kept, &scalar(other)),
+                        Value::String(text) => kept.set_literal(text),
+                        other => kept.set_literal(&scalar(other)),
                     },
                     None => return Ok(false),
                 }
