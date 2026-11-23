@@ -135,7 +135,12 @@ export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
     assert_eq!(&first[6..], ["1", "1", "(50.00%)"], "{log}");
     let idle: Vec<_> = lines.next().unwrap().split_whitespace().collect();
     assert_eq!(&idle[4..], ["—", "0.0", "0", "1", "(50.00%)"], "{log}");
-    assert!(String::from_utf8(load.stdout).unwrap().contains("p95"));
+    let summary = String::from_utf8(load.stdout).unwrap();
+    assert!(summary.contains("p95"));
+    assert_eq!(
+        summary.lines().last(),
+        Some("No thresholds were configured to validate this run.")
+    );
 }
 
 #[test]
@@ -2184,10 +2189,10 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
         .args(["--test", "load"])
         .output()
         .unwrap();
-    let report = format!(
-        "{}{}",
-        String::from_utf8_lossy(&text.stdout),
-        String::from_utf8_lossy(&text.stderr)
+    let report = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(
+        report.lines().last(),
+        Some("Thresholds FAIL: 1 of 2 passed")
     );
     assert!(
         report.contains("Threshold PASS: Request Pass › Home")
@@ -2751,7 +2756,13 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "{stderr}");
     assert!(stderr.contains("running without local results"), "{stderr}");
-    assert!(String::from_utf8_lossy(&plain.stdout).contains("Threshold PASS"));
+    assert!(
+        String::from_utf8_lossy(&plain.stdout)
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("Threshold PASS:")
+    );
     for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
         let required = run(extra);
         assert_eq!(required.status.code(), Some(1), "{extra:?}");

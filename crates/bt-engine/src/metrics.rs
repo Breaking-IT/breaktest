@@ -999,28 +999,6 @@ impl fmt::Display for Summary {
         if !self.validation {
             self.fmt_series(f)?;
         }
-        for result in &self.thresholds.results {
-            let rule = &result.rule;
-            let measured = result
-                .reason
-                .map(str::to_owned)
-                .or_else(|| result.observed.map(|v| v.to_string()))
-                .unwrap_or_default();
-            writeln!(
-                f,
-                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
-                if result.passed { "PASS" } else { "FAIL" },
-                rule.scope,
-                rule.transaction.as_ref().map_or_else(
-                    || rule.name.as_deref().unwrap_or("(all)").to_owned(),
-                    |tx| format!("{tx} › {}", rule.name.as_deref().unwrap_or("(all)"))
-                ),
-                rule.metric,
-                measured,
-                rule.condition,
-                rule.limit
-            )?;
-        }
         let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
         for ((kind, _), stats) in &self.entries {
             if *kind != Kind::Transaction {
@@ -1108,6 +1086,46 @@ impl fmt::Display for Summary {
         }
         if let Some(failure) = &self.failure {
             writeln!(f, "Run FAILED, results are incomplete: {failure}")?;
+        }
+        for result in &self.thresholds.results {
+            let rule = &result.rule;
+            let measured = result
+                .reason
+                .map(str::to_owned)
+                .or_else(|| result.observed.map(|v| v.to_string()))
+                .unwrap_or_default();
+            writeln!(
+                f,
+                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                if result.passed { "PASS" } else { "FAIL" },
+                rule.scope,
+                rule.transaction.as_ref().map_or_else(
+                    || rule.name.as_deref().unwrap_or("(all)").to_owned(),
+                    |tx| format!("{tx} › {}", rule.name.as_deref().unwrap_or("(all)"))
+                ),
+                rule.metric,
+                measured,
+                rule.condition,
+                rule.limit
+            )?;
+        }
+        if !self.validation {
+            let rules = &self.thresholds.results;
+            if rules.is_empty() {
+                writeln!(f, "No thresholds were configured to validate this run.")?;
+            } else if rules.len() > 1 {
+                let passed = rules.iter().filter(|rule| rule.passed).count();
+                let verdict = if passed == rules.len() {
+                    "PASS"
+                } else {
+                    "FAIL"
+                };
+                writeln!(
+                    f,
+                    "Thresholds {verdict}: {passed} of {} passed",
+                    rules.len()
+                )?;
+            }
         }
         Ok(())
     }

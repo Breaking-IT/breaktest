@@ -678,6 +678,9 @@ fn execute(
     }
     let status = match outcome {
         Ok(summary) => {
+            if let Some(failure) = &summary.failure {
+                eprintln!("error: {failure}");
+            }
             if events {
                 println!("{}", summary.to_json());
             } else if csv_stdout {
@@ -687,9 +690,6 @@ fn execute(
             }
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
-            if let Some(failure) = &summary.failure {
-                eprintln!("error: {failure}");
-            }
             if summary.thresholds.results.iter().any(|rule| !rule.passed)
                 || (validate && summary.errors() > 0)
                 || summary.script_errors > 0
