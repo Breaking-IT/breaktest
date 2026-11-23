@@ -243,8 +243,7 @@ JavaScript. Assigned results and `after` hooks can read the body on demand with 
 headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
 discards a successful result after checks and extraction. Use `response: "discard"`
 to keep only metadata on an assigned result. A body over 16 MiB is not retained: reading it
-throws `BodyUnavailableError`, while the request itself still passes unless it set
-`response: "keep"`.
+throws `BodyUnavailableError`, while status and headers remain available.
 
 ```ts
 // flows/login.ts
@@ -359,7 +358,6 @@ export default flow({ name: "After" }, async (vu) => {
   await vu.post("/api/orders", {
     json: { product: "p1" },
     extract: { orderId: { jsonpath: "$.id" } },
-    response: "keep",
     after(response, sample) {
       if (!response.extracted.orderId) sample.fail("no order id");
       else if (response.json<{ total: number }>().total <= 0) sample.fail("empty order");

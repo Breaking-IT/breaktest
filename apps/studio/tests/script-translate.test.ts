@@ -83,12 +83,12 @@ test('a pre-processor: statements before its request, and options it changed mer
 test('a post-processor: an after hook on its request, with the options it needs', () => {
   const next = applyTranslation(IMPORTED, job(IMPORTED, POST), reply({
     after: 'const found = /x-token: (\\w+)/.exec(`x-token: ${response.header("x-token") ?? ""}`);\nif (found) vu.vars.token = found[1];',
-    requestOptions: '{ response: "keep" }',
+    requestOptions: '{ report: "always" }',
   }), 'Codex');
   assert.ok(next.includes('        // Translated from scripts/keep_token-46ba23e7.groovy by Codex — review\n        await vu.post("/login", {'), next);
   assert.ok(next.includes(
     '            followRedirects: true,\n' +
-    '            response: "keep",\n' +
+    '            report: "always",\n' +
     '            after(response, sample) {\n' +
     '                const found = /x-token: (\\w+)/.exec(`x-token: ${response.header("x-token") ?? ""}`);\n' +
     '                if (found) vu.vars.token = found[1];\n' +

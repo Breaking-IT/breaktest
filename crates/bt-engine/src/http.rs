@@ -332,9 +332,6 @@ impl BodyMode {
             // One lookahead byte lets the text formatter distinguish a truncated
             // multibyte character from a malformed end of input.
             DIAGNOSTIC_LIMIT + 1
-        } else if matches!(self, Self::Retain) {
-            // One byte over the limit shows that the body did not fit.
-            BODY_LIMIT + 1
         } else {
             BODY_LIMIT
         }
@@ -357,7 +354,13 @@ impl BodyMode {
 
     /// The decoded body, for [`BodyMode::Diagnostics`] the undecoded start of it, and for
     /// [`BodyMode::Retain`] why a body was dropped.
-    fn body(self, status: u16, headers: &HeaderMap, bytes: Bytes) -> Result<KeptBody, String> {
+    fn body(
+        self,
+        status: u16,
+        headers: &HeaderMap,
+        bytes: Bytes,
+        encoded: u64,
+    ) -> Result<KeptBody, String> {
         let body = |body, diagnostic| KeptBody {
             body,
             diagnostic,
@@ -366,12 +369,18 @@ impl BodyMode {
         match self {
             _ if !self.keeps(status) => Ok(body(Bytes::new(), Bytes::new())),
             Self::Diagnostics => Ok(body(Bytes::new(), bytes)),
-            Self::Retain if bytes.len() > BODY_LIMIT => Ok(KeptBody {
+            Self::Keep | Self::Retain if encoded > BODY_LIMIT as u64 => Ok(KeptBody {
+                // Native analysis may inspect the prefix; a script must never receive it as a full body.
+                body: if matches!(self, Self::Keep) {
+                    decode(headers, bytes)?
+                } else {
+                    Bytes::new()
+                },
+                diagnostic: Bytes::new(),
                 unavailable: Some(format!(
                     "response body exceeds the {} MiB retention limit",
                     BODY_LIMIT / (1024 * 1024)
                 )),
-                ..body(Bytes::new(), Bytes::new())
             }),
             Self::Retain => Ok(match decode(headers, bytes) {
                 Ok(decoded) => body(decoded, Bytes::new()),
@@ -402,7 +411,7 @@ pub struct Response {
     pub body: Bytes,
     /// [`BodyMode::Diagnostics`] only: the undecoded start of the body.
     pub diagnostic: Bytes,
-    /// [`BodyMode::Retain`] only: why the body was dropped instead of kept.
+    /// Why the script cannot read the complete body.
     pub body_unavailable: Option<String>,
     /// Time to the first byte of the response, connect time included.
     pub latency: Duration,
@@ -492,12 +501,19 @@ mod retain_tests {
     fn retained_script_bodies_drop_what_does_not_fit_instead_of_failing() {
         let plain = HeaderMap::new();
         let mode = BodyMode::Retain;
-        assert_eq!(mode.limit(&plain), BODY_LIMIT + 1);
-        let small = mode.body(200, &plain, Bytes::from_static(b"ok")).unwrap();
+        assert_eq!(mode.limit(&plain), BODY_LIMIT);
+        let small = mode
+            .body(200, &plain, Bytes::from_static(b"ok"), 2)
+            .unwrap();
         assert_eq!((small.body.as_ref(), small.unavailable), (&b"ok"[..], None));
 
         let over = mode
-            .body(200, &plain, Bytes::from(vec![b'x'; BODY_LIMIT + 1]))
+            .body(
+                200,
+                &plain,
+                Bytes::from(vec![b'x'; BODY_LIMIT]),
+                BODY_LIMIT as u64 + 1,
+            )
             .unwrap();
         assert!(over.body.is_empty());
         assert!(over.unavailable.unwrap().contains("retention limit"));
@@ -507,10 +523,16 @@ mod retain_tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(&vec![b'x'; BODY_LIMIT + 1]).unwrap();
         let large = Bytes::from(encoder.finish().unwrap());
-        let decoded = mode.body(200, &gzip, large.clone()).unwrap();
+        let decoded = mode
+            .body(200, &gzip, large.clone(), large.len() as u64)
+            .unwrap();
         assert!(decoded.body.is_empty());
         assert!(decoded.unavailable.unwrap().contains("body limit"));
-        // An explicit keep still fails the request.
-        assert!(BodyMode::Keep.body(200, &gzip, large).is_err());
+        // Native body checks still report decoding errors.
+        assert!(
+            BodyMode::Keep
+                .body(200, &gzip, large.clone(), large.len() as u64)
+                .is_err()
+        );
     }
 }

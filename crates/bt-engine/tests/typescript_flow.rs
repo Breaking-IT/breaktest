@@ -479,7 +479,7 @@ fn state_setup_teardown_and_expired_response_handles() {
                 let expired=false;try{vu.state.previous.text();}catch(e){expired=String(e).includes('ResponseExpired');}
                 if(!expired) throw new Error('previous response survived its iteration');
             }
-            vu.state.previous=await vu.get('/json',{response:'keep'});
+            vu.state.previous=await vu.get('/json');
             vu.state.previous.json();
             vu.state.count++;
         }
@@ -713,7 +713,7 @@ fn transaction_owns_unawaited_sleep_descendants() {
 #[test]
 fn unreachable_handles_are_reclaimed_during_one_long_invocation() {
     let f = js(r#"
-        const live=await vu.get('/json',{response:'keep',name:'live-response'});
+        const live=await vu.get('/json',{name:'live-response'});
         const cached=live.json(), extracted=live.extracted;
         for(let i=0;i<66000;i++) await vu.get('/done',{name:'ignored-response'});
         if(live.status!==200||live.json()!==cached||cached.order.id!==42)throw new Error('live response was collected');
@@ -731,9 +731,9 @@ fn unreachable_handles_are_reclaimed_during_one_long_invocation() {
 #[test]
 fn unreachable_cached_bodies_are_reclaimed_within_one_invocation() {
     let f = js(r#"
-        const live=await vu.get('/json',{response:'keep',name:'retained'}), cached=live.json();
+        const live=await vu.get('/json',{name:'retained'}), cached=live.json();
         for(let i=0;i<66000;i++) {
-            const r=await vu.get('/json',{response:'keep',name:'cached-then-discarded'});
+            const r=await vu.get('/json',{name:'cached-then-discarded'});
             if(r.json().order.id!==42||!r.text().includes('order'))throw new Error('body changed');
         }
         if(live.json()!==cached)throw new Error('live cache was reclaimed');
@@ -748,7 +748,7 @@ fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
     let code = r#""use flow";
         const handles=new Map();
         async function main(vu){
-            const own=await vu.get('/json',{response:'keep'}), cached=own.json();
+            const own=await vu.get('/json'), cached=own.json();
             handles.set(vu.id,own);
             await vu.sleep('10ms');
             for(const [id,other] of handles){if(id!==vu.id){
@@ -935,7 +935,7 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
     let f = js(r#"
         for(let n=0;n<3;n++) {
             const text=String(n).repeat(16384);
-            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},response:'keep',check:{status:200}});
+            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},check:{status:200}});
             if(r.json().n!==n||r.json().text!==text)throw new Error('cached request body is stale');
         }
     "#);
@@ -963,7 +963,7 @@ fn call_sites_send_each_calls_own_values() {
         const common={{Accept:'text/plain'}};
         export const main=flow({{onError:'continue'}},async vu=>{{
             for(let n=0;n<4;n++){{
-                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},response:'keep',check:{{status:200}}}});
+                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},check:{{status:200}}}});
                 if(r.json().n!==n)throw new Error('stale body '+n);
             }}
             for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
@@ -1436,6 +1436,14 @@ fn default_retention_leaves_an_oversized_body_unavailable_without_failing() {
     "#,
     );
     assert_clean(&run(&f));
+    let program = Arc::new(bt_engine::compile(&f.loaded).unwrap());
+    let studio = Options::new()
+        .test("test")
+        .workers(1)
+        .events(true)
+        .run_details(true);
+    assert_clean(&bt_engine::run(program.clone(), &studio).unwrap());
+    assert_clean(&bt_engine::run(program, &studio.validate(true)).unwrap());
 }
 
 #[test]
@@ -1832,7 +1840,7 @@ fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
 #[test]
 fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
     let f = js(r#"
-        const upload = body => vu.post('/echo',{body,response:'keep'});
+        const upload = body => vu.post('/echo',{body});
         const data = new Uint8Array([12,0,255,4,13]);
         const view = data.subarray(1,4);
         const first = upload(view);
@@ -1847,7 +1855,7 @@ fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
         if(!failed) throw Error("consumed body available");
         if ((await upload(new Uint8Array(0))).bytes().length !== 0) throw Error("empty upload");
         if ((await upload("plain")).text()!=="plain") throw Error("mixed body site");
-        const json = await vu.post('/echo',{json:{v:new Uint8Array([3])},body:data,response:'keep'});
+        const json = await vu.post('/echo',{json:{v:new Uint8Array([3])},body:data});
         if(json.json().v[0]!==3 || Array.isArray(json.json().v)) throw Error("nested JSON or precedence");
     "#);
     let s = run(&f);

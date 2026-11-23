@@ -232,11 +232,10 @@ impl<'p> User<'p> {
             extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
         let last_slot = self.program.vars.len() + flow.slots.lock().unwrap().len();
         let response = match o.get("response").and_then(Value::as_str) {
-            Some("keep") => Some(bt_plan::model::ResponsePolicy::Keep),
             Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
             // The caller decides the default from whether the script receives a handle.
             None => None,
-            Some(_) => return Err("response must be keep or discard".into()),
+            Some(_) => return Err("HTTP response must be omitted or set to discard".into()),
         };
         let report = match o.get("report") {
             Some(v) => serde_json::from_value(v.clone())

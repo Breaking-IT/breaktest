@@ -887,7 +887,7 @@ fn response_retention_is_visible_in_validation_and_report_filters_csv() {
     write_flow(
         &plan,
         r#"  await vu.transaction('Visit', async () => {
-    await vu.get('/', { name: 'Keep', response: 'keep' });
+    await vu.get('/', { name: 'Keep' });
     await vu.get('/', { name: 'Discard', response: 'discard' });
     await vu.get('/', { name: 'Default' });
     await vu.get('/', { name: 'Bad', check: { contains: 'missing' } });

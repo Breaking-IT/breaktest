@@ -583,17 +583,15 @@ fn transport(element: &Element, request: &mut Map<String, Value>, notes: &mut Ve
         }
     }
     if let Some(mode) = element.given("HTTPSampler.responseProcessingMode") {
-        let mode = match mode {
-            "STORE_COMPRESSED" | "response_processing_store_compressed" => Some("keep"),
-            "FETCH_AND_DISCARD" | "response_processing_fetch_discard" => Some("discard"),
-            "STORE_ON_ERROR" | "response_processing_store_on_error" => Some("keepOnError"),
-            _ => None,
-        };
         match mode {
-            Some(mode) => {
-                request.insert("response".into(), json!(mode));
+            "STORE_COMPRESSED" | "response_processing_store_compressed" => {}
+            "FETCH_AND_DISCARD" | "response_processing_fetch_discard" => {
+                request.insert("response".into(), json!("discard"));
             }
-            None => notes.push(
+            "STORE_ON_ERROR" | "response_processing_store_on_error" => {
+                request.insert("response".into(), json!("keepOnError"));
+            }
+            _ => notes.push(
                 "response processing mode is unsupported (MD5 response modes are out of scope)"
                     .into(),
             ),

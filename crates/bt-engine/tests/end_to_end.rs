@@ -233,7 +233,7 @@ fn scripts_hooks_and_conditions_run_per_user() {
         for (let page = 0; page < 3; page++) {
             await vu.get('/api/products', {name: 'Page', query: {page}});
         }
-        await vu.get('/api/home', {name: 'Refused by script', response: 'keep', after(response, sample) { sample.fail('title was ' + response.json().title); }});
+        await vu.get('/api/home', {name: 'Refused by script', after(response, sample) { sample.fail('title was ' + response.json().title); }});
         undefinedFunction();
         "#,
     );

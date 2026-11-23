@@ -267,7 +267,7 @@ declare module "breaktest" {
          */
         check?: Check | readonly Check[];
         /** Used results and after hooks retain bodies by default. Set "discard" for metadata only. */
-        response?: "discard" | "keep";
+        response?: "discard";
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }

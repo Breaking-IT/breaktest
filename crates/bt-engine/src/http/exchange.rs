@@ -348,14 +348,24 @@ impl Client {
                                 body,
                                 diagnostic,
                                 unavailable: body_unavailable,
-                            } = mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
+                            } = mode.body(
+                                reply.status,
+                                &reply.headers,
+                                Bytes::from(reply.body),
+                                encoded,
+                            )?;
                             if self.capture.get() {
                                 stats.finish(
                                     received_in,
                                     latency,
                                     &reply.headers,
                                     encoded,
-                                    mode.decoded_bytes(&reply.headers, encoded, &body, complete),
+                                    mode.decoded_bytes(
+                                        &reply.headers,
+                                        encoded,
+                                        &body,
+                                        complete && body_unavailable.is_none(),
+                                    ),
                                 );
                             }
                             self.note_alt_svc(&origin, &reply.headers);
@@ -488,14 +498,24 @@ impl Client {
                     body,
                     diagnostic,
                     unavailable: body_unavailable,
-                } = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+                } = mode.body(
+                    parts.status.as_u16(),
+                    &parts.headers,
+                    kept.freeze(),
+                    encoded,
+                )?;
                 if self.capture.get() {
                     stats.finish(
                         received_in,
                         latency,
                         &parts.headers,
                         encoded,
-                        mode.decoded_bytes(&parts.headers, encoded, &body, complete),
+                        mode.decoded_bytes(
+                            &parts.headers,
+                            encoded,
+                            &body,
+                            complete && body_unavailable.is_none(),
+                        ),
                     );
                 }
                 let wire = self.capture.get().then(|| {
@@ -634,14 +654,24 @@ impl Client {
             body,
             diagnostic,
             unavailable: body_unavailable,
-        } = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+        } = mode.body(
+            parts.status.as_u16(),
+            &parts.headers,
+            kept.freeze(),
+            encoded,
+        )?;
         if self.capture.get() {
             stats.finish(
                 received_in,
                 latency,
                 &parts.headers,
                 encoded,
-                mode.decoded_bytes(&parts.headers, encoded, &body, complete),
+                mode.decoded_bytes(
+                    &parts.headers,
+                    encoded,
+                    &body,
+                    complete && body_unavailable.is_none(),
+                ),
             );
         }
         let wire = self.capture.get().then(|| {

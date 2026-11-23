@@ -320,14 +320,9 @@ impl<'p> User<'p> {
         let inspect_success_body =
             run_details && (has_after || !request.checks.is_empty() || !request.extract.is_empty());
         let db_body = self.recorder.borrow().wants.response_bodies;
-        let mode = if request.needs_body
-            || capture
-            || (inspect_success_body && has_after)
-            || request.response == Some(bt_plan::model::ResponsePolicy::Keep)
-        {
+        let mode = if request.needs_body || (capture && !keep_for_script) {
             crate::http::BodyMode::Keep
         } else if keep_for_script {
-            // Only the script might read it: a body too large to keep is not a failure.
             crate::http::BodyMode::Retain
         } else if inspect_success_body {
             crate::http::BodyMode::ErrorPreview
