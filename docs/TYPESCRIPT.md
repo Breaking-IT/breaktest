@@ -242,7 +242,9 @@ JavaScript. Assigned results and `after` hooks can read the body on demand with 
 `bytes()` or `json()`. Use `r.request` to inspect the final prepared request’s method, URL,
 headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
 discards a successful result after checks and extraction. Use `response: "discard"`
-to keep only metadata on an assigned result.
+to keep only metadata on an assigned result. A body over 16 MiB is not retained: reading it
+throws `BodyUnavailableError`, while the request itself still passes unless it set
+`response: "keep"`.
 
 ```ts
 // flows/login.ts

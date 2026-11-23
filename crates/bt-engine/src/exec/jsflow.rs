@@ -361,6 +361,7 @@ impl<'p> User<'p> {
                                         duration: 0.0,
                                         headers: Default::default(),
                                         body: Some(body),
+                                        body_unavailable: None,
                                         read_once: false,
                                         extracted: Default::default(),
                                     };
@@ -518,8 +519,12 @@ impl<'p> User<'p> {
                                 }
                                 let extracted=values.into_iter().collect();
 
-                                if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
-                                let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
+                                // Only an explicit `response: "keep"` fails a body too large to keep. The
+                                // default retention leaves such a body unavailable to the script.
+                                let explicit=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
+                                if explicit&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
+                                let body_unavailable=if !keep{None}else if response.body.len()>16*1024*1024{Some("response body exceeds the 16 MiB retention limit".into())}else{response.body_unavailable.clone()};
+                                let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&body_unavailable.is_none()).then(||response.body.clone()),body_unavailable,extracted};
                                 match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())

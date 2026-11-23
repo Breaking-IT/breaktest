@@ -36,6 +36,10 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
             .body(Full::new(Bytes::from(events)))
             .unwrap();
     }
+    if path == "/large" {
+        // One byte over the 16 MiB body limit.
+        return Response::new(Full::new(Bytes::from(vec![b'x'; 16 * 1024 * 1024 + 1])));
+    }
     let mut response = Response::builder();
     let body: &'static [u8] = match path {
         "/xml" => b"<shop><item id=\"1\" kind=\"book\"><name>Dune</name><price>9.50</price></item><item id=\"2\"><name>Emma</name><price>4</price></item></shop>",
@@ -1409,6 +1413,26 @@ fn observed_http_result_exposes_both_bodies_by_default() {
         if (JSON.parse(q.text()).id !== 42 || q.bytes().length !== r.bytes().length) throw Error('request body');
         const [a] = await vu.parallel([vu.get('/json')]);
         if (a.json().order.id !== 42) throw Error('parallel response body');
+    "#,
+    );
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn default_retention_leaves_an_oversized_body_unavailable_without_failing() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        const r = await vu.get('/large', {name: 'large'});
+        if (r.status !== 200 || r.size <= 16 * 1024 * 1024) throw Error('metadata');
+        let message = '';
+        try { r.text(); } catch (e) { message = String(e); }
+        if (!message.includes('retention limit')) throw Error('expected unavailable body: ' + message);
+        let hooked = '';
+        await vu.get('/large', {name: 'hooked', after(response) {
+            try { response.bytes(); } catch (e) { hooked = String(e); }
+        }});
+        if (!hooked.includes('retention limit')) throw Error('after hook: ' + hooked);
     "#,
     );
     assert_clean(&run(&f));

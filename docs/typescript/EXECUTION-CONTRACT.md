@@ -187,7 +187,7 @@ Proposed initial numeric safety defaults (configuration contract, not measured p
 | Closing-scope drain deadline | 5 s | No new work; cancel remaining native operations when deadline expires |
 | User teardown total deadline | 5 s | Cancel and record lifecycle error; no repeated teardown |
 | Forced native cancellation join | 1 s after cancellation | If resources cannot be safely released, fail run rather than detach work |
-| One retained HTTP response body | 16 MiB | Fail request with retention-limit diagnostic; do not expose truncated successful body |
+| One retained HTTP response body | 16 MiB | With explicit `response: "keep"`, fail request with retention-limit diagnostic. Default retention leaves the body unavailable (`BodyUnavailableError` on read) without failing the request. Never expose a truncated successful body |
 | Compiled dynamic shape cache | 4096 entries per worker | Evict unused least-recently-used entries; live operations retain safe references |
 | Diagnostic messages | 64 per request, 4 KiB UTF-8 each | Append truncation indicator, preserve failed verdict |
 

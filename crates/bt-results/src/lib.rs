@@ -229,14 +229,8 @@ pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
 
 /// A sealed run's dashboard, from the cache beside the run when it is current.
 pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
-    let mut view = edit::read_publication(root)?;
-    if check_bundle(root, id).is_err() {
-        drop(view);
-        record(root, id)?;
-        view = edit::read_publication(root)?;
-        check_bundle(root, id)?;
-    }
-    let _view = view;
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
     Ok(Dashboard(dashboard_cache::get(root, id)?))
 }
 
@@ -293,8 +287,18 @@ pub fn chart_window(
     )?))
 }
 
-/// Open a saved run, sealing durable checkpoints if the engine exited before finalization.
+/// One saved run's record, as [`list`] gives it. Reading never changes the store; see
+/// [`recover`] to seal a run whose engine exited before finalization.
 pub fn record(root: &Path, id: &str) -> Result<RunRecord, Error> {
+    list(root)?
+        .into_iter()
+        .find(|record| record.id() == id)
+        .ok_or_else(|| Error(format!("no saved run {id} in {}", root.display())))
+}
+
+/// Open a saved run, sealing durable checkpoints if the engine exited before finalization.
+/// This writes to the store: the run's database, its metadata and the catalog.
+pub fn recover(root: &Path, id: &str) -> Result<RunRecord, Error> {
     {
         let _view = edit::read_publication(root)?;
         let row = edit::stored_record(root, id)?;

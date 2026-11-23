@@ -19,6 +19,9 @@ impl HttpRequestSnapshot {
             body: keep.then(|| request.body.clone()),
         }
     }
+    fn holds_body(&self) -> bool {
+        self.body.as_ref().is_some_and(|body| !body.is_empty())
+    }
     fn retained_size(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.url.len()
@@ -36,6 +39,8 @@ pub struct NativeResponse {
     pub size: u64,
     pub headers: FlatHeaders,
     pub body: Option<Bytes>,
+    /// Why a body the script could otherwise read was not kept.
+    pub body_unavailable: Option<String>,
     pub read_once: bool,
     /// Each extracted name that has a value.
     pub extracted: HashMap<String, Extracted>,
@@ -44,6 +49,7 @@ impl NativeResponse {
     pub(super) fn retained_size(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.body.as_ref().map_or(0, |b| b.len())
+            + self.body_unavailable.as_ref().map_or(0, String::len)
             + self.headers.retained_size()
             + self.request.as_ref().map_or(0, |r| r.retained_size())
             + self
@@ -111,6 +117,12 @@ pub(super) struct ResponseEntry {
     pub(super) handle: Handle,
     /// Whether its size was reported to V8 as external memory.
     pub(super) external: bool,
+}
+fn body_unavailable(response: &NativeResponse) -> String {
+    match &response.body_unavailable {
+        Some(reason) => format!("BodyUnavailableError: {reason}"),
+        None => "BodyUnavailableError: response body is unavailable".into(),
+    }
 }
 fn response_error(scope: &mut v8::PinScope, message: &str) {
     let function = global_function(scope, "__flowError");
@@ -186,7 +198,7 @@ pub(in crate::script) fn read_callback(
                     rv.set(host::bytes_value(scope, body.into()));
                 }
             } else if field == 11 {
-                response_error(scope, "BodyUnavailableError: response body is unavailable");
+                response_error(scope, &body_unavailable(response));
             }
         }
         7 => {
@@ -209,11 +221,11 @@ pub(in crate::script) fn read_callback(
                     rv.set(s.into())
                 }
             }
-            None => response_error(scope, "BodyUnavailableError: response body is unavailable"),
+            None => response_error(scope, &body_unavailable(response)),
         },
         10 => match &response.body {
             Some(body) => rv.set(host::bytes_value(scope, body.to_vec())),
-            None => response_error(scope, "BodyUnavailableError: response body is unavailable"),
+            None => response_error(scope, &body_unavailable(response)),
         },
         17 => rv.set(v8::Boolean::new(scope, response.request.is_some()).into()),
         12..=16 => {
@@ -267,8 +279,10 @@ pub(super) fn response_object<'s>(
     let payload = ops.responses.borrow().get(&id)?.payload.clone();
     let (weak, bytes) = match payload.borrow().as_ref() {
         Some(native) => (
-            native.request.is_some()
-                || native.body.is_some()
+            // Track a handle weakly when it holds a body. The request's method, URL and
+            // headers are small, like the response metadata of a scoped handle.
+            native.body.is_some()
+                || native.request.as_ref().is_some_and(|r| r.holds_body())
                 || ops.untracked.get() >= UNTRACKED_HANDLES,
             native.retained_size(),
         ),

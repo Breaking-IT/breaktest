@@ -231,10 +231,15 @@ declare module "breaktest" {
     export interface HttpResponse<E extends Extraction = {}> extends Response<E> {
         /** The prepared request for the final HTTP exchange, after redirects. */
         readonly request: {
+            /** The HTTP method that was sent. */
             readonly method: string;
+            /** The absolute URL that was sent. */
             readonly url: string;
+            /** Read a sent request header by name. Missing headers return undefined. */
             header(name: string): string | undefined;
+            /** The sent request body as text. Fails with response: "discard". */
             text(): string;
+            /** Copy the sent request body as raw bytes. Fails with response: "discard". */
             bytes(): Uint8Array;
         };
     }

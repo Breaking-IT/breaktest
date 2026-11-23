@@ -500,6 +500,8 @@ struct Running(Mutex<Option<ActiveEngine>>);
 struct ActiveEngine {
     child: Child,
     validate: bool,
+    /// The process has ended; Studio may still be recovering its results.
+    exited: bool,
 }
 
 /// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
@@ -597,7 +599,11 @@ fn start(
         "bt-event",
         serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}),
     );
-    *slot = Some(ActiveEngine { child, validate });
+    *slot = Some(ActiveEngine {
+        child,
+        validate,
+        exited: false,
+    });
 
     let logs = app.clone();
     let log_thread = std::thread::spawn(move || {
@@ -621,15 +627,16 @@ fn start(
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
         let state = events.state::<Running>();
-        let code = state
-            .0
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|active| active.child.wait().ok())
-            .and_then(|status| status.code());
+        let code = state.0.lock().unwrap().as_mut().and_then(|active| {
+            let status = active.child.wait().ok();
+            // Control commands must not write to the ended process while results recover.
+            active.exited = true;
+            active.child.stdin = None;
+            status?.code()
+        });
         if let Some(id) = created_run {
-            match bt_results::record(&bt_results::directory(Path::new(&path)), &id) {
+            let _ = events.emit("bt-log", "Engine exited; finalizing its saved results…");
+            match bt_results::recover(&bt_results::directory(Path::new(&path)), &id) {
                 Ok(run) => {
                     let _ = events.emit(
                         "bt-event",
@@ -713,7 +720,7 @@ async fn result_history(
             )?)?));
         }
         let text = match (id, series, range, chart_width) {
-            (Some(id), ..) if record == Some(true) => json(&bt_results::record(&root, &id)?)?,
+            (Some(id), ..) if record == Some(true) => json(&bt_results::recover(&root, &id)?)?,
             (None, ..) if sizes == Some(true) => {
                 let mut rows = Vec::new();
                 for record in bt_results::list(&root)? {
@@ -827,6 +834,10 @@ fn scatter(
 #[tauri::command]
 fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
+        if active.exited {
+            // Nothing is left to stop; the slot frees once its results are published.
+            return Ok(());
+        }
         let child = &mut active.child;
         if force == Some(true) {
             return child

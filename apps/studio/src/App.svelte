@@ -703,7 +703,10 @@
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : checked.tests[0]?.[0] ?? "");
   $effect(() => {
-    if (selectedRunTest && selectedRunTest !== selectedTest) changeTest(selectedRunTest);
+    // Only adopt a fallback when nothing is selected yet. A selection that is
+    // briefly missing (the test id is being edited) is kept, so it and the typed
+    // run name and description are still there when the test reappears.
+    if (!selectedTest && selectedRunTest) changeTest(selectedRunTest);
   });
   const windowsShell = /win/i.test(navigator.platform);
   let commandField = $state<HTMLTextAreaElement>(null!);

@@ -307,6 +307,7 @@ impl User<'_> {
                 extracted,
                 read_once,
                 body: keep.then(|| body.unwrap_or_default()),
+                body_unavailable: None,
             },
             error,
         ))

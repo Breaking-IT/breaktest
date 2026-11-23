@@ -771,7 +771,9 @@ mod tests {
             "{\"statements\": \"…\", \"after\": \"…\", \"requestOptions\": \"…\", \"notes\": \"…\"}"
         ));
         // The declarations and the contract's after hook, response and vu.vars sections.
-        assert!(p.contains("after?: (response: Response<E>, sample: SampleContext) => undefined;"));
+        assert!(
+            p.contains("after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;")
+        );
         assert!(p.contains("readonly vars: Vars;") && p.contains("export type Assert = "));
         assert!(
             p.contains("## After hook and writer boundary")

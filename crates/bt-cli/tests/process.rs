@@ -2694,20 +2694,28 @@ fn opening_a_force_stopped_run_seals_it_once_and_updates_its_history_row() {
     };
     let root = dir.join("results");
     assert!(
-        bt_results::record(&root, &id)
+        bt_results::recover(&root, &id)
             .unwrap_err()
             .message()
             .contains("still writing")
     );
+    // Reading a run never seals it.
+    assert!(bt_results::record(&root, &id).unwrap().totals().is_none());
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(
         bt_results::list(&root).unwrap()[0].status().as_str(),
         "interrupted"
     );
-    let recovered = bt_results::record(&root, &id).unwrap().into_json();
+    assert!(bt_results::dashboard(&root, &id).is_err());
+    assert!(bt_results::record(&root, &id).unwrap().totals().is_none());
+    let recovered = bt_results::recover(&root, &id).unwrap().into_json();
     assert_eq!(recovered["status"], "incomplete");
     assert!(recovered["totals"]["requests"]["count"].is_number());
+    assert_eq!(
+        bt_results::recover(&root, &id).unwrap().into_json(),
+        recovered
+    );
     assert_eq!(
         bt_results::record(&root, &id).unwrap().into_json(),
         recovered

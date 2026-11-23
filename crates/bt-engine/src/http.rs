@@ -299,6 +299,9 @@ pub struct Prepared {
 pub enum BodyMode {
     Discard,
     Keep,
+    /// Keep the decoded body for a script that may read it. A body over [`BODY_LIMIT`] or
+    /// one that cannot be decoded is dropped instead of failing the request.
+    Retain,
     OnError,
     /// Keep the displayed error-body prefix for metadata checks. Content-coded bodies
     /// still use the full decoder so damaged streams report the same errors.
@@ -315,8 +318,10 @@ pub const DIAGNOSTIC_LIMIT: usize = 64 * 1024;
 
 impl BodyMode {
     pub fn keeps(self, status: u16) -> bool {
-        matches!(self, Self::Keep | Self::Diagnostics | Self::ErrorPreview)
-            || matches!(self, Self::OnError) && status >= 400
+        matches!(
+            self,
+            Self::Keep | Self::Retain | Self::Diagnostics | Self::ErrorPreview
+        ) || matches!(self, Self::OnError) && status >= 400
     }
 
     /// Most wire bytes of the body to keep.
@@ -327,6 +332,9 @@ impl BodyMode {
             // One lookahead byte lets the text formatter distinguish a truncated
             // multibyte character from a malformed end of input.
             DIAGNOSTIC_LIMIT + 1
+        } else if matches!(self, Self::Retain) {
+            // One byte over the limit shows that the body did not fit.
+            BODY_LIMIT + 1
         } else {
             BODY_LIMIT
         }
@@ -347,19 +355,41 @@ impl BodyMode {
         }
     }
 
-    /// The decoded body and, for [`BodyMode::Diagnostics`], the undecoded start of it.
-    fn body(
-        self,
-        status: u16,
-        headers: &HeaderMap,
-        bytes: Bytes,
-    ) -> Result<(Bytes, Bytes), String> {
+    /// The decoded body, for [`BodyMode::Diagnostics`] the undecoded start of it, and for
+    /// [`BodyMode::Retain`] why a body was dropped.
+    fn body(self, status: u16, headers: &HeaderMap, bytes: Bytes) -> Result<KeptBody, String> {
+        let body = |body, diagnostic| KeptBody {
+            body,
+            diagnostic,
+            unavailable: None,
+        };
         match self {
-            _ if !self.keeps(status) => Ok((Bytes::new(), Bytes::new())),
-            Self::Diagnostics => Ok((Bytes::new(), bytes)),
-            _ => Ok((decode(headers, bytes)?, Bytes::new())),
+            _ if !self.keeps(status) => Ok(body(Bytes::new(), Bytes::new())),
+            Self::Diagnostics => Ok(body(Bytes::new(), bytes)),
+            Self::Retain if bytes.len() > BODY_LIMIT => Ok(KeptBody {
+                unavailable: Some(format!(
+                    "response body exceeds the {} MiB retention limit",
+                    BODY_LIMIT / (1024 * 1024)
+                )),
+                ..body(Bytes::new(), Bytes::new())
+            }),
+            Self::Retain => Ok(match decode(headers, bytes) {
+                Ok(decoded) => body(decoded, Bytes::new()),
+                Err(reason) => KeptBody {
+                    unavailable: Some(reason),
+                    ..body(Bytes::new(), Bytes::new())
+                },
+            }),
+            _ => Ok(body(decode(headers, bytes)?, Bytes::new())),
         }
     }
+}
+
+/// A response body as [`BodyMode::body`] gives it.
+struct KeptBody {
+    body: Bytes,
+    diagnostic: Bytes,
+    unavailable: Option<String>,
 }
 
 pub struct Response {
@@ -372,6 +402,8 @@ pub struct Response {
     pub body: Bytes,
     /// [`BodyMode::Diagnostics`] only: the undecoded start of the body.
     pub diagnostic: Bytes,
+    /// [`BodyMode::Retain`] only: why the body was dropped instead of kept.
+    pub body_unavailable: Option<String>,
     /// Time to the first byte of the response, connect time included.
     pub latency: Duration,
     /// Set when this request opened a connection.
@@ -450,3 +482,35 @@ impl Client {
 
 #[cfg(test)]
 mod coalescing_tests;
+
+#[cfg(test)]
+mod retain_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn retained_script_bodies_drop_what_does_not_fit_instead_of_failing() {
+        let plain = HeaderMap::new();
+        let mode = BodyMode::Retain;
+        assert_eq!(mode.limit(&plain), BODY_LIMIT + 1);
+        let small = mode.body(200, &plain, Bytes::from_static(b"ok")).unwrap();
+        assert_eq!((small.body.as_ref(), small.unavailable), (&b"ok"[..], None));
+
+        let over = mode
+            .body(200, &plain, Bytes::from(vec![b'x'; BODY_LIMIT + 1]))
+            .unwrap();
+        assert!(over.body.is_empty());
+        assert!(over.unavailable.unwrap().contains("retention limit"));
+
+        let mut gzip = HeaderMap::new();
+        gzip.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&vec![b'x'; BODY_LIMIT + 1]).unwrap();
+        let large = Bytes::from(encoder.finish().unwrap());
+        let decoded = mode.body(200, &gzip, large.clone()).unwrap();
+        assert!(decoded.body.is_empty());
+        assert!(decoded.unavailable.unwrap().contains("body limit"));
+        // An explicit keep still fails the request.
+        assert!(BodyMode::Keep.body(200, &gzip, large).is_err());
+    }
+}

@@ -344,8 +344,11 @@ impl Client {
                             let want_body = mode.keeps(reply.status);
                             let encoded = reply.body_bytes;
                             let complete = want_body && encoded == reply.body.len() as u64;
-                            let (body, diagnostic) =
-                                mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
+                            let KeptBody {
+                                body,
+                                diagnostic,
+                                unavailable: body_unavailable,
+                            } = mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
                             if self.capture.get() {
                                 stats.finish(
                                     received_in,
@@ -374,6 +377,7 @@ impl Client {
                                 headers,
                                 body,
                                 diagnostic,
+                                body_unavailable,
                                 latency,
                                 connect,
                                 sent,
@@ -480,8 +484,11 @@ impl Client {
                 self.checkin(origin, conn, reused);
                 let received_in = last_received.saturating_duration_since(begin);
                 let complete = want_body && encoded == kept.len() as u64;
-                let (body, diagnostic) =
-                    mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+                let KeptBody {
+                    body,
+                    diagnostic,
+                    unavailable: body_unavailable,
+                } = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
                 if self.capture.get() {
                     stats.finish(
                         received_in,
@@ -514,6 +521,7 @@ impl Client {
                     headers: parts.headers,
                     body,
                     diagnostic,
+                    body_unavailable,
                     latency,
                     connect,
                     sent,
@@ -622,7 +630,11 @@ impl Client {
         }
         let received_in = begin.elapsed();
         let complete = want_body && encoded == kept.len() as u64;
-        let (body, diagnostic) = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+        let KeptBody {
+            body,
+            diagnostic,
+            unavailable: body_unavailable,
+        } = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
         if self.capture.get() {
             stats.finish(
                 received_in,
@@ -655,6 +667,7 @@ impl Client {
             headers: parts.headers,
             body,
             diagnostic,
+            body_unavailable,
             latency,
             connect: None,
             sent,
