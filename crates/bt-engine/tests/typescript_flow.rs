@@ -1396,6 +1396,23 @@ fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
     out
 }
 
+#[test]
+fn discarded_parallel_results_preserve_extraction_and_after_hooks() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        let status;
+        await vu.parallel([
+            vu.post('/echo', {json: {id: 'saved'}, extract: {id: {jsonpath: '$.id'}}}),
+            vu.get('/json', {after(response) { status = response.status; }}),
+        ]);
+        if (vu.vars.id !== 'saved' || status !== 200) throw new Error('lost branch side effects');
+    "#,
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 2);
+}
+
 /// Requests written directly in the array run under the block's concurrency: two at a time,
 /// in two rounds, results in the order written. The loader wrote them as callbacks.
 #[test]

@@ -554,6 +554,15 @@ impl<'a> Visit<'a> for Scan<'_> {
                                             | "sseClose"
                                     ))
                             {
+                                // A direct HTTP branch only returns its response to the parallel
+                                // result array. Reuse the standalone discarded-await path when
+                                // the enclosing statement drops that array.
+                                if self.discarded_calls.contains(&(span.start, span.end))
+                                    && REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                {
+                                    self.discarded_calls
+                                        .insert((request.span.start, request.span.end));
+                                }
                                 self.insert(request.span.start as usize, "() => ".into());
                             }
                         }
