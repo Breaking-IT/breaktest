@@ -290,10 +290,43 @@ pub fn chart_window(
 /// One saved run's record, as [`list`] gives it. Reading never changes the store; see
 /// [`recover`] to seal a run whose engine exited before finalization.
 pub fn record(root: &Path, id: &str) -> Result<RunRecord, Error> {
-    list(root)?
-        .into_iter()
-        .find(|record| record.id() == id)
-        .ok_or_else(|| Error(format!("no saved run {id} in {}", root.display())))
+    let read = || observed_record(root, id).map(|row| RunRecord::from_value(catalog_entry(row)));
+    if let Some(_view) = edit::existing_publication_lock(root)? {
+        return Ok(read()?);
+    }
+    // Older stores may have no publication lock. If the first edit started during
+    // the read, take its lock and read again against the published directory.
+    let snapshot = read();
+    if let Some(_view) = edit::existing_publication_lock(root)? {
+        return Ok(read()?);
+    }
+    Ok(snapshot?)
+}
+
+/// Project an interrupted run's status without finalizing it or updating the index.
+fn observed_record(root: &Path, id: &str) -> Result<Value> {
+    let mut row = edit::stored_record(root, id)?;
+    if row["status"] == "unfinalized" {
+        let dir = root.join(id);
+        let writer = File::open(dir.join("data/writer.lock")).map_err(|e| e.to_string())?;
+        match writer.try_lock_shared() {
+            Ok(()) => (),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(row),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+        }
+        row = edit::stored_record(root, id)?;
+        if row["status"] == "unfinalized" {
+            if dir.join("bundle.json").is_file() || dir.join("data/bundle.json").is_file() {
+                let (sealed, _) = inspect(root, id)?;
+                for field in ["totals", "maxVus", "status"] {
+                    row[field] = sealed[field].clone();
+                }
+            } else {
+                row["status"] = json!("interrupted");
+            }
+        }
+    }
+    Ok(row)
 }
 
 /// Open a saved run, sealing durable checkpoints if the engine exited before finalization.
@@ -397,33 +430,9 @@ pub fn list(root: &Path) -> Result<Vec<RunRecord>, Error> {
         if !metadata.is_file() && !sealed {
             continue;
         }
-        let record = (|| {
-            let mut row = if metadata.is_file() {
-                read(&metadata)?
-            } else {
-                inspect(root, &id)?.0
-            };
-            if row["id"] != id {
-                return Err(format!("metadata identity mismatch in {id}"));
-            }
-            if row["status"] == "unfinalized" {
-                let Some(_owner) = edit::interrupted_writer(&path)? else {
-                    return Ok(row);
-                };
-                row = read(&metadata)?;
-                if row["status"] != "unfinalized" {
-                    return Ok(row);
-                }
-                if !path.join("bundle.json").is_file() && !path.join("data/bundle.json").is_file() {
-                    row["status"] = json!("interrupted");
-                    return Ok(row);
-                }
-                let imported = inspect(root, &id)?.0;
-                for field in ["totals", "maxVus", "status"] {
-                    row[field] = imported[field].clone();
-                }
-            }
-            if row["status"] != "unfinalized" {
+        let record: Result<Value> = (|| {
+            let row = observed_record(root, &id)?;
+            if !matches!(row["status"].as_str(), Some("unfinalized" | "interrupted")) {
                 persist(root, &row, false)?;
             }
             Ok(row)

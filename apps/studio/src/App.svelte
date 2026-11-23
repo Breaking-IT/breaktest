@@ -701,12 +701,12 @@
   let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
-  const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : checked.tests[0]?.[0] ?? "");
+  const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : "");
   $effect(() => {
     // Only adopt a fallback when nothing is selected yet. A selection that is
     // briefly missing (the test id is being edited) is kept, so it and the typed
     // run name and description are still there when the test reappears.
-    if (!selectedTest && selectedRunTest) changeTest(selectedRunTest);
+    if (!selectedTest && checked.tests.length) changeTest(checked.tests[0][0]);
   });
   const windowsShell = /win/i.test(navigator.platform);
   let commandField = $state<HTMLTextAreaElement>(null!);
@@ -1038,7 +1038,7 @@
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[] };
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; testRename?: [string, string] };
   const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
@@ -1103,16 +1103,18 @@
     }
     await refreshFiles(); clearTimeout(checkTimer); await recheck();
   }
-  async function editEntities(patches:Patch[], key="") {
+  async function editEntities(patches:Patch[], key="", testRename?: [string, string]) {
     const file=activeFile;
     await applyPatches(patches);
-    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches });
+    if (testRename && selectedTest === testRename[0]) selectedTest = testRename[1];
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, testRename });
     explorerRedos.length=0;
   }
   function renameSelectedEntity(kind: "test" | "profile", from: string, to: string) {
     return queued(async () => {
       try {
-        await editEntities((kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to));
+        const patches = (kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to);
+        await editEntities(patches, "", kind === "test" ? [from, to.trim()] : undefined);
         const renamed = checked.outline.find(n => n.kind === kind && n.label === to.trim());
         if (renamed) await select(renamed, "scroll");
       } catch (error) { message = String(error); }
@@ -1150,6 +1152,10 @@
         const last = history.at(-1);
         if(last?.patches){
           await applyPatches(last.patches,!redo);
+          if (last.testRename) {
+            const [from, to] = last.testRename;
+            if (selectedTest === (redo ? from : to)) selectedTest = redo ? to : from;
+          }
           history.pop(); (redo?explorerEdits:explorerRedos).push(last);
           if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
           message=redo?"Redone":"Undone";return;
@@ -2480,13 +2486,13 @@
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
             <div class="test-choice"><label for="run-test-choice">Test</label>
-              <Dropdown id="run-test-choice" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
+              <Dropdown id="run-test-choice" placeholder="Select a test" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
               <button type="button" disabled={!runTestNode} onclick={viewRunTest}>View</button>
               {#if selectedRunTest}<small class="dim">{plannedLoad || "Load determined by test configuration"}</small>{/if}
             </div>
             <label>Run name<input placeholder={selectedRunTest} bind:value={runTitle} /></label>
             <label>Description<textarea rows="3" bind:value={description}></textarea></label>
-            {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
+            {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
               <span class="play-icon" aria-hidden="true"></span>Start test
