@@ -120,10 +120,12 @@
     const record = selected;
     data = null;
     loadError = "";
-    if (!record?.totals) return;
+    if (!record || record.status === "unfinalized") return;
     let current = true;
     api.runDetail(plan, record.id).then(result => {
-      if (current) data = result;
+      if (!current) return;
+      data = result;
+      if (!record.totals) refresh += 1;
     }).catch(error => { if (current) loadError = String(error); });
     return () => { current = false; };
   });
@@ -171,10 +173,11 @@
   {#if comparison}
     <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={backToList} />
   {:else if selected}
-    {#if !selected.totals || loadError}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
-    {#if selected.error}<p class="bad">{selected.error}</p>{/if}
+    {#if (!data && !selected.totals) || loadError}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
+    {#if data && (selected.recovered || !selected.totals)}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
+    {#if selected.error}<p class="bad">Run ended with error — {selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError}</p>
-    {:else if selected.totals}
+    {:else if data || selected.totals}
       {#key selected.id}
         <div class="dashboard" aria-busy={!data}>
           <Results {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
@@ -186,7 +189,7 @@
           </Results>
         </div>
       {/key}
-    {:else}<p>Final statistics are unavailable for this run.</p>{/if}
+    {:else}<p>{selected.status === "unfinalized" ? "This run is still being written." : "Opening saved measurements…"}</p>{/if}
   {:else}
     <header><h1>Results</h1><div class="actions">
       <button onclick={importRun} disabled={transferring || comparing}>{transferring ? "Importing…" : "Import result…"}</button>

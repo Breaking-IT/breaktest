@@ -419,6 +419,73 @@ pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Value,
     ))
 }
 
+/// Reopen the native writer to replay the last durable checkpoint. The store
+/// obtains the same exclusive writer lock as a live generator before replay.
+pub(super) fn recover_dashboard(root: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) || root.join(id).is_symlink() {
+        return Err("Invalid run ID".into());
+    }
+    let dir = root.join(id);
+    let metadata = dir.join("run.json");
+    if !metadata.is_file() || dir.join("bundle.json").is_file() {
+        return check_bundle(root, id);
+    }
+    let mut entry = read(&metadata)?;
+    if dir.join("data/bundle.json").is_file() && entry["totals"].is_object() {
+        return Ok(());
+    }
+    if entry["id"] != id || dir.join("data").is_symlink() {
+        return Err("Invalid local run".into());
+    }
+    let _repair = lock_file(&dir.join(".recover.lock"))?;
+    entry = read(&metadata)?;
+    if entry["totals"].is_object() && check_bundle(root, id).is_ok() {
+        return Ok(());
+    }
+    let store;
+    let _owner;
+    if !dir.join("data/bundle.json").is_file() {
+        store = bt_local_db::Embedded::open(root, key()?, false)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match store.admin(
+                &format!("/runs/{id}/finalize"),
+                &json!({"allow_incomplete":true,"coverage_only":true}),
+            ) {
+                Err(e) if e.starts_with("409 pending samples") && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) if e.contains("already owned") => {
+                    return Err("This run is still being written.".into());
+                }
+                result => {
+                    entry["coverage"] = result?;
+                    break;
+                }
+            }
+        }
+    } else {
+        // A writer may have sealed the bundle and still be finishing its metadata.
+        _owner = edit::interrupted_writer(&dir)?.ok_or("This run is still being written.")?;
+        entry = read(&metadata)?;
+        if entry["totals"].is_object() {
+            return Ok(());
+        }
+    }
+    let recovered = inspect(root, id)?.0;
+    entry["totals"] = recovered["totals"].clone();
+    for field in ["seconds", "maxVus"] {
+        if entry[field].is_null() {
+            entry[field] = recovered[field].clone();
+        }
+    }
+    if entry["status"] == "unfinalized" {
+        entry["status"] = json!("interrupted");
+    }
+    entry["recovered"] = json!(true);
+    persist(root, &entry, true)
+}
+
 pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
     let db = bt_local_db::Embedded::open(root, key()?, true)?;
     statistics(&db, id).map(|(_, rows)| rows)

@@ -227,7 +227,7 @@ pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
 /// A sealed run's dashboard, from the cache beside the run when it is current.
 pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
     let _view = edit::read_publication(root)?;
-    check_bundle(root, id)?;
+    run::recover_dashboard(root, id)?;
     Ok(Dashboard(dashboard_cache::get(root, id)?))
 }
 
