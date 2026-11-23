@@ -241,6 +241,7 @@ export interface Backend {
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   importResult(path:string):Promise<RunRecord|null>;
+  recoverRun(path:string,id:string):Promise<RunRecord>;
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
@@ -338,6 +339,7 @@ async function tauriBackend(): Promise<Transport> {
       const file = await dialog.open({multiple:false,filters:archiveFilter});
       return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
     },
+    recoverRun: (path,id) => invoke("result_history",{path,id,record:true}),
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
@@ -475,6 +477,7 @@ function previewBackend(): Transport {
     resultLibrary: async () => PREVIEW,
     importResult: async () => {throw new Error("Open Studio to import a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
+    recoverRun: async () => { throw Error("No stored preview run"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },

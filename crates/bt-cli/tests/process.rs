@@ -2673,6 +2673,53 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
 }
 
 #[test]
+fn opening_a_force_stopped_run_seals_it_once_and_updates_its_history_row() {
+    let (dir, plan, _) = fixture();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--events"])
+        .env_remove("BT_DB_URL")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let id = loop {
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0);
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if event["type"] == "runCreated" {
+            break event["id"].as_str().unwrap().to_owned();
+        }
+    };
+    let root = dir.join("results");
+    assert!(
+        bt_results::record(&root, &id)
+            .unwrap_err()
+            .message()
+            .contains("still writing")
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        bt_results::list(&root).unwrap()[0].status().as_str(),
+        "interrupted"
+    );
+    let recovered = bt_results::record(&root, &id).unwrap().into_json();
+    assert_eq!(recovered["status"], "incomplete");
+    assert!(recovered["totals"]["requests"]["count"].is_number());
+    assert_eq!(
+        bt_results::record(&root, &id).unwrap().into_json(),
+        recovered
+    );
+    assert_eq!(
+        bt_results::list(&root).unwrap().remove(0).into_json(),
+        recovered
+    );
+    assert!(bt_results::dashboard(&root, &id).is_ok());
+}
+
+#[test]
 fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
     let (_dir, plan, _) = fixture();

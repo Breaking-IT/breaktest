@@ -607,8 +607,14 @@ fn start(
     });
     let events = app;
     std::thread::spawn(move || {
+        let mut created_run = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+                match event["type"].as_str() {
+                    Some("runCreated") => created_run = event["id"].as_str().map(str::to_owned),
+                    Some("savedRun") => created_run = None,
+                    _ => (),
+                }
                 let _ = events.emit("bt-event", event);
             }
         }
@@ -619,9 +625,26 @@ fn start(
             .0
             .lock()
             .unwrap()
-            .take()
-            .and_then(|mut active| active.child.wait().ok())
+            .as_mut()
+            .and_then(|active| active.child.wait().ok())
             .and_then(|status| status.code());
+        if let Some(id) = created_run {
+            match bt_results::record(&bt_results::directory(Path::new(&path)), &id) {
+                Ok(run) => {
+                    let _ = events.emit(
+                        "bt-event",
+                        serde_json::json!({"type":"savedRun","id":id,"startMs":run.started_ms()}),
+                    );
+                }
+                Err(error) => {
+                    let _ =
+                        events.emit("bt-log", format!("Cannot finalize local results: {error}"));
+                }
+            }
+        }
+        // Keep the slot occupied until recovery has published this run's results.
+        let mut slot = state.0.lock().unwrap();
+        *slot = None;
         let _ = events.emit("bt-exit", code);
     });
     Ok(())
@@ -674,6 +697,7 @@ fn result_size(path: &Path) -> Option<u64> {
 async fn result_history(
     path: String,
     sizes: Option<bool>,
+    record: Option<bool>,
     log_offset: Option<u64>,
     id: Option<String>,
     series: Option<bt_results::Series>,
@@ -689,6 +713,7 @@ async fn result_history(
             )?)?));
         }
         let text = match (id, series, range, chart_width) {
+            (Some(id), ..) if record == Some(true) => json(&bt_results::record(&root, &id)?)?,
             (None, ..) if sizes == Some(true) => {
                 let mut rows = Vec::new();
                 for record in bt_results::list(&root)? {

@@ -504,6 +504,11 @@ fn execute(
             return ExitCode::FAILURE;
         }
     };
+    if target.events
+        && let Some(run) = &local_run
+    {
+        println!("{}", serde_json::json!({"type":"runCreated","id":run.id()}));
+    }
     let capture = match local_run
         .as_ref()
         .map(|run| bt_engine::run_log::Capture::start(&run.directory()))

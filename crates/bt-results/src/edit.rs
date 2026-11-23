@@ -84,6 +84,13 @@ pub(super) fn recover_index(root: &Path) -> Result<()> {
     fs::remove_file(journal).map_err(|e| e.to_string())
 }
 
+/// Publish metadata and make its index update replayable. Caller holds the catalog lock.
+pub(super) fn publish_record(root: &Path, id: &str, row: &Value) -> Result<()> {
+    ids_to_repair(root, &[id.to_owned()])?;
+    atomic_json(&root.join(id).join("run.json"), row)?;
+    recover_index(root)
+}
+
 pub(super) fn record(root: &Path, id: &str) -> Result<Value> {
     let row = stored_record(root, id)?;
     if row["status"] == "unfinalized" {
@@ -115,7 +122,7 @@ pub(super) fn interrupted_writer(dir: &Path) -> Result<Option<File>> {
     }
 }
 
-fn stored_record(root: &Path, id: &str) -> Result<Value> {
+pub(super) fn stored_record(root: &Path, id: &str) -> Result<Value> {
     if !valid_id(id) {
         return Err("Invalid run ID".into());
     }
@@ -158,9 +165,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             }
             row["name"] = json!(name.trim());
             row["description"] = json!(description);
-            ids_to_repair(root, std::slice::from_ref(&id))?;
-            atomic_json(&root.join(&id).join("run.json"), &row)?;
-            recover_index(root)?;
+            publish_record(root, &id, &row)?;
         }
         Edit::Delete { ids } => {
             if ids.is_empty() {

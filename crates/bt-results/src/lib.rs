@@ -193,6 +193,9 @@ pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
     let path = root.join(id).join(bt_engine::run_log::FILE);
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(json!({"lines":[],"next":null})),
+        Ok(meta) if meta.is_file() && meta.len() == 0 => {
+            return Ok(json!({"lines":[],"next":null}));
+        }
         Ok(meta) if meta.is_file() => (),
         _ => return Err("Invalid run log file".into()),
     }
@@ -226,8 +229,14 @@ pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
 
 /// A sealed run's dashboard, from the cache beside the run when it is current.
 pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
-    let _view = edit::read_publication(root)?;
-    run::recover_dashboard(root, id)?;
+    let mut view = edit::read_publication(root)?;
+    if check_bundle(root, id).is_err() {
+        drop(view);
+        record(root, id)?;
+        view = edit::read_publication(root)?;
+        check_bundle(root, id)?;
+    }
+    let _view = view;
     Ok(Dashboard(dashboard_cache::get(root, id)?))
 }
 
@@ -284,12 +293,50 @@ pub fn chart_window(
     )?))
 }
 
-/// One saved run's record, as [`list`] gives it.
+/// Open a saved run, sealing durable checkpoints if the engine exited before finalization.
 pub fn record(root: &Path, id: &str) -> Result<RunRecord, Error> {
-    list(root)?
-        .into_iter()
-        .find(|record| record.id() == id)
-        .ok_or_else(|| Error(format!("no saved run {id} in {}", root.display())))
+    {
+        let _view = edit::read_publication(root)?;
+        let row = edit::stored_record(root, id)?;
+        if row["totals"].is_object() {
+            return Ok(RunRecord::from_value(catalog_entry(row)));
+        }
+    }
+    // Serialize recovery with edits and other recoveries. Re-read after taking the lock.
+    let _editing = lock_file(&root.join(".edit.lock"))?;
+    let _view = edit::read_publication(root)?;
+    let dir = root.join(id);
+    if dir.join("data").is_symlink() || dir.join("data/writer.lock").is_symlink() {
+        return Err("Invalid result database link".into());
+    }
+    let owner = edit::interrupted_writer(&dir)?.ok_or("The engine is still writing this run")?;
+    let mut row = edit::stored_record(root, id)?;
+    // The writable database takes the same lock when restoring the checkpoints.
+    drop(owner);
+    if !row["totals"].is_object() {
+        if check_bundle(root, id).is_err() {
+            let db = bt_local_db::Embedded::open(root, run::key()?, false)?;
+            row["coverage"] = run::finalize(
+                &db,
+                id,
+                &json!({"coverage_only":true, "allow_incomplete":true}),
+            )?;
+        }
+        let (sealed, _) = inspect(root, id)?;
+        row["recovered"] = json!(true);
+        row["totals"] = sealed["totals"].clone();
+        for field in ["maxVus", "seconds"] {
+            if row[field].is_null() {
+                row[field] = sealed[field].clone();
+            }
+        }
+        if matches!(row["status"].as_str(), Some("unfinalized" | "interrupted")) {
+            row["status"] = sealed["status"].clone();
+        }
+        let _catalog = lock_catalog(root)?;
+        edit::publish_record(root, id, &row)?;
+    }
+    Ok(RunRecord::from_value(catalog_entry(row)))
 }
 
 /// Renames, trims, clears data of or deletes saved runs.

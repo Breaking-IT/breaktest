@@ -688,6 +688,15 @@
     localStorage.setItem("bt-default-agent", defaultAgent);
     theme = appearance; settingsOpen = false;
   }
+  let runHistory = $state<ReturnType<typeof RunHistory>>();
+  function openResultsList() {
+    if (section === "results" && runHistory) {
+      runHistory.showAllRuns();
+    } else if (window.history.state?.studioResult) {
+      window.history.pushState({...window.history.state, studioResult:null}, "");
+    }
+    section = "results";
+  }
   let section = $state<"design"|"run"|"results">("design");
   let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
@@ -2390,7 +2399,7 @@
       <nav class="modes sections" aria-label="Project views">
         <button class:on={section==="design"} aria-current={section==="design" ? "page" : undefined} onclick={()=>section="design"}>Design</button>
         <button class:on={section==="run"} aria-current={section==="run" ? "page" : undefined} onclick={openRun} class:active-run={activeRun} aria-label={activeRun ? "Run (active)" : "Run"}>Run</button>
-        <button class:on={section==="results"} aria-current={section==="results" ? "page" : undefined} onclick={()=>section="results"}>Results</button>
+        <button class:on={section==="results"} aria-current={section==="results" ? "page" : undefined} onclick={openResultsList}>Results</button>
       </nav>
     {/if}
     <div class="bar-actions">
@@ -2489,7 +2498,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision}/>{/key}
+      {#key plan}<RunHistory bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision}/>{/key}
     {/if}
     <footer class="status">
       <button class="ghost" onclick={() => problemsOpen = true} aria-label="Show problems" aria-haspopup="dialog">

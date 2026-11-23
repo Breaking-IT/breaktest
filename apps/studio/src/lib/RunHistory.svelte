@@ -88,7 +88,14 @@
   }
   onMount(restoreSelection);
 
-  function backToList() {
+  export function showAllRuns() {
+    if (currentEntry()) window.history.pushState({...window.history.state, studioResult:null}, "");
+    testFilter = "";
+    restoreSelection();
+    refresh++;
+  }
+
+  function goBack() {
     const entry = currentEntry();
     if ((selected && entry?.id === selected.id) || (comparison && entry?.compare)) window.history.back();
   }
@@ -101,7 +108,7 @@
       : event.key === "Backspace" || event.key === "BrowserBack";
     if (back) {
       event.preventDefault();
-      if (!event.repeat) backToList();
+      if (!event.repeat) goBack();
     }
   }
 
@@ -111,22 +118,40 @@
     if (event.type === "mousedown") mouseBackPressed = selected !== null || comparison !== null;
     if (!mouseBackPressed) return;
     event.preventDefault();
-    if (event.type === "mouseup") backToList();
+    if (event.type === "mouseup") goBack();
     if (event.type === "auxclick") mouseBackPressed = false;
   }
   let data = $state.raw<RunDetail | null>(null);
+  let retry = $state(0);
   let loadError = $state("");
   $effect(() => {
+    void retry;
     const record = selected;
     data = null;
     loadError = "";
     if (!record || record.status === "unfinalized") return;
     let current = true;
-    api.runDetail(plan, record.id).then(result => {
+    async function load(run: RunRecord, project: string) {
+      let recoveryError = "";
+      if (!run.totals) {
+        try {
+          const recovered = await api.recoverRun(project, run.id);
+          if (current) { selected = recovered; refresh++; }
+          return;
+        } catch (error) {
+          recoveryError = String(error);
+        }
+      }
+      // A sealed dashboard can still be readable if repairing its catalog failed.
       if (!current) return;
-      data = result;
-      if (!record.totals) refresh += 1;
-    }).catch(error => { if (current) loadError = String(error); });
+      try {
+        const result = await api.runDetail(project, run.id);
+        if (current) { data = result; loadError = recoveryError; }
+      } catch (error) {
+        if (current) loadError = recoveryError || String(error);
+      }
+    }
+    void load(record, plan);
     return () => { current = false; };
   });
   const number = (n:number|null|undefined) => n == null ? "—" : n.toLocaleString(undefined,{maximumFractionDigits:2});
@@ -168,16 +193,16 @@
         testA=selected; comparing=true; selected=null; testFilter="";
         window.history.pushState({...window.history.state,studioResult:{plan,baseline:testA!.id}}, "");
       }}>Compare</button>
-    {/if}<button onclick={backToList}>All runs</button>{/snippet}
+    {/if}<button onclick={showAllRuns}>All runs</button>{/snippet}
   {#if transferError}<p class="bad" role="alert">{transferError}</p>{/if}
   {#if comparison}
-    <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={backToList} />
+    <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={showAllRuns} />
   {:else if selected}
-    {#if (!data && !selected.totals) || loadError}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
-    {#if data && (selected.recovered || !selected.totals)}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
+    {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
+    {#if selected.recovered && data}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
     {#if selected.error}<p class="bad">Run ended with error — {selected.error}</p>{/if}
-    {#if loadError}<p class="bad">{loadError}</p>
-    {:else if data || selected.totals}
+    {#if loadError}<p class="bad">{loadError} <button onclick={()=>retry++}>Retry</button></p>{/if}
+    {#if data || (selected.totals && !loadError)}
       {#key selected.id}
         <div class="dashboard" aria-busy={!data}>
           <Results {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
@@ -189,7 +214,7 @@
           </Results>
         </div>
       {/key}
-    {:else}<p>{selected.status === "unfinalized" ? "This run is still being written." : "Opening saved measurements…"}</p>{/if}
+    {:else if !loadError}<p>{selected.status === "unfinalized" ? "This run is still being written." : "Recovering stored results…"}</p>{/if}
   {:else}
     <header><h1>Results</h1><div class="actions">
       <button onclick={importRun} disabled={transferring || comparing}>{transferring ? "Importing…" : "Import result…"}</button>

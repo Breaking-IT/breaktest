@@ -205,27 +205,8 @@ impl Run {
             });
         let result = (|| {
             let hardware = hardware(&self.location);
-            let deadline = Instant::now() + Duration::from_secs(15);
             let payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err(), "generator_hardware":hardware});
-            loop {
-                match self
-                    .db
-                    .store
-                    .admin(&format!("/runs/{id}/prepare-finalize"), &payload)
-                {
-                    Err(e) if e.starts_with("409 pending samples") && Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(100))
-                    }
-                    other => {
-                        other?;
-                        break;
-                    }
-                }
-            }
-            let coverage = self
-                .db
-                .store
-                .admin(&format!("/runs/{id}/finalize"), &payload)?;
+            let coverage = finalize(&self.db.store, &id, &payload)?;
             let (totals, _) = statistics(&self.db.store, &id)?;
             self.entry["totals"] = totals;
             self.entry["coverage"] = coverage.clone();
@@ -267,6 +248,21 @@ impl Run {
             let _ = super::dashboard(&self.root, &id);
         }
         result.map_err(Error::from)
+    }
+}
+
+pub(super) fn finalize(db: &bt_local_db::Embedded, id: &str, payload: &Value) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match db.admin(&format!("/runs/{id}/prepare-finalize"), payload) {
+            Err(e) if e.starts_with("409 pending samples") && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => {
+                result?;
+                return db.admin(&format!("/runs/{id}/finalize"), payload);
+            }
+        }
     }
 }
 
@@ -419,73 +415,6 @@ pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Value,
     ))
 }
 
-/// Reopen the native writer to replay the last durable checkpoint. The store
-/// obtains the same exclusive writer lock as a live generator before replay.
-pub(super) fn recover_dashboard(root: &Path, id: &str) -> Result<()> {
-    if !valid_id(id) || root.join(id).is_symlink() {
-        return Err("Invalid run ID".into());
-    }
-    let dir = root.join(id);
-    let metadata = dir.join("run.json");
-    if !metadata.is_file() || dir.join("bundle.json").is_file() {
-        return check_bundle(root, id);
-    }
-    let mut entry = read(&metadata)?;
-    if dir.join("data/bundle.json").is_file() && entry["totals"].is_object() {
-        return Ok(());
-    }
-    if entry["id"] != id || dir.join("data").is_symlink() {
-        return Err("Invalid local run".into());
-    }
-    let _repair = lock_file(&dir.join(".recover.lock"))?;
-    entry = read(&metadata)?;
-    if entry["totals"].is_object() && check_bundle(root, id).is_ok() {
-        return Ok(());
-    }
-    let store;
-    let _owner;
-    if !dir.join("data/bundle.json").is_file() {
-        store = bt_local_db::Embedded::open(root, key()?, false)?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            match store.admin(
-                &format!("/runs/{id}/finalize"),
-                &json!({"allow_incomplete":true,"coverage_only":true}),
-            ) {
-                Err(e) if e.starts_with("409 pending samples") && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(e) if e.contains("already owned") => {
-                    return Err("This run is still being written.".into());
-                }
-                result => {
-                    entry["coverage"] = result?;
-                    break;
-                }
-            }
-        }
-    } else {
-        // A writer may have sealed the bundle and still be finishing its metadata.
-        _owner = edit::interrupted_writer(&dir)?.ok_or("This run is still being written.")?;
-        entry = read(&metadata)?;
-        if entry["totals"].is_object() {
-            return Ok(());
-        }
-    }
-    let recovered = inspect(root, id)?.0;
-    entry["totals"] = recovered["totals"].clone();
-    for field in ["seconds", "maxVus"] {
-        if entry[field].is_null() {
-            entry[field] = recovered[field].clone();
-        }
-    }
-    if entry["status"] == "unfinalized" {
-        entry["status"] = json!("interrupted");
-    }
-    entry["recovered"] = json!(true);
-    persist(root, &entry, true)
-}
-
 pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
     let db = bt_local_db::Embedded::open(root, key()?, true)?;
     statistics(&db, id).map(|(_, rows)| rows)
@@ -503,7 +432,7 @@ pub(super) fn inspect(root: &Path, id: &str) -> Result<(Value, Value)> {
         .max();
     let start = bundle["origin_us"].as_i64().ok_or("missing bundle start")?;
     Ok((
-        json!({"id":id,"name":id,"description":"","test":"","rawCleared":totals["requests"]["count"].as_u64().unwrap_or(0)>0 && !bt_local_db::Embedded::has_request_blocks(&super::archive::bundle_dir(root,id))?,"seconds":bundle["frontier_us"].as_i64().map(|end|(end-start) as f64/1e6),"startedMs":start/1000+946684800000i64,"maxVus":max_vus,"totals":totals,
+        json!({"id":id,"name":id,"description":"","test":"","rawCleared":totals["requests"]["count"].as_u64().unwrap_or(0)>0 && !bt_local_db::Embedded::has_request_blocks(&super::archive::bundle_dir(root,id))?,"seconds":bundle["frontier_us"].as_i64().map(|end|(end-start).max(0) as f64/1e6),"startedMs":start/1000+946684800000i64,"maxVus":max_vus,"totals":totals,
         "status":if bundle["unknown"]==true || bundle["gaps"].as_array().is_some_and(|v| !v.is_empty()) {"incomplete"}else{"finished"}}),
         details,
     ))
