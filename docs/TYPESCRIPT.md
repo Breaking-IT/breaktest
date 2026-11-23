@@ -238,7 +238,11 @@ as it is. Options:
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
 `text()` and `json()`. Native requests, checks and extraction do not copy the response into
-JavaScript; `text()` and `json()` need `response: "keep"` on the request and read the body on demand.
+JavaScript. Assigned results and `after` hooks can read the body on demand with `text()`,
+`bytes()` or `json()`. Use `r.request` to inspect the final prepared request’s method, URL,
+headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
+discards a successful result after checks and extraction. Use `response: "discard"`
+to keep only metadata on an assigned result.
 
 ```ts
 // flows/login.ts

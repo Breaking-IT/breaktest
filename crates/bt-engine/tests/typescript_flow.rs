@@ -389,14 +389,14 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
     assert_eq!(entries(&from_data), entries(&from_project));
 }
 #[test]
-fn after_fails_original_sample_and_body_is_explicit() {
+fn after_reads_the_body_by_default_and_respects_explicit_discard() {
     let f = js(r#"
-        await vu.get('/json',{name:'manual',response:'keep',after(r,s){
+        await vu.get('/json',{name:'manual',after(r,s){
             if(r.json().order.id!==42) throw new Error('bad body');
             if(r.json()!==r.json()) throw new Error('body not cached');
             s.fail('manual failure');
         }});
-        await vu.get('/json',{name:'unretained',after(r,s){r.text();}});
+        await vu.get('/json',{name:'unretained',response:'discard',after(r,s){r.text();}});
         await vu.get('/done');
     "#);
     let s = run(&f);
@@ -871,7 +871,8 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
             const factory=globalThis.__flowResponse;let wrappers=0;
             globalThis.__flowResponse=(...args)=>{{wrappers++;return factory(...args);}};
             try{{
-                await vu.get('/done');
+                vu.get('/done');
+                await (vu.get('/done'));
                 const used=await vu.get('/json');
                 if(used.header('x-trace')!=='abc')throw new Error('used metadata missing');
                 await vu.get('/json',{{after(r,s){{if(r.status!==200)s.fail('status');}}}});
@@ -891,7 +892,7 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
     let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
-    assert_eq!(s.requests(), 6);
+    assert_eq!(s.requests(), 7);
     assert_eq!(s.errors(), 1, "{:?}", reasons(&s));
     assert_eq!(s.script_errors, 0);
 }
@@ -1394,6 +1395,23 @@ fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
         .collect();
     out.sort();
     out
+}
+
+#[test]
+fn observed_http_result_exposes_both_bodies_by_default() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        const r = await vu.post('/echo', {json:{id:42}, headers:{'x-client':'probe'}});
+        if (r.json().id !== 42 || !r.bytes().length) throw Error('response body');
+        const q = r.request;
+        if (q.method !== 'POST' || !q.url.endsWith('/echo') || q.header('X-Client') !== 'probe') throw Error('request metadata');
+        if (JSON.parse(q.text()).id !== 42 || q.bytes().length !== r.bytes().length) throw Error('request body');
+        const [a] = await vu.parallel([vu.get('/json')]);
+        if (a.json().order.id !== 42) throw Error('parallel response body');
+    "#,
+    );
+    assert_clean(&run(&f));
 }
 
 #[test]

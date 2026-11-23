@@ -187,7 +187,7 @@ Proposed initial numeric safety defaults (configuration contract, not measured p
 | Closing-scope drain deadline | 5 s | No new work; cancel remaining native operations when deadline expires |
 | User teardown total deadline | 5 s | Cancel and record lifecycle error; no repeated teardown |
 | Forced native cancellation join | 1 s after cancellation | If resources cannot be safely released, fail run rather than detach work |
-| One response's explicitly retained body | 16 MiB | Fail request with retention-limit diagnostic; do not expose truncated successful body |
+| One retained HTTP response body | 16 MiB | Fail request with retention-limit diagnostic; do not expose truncated successful body |
 | Compiled dynamic shape cache | 4096 entries per worker | Evict unused least-recently-used entries; live operations retain safe references |
 | Diagnostic messages | 64 per request, 4 KiB UTF-8 each | Append truncation indicator, preserve failed verdict |
 
@@ -228,8 +228,10 @@ Enumeration of extracted values, if implemented, explicitly materializes accesse
 Missing extraction values are undefined; keys are inferred in the declaration API. An extractor
 with `which: "all"` reads as a fresh `string[]` per access (see "All matches" below).
 
-Default `response: discard` retains no JS-readable body even if native checks or validation
-capture require bytes. Explicit `response: keep` preserves bytes for the hook and later flow.
+HTTP calls retain bodies when the script consumes the result or supplies an after hook.
+The handle exposes the final prepared request through `request`. Standalone awaited calls
+skip the handle when they have no after hook. Explicit `response: discard` disables body
+reads even when checks or diagnostics need bytes.
 text() and json() materialize only their requested representation and cache it; repeated json()
 returns the same JS object, whose mutation never changes native bytes. No automatic deep copy
 or freeze of returned parsed JSON is promised. releaseBody() invalidates subsequent body reads

@@ -353,6 +353,7 @@ impl<'p> User<'p> {
                             {
                                 Ok(Some(body)) => {
                                     let response = NativeResponse {
+                                        request: None,
                                         ok: true,
                                         status: 200,
                                         size: body.len() as u64,
@@ -483,7 +484,12 @@ impl<'p> User<'p> {
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
-                            let mut hook=|response:&crate::http::Response,problems:&mut Vec<String>|{
+                            let keep = match shape.request.response {
+                                Some(bt_plan::model::ResponsePolicy::Keep) => true,
+                                None => !discard,
+                                _ => false,
+                            };
+                            let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;
                                 // The user's `vu.vars` keeps each extracted name that has a value. A
@@ -511,9 +517,9 @@ impl<'p> User<'p> {
                                     return None;
                                 }
                                 let extracted=values.into_iter().collect();
-                                let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
+
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
-                                let native=NativeResponse{read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
+                                let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
                                 match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())
@@ -523,7 +529,7 @@ impl<'p> User<'p> {
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
-                            let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),after.is_some(),Some(&mut hook));
+                            let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {

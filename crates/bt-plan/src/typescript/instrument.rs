@@ -445,9 +445,13 @@ impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
             AstKind::ExpressionStatement(statement) => {
-                if let oxc_ast::ast::Expression::AwaitExpression(awaited) = &statement.expression
-                    && let oxc_ast::ast::Expression::CallExpression(call) = &awaited.argument
-                {
+                use oxc_ast::ast::Expression;
+                let expression = statement.expression.get_inner_expression();
+                let result = match expression {
+                    Expression::AwaitExpression(awaited) => awaited.argument.get_inner_expression(),
+                    expression => expression,
+                };
+                if let Expression::CallExpression(call) = result {
                     self.discarded_calls
                         .insert((call.span.start, call.span.end));
                 }

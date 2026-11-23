@@ -20,7 +20,7 @@ pub(super) use engine::{current_user, global_function};
 pub(super) use request::send_callback;
 use response::ResponseEntry;
 pub(super) use response::read_callback;
-pub use response::{FlatHeaders, NativeResponse};
+pub use response::{FlatHeaders, HttpRequestSnapshot, NativeResponse};
 pub(super) use sockets::{sse_callback, udp_callback, ws_callback, ws_match_callback};
 
 #[derive(Default, serde::Deserialize)]

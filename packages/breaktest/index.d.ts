@@ -216,17 +216,27 @@ declare module "breaktest" {
         readonly extracted: { readonly [K in keyof E]: ExtractedValue<E[K]> };
         /** Read a response header by name. Missing headers return undefined. */
         header(name: string): string | undefined;
-        /** Read the retained response body as text. HTTP requests require response: "keep". */
+        /** Read the retained response body as text. */
         text(): string;
         /** Copy the retained response body as raw bytes. */
         bytes(): Uint8Array;
         /** Consume the retained body and return its bytes. Further body reads fail.
          * UDP transfers the datagram storage to the returned array. */
         takeBytes(): Uint8Array;
-        /** Parse the retained body as JSON. Set response to "keep". The type parameter describes the expected shape. */
+        /** Parse the retained body as JSON. The type parameter describes the expected shape. */
         json<T = unknown>(): T;
         /** Release body bytes and cached body representations early. Idempotent. */
         releaseBody(): void;
+    }
+    export interface HttpResponse<E extends Extraction = {}> extends Response<E> {
+        /** The prepared request for the final HTTP exchange, after redirects. */
+        readonly request: {
+            readonly method: string;
+            readonly url: string;
+            header(name: string): string | undefined;
+            text(): string;
+            bytes(): Uint8Array;
+        };
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
         /** Label in request results. Defaults to the request path without the query. */
@@ -251,10 +261,10 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Keep the body for text() or json(). Defaults to "discard". */
+        /** Used results and after hooks retain bodies by default. Set "discard" for metadata only. */
         response?: "discard" | "keep";
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
-        after?: (response: Response<E>, sample: SampleContext) => undefined;
+        after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }
     /** Match a complete incoming message by its text or binary content. */
     export type WsMatch = string | Uint8Array | {
@@ -481,33 +491,33 @@ declare module "breaktest" {
         /** Send an HTTP GET request. A relative path uses the profile’s baseUrl.
          * @example await vu.get("/products/42", { name: "Product details", check: { status: 200 } });
          */
-        get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Send an HTTP PUT request. A relative path uses the profile’s baseUrl.
          * @example await vu.put("/cart/42", { json: { quantity: 2 } });
          */
-        put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Send an HTTP PATCH request. A relative path uses the profile’s baseUrl.
          * @example await vu.patch("/profile", { json: { city: "Amsterdam" } });
          */
-        patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Send an HTTP DELETE request. A relative path uses the profile’s baseUrl.
          * @example await vu.delete("/cart/42");
          */
-        delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Send an HTTP HEAD request. A relative path uses the profile’s baseUrl.
          * @example await vu.head("/health");
          */
-        head<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        head<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** The cookies of this virtual user; the same jar as the global `cookies`. */
         readonly cookies: CookieJar;
         /** Send an HTTP POST request. A relative path uses the profile’s baseUrl.
          * @example await vu.post("/cart", { json: { productId: 42, quantity: 1 } });
          */
-        post<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        post<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Send an HTTP request with an explicit method. Relative paths use the active profile’s baseUrl.
          * @example await vu.request("HEAD", "/health");
          */
-        request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Open an SSE session and return once its response headers arrive. */
         sseConnect(options: SseConnectOptions): Promise<Response>;
         /** Receive a queued or future matching event from this stream. */

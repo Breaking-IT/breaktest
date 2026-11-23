@@ -234,8 +234,7 @@ impl<'p> User<'p> {
         let response = match o.get("response").and_then(Value::as_str) {
             Some("keep") => Some(bt_plan::model::ResponsePolicy::Keep),
             Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
-            // No option: as in a plan, the body is never kept for the flow's code, but a
-            // validation run still shows it.
+            // The caller decides the default from whether the script receives a handle.
             None => None,
             Some(_) => return Err("response must be keep or discard".into()),
         };
