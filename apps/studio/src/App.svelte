@@ -706,7 +706,6 @@
     if (selectedRunTest && selectedRunTest !== selectedTest) changeTest(selectedRunTest);
   });
   const windowsShell = /win/i.test(navigator.platform);
-  let launchedCommand = $state("");
   let commandField = $state<HTMLTextAreaElement>(null!);
   let commandPreview = $state("");
   let copyStatus = $state("");
@@ -1518,7 +1517,6 @@
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     const runProject = plan!;
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
-    if (!validate) launchedCommand = commandFor(runProject, setup);
     const previousSetups = runSetups;
     try {
       await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description});
@@ -2471,10 +2469,7 @@
     {#if section==="run"}
       <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
         {#if activeRun || reviewLast}
-          {#snippet commandAction()}
-            {#if launchedCommand}<button onclick={() => showRunCommand(launchedCommand)}>Run from command line…</button>{/if}
-          {/snippet}
-          <Results historyAction={commandAction} {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
+          <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
           } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
@@ -2490,10 +2485,10 @@
             <label>Description<textarea rows="3" bind:value={description}></textarea></label>
             {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
+            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
-            <button type="button" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Run from command line…</button>
           </form>
         {/if}
       </main>
@@ -2885,6 +2880,7 @@
   .run-screen.dashboard {display:flex;flex-direction:column}
   .dashboard :global(.results) {flex:1;min-height:0}
   .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
+  .command-link { display:block; margin-left:auto; padding:3px 6px; font-size:12px; }
   .start-test {
     width:100%; min-height:44px; margin-top:6px; justify-content:center; gap:10px;
     border-radius:8px; font-size:15px; font-weight:700;
