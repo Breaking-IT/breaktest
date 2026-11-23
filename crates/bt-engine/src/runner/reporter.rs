@@ -66,7 +66,6 @@ pub(super) struct Reporter {
     pub(super) users_to: Option<Arc<Vec<(Role, Box<dyn RunSink>)>>>,
     pub(super) live_receiver: std::sync::mpsc::Receiver<LiveWindow>,
     pub(super) signals: std::sync::mpsc::Receiver<Report>,
-    pub(super) print: bool,
     pub(super) events: bool,
     pub(super) final_tick: bool,
     pub(super) range_details: bool,
@@ -82,7 +81,6 @@ impl Reporter {
             users_to,
             live_receiver,
             signals,
-            print,
             events,
             final_tick,
             range_details,
@@ -90,7 +88,8 @@ impl Reporter {
             run_started,
         } = self;
         std::thread::spawn(move || {
-            let mut last = 0;
+            let mut last = crate::metrics::RequestTotals::default();
+            let mut last_report = run_started;
             let mut ticks = 0u64;
             let send_users = |users: Users| {
                 if let Some(sinks) = &users_to {
@@ -301,19 +300,49 @@ impl Reporter {
                 if ticks.is_multiple_of(5) {
                     report_users(&progress);
                 }
-                if print && ticks.is_multiple_of(25) {
-                    let requests = progress.requests.load(Ordering::Relaxed);
-                    let seconds = run_started.elapsed().as_secs();
+                if ticks.is_multiple_of(25)
+                    && let Some(workers) = &progress.text_workers
+                {
+                    let mut total = crate::metrics::RequestTotals::default();
+                    for worker in workers.lock().unwrap().iter() {
+                        let worker = worker.lock().unwrap();
+                        total.count += worker.count;
+                        total.elapsed += worker.elapsed;
+                        total.errors += worker.errors;
+                    }
+                    let count = total.count - last.count;
+                    let rps = count as f64 / (now - last_report).as_secs_f64();
+                    let avg = if count == 0 {
+                        "—".to_owned()
+                    } else {
+                        format!(
+                            "{:.1}",
+                            (total.elapsed - last.elapsed).as_secs_f64() * 1000.0 / count as f64
+                        )
+                    };
+                    let errors = total.errors - last.errors;
+                    let percent = 100.0 * total.errors as f64 / total.count.max(1) as f64;
+                    let seconds = (now - run_started).as_secs();
+                    let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
+                    if ticks == 25 {
+                        crate::run_log::stderr(format_args!(
+                            "{:<19}  {:>7}  {:>7}  {:>11}  {:>10}  {:>10}  Total errors (%)",
+                            "Timestamp (local)",
+                            "Elapsed",
+                            "Users",
+                            "Avg RT (ms)",
+                            "Cur RPS",
+                            "Cur errors"
+                        ));
+                    }
                     crate::run_log::stderr(format_args!(
-                        "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
-                        seconds / 60,
-                        seconds % 60,
+                        "{}  {elapsed:>7}  {:>7}  {avg:>11}  {rps:>10.1}  {errors:>10}  {} ({percent:.2}%)",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
                         progress.users.load(Ordering::Relaxed),
-                        requests,
-                        (requests - last) as f64 / 5.0,
-                        progress.errors.load(Ordering::Relaxed)
+                        total.errors
                     ));
-                    last = requests;
+                    last = total;
+                    last_report = now;
                 }
             }
             // Flush the workers' partial interval, including runs shorter than one second.

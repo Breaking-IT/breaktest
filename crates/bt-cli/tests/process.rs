@@ -83,6 +83,67 @@ fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn text_validation_reports_individual_measurements_and_run_reports_intervals() {
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(15));
+    edit_config(
+        &plan,
+        "{ flow: main, pacing: '10ms' }",
+        "{ flow: main, loops: 1 }",
+    );
+    write_module(
+        &plan,
+        r#"import { flow } from 'breaktest';
+export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
+    await vu.get('/', { name: 'Probe' });
+    await vu.get('/', { name: 'Probe', check: { status: 201 } });
+    await vu.sleep('12s');
+});"#,
+    );
+    let invoke = |command| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg(command)
+            .arg(&plan)
+            .args(["--test", "load"])
+            .env_remove("BT_DB_URL")
+            .output()
+            .unwrap()
+    };
+    let validation = invoke("validate");
+    let text = String::from_utf8(validation.stdout).unwrap();
+    assert!(!text.contains("p95"), "{text}");
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.ends_with("  Probe"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert!(rows[0].contains("ok") && rows[1].contains("FAIL"), "{text}");
+    for row in rows {
+        assert!(row.contains("ms") && row.contains(" B "), "{row}");
+    }
+
+    let load = invoke("run");
+    let log = String::from_utf8(load.stderr).unwrap();
+    assert!(load.status.success(), "{log}");
+    let mut lines = log
+        .lines()
+        .skip_while(|line| !line.starts_with("Timestamp"));
+    assert!(lines.next().unwrap().contains("Total errors (%)"));
+    let first: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(first[3], "1", "{log}");
+    assert!(first[4].parse::<f64>().unwrap() >= 15.0, "{log}");
+    assert!(first[5].parse::<f64>().unwrap() > 0.0, "{log}");
+    assert_eq!(&first[6..], ["1", "1", "(50.00%)"], "{log}");
+    let idle: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(&idle[4..], ["—", "0.0", "0", "1", "(50.00%)"], "{log}");
+    let summary = String::from_utf8(load.stdout).unwrap();
+    assert!(summary.contains("p95"));
+    assert_eq!(
+        summary.lines().last(),
+        Some("No thresholds were configured to validate this run.")
+    );
+}
+
+#[test]
 fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
     let (_dir, plan, csv) = fixture();
     let run = || {
@@ -2128,10 +2189,10 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
         .args(["--test", "load"])
         .output()
         .unwrap();
-    let report = format!(
-        "{}{}",
-        String::from_utf8_lossy(&text.stdout),
-        String::from_utf8_lossy(&text.stderr)
+    let report = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(
+        report.lines().last(),
+        Some("Thresholds FAIL: 1 of 2 passed")
     );
     assert!(
         report.contains("Threshold PASS: Request Pass › Home")
@@ -2818,7 +2879,13 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "{stderr}");
     assert!(stderr.contains("running without local results"), "{stderr}");
-    assert!(String::from_utf8_lossy(&plain.stdout).contains("Threshold PASS"));
+    assert!(
+        String::from_utf8_lossy(&plain.stdout)
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("Threshold PASS:")
+    );
     for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
         let required = run(extra);
         assert_eq!(required.status.code(), Some(1), "{extra:?}");

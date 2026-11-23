@@ -35,8 +35,10 @@ Each uses the declarations bundled with BreakTest. If you supply a custom
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
 the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
-runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
-`bt run <project> --test load` runs a test.
+runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request’s response time and received bytes.
+`bt run <project> --test load` prints a progress row about every five seconds. Average response
+time, requests per second and current errors cover requests completed since the previous row.
+Total errors and their percentage cover all completed requests since the run started.
 
 ```ts
 // breaktest.config.ts
