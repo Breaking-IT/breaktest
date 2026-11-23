@@ -116,3 +116,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[patch.crates-io]
+h2 = { path = "vendor/h2" }

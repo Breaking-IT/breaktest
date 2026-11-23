@@ -82,18 +82,22 @@ where
     T: AsyncWrite + Unpin,
     B: Buf,
 {
-    pub fn new(inner: T) -> FramedWrite<T, B> {
+    pub fn new(inner: T, initial_capacity: Option<usize>) -> FramedWrite<T, B> {
         let chain_threshold = if inner.is_write_vectored() {
             CHAIN_THRESHOLD
         } else {
             CHAIN_THRESHOLD_WITHOUT_VECTORED_IO
         };
+        // poll_ready must be able to accept a frame even when the buffer is empty.
+        let capacity = initial_capacity
+            .unwrap_or(DEFAULT_BUFFER_CAPACITY)
+            .max(chain_threshold + frame::HEADER_LEN);
         FramedWrite {
             inner,
             final_flush_done: false,
             encoder: Encoder {
                 hpack: hpack::Encoder::default(),
-                buf: Cursor::new(BytesMut::with_capacity(DEFAULT_BUFFER_CAPACITY)),
+                buf: Cursor::new(BytesMut::with_capacity(capacity)),
                 next: None,
                 last_data_frame: None,
                 max_frame_size: frame::DEFAULT_MAX_FRAME_SIZE,

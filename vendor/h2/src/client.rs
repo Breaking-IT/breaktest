@@ -307,6 +307,7 @@ pub struct PushPromises {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Builder {
+    initial_write_buffer_size: Option<usize>,
     /// Time to keep locally reset streams around before reaping.
     reset_stream_duration: Duration,
 
@@ -659,6 +660,7 @@ impl Builder {
     /// ```
     pub fn new() -> Builder {
         Builder {
+            initial_write_buffer_size: None,
             max_send_buffer_size: proto::DEFAULT_MAX_SEND_BUFFER_SIZE,
             reset_stream_duration: Duration::from_secs(proto::DEFAULT_RESET_STREAM_SECS),
             reset_stream_max: proto::DEFAULT_RESET_STREAM_MAX,
@@ -670,6 +672,13 @@ impl Builder {
             local_max_error_reset_streams: Some(proto::DEFAULT_LOCAL_RESET_COUNT_MAX),
             data_frame_budget: proto::DataFrameBudget::Auto,
         }
+    }
+
+    /// Sets the initial capacity of the connection's write buffer. The buffer grows to
+    /// encode larger frames. This is independent of HTTP/2 frame and flow-control limits.
+    pub fn initial_write_buffer_size(&mut self, capacity: usize) -> &mut Self {
+        self.initial_write_buffer_size = Some(capacity);
+        self
     }
 
     /// Indicates the initial window size (in octets) for stream-level
@@ -1339,7 +1348,11 @@ where
         bind_connection(&mut io).await?;
 
         // Create the codec
-        let mut codec = Codec::new(io);
+        let mut codec = Codec::with_write_buffer(
+            io,
+            crate::frame::DEFAULT_MAX_FRAME_SIZE as usize,
+            builder.initial_write_buffer_size,
+        );
 
         if let Some(max) = builder.settings.max_frame_size() {
             codec.set_max_recv_frame_size(max as usize);

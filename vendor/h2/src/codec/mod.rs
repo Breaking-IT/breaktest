@@ -38,8 +38,16 @@ where
 
     /// Returns a new `Codec` with the given maximum frame size
     pub fn with_max_recv_frame_size(io: T, max_frame_size: usize) -> Self {
+        Self::with_write_buffer(io, max_frame_size, None)
+    }
+
+    pub(crate) fn with_write_buffer(
+        io: T,
+        max_frame_size: usize,
+        initial_capacity: Option<usize>,
+    ) -> Self {
         // Wrap with writer
-        let framed_write = FramedWrite::new(io);
+        let framed_write = FramedWrite::new(io, initial_capacity);
 
         // Delimit the frames
         let delimited = length_delimited::Builder::new()

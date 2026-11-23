@@ -55,6 +55,7 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                         let host = request.uri().host().unwrap().to_owned();
                         let method = request.method().to_string();
                         let echo = request.uri().path() == "/echo";
+                        let large_header = request.headers().get("x-large").cloned();
                         let body = request.into_body().collect().await.unwrap().to_bytes();
                         log.lock()
                             .unwrap()
@@ -66,6 +67,11 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                         } else {
                             Bytes::from_static(b"ok")
                         }));
+                        if let Some(value) = large_header {
+                            response
+                                .headers_mut()
+                                .insert("x-echo-size", value.as_bytes().len().into());
+                        }
                         if reject {
                             *response.status_mut() = http::StatusCode::MISDIRECTED_REQUEST;
                         }
@@ -73,6 +79,7 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                     }
                 });
                 let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .max_header_list_size(64 * 1024)
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
             });
@@ -496,6 +503,33 @@ fn multiplexed_large_bodies_release_flow_control_for_the_next_request() {
                 .unwrap()
                 .body,
             a.body
+        );
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn h2_write_buffer_grows_across_continuation_frames() {
+    run(async {
+        let server = server(&["a.test"], false, false).await;
+        let client = client(&server, false);
+        let mut req = request(&server, "a.test");
+        // Even with HPACK Huffman coding this value exceeds one 16 KiB frame.
+        let value = vec![b'Z'; 32 * 1024];
+        req.headers.push((
+            HeaderName::from_static("x-large"),
+            HeaderValue::from_bytes(&value).unwrap(),
+        ));
+        let response = client.send(&mut req, BodyMode::Keep, false).await.unwrap();
+        assert_eq!(response.headers["x-echo-size"], "32768");
+        req.headers.clear();
+        assert_eq!(
+            client
+                .send(&mut req, BodyMode::Keep, false)
+                .await
+                .unwrap()
+                .body,
+            "ok"
         );
         assert_eq!(server.connections.load(Ordering::SeqCst), 1);
     });

@@ -12,8 +12,9 @@ impl H2Client {
     pub(super) async fn handshake(
         io: impl AsyncRead + AsyncWrite + Unpin + 'static,
     ) -> Result<Self, String> {
-        // Match the settings used by Hyper's HTTP/2 client for these connections.
+        // Keep Hyper's protocol settings while starting the growable local write buffer small.
         let (sender, connection) = h2::client::Builder::new()
+            .initial_write_buffer_size(2048)
             .enable_push(false)
             .initial_max_send_streams(100)
             .initial_window_size(2 * 1024 * 1024)
