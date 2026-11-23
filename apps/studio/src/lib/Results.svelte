@@ -33,7 +33,7 @@
     mode,
     running,
     samples,
-    ticks, runStartMs=0, liveClockStart, workload, runPrecision, rawPoints=new Map(), runErrors=[],
+    ticks, runStartMs=0, liveClockStart, workload, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
     summary,
     logs,
     exitCode,
@@ -47,7 +47,7 @@
     initialPick = -1,
     onRequestEdit,
     details,
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -216,6 +216,32 @@
   let sharedZoom=$state<TimeRange|null>(null);
   const anyZoom=$derived(sharedZoom!==null || Object.keys(zooms).length>0);
   function zoomAll(range:TimeRange|null){zooms={};sharedZoom=range;}
+  const errorRange = $derived<[number,number]|null>(sharedZoom && [
+    Math.ceil(runStartMs + sharedZoom[0]*1000), Math.ceil(runStartMs + sharedZoom[1]*1000)
+  ]);
+  let storedErrors = $state.raw<import("./backend").RunError[]|null>(null);
+  let errorQueryMessage = $state("");
+  $effect(() => {
+    storedErrors = null;
+    errorQueryMessage = "";
+    if (!sharedZoom || !api || !plan || !errorRange) return;
+    let current = true;
+    const backend = api;
+    const failed = (error:unknown) => { if (current) errorQueryMessage = String(error); };
+    if (resultId) {
+      backend.historicalErrors(plan, resultId, storedRange(sharedZoom)).then(rows => {
+        if (current) storedErrors = rows;
+      }).catch(failed);
+    } else if (running) {
+      backend.errorRange(errorRange).catch(failed);
+      return () => { current = false; void backend.errorRange(null).catch(() => {}); };
+    }
+    return () => { current = false; };
+  });
+  const liveErrorWindow = $derived(!resultId && errorRange && errorHistory?.range[0] === errorRange[0]
+    && errorHistory.range[1] === errorRange[1] ? errorHistory : null);
+  const visibleErrors = $derived(errorRange ? storedErrors ?? liveErrorWindow?.errors ??
+    runErrors.filter(e => e.endMs >= errorRange![0] && e.endMs < errorRange![1]) : runErrors);
   let errorSection=$state<HTMLElement>();
   let granularity = $state(0);
   let selectedSeries = $state.raw<MetricRow|null>(null);
@@ -480,7 +506,7 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
+          <LiveChart stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
         {/each}
       </div>
       <table class="metrics-table">
@@ -507,7 +533,7 @@
           {/each}
         </tbody>
       </table>
-      <div bind:this={errorSection} tabindex="-1"><RunErrors errors={runErrors} {plan} {api}/></div>
+      <div bind:this={errorSection} tabindex="-1"><RunErrors errors={visibleErrors} zoomed={!!sharedZoom} message={errorQueryMessage || liveErrorWindow?.message || (sharedZoom && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
       {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>

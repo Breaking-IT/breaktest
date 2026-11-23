@@ -28,6 +28,32 @@ impl Kind {
     }
 }
 
+/// Stable failure categories shared by live samples and stored response codes.
+pub fn error_type(status: u16, custom: bool, message: &str) -> String {
+    if custom {
+        return "Custom sample".into();
+    }
+    if status >= 400 {
+        return format!("HTTP {status}");
+    }
+    if status != 0 {
+        return "Failed check".into();
+    }
+    let message = message.to_ascii_lowercase();
+    for (needle, label) in [
+        ("timed out", "Timeout"),
+        ("timeout", "Timeout"),
+        ("dns", "DNS"),
+        ("tls", "TLS"),
+        ("certificate", "TLS"),
+    ] {
+        if message.contains(needle) {
+            return label.into();
+        }
+    }
+    "Transport error".into()
+}
+
 /// The unit a run measures and stores times in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Precision {
@@ -359,6 +385,8 @@ pub trait RunSink: Send + Sync {
     fn worker(&self, index: usize) -> Box<dyn WorkerSink>;
     /// The number of virtual users, about once a second.
     fn users(&self, _users: Users) {}
+    /// One process gauge sampled by the reporter.
+    fn resource(&self, _at: SystemTime, _name: &'static str, _value: f64, _unit: &'static str) {}
     /// Waits until everything handed over is written. Called after every worker's last
     /// hand-over.
     fn finish(self: Box<Self>) -> Result<Written, String>;

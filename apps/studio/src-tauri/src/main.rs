@@ -541,6 +541,7 @@ fn start(
         command.env("BT_STUDIO_PROXY", proxy);
     }
     command
+        .env("BT_CONTROLLER_PID", std::process::id().to_string())
         .env("BT_STUDIO_INFO_LOG", "1")
         .env("BT_STUDIO_RUN_DETAILS", "1");
     command
@@ -676,6 +677,7 @@ async fn result_history(
     series: Option<bt_results::Series>,
     range: Option<[f64; 2]>,
     chart_width: Option<f64>,
+    errors: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
@@ -701,6 +703,9 @@ async fn result_history(
             }
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?
+            }
+            (Some(id), None, Some(range), None) if errors == Some(true) => {
+                json(&bt_results::window_errors(&root, &id, range)?)?
             }
             (Some(id), None, Some(range), None) => {
                 json(&bt_results::window_statistics(&root, &id, range)?)?
@@ -766,6 +771,17 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn error_range(running: State<Running>, range: Option<[i64; 2]>) -> Result<(), String> {
+    if let Some(engine) = running.0.lock().unwrap().as_mut()
+        && let Some(stdin) = &mut engine.child.stdin
+    {
+        writeln!(stdin, "{}", serde_json::json!({"errorRange":range}))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -872,6 +888,7 @@ fn main() {
             start,
             stop,
             result_history,
+            error_range,
             result_library,
             transfer_result,
             edit_result,

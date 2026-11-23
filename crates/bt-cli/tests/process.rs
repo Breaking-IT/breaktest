@@ -2489,6 +2489,129 @@ fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
 }
 
 #[test]
+fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = HttpServer::start(|_| Response::ok("unavailable").status(503));
+    let plan = project(
+        dir.path(),
+        server.address(),
+        r#"
+        await vu.get("/", {name: "Early", check: {status: 200}});
+        await vu.sleep("250ms");
+        for (let i = 0; i < 24; i++) vu.sample("Late", 10, false);
+        await vu.sleep("4s");
+    "#,
+        "{ flow: main, loops: 1 }",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--control", "--events", "--workers", "1"])
+        .args(["--on-error", "continue"])
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .env("BT_CONTROLLER_PID", std::process::id().to_string())
+        .env_remove("BT_DB_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ticks = Vec::new();
+    let mut first = None;
+    let mut recovered = false;
+    let mut id = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        match event["type"].as_str() {
+            Some("tick") => {
+                if event["errorTypes"]["Custom sample"] == 24 {
+                    let late = event["recentErrors"][0]["endMs"].as_i64().unwrap();
+                    writeln!(
+                        child.stdin.as_mut().unwrap(),
+                        "{}",
+                        serde_json::json!({"errorRange":[late-60_000,late-100]})
+                    )
+                    .unwrap();
+                }
+                ticks.push(event);
+            }
+            Some("errorHistory") if event["errors"][0]["name"] == "Early" => {
+                first = event["errors"][0]["endMs"].as_i64();
+                assert_eq!(event["errors"].as_array().unwrap().len(), 1);
+                if !recovered {
+                    writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
+                }
+                recovered = true;
+            }
+            Some("savedRun") => id = event["id"].as_str().unwrap().into(),
+            _ => {}
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    assert!(
+        recovered,
+        "first={first:?}, groups={:?}",
+        ticks.iter().map(|t| &t["errorTypes"]).collect::<Vec<_>>()
+    );
+    let root = dir.path().join("results");
+    let data: serde_json::Value =
+        serde_json::from_str(bt_results::dashboard(&root, &id).unwrap().json()).unwrap();
+    let saved = data["ticks"].as_array().unwrap();
+    let bytes = |ticks: &[serde_json::Value], key: &str| {
+        ticks.iter().filter_map(|t| t[key].as_u64()).sum::<u64>()
+    };
+    for key in ["sentBytes", "receivedBytes"] {
+        assert!(bytes(&ticks, key) > 0);
+        assert_eq!(bytes(&ticks, key), bytes(saved, key));
+    }
+    for reports in [&ticks, saved] {
+        for key in [
+            "generator_rss_bytes",
+            "controller_rss_bytes",
+            "controller_cpu_percent",
+            "generator_cpu_percent",
+        ] {
+            assert!(
+                reports.iter().any(|t| t["resources"][key].is_number()),
+                "missing {key}"
+            );
+        }
+        for (kind, count) in [("HTTP 503", 1), ("Custom sample", 24)] {
+            assert_eq!(
+                reports
+                    .iter()
+                    .filter_map(|t| t["errorTypes"][kind].as_u64())
+                    .sum::<u64>(),
+                count
+            );
+        }
+    }
+    assert_eq!(data["runErrors"].as_array().unwrap().len(), 20);
+    assert!(
+        data["runErrors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] == "Late")
+    );
+    let start = (first.unwrap() - data["startMs"].as_i64().unwrap()) as f64 / 1000.;
+    // The stored origin retains submillisecond precision.
+    let range = [start - 0.001, start + 0.002];
+    let errors = bt_results::window_errors(&root, &id, range).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["name"], "Early");
+    assert!(
+        bt_results::window_errors(&root, &id, [start + 0.01, start + 0.02])
+            .unwrap()
+            .is_empty()
+    );
+    let raw = bt_results::chart_window(&root, &id, range, 0.1).unwrap();
+    assert_eq!(
+        bytes(raw.0["ticks"].as_array().unwrap(), "receivedBytes"),
+        bytes(saved, "receivedBytes")
+    );
+}
+
+#[test]
 fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
     let (_dir, plan, _) = fixture();

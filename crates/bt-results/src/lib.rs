@@ -252,6 +252,13 @@ pub fn window_statistics(
     }
 }
 
+/// Latest error details within a saved run's selected interval.
+pub fn window_errors(root: &Path, id: &str, range: [f64; 2]) -> Result<Vec<Value>, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    Ok(dashboard::window_errors(root, id, range)?)
+}
+
 /// The stored samples of one series, up to the earliest 100,000 by completion time,
 /// within `range` (seconds from the run start) or the whole run.
 pub fn scatter(

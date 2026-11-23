@@ -3,7 +3,7 @@
   import {compareDocuments} from "./compare-document";
   import type {Recorded} from "./recorded";
   import type {Backend,RunError} from "./backend";
-  let {errors,api,plan}:{errors:RunError[];api:Backend|null;plan:string|null}=$props();
+  let {errors,api,plan,zoomed=false,message=""}:{zoomed?:boolean;message?:string;errors:RunError[];api:Backend|null;plan:string|null}=$props();
   let picked=$state.raw<RunError>();
   import {prettyJson} from "./format-body";
   import {headerValue} from "./recorded";
@@ -30,7 +30,8 @@
   const clock=(at:number)=>new Date(at).toLocaleTimeString(undefined,{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});
 </script>
 <section aria-label="Latest errors">
-  <h3>Latest errors</h3>
+  <h3>Latest errors{zoomed ? " in selected period" : ""}</h3>
+  {#if message}<p>{message}</p>{/if}
   {#if errors.length}
     <div class="history"><table><thead><tr><th>Time</th><th>Request</th><th>Status</th><th>Reason</th></tr></thead><tbody>
       {#each errors as error}
@@ -38,7 +39,7 @@
         <tr class:chosen={current===error} onclick={()=>{picked=error;view="response";showDiff=true;}}><td>{clock(error.endMs)}</td><td><button aria-pressed={current===error}>{error.name}</button></td><td>{error.status || "—"}</td><td>{error.error}</td></tr>
       {/each}
     </tbody></table></div>
-  {:else}<p>No request errors recorded.</p>{/if}
+  {:else if !message}<p>{zoomed ? "No request errors in this period." : "No request errors recorded."}</p>{/if}
   {#if current}<dialog use:modal aria-label="Error details" oncancel={()=>picked=undefined}>
     <header><h3>{current.name}</h3><button onclick={()=>picked=undefined}>Close</button></header>
     <div class="panes">

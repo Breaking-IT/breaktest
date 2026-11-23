@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { formatChartMetric, rangePercentiles, runSeries, selectTicks, timingDigits } from "../src/lib/live-chart.ts";
+import { compactLiveTicks, formatChartMetric, rangePercentiles, runSeries, selectTicks, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -216,4 +216,20 @@ test("historical zoom follows the visible range and respects retained resolution
   assert.equal(zoomWidth([75, 81],true), .1);
   assert.equal(zoomWidth([75, 155],true), .25);
   assert.equal(zoomWidth([75, 155],false), 1);
+});
+
+test("resource gauges, transferred bytes and failure counts survive changing chart resolution", () => {
+  const ticks = Array.from({length: 725}, (_,i) => ({
+    ...tick(i+1, 3, 10), sentBytes: 1024, receivedBytes: 3072,
+    resources: {generator_cpu_percent: i, controller_rss_bytes: (i+1)*1048576},
+    errorTypes: {"HTTP 503": 2, "Timeout": 1},
+  }));
+  for (const reports of [ticks, compactLiveTicks(ticks)]) {
+    const charts = runSeries(reports, 600).charts;
+    const values = (key:string) => charts.find(c => c.key === key)?.series.map(s => s.values);
+    assert.deepEqual(values("network"), [[1,1],[3,3]]);
+    assert.deepEqual(values("cpu")?.[0].at(-1),724);
+    assert.deepEqual(values("memory")?.[0].at(-1),725);
+    assert.deepEqual(values("error-types")?.map(row => row.reduce<number>((a,n)=>a+(n ?? 0),0)),[1450,725]);
+  }
 });

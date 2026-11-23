@@ -17,6 +17,7 @@ fn input_digest(dir: &Path) -> Option<[u8; 32]> {
         .into_iter()
         .find(|path| path.is_file())?;
     let mut hash = Sha256::new();
+    hash.update(b"studio-dashboard-projection-2");
     for path in [bundle, dir.join("run.json")] {
         if path.is_symlink() {
             return None;

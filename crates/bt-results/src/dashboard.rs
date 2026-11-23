@@ -201,10 +201,29 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
                 "avgMs":r["avg"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
         }
     }
-    let errors = db.admin(
+    let errors = latest_errors(
+        &db,
         &format!("/runs/{id}/query"),
+        w.origin / 1000 * 1000,
+        w.end,
+    )?;
+    let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
+        "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    dashboard["ticks"] = Value::Array(ticks);
+    dashboard["finalStatistics"] = detail;
+    if compact {
+        dashboard["series"] = json!(labels);
+    }
+    Ok(dashboard)
+}
+pub(super) fn latest_errors(db: &Embedded, path: &str, start: i64, end: i64) -> Result<Vec<Value>> {
+    if end <= start {
+        return Ok(Vec::new());
+    }
+    let errors = db.admin(
+        path,
         &json!({"table":"requests_error",
-        "start_us":w.origin / 1000 * 1000,"end_us":w.end,"latest":true,"limit":20}),
+        "start_us":start,"end_us":end,"latest":true,"limit":20}),
     )?;
     let errors: Vec<_> = rows(&errors)?.iter().map(|r| {
         let request = r[12].as_str().unwrap_or_default();
@@ -220,15 +239,16 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
             "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
         })
     }).collect();
-    let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
-        "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
-    dashboard["ticks"] = Value::Array(ticks);
-    dashboard["finalStatistics"] = detail;
-    if compact {
-        dashboard["series"] = json!(labels);
-    }
-    Ok(dashboard)
+    Ok(errors)
 }
+
+pub(super) fn window_errors(root: &Path, id: &str, range: [f64; 2]) -> Result<Vec<Value>> {
+    let db = Embedded::open(root, native::key()?, true)?;
+    let w = Window::open(&db, id, &metadata(root, id)?, 1)?;
+    let (start, end) = w.range(range)?;
+    latest_errors(&db, &format!("/runs/{id}/query"), start, end)
+}
+
 fn custom_keys(
     db: &Embedded,
     id: &str,
@@ -269,6 +289,8 @@ fn visit_seconds(
         )?;
         for row in rows(&answer)? {
             let stats = bt_local_db::RequestTiming {
+                sent: number(&row[6][4]).unwrap_or_default() as i64,
+                received: number(&row[6][3]).unwrap_or_default() as i64,
                 count: row[3].as_i64().unwrap_or_default(),
                 errors: row[4].as_i64().unwrap_or_default(),
                 sum: number(&row[6][0]).unwrap_or_default() as i64,
@@ -394,11 +416,17 @@ fn chart_ticks(
         options["end_us"] = json!(end);
         db.admin(&path, &options)
     };
+    let start = if from == w.origin {
+        from / 1000 * 1000
+    } else {
+        from
+    };
     let first_slot = w.slot(from);
     let slot = |time| w.slot(time).saturating_sub(first_slot);
     let n = slot(w.end - 1) + 1;
     let mut buckets: Vec<BTreeMap<Series, Measures>> = Vec::with_capacity(n);
     buckets.resize_with(n, BTreeMap::new);
+    let mut bytes = vec![(0i64, 0i64); n];
     // Enterprise raw mode plots latency at observed timestamps and keeps a
     // separate regular time axis for rates. Never retain these outside deep zoom.
     let raw_latency = w.width < SECOND && w.end - from <= 5 * SECOND;
@@ -407,14 +435,14 @@ fn chart_ticks(
     if w.width < SECOND {
         db.visit_raw_timings(
             id,
-            if from == w.origin {
-                from / 1000 * 1000
-            } else {
-                from
-            },
+            start,
             w.end,
-            |time, name, parent, failed, ms| {
+            |time, name, parent, failed, ms, sent, received| {
                 let key = (name.to_owned(), parent.map(str::to_owned));
+                if !custom.contains(&key) {
+                    bytes[slot(time)].0 += sent;
+                    bytes[slot(time)].1 += received;
+                }
                 if raw_latency && let Some(ms) = ms {
                     let point = observed
                         .entry((kind(&key), key.0.clone()))
@@ -440,6 +468,10 @@ fn chart_ticks(
             request_series,
             |time, name, parent, stats| {
                 let key = (name.to_owned(), parent.map(str::to_owned));
+                if !custom.contains(&key) {
+                    bytes[slot(time)].0 += stats.sent;
+                    bytes[slot(time)].1 += stats.received;
+                }
                 buckets[slot(time)]
                     .entry((kind(&key), key.0, key.1))
                     .or_default()
@@ -449,11 +481,7 @@ fn chart_ticks(
     }
     let tx = query(
         "transaction_live",
-        if from == w.origin {
-            from / 1000 * 1000
-        } else {
-            from
-        },
+        start,
         w.end,
         json!({"bucket_us":if raw_latency {1} else {w.width}}),
     )?;
@@ -487,11 +515,7 @@ fn chart_ticks(
     }
     let vus = query(
         "virtual_users_totals",
-        if from == w.origin {
-            from / 1000 * 1000
-        } else {
-            from
-        },
+        start,
         w.end,
         json!({"bucket_us":w.width}),
     )?;
@@ -518,6 +542,47 @@ fn chart_ticks(
         }
         right = left;
         lookback = lookback.saturating_mul(2);
+    }
+    let mut error_types = vec![BTreeMap::<String, i64>::new(); n];
+    // Keep the latest observation in each chart bucket. Bound query memory on long runs.
+    let mut resources = vec![BTreeMap::<String, f64>::new(); n];
+    let mut left = start;
+    while left < w.end {
+        let right = (left + 3600 * SECOND).min(w.end);
+        let groups = query(
+            "error_groups",
+            left,
+            right,
+            json!({"group_by":"type","bucket_us":w.width}),
+        )?;
+        for row in rows(&groups)? {
+            let code = row[1].as_str().unwrap_or_default();
+            let kind = bt_sink::error_type(
+                code.parse().unwrap_or(0),
+                code == "CUSTOM",
+                row[2].as_str().unwrap_or_default(),
+            );
+            *error_types[slot(row[0].as_i64().ok_or("invalid error time")?)]
+                .entry(kind)
+                .or_default() += row[3].as_i64().unwrap_or(0);
+        }
+        let metrics = query(
+            "runtime_metrics",
+            left,
+            right,
+            json!({
+                "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest-rs",
+                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes"]}
+            }),
+        )?;
+        for row in rows(&metrics)? {
+            if let (Some(time), Some(name), Some(value)) =
+                (row[0].as_i64(), row[1].as_str(), number(&row[2]))
+            {
+                resources[slot(time)].insert(name.to_owned(), value);
+            }
+        }
+        left = right;
     }
     let (mut http, mut failures) = (0, 0);
     let mut ticks = Vec::with_capacity(n);
@@ -555,6 +620,10 @@ fn chart_ticks(
             .min(w.end);
         let mut tick = json!({"type":"tick","seconds":(until-w.origin) as f64/SECOND as f64,
             "users":active,"requests":http,"errors":failures,"finished":i+1==n});
+        tick["sentBytes"] = bytes[i].0.into();
+        tick["receivedBytes"] = bytes[i].1.into();
+        tick["errorTypes"] = json!(error_types[i]);
+        tick["resources"] = json!(resources[i]);
         tick["rows"] = Value::Array(series);
         ticks.push(tick);
     }

@@ -348,6 +348,9 @@ pub struct Recorder {
 /// A short stretch of results for one name.
 #[derive(Default, Clone)]
 pub struct Window {
+    pub sent: u64,
+    pub received: u64,
+    pub error_types: std::collections::BTreeMap<String, u64>,
     pub points: std::collections::VecDeque<(u64, u64, bool)>,
     pub count: u64,
     pub errors: u64,
@@ -715,6 +718,18 @@ impl Recorder {
             };
             entry.count += 1;
             entry.errors += u64::from(!sample.ok);
+            if sample.kind == Kind::Request {
+                entry.sent += sample.sent;
+                entry.received += sample.received;
+            }
+            if !sample.ok && sample.kind != Kind::Transaction {
+                let label = bt_sink::error_type(
+                    sample.status,
+                    sample.kind == Kind::Custom,
+                    sample.error.unwrap_or(""),
+                );
+                *entry.error_types.entry(label).or_default() += 1;
+            }
             entry.total_us += us;
             entry.max_us = entry.max_us.max(us);
         }

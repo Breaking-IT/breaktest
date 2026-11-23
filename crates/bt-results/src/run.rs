@@ -90,11 +90,45 @@ impl Run {
         &self,
         points: impl Fn(&Series, Result<Vec<ScatterPoint>, Error>) + Send + 'static,
     ) -> std::sync::mpsc::Sender<Option<Series>> {
+        let origin = (self.started_ms() - PG_EPOCH_MS) * 1000;
+        self.history_selection(
+            |_| bt_writer_db::pg_micros(SystemTime::now()) + 250_000,
+            move |db, path, series, until| {
+                points(
+                    series,
+                    scatter_points(db, path, series, origin, until).map_err(Error::from),
+                );
+            },
+        )
+    }
+
+    /// Read the latest error details from an active run, bounded by epoch milliseconds.
+    pub fn error_history(
+        &self,
+        publish: impl Fn([i64; 2], Result<Vec<Value>, Error>) + Send + 'static,
+    ) -> std::sync::mpsc::Sender<Option<[i64; 2]>> {
+        let pg_time = |ms: i64| ms.saturating_sub(PG_EPOCH_MS).saturating_mul(1000);
+        self.history_selection(
+            move |range: &[i64; 2]| pg_time(range[1]),
+            move |db, path, range, until| {
+                publish(
+                    *range,
+                    super::dashboard::latest_errors(db, path, pg_time(range[0]), until)
+                        .map_err(Error::from),
+                );
+            },
+        )
+    }
+
+    fn history_selection<T: Send + 'static>(
+        &self,
+        through: impl Fn(&T) -> i64 + Send + 'static,
+        query: impl Fn(&bt_local_db::Embedded, &str, &T, i64) + Send + 'static,
+    ) -> std::sync::mpsc::Sender<Option<T>> {
         use std::sync::mpsc::{RecvTimeoutError, channel};
-        let (send, receive) = channel::<Option<Series>>();
+        let (send, receive) = channel::<Option<T>>();
         let db = self.db.clone();
-        let path = format!("/runs/{}/query", self.entry["id"].as_str().unwrap());
-        let origin = (self.entry["startedMs"].as_i64().unwrap() - PG_EPOCH_MS) * 1000;
+        let path = format!("/runs/{}/query", self.id());
         std::thread::spawn(move || {
             let mut next = receive.recv();
             while let Ok(selection) = next {
@@ -102,16 +136,8 @@ impl Run {
                     next = receive.recv();
                     continue;
                 };
-                // Include the subscription handoff. The UI reconciles the overlap
-                // with live events and keeps their higher timing precision.
-                let until = bt_writer_db::pg_micros(SystemTime::now()) + 250_000;
-                let read = || {
-                    points(
-                        &series,
-                        scatter_points(&db.store, &path, &series, origin, until)
-                            .map_err(Error::from),
-                    )
-                };
+                let until = through(&series);
+                let read = || query(&db.store, &path, &series, until);
                 read();
                 let mut provisional = true;
                 next = loop {

@@ -551,6 +551,13 @@ fn execute(
     }
     let (scatter, subscription) = bt_engine::scatter_channel();
     if target.control {
+        let errors = local_run.as_ref().map(|run| run.error_history(|range, result| {
+            let event = match result {
+                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"errors":rows}),
+                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"message":e.to_string()}),
+            };
+            println!("{event}");
+        }));
         let history = local_run.as_ref().map(|run| {
             run.scatter_history(|series, points| match points {
                 Ok(points) => println!(
@@ -568,8 +575,16 @@ fn execute(
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                     break;
                 }
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
-                    && let Some(series) = value.get("scatter")
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                if let Some(range) = value.get("errorRange")
+                    && let Ok(selected) = serde_json::from_value::<Option<[i64; 2]>>(range.clone())
+                    && let Some(errors) = &errors
+                {
+                    let _ = errors.send(selected);
+                }
+                if let Some(series) = value.get("scatter")
                     && let Ok(selected) =
                         serde_json::from_value::<Option<bt_engine::ScatterSeries>>(series.clone())
                 {

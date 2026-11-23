@@ -8,6 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 bt-plan.workspace = true
