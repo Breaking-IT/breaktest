@@ -31,6 +31,7 @@
   import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
+  import { readRunSetups, rememberRunSetup, type RunSetup } from "./lib/run-setup";
   import RunHistory from "./lib/RunHistory.svelte";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
@@ -686,9 +687,13 @@
     theme = appearance; settingsOpen = false;
   }
   let section = $state<"design"|"run"|"results">("design");
+  let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : checked.tests[0]?.[0] ?? "");
+  $effect(() => {
+    if (selectedRunTest && selectedRunTest !== selectedTest) changeTest(selectedRunTest);
+  });
   const runTestNode = $derived(checked.outline.find(n => n.kind === "test" && n.label === selectedRunTest));
   let plannedLoad = $state("");
   $effect(() => {
@@ -716,7 +721,12 @@
   }
   const activeRun = $derived(running && runMode==="run");
   function openRun() { section="run"; reviewLast=false; }
-  function changeTest(test:string) { selectedTest=test; runTitle=test; description=""; }
+  function changeTest(test: string) {
+    const last = runSetups.find(row => row.test === test);
+    selectedTest = test;
+    runTitle = last?.name ?? test;
+    description = last?.description ?? "";
+  }
 
   let entityError = $state("");
 
@@ -1135,10 +1145,14 @@
     opening = true;
     try {
       const opened = await api.open(target);
+      const setups = await readRunSetups(localStorage, opened.path, () => api!.history(opened.path));
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
       if (plan) pendingRecordings.delete(plan);
-      section="design"; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = opened.path;
+      section="design"; lastRun=""; reviewLast=false; plan = path = opened.path;
+      runSetups = setups;
+      const tests = new Set(opened.checked.tests.map(([id]) => id));
+      changeTest(setups.find(row => tests.has(row.test))?.test ?? opened.checked.tests[0]?.[0] ?? "");
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       activeFile = "";
       others = {};
@@ -1469,8 +1483,18 @@
       exitCode = undefined;
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
+    const runProject = plan!;
+    const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
+    const previousSetups = runSetups;
     try {
-      await api.start(plan!, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:runTitle.trim() || test || "",description});
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description});
+      if (!validate) {
+        const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
+        if (plan === runProject) {
+          runSetups = latest;
+          changeTest(setup.test);
+        }
+      }
     } catch (error) {
       running = false;
       appendRunLog(`[error] ${error}`);
