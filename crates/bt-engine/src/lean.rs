@@ -258,9 +258,7 @@ impl LeanConn {
         };
         sent += self.write(body).await?;
 
-        let mut parser = Parser::new(head_method, mode.keeps(200));
-        parser.on_error = matches!(mode, crate::http::BodyMode::OnError);
-        parser.limit = mode.limit();
+        let mut parser = Parser::new(head_method, mode);
         parser.capture = capture;
         let mut received = 0u64;
         loop {
@@ -437,7 +435,7 @@ struct Parser {
     want_body: bool,
     /// Most body bytes to keep.
     limit: usize,
-    on_error: bool,
+    mode: crate::http::BodyMode,
     body: Vec<u8>,
     body_bytes: u64,
     first_byte: Option<Instant>,
@@ -447,7 +445,7 @@ struct Parser {
 }
 
 impl Parser {
-    fn new(head_method: bool, want_body: bool) -> Parser {
+    fn new(head_method: bool, mode: crate::http::BodyMode) -> Parser {
         Parser {
             framing: Framing::Head,
             partial: Vec::new(),
@@ -455,9 +453,9 @@ impl Parser {
             headers: None,
             keep_alive: true,
             head_method,
-            want_body,
+            want_body: false,
             limit: crate::http::BODY_LIMIT,
-            on_error: false,
+            mode,
             body: Vec::new(),
             body_bytes: 0,
             first_byte: None,
@@ -664,7 +662,8 @@ impl Parser {
             self.raw_head = Some(String::from_utf8_lossy(&data[..used]).into_owned());
         }
         self.status = status;
-        self.want_body |= self.on_error && status >= 400;
+        self.want_body = self.mode.keeps(status);
+        self.limit = self.mode.limit(&headers);
         self.headers = Some(headers);
         self.keep_alive = keep_alive;
         self.framing = if self.head_method || status == 204 || status == 304 {
@@ -788,11 +787,31 @@ mod tests {
     }
 
     fn parse(pieces: &[&[u8]]) -> Parser {
-        let mut parser = Parser::new(false, true);
+        let mut parser = Parser::new(false, crate::http::BodyMode::Keep);
         for piece in pieces {
             parser.feed(piece).unwrap();
         }
         parser
+    }
+
+    #[test]
+    fn error_preview_counts_every_byte_and_preserves_encoded_input() {
+        let body = vec![b'x'; crate::http::DIAGNOSTIC_LIMIT + 256];
+        for (encoding, expected) in [
+            ("", crate::http::DIAGNOSTIC_LIMIT + 1),
+            ("Content-Encoding: gzip\r\n", body.len()),
+        ] {
+            let mut parser = Parser::new(false, crate::http::BodyMode::ErrorPreview);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\n{encoding}Content-Length: {}\r\n\r\n",
+                body.len()
+            );
+            parser.feed(head.as_bytes()).unwrap();
+            parser.feed(&body).unwrap();
+            assert!(parser.done());
+            assert_eq!(parser.body_bytes, body.len() as u64);
+            assert_eq!(parser.body.len(), expected);
+        }
     }
 
     #[test]

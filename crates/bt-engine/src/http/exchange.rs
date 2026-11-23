@@ -347,8 +347,7 @@ impl Client {
                                     latency,
                                     &reply.headers,
                                     encoded,
-                                    &body,
-                                    complete,
+                                    mode.decoded_bytes(&reply.headers, encoded, &body, complete),
                                 );
                             }
                             self.note_alt_svc(&origin, &reply.headers);
@@ -444,6 +443,7 @@ impl Client {
                 let (parts, mut body) = response.into_parts();
                 let mut received: u64 = 20 + header_bytes(&parts.headers);
                 let want_body = mode.keeps(parts.status.as_u16());
+                let limit = mode.limit(&parts.headers);
                 let mut kept = BytesMut::new();
                 let mut encoded = 0u64;
                 while let Some(frame) = body.frame().await {
@@ -452,10 +452,8 @@ impl Client {
                     if let Some(data) = frame.data_ref() {
                         received += data.len() as u64;
                         encoded += data.len() as u64;
-                        if want_body && kept.len() < mode.limit() {
-                            kept.extend_from_slice(
-                                &data[..data.len().min(mode.limit() - kept.len())],
-                            );
+                        if want_body && kept.len() < limit {
+                            kept.extend_from_slice(&data[..data.len().min(limit - kept.len())]);
                         }
                     }
                 }
@@ -475,8 +473,7 @@ impl Client {
                         latency,
                         &parts.headers,
                         encoded,
-                        &body,
-                        complete,
+                        mode.decoded_bytes(&parts.headers, encoded, &body, complete),
                     );
                 }
                 let wire = self.capture.get().then(|| {
@@ -600,6 +597,7 @@ impl Client {
         let (parts, ()) = response.into_parts();
         let mut received: u64 = 20 + header_bytes(&parts.headers);
         let want_body = mode.keeps(parts.status.as_u16());
+        let limit = mode.limit(&parts.headers);
         let mut kept = BytesMut::new();
         let mut encoded = 0u64;
         while let Some(mut chunk) = stream
@@ -612,8 +610,8 @@ impl Client {
             while chunk.has_remaining() {
                 let piece = chunk.chunk();
                 let length = piece.len();
-                if want_body && kept.len() < mode.limit() {
-                    kept.extend_from_slice(&piece[..piece.len().min(mode.limit() - kept.len())]);
+                if want_body && kept.len() < limit {
+                    kept.extend_from_slice(&piece[..piece.len().min(limit - kept.len())]);
                 }
                 chunk.advance(length);
             }
@@ -627,8 +625,7 @@ impl Client {
                 latency,
                 &parts.headers,
                 encoded,
-                &body,
-                complete,
+                mode.decoded_bytes(&parts.headers, encoded, &body, complete),
             );
         }
         let wire = self.capture.get().then(|| {

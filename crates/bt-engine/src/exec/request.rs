@@ -23,7 +23,7 @@ pub(super) fn quote(text: &str) -> String {
 }
 
 /// How much of a body the load-run error details keep.
-const ERROR_BODY_LIMIT: usize = 64 * 1024;
+const ERROR_BODY_LIMIT: usize = crate::http::DIAGNOSTIC_LIMIT;
 
 /// The character set a `Content-Type` value names (`text/html; charset=ISO-8859-1`), when it
 /// names one this build knows.
@@ -316,10 +316,12 @@ impl<'p> User<'p> {
         let db_body = self.recorder.borrow().wants.response_bodies;
         let mode = if request.needs_body
             || capture
-            || inspect_success_body
+            || (inspect_success_body && has_after)
             || request.response == Some(bt_plan::model::ResponsePolicy::Keep)
         {
             crate::http::BodyMode::Keep
+        } else if inspect_success_body {
+            crate::http::BodyMode::ErrorPreview
         } else if run_details
             || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)
         {

@@ -434,8 +434,7 @@ fn timing_phases_exclude_client_overhead_from_response_time() {
         Duration::from_millis(416),
         &HeaderMap::new(),
         0,
-        &Bytes::new(),
-        true,
+        Some(0),
     );
     stats.finish_sample(Duration::from_millis(668));
     assert_eq!(stats.ttfb_ms, 416.0); // cumulative TTFB remains available

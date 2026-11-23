@@ -171,15 +171,14 @@ impl ResponseStats {
         latency: Duration,
         headers: &HeaderMap,
         encoded: u64,
-        body: &Bytes,
-        complete: bool,
+        decoded_bytes: Option<u64>,
     ) {
         self.total_ms = elapsed.as_secs_f64() * 1000.0;
         self.ttfb_ms = latency.as_secs_f64() * 1000.0;
         self.finish_wait();
         self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
         self.encoded_bytes = encoded;
-        self.decoded_bytes = complete.then_some(body.len() as u64);
+        self.decoded_bytes = decoded_bytes;
         let encodings = headers
             .get_all(CONTENT_ENCODING)
             .iter()
@@ -298,6 +297,9 @@ pub enum BodyMode {
     Discard,
     Keep,
     OnError,
+    /// Keep the displayed error-body prefix for metadata checks. Content-coded bodies
+    /// still use the full decoder so damaged streams report the same errors.
+    ErrorPreview,
     /// The DB writer may need the start of the response once the verdict is known. Only the
     /// first [`DIAGNOSTIC_LIMIT`] wire bytes are kept and nothing is decoded: a request that
     /// passes drops them, one that fails decodes them with [`diagnostic_text`].
@@ -310,16 +312,35 @@ pub const DIAGNOSTIC_LIMIT: usize = 64 * 1024;
 
 impl BodyMode {
     pub fn keeps(self, status: u16) -> bool {
-        matches!(self, Self::Keep | Self::Diagnostics)
+        matches!(self, Self::Keep | Self::Diagnostics | Self::ErrorPreview)
             || matches!(self, Self::OnError) && status >= 400
     }
 
     /// Most wire bytes of the body to keep.
-    pub fn limit(self) -> usize {
+    pub fn limit(self, headers: &HeaderMap) -> usize {
         if matches!(self, Self::Diagnostics) {
             DIAGNOSTIC_LIMIT
+        } else if matches!(self, Self::ErrorPreview) && !headers.contains_key(CONTENT_ENCODING) {
+            // One lookahead byte lets the text formatter distinguish a truncated
+            // multibyte character from a malformed end of input.
+            DIAGNOSTIC_LIMIT + 1
         } else {
             BODY_LIMIT
+        }
+    }
+
+    fn decoded_bytes(
+        self,
+        headers: &HeaderMap,
+        encoded: u64,
+        body: &Bytes,
+        complete: bool,
+    ) -> Option<u64> {
+        if matches!(self, Self::ErrorPreview) && !headers.contains_key(CONTENT_ENCODING) {
+            // The full uncompressed length is known even when keeping just its prefix.
+            (encoded <= BODY_LIMIT as u64).then_some(encoded)
+        } else {
+            complete.then_some(body.len() as u64)
         }
     }
 
