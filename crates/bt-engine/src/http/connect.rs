@@ -66,15 +66,10 @@ impl Client {
                 h2_authority: None,
             });
         }
-        let h2_authority = Some(Arc::new(H2Authority {
-            host: origin.host.clone(),
-            certificates: tls
-                .get_ref()
-                .1
-                .peer_certificates()
-                .unwrap_or_default()
-                .to_vec(),
-        }));
+        let h2_authority = Some(self.net.h2_authority(
+            &origin.host,
+            tls.get_ref().1.peer_certificates().unwrap_or_default(),
+        ));
         let (sender, connection) = http2::handshake(LocalExec, TokioIo::new(tls))
             .await
             .map_err(|e| describe(&e))?;

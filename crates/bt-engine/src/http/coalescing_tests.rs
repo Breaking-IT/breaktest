@@ -447,3 +447,18 @@ fn timing_phases_exclude_client_overhead_from_response_time() {
     );
     assert_eq!(stats.total_ms, 646.0);
 }
+
+#[test]
+fn h2_authority_reuse_requires_the_same_host_and_complete_chain() {
+    let net = Net::default();
+    let chain = [CertificateDer::from(vec![1]), CertificateDer::from(vec![2])];
+    let first = net.h2_authority("a.test", &chain);
+    assert!(Arc::ptr_eq(&first, &net.h2_authority("a.test", &chain)));
+    let rotated = net.h2_authority("a.test", &chain[..1]);
+    assert!(!Arc::ptr_eq(&first, &rotated));
+    assert_eq!(first.certificates, chain);
+    let other = net.h2_authority("b.test", &chain[..1]);
+    assert!(!Arc::ptr_eq(&rotated, &other));
+    drop(other);
+    assert!(net.last_h2_authority.borrow().upgrade().is_none());
+}

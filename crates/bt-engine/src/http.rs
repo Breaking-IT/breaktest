@@ -210,6 +210,8 @@ struct Pool {
 #[derive(Default)]
 pub struct Net {
     dns: DnsCache,
+    /// Reuse identical certificate chains across user connections on this worker.
+    last_h2_authority: RefCell<std::sync::Weak<H2Authority>>,
     /// Whether an HTTPS server chose HTTP/2 the first time it was asked.
     http2: RefCell<HashMap<Origin, bool>>,
     /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
