@@ -31,6 +31,8 @@
   import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
+  import { runCommand } from "./lib/run-command";
+  import ResourceUsage from "./lib/ResourceUsage.svelte";
   import { readRunSetups, rememberRunSetup, type RunSetup } from "./lib/run-setup";
   import RunHistory from "./lib/RunHistory.svelte";
   import Editor from "./lib/Editor.svelte";
@@ -694,6 +696,28 @@
   $effect(() => {
     if (selectedRunTest && selectedRunTest !== selectedTest) changeTest(selectedRunTest);
   });
+  const windowsShell = /win/i.test(navigator.platform);
+  let launchedCommand = $state("");
+  let commandField = $state<HTMLTextAreaElement>(null!);
+  let commandPreview = $state("");
+  let copyStatus = $state("");
+  function commandFor(project: string, setup: RunSetup) {
+    return runCommand(project, setup, onError, localStorage.getItem("bt-proxy") ?? "", windowsShell);
+  }
+  function showRunCommand(command: string) {
+    copyStatus = "";
+    commandPreview = command;
+  }
+  async function copyRunCommand(field: HTMLTextAreaElement) {
+    try {
+      await navigator.clipboard.writeText(field.value);
+      copyStatus = "Copied";
+    } catch {
+      field.focus();
+      field.select();
+      copyStatus = "Command selected. Press the copy shortcut to copy it.";
+    }
+  }
   const runTestNode = $derived(checked.outline.find(n => n.kind === "test" && n.label === selectedRunTest));
   let plannedLoad = $state("");
   $effect(() => {
@@ -1485,6 +1509,7 @@
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     const runProject = plan!;
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
+    if (!validate) launchedCommand = commandFor(runProject, setup);
     const previousSetups = runSetups;
     try {
       await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description});
@@ -2434,9 +2459,13 @@
       {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
-      <main class="run-screen" aria-label="Run">
+      <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
+        {#if isDesktop && (activeRun || !reviewLast)}<ResourceUsage />{/if}
         {#if activeRun || reviewLast}
-          <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
+          {#snippet commandAction()}
+            {#if launchedCommand}<button onclick={() => showRunCommand(launchedCommand)}>Run from command line…</button>{/if}
+          {/snippet}
+          <Results historyAction={commandAction} {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
           } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />
@@ -2455,6 +2484,7 @@
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
+            <button type="button" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Run from command line…</button>
           </form>
         {/if}
       </main>
@@ -2476,6 +2506,17 @@
     </footer>
   {/if}
 </div>
+
+{#if commandPreview}
+  <dialog class="preferences command-preview" aria-labelledby="run-command-title" use:openDialog oncancel={()=>commandPreview=""}>
+    <h2 id="run-command-title">Run from command line</h2>
+    <label>{windowsShell ? "PowerShell 7.3+" : "Terminal"} command
+      <textarea readonly rows="4" value={commandPreview} bind:this={commandField}></textarea>
+    </label>
+    <small>Run with <code>bt</code> on your PATH. The command uses the project saved on disk.</small>
+    <div class="actions"><span role="status">{copyStatus}</span><button onclick={()=>commandPreview=""}>Close</button><button class="primary" onclick={()=>copyRunCommand(commandField)}>Copy command</button></div>
+  </dialog>
+{/if}
 
 {#if problemsOpen && plan}
   <Problems active={visibleProblems} ignored={ignoredProblems} last={lastProblem} fileLabel={file => fileOf(file) || file.split(/[\\/]/).at(-1) || fileName}
@@ -2831,6 +2872,9 @@
   .test-choice label, .test-choice small { grid-column:1/-1; }
   .bar-actions { max-width:100%; overflow-x:auto; scrollbar-width:none; }
   .bar-actions > * { flex-shrink:0; }
+  .command-preview textarea { width:100%; box-sizing:border-box; font:13px/1.5 var(--mono); }
+  .run-screen.dashboard {display:flex;flex-direction:column}
+  .dashboard :global(.results) {flex:1;min-height:0}
   .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
   .start-test {
     width:100%; min-height:44px; margin-top:6px; justify-content:center; gap:10px;

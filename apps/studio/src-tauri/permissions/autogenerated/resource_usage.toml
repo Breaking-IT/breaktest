@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resource-usage"
+description = "Enables the resource_usage command without any pre-configured scope."
+commands.allow = ["resource_usage"]
+
+[[permission]]
+identifier = "deny-resource-usage"
+description = "Denies the resource_usage command without any pre-configured scope."
+commands.deny = ["resource_usage"]

@@ -16,6 +16,7 @@ mod menu;
 mod record;
 mod recorded;
 mod recorder_settings;
+mod resources;
 mod rules;
 mod translate;
 mod validation_window;
@@ -820,6 +821,7 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(resources::Monitor::default())
         .manage(Running::default())
         .manage(record::Recorder::default())
         .manage(bridge::Bridge::default())
@@ -860,6 +862,7 @@ fn main() {
             bridge::chat::agent_new_chat,
             bridge::chat::agent_stop,
             configuration_check,
+            resources::resource_usage,
             read_file,
             create_project,
             list_files,
