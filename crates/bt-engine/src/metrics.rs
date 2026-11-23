@@ -249,9 +249,21 @@ pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
     }
 }
 
+/// Completed requests for the CLI progress table. Each recorder owns one counter
+/// so workers never contend with each other when publishing a request.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RequestTotals {
+    pub count: u64,
+    pub errors: u64,
+    pub elapsed: Duration,
+}
+
+type WorkerTotals = std::sync::Arc<std::sync::Mutex<RequestTotals>>;
+
 /// Live counters, readable from any thread while the run is going.
 #[derive(Default)]
 pub struct Progress {
+    pub(crate) text_workers: Option<std::sync::Mutex<Vec<WorkerTotals>>>,
     pub requests: AtomicU64,
     pub errors: AtomicU64,
     pub users: AtomicI64,
@@ -309,6 +321,7 @@ impl Progress {
 
 /// One worker thread's results.
 pub struct Recorder {
+    text_totals: Option<WorkerTotals>,
     origin: std::time::Instant,
     wall_origin: std::time::SystemTime,
     precision: MetricsPrecision,
@@ -369,7 +382,13 @@ impl Recorder {
         trace: bool,
         precision: MetricsPrecision,
     ) -> Recorder {
+        let text_totals = progress.text_workers.as_ref().map(|workers| {
+            let totals = WorkerTotals::default();
+            workers.lock().unwrap().push(totals.clone());
+            totals
+        });
         Recorder {
+            text_totals,
             origin: std::time::Instant::now(),
             wall_origin: std::time::SystemTime::now(),
             precision,
@@ -661,6 +680,12 @@ impl Recorder {
             self.progress.errors.fetch_add(1, Ordering::Relaxed);
         }
         let first_request = if sample.kind == Kind::Request {
+            if let Some(totals) = &self.text_totals {
+                let mut totals = totals.lock().unwrap();
+                totals.count += 1;
+                totals.errors += u64::from(!sample.ok);
+                totals.elapsed += sample.elapsed;
+            }
             let previous = self.progress.requests.fetch_add(1, Ordering::Relaxed);
             self.request_bytes.0 += sample.sent;
             self.request_bytes.1 += sample.received;
@@ -732,8 +757,13 @@ impl Recorder {
                 sample.status.to_string()
             };
             let mark = if sample.ok { "ok  " } else { "FAIL" };
+            let size = if sample.kind == Kind::Request {
+                format!("{} B", sample.received)
+            } else {
+                "—".to_owned()
+            };
             println!(
-                "  {mark} {label:>11} {:>9}  {}",
+                "  {mark:<6} {label:>11} {:>9} {size:>12}  {}",
                 human(sample.elapsed),
                 sample.name
             );
@@ -808,6 +838,7 @@ impl Recorder {
 
 /// The merged results of a run.
 pub struct Summary {
+    pub(crate) validation: bool,
     pub thresholds: crate::thresholds::ThresholdReport,
     pub metrics_precision: MetricsPrecision,
     /// Per-series statistics. Database-only runs retain these when thresholds are configured.
@@ -908,8 +939,8 @@ pub fn human(duration: Duration) -> String {
     }
 }
 
-impl fmt::Display for Summary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Summary {
+    fn fmt_series(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seconds = self.elapsed.as_secs_f64().max(0.001);
         for (kind, title) in [
             (Kind::Transaction, "Transactions"),
@@ -957,6 +988,16 @@ impl fmt::Display for Summary {
                     stats.count as f64 / seconds
                 )?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.elapsed.as_secs_f64().max(0.001);
+        if !self.validation {
+            self.fmt_series(f)?;
         }
         for result in &self.thresholds.results {
             let rule = &result.rule;
@@ -1134,6 +1175,7 @@ mod timing_tests {
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
         let summary = Summary {
+            validation: false,
             max_users: 0,
             thresholds: Default::default(),
             metrics_precision: precision,

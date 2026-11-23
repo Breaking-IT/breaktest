@@ -507,6 +507,7 @@ pub fn run_controlled(
     let users_to = counts_users.then(|| sinks.clone());
     let report = Arc::new(report);
     let progress = Arc::new(Progress {
+        text_workers: print.then(Default::default),
         first_user_signal: if final_tick || users_to.is_some() {
             Arc::downgrade(&report)
         } else {
@@ -514,6 +515,12 @@ pub fn run_controlled(
         },
         ..Progress::default()
     });
+    if options.validate && !events && !csv_stdout {
+        println!(
+            "  {:4} {:>11} {:>9} {:>12}  Name",
+            "Result", "Status/kind", "Time", "Received"
+        );
+    }
     let reporter = if !print && users_to.is_none() && !events {
         None
     } else {
@@ -523,7 +530,6 @@ pub fn run_controlled(
                 users_to,
                 live_receiver,
                 signals,
-                print,
                 events,
                 final_tick,
                 range_details,
@@ -875,6 +881,7 @@ pub fn run_controlled(
     thresholds.results.extend(scoped.results);
     thresholds.baseline.extend(scoped.baseline);
     Ok(Summary {
+        validation: options.validate,
         thresholds,
         metrics_precision: precision,
         max_users: progress.max_users.load(Ordering::Relaxed),
