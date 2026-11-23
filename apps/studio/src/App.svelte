@@ -2485,10 +2485,10 @@
             <label>Description<textarea rows="3" bind:value={description}></textarea></label>
             {#if !selectedRunTest}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
+            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
           </form>
         {/if}
       </main>
@@ -2515,9 +2515,8 @@
   <dialog class="preferences command-preview" aria-labelledby="run-command-title" use:openDialog oncancel={()=>commandPreview=""}>
     <h2 id="run-command-title">Run from command line</h2>
     <label>{windowsShell ? "PowerShell 7.3+" : "Terminal"} command
-      <textarea readonly rows="4" value={commandPreview} bind:this={commandField}></textarea>
+      <textarea readonly rows="6" value={commandPreview} bind:this={commandField}></textarea>
     </label>
-    <small>Run with <code>bt</code> on your PATH. The command uses the project saved on disk.</small>
     <div class="actions"><span role="status">{copyStatus}</span><button onclick={()=>commandPreview=""}>Close</button><button class="primary" onclick={()=>copyRunCommand(commandField)}>Copy command</button></div>
   </dialog>
 {/if}
@@ -2876,11 +2875,13 @@
   .test-choice label, .test-choice small { grid-column:1/-1; }
   .bar-actions { max-width:100%; overflow-x:auto; scrollbar-width:none; }
   .bar-actions > * { flex-shrink:0; }
+  .preferences.command-preview { width:min(620px,90vw); box-sizing:border-box; }
   .command-preview textarea { width:100%; box-sizing:border-box; font:13px/1.5 var(--mono); }
   .run-screen.dashboard {display:flex;flex-direction:column}
   .dashboard :global(.results) {flex:1;min-height:0}
   .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
-  .command-link { display:block; margin-left:auto; padding:3px 6px; font-size:12px; }
+  .command-link { display:block; margin:6px auto 0; padding:4px 6px; font-size:12px; background:transparent; border:0; color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
+  .command-link:hover:not(:disabled) { background:transparent; color:var(--text); }
   .start-test {
     width:100%; min-height:44px; margin-top:6px; justify-content:center; gap:10px;
     border-radius:8px; font-size:15px; font-weight:700;

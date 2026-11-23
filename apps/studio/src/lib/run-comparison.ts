@@ -30,7 +30,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     return {...graph, ends: graph.starts.length ? [...graph.starts.slice(1), graph.end] : []};
   });
   const axis = graphs.reduce((a, b) => a.end >= b.end && a.times.length ? a : b);
-  const charts = chartOrder.flatMap(({key, unit, title}) => {
+  const pairCharts = (order: typeof chartOrder) => order.flatMap(({key, unit, title}) => {
     const panels = graphs.map(graph => graph.charts.find(chart => chart.key === key));
     const heading = title ?? panels.find(panel => panel !== undefined)?.title;
     if (!heading) return [];
@@ -54,5 +54,5 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     }));
     return [{title: heading, series}];
   });
-  return { charts, end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
+  return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
 }

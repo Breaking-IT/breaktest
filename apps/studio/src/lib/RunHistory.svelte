@@ -183,7 +183,7 @@
   {#snippet heading(run: RunRecord)}
     <div class="run-heading">
       <h1>{run.name}</h1>
-      <span class="dim">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""} · {run.status} · {number(run.maxVus)} peak VUs</span>
+      <span class="dim">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""} · {number(run.maxVus)} peak VUs</span>
       {#if run.description}<p>{run.description}</p>{/if}
     </div>
   {/snippet}

@@ -233,3 +233,15 @@ test("resource gauges, transferred bytes and failure counts survive changing cha
     assert.deepEqual(values("error-types")?.map(row => row.reduce<number>((a,n)=>a+(n ?? 0),0)),[1450,725]);
   }
 });
+
+test("resource comparisons preserve process, side, units and missing measurements", () => {
+  const a = savedRun([{...tick(1, 2, 4), resources:{generator_cpu_percent:0, controller_rss_bytes:2*1048576}}]);
+  const b = savedRun([{...tick(1, 2, 4), resources:{generator_cpu_percent:24}}]);
+  const {charts, resourceCharts} = comparisonGraphs([a,b]);
+  assert.ok(charts.every(chart => chart.title !== "Process CPU usage" && chart.title !== "Resident memory"));
+  assert.deepEqual(resourceCharts.map(chart => chart.series.map(s => [s.name, s.unit, s.values])), [
+    [["Load generator (Test A)", "%", [0]], ["Load generator (Test B)", "%", [24]]],
+    [["BreakTest Studio (Test A)", "MiB", [2]]],
+  ]);
+  assert.deepEqual(comparisonGraphs([savedRun([]),savedRun([])]).resourceCharts, []);
+});
