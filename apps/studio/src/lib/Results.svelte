@@ -730,9 +730,4 @@
     border-bottom: 1px solid var(--line);
   }
 
-
-  @container (max-width:700px) {
-    .split { flex-direction:column; }
-    .split > .split-divider { width:auto; height:6px; cursor:row-resize; }
-  }
 </style>
