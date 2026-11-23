@@ -274,10 +274,21 @@ impl Client {
                     }
                     return Ok((tcp, started));
                 }
-                Err(e) => last = format!("cannot connect to {host}:{port} ({address}): {e}"),
+                Err(e) => {
+                    last = format!("cannot connect to {host}:{port} ({address}): {e}");
+                    // Opening another socket or resolving the host again cannot free descriptors.
+                    #[cfg(unix)]
+                    if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+                        return Err(last);
+                    }
+                }
             }
         }
-        self.dns(settings).names.borrow_mut().remove(&key);
+        // Another connection may have populated this entry while ours was pending.
+        let mut names = self.dns(settings).names.borrow_mut();
+        if cached.is_some() && names.get(&key).copied() == cached {
+            names.remove(&key);
+        }
         Err(last)
     }
 }
