@@ -165,6 +165,7 @@ impl Client {
         let remaining = request
             .response_timeout
             .saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
+        let mut connecting = true;
         tokio::time::timeout(remaining, async {
             let mut prior = Duration::ZERO;
             // A kept-alive connection can have been closed by the server; retry once on a new one.
@@ -172,6 +173,7 @@ impl Client {
             let mut force_dedicated = false;
             loop {
                 attempt += 1;
+                connecting = true;
                 let connect_timeout = request.connect_timeout.unwrap_or(self.connect_timeout);
                 let (mut conn, connect) = if let Some(result) = self
                     .advertised_h3(&origin, settings, connect_timeout.min(remaining / 2))
@@ -204,6 +206,7 @@ impl Client {
                         }
                     }
                 };
+                connecting = false;
                 if let Some(peer) = conn.info.destination {
                     attempted_peer(peer);
                 }
@@ -307,12 +310,14 @@ impl Client {
                                 // The bare 401 may close its socket. Only Types 1, 2 and 3
                                 // are tied to the same physical connection.
                                 if lean.closed {
+                                    connecting = true;
                                     let fresh = tokio::time::timeout(
                                         connect_timeout,
                                         self.connect(&origin, settings),
                                     )
                                     .await
                                     .map_err(|_| "NTLM reconnect timed out")??;
+                                    connecting = false;
                                     let Transport::Lean(socket) = fresh.transport else {
                                         unreachable!("NTLM requires HTTP/1.1")
                                     };
@@ -521,6 +526,12 @@ impl Client {
         })
         .await
         .unwrap_or_else(|_| {
+            if connecting {
+                return Err(format!(
+                    "connection timed out before a response from {}",
+                    request.url.origin().ascii_serialization()
+                ));
+            }
             Err(format!(
                 "no complete response within {}",
                 crate::metrics::human(request.response_timeout)

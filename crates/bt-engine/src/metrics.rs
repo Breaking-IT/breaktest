@@ -703,6 +703,12 @@ impl Recorder {
         };
         if self.studio_details && sample.kind != Kind::Transaction && !sample.ok {
             let mut error = self.event(sample, attempt, end);
+            error["errorType"] = bt_sink::error_type(
+                sample.status,
+                sample.kind == Kind::Custom,
+                sample.error.unwrap_or(""),
+            )
+            .into();
             error["rec"] = sample.recording_id.into();
             error["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.).into();
             error["endMs"] = end_ms().into();

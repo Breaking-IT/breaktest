@@ -81,7 +81,7 @@ export type Sample = {
   variables?: Variable[] | null;
 };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
-export type RunError = Sample & {endMs:number;connectMs?:number|null};
+export type RunError = Sample & {errorType?:string;endMs:number;connectMs?:number|null};
 export type TickRow = {
   points?: RawPoint[]; parent?: string | null; kind: string; name: string;
   count: number; errors: number; avgMs: number; minMs?: number; maxMs: number;

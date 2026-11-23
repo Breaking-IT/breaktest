@@ -39,7 +39,32 @@ pub fn error_type(status: u16, custom: bool, message: &str) -> String {
     if status != 0 {
         return "Failed check".into();
     }
+    transport_error_code(message).into()
+}
+
+/// Text code for a failed request that received no HTTP status.
+pub fn transport_error_code(message: &str) -> &'static str {
     let message = message.to_ascii_lowercase();
+    if message.starts_with("no complete response within ") {
+        return "Read timeout";
+    }
+    let connecting = [
+        "connection timed out",
+        "connect to ",
+        "cannot connect to ",
+        "ntlm reconnect ",
+        "http/3 connection to ",
+        "tls handshake with ",
+    ]
+    .iter()
+    .any(|prefix| message.starts_with(prefix));
+    if connecting
+        && (message.contains("timed out")
+            || message.ends_with("timeout")
+            || message.ends_with("got no answer"))
+    {
+        return "Connection timeout";
+    }
     for (needle, label) in [
         ("timed out", "Timeout"),
         ("timeout", "Timeout"),
@@ -48,10 +73,10 @@ pub fn error_type(status: u16, custom: bool, message: &str) -> String {
         ("certificate", "TLS"),
     ] {
         if message.contains(needle) {
-            return label.into();
+            return label;
         }
     }
-    "Transport error".into()
+    "Transport error"
 }
 
 /// The unit a run measures and stores times in.
@@ -461,5 +486,38 @@ mod tests {
         batch.clear();
         assert!(batch.is_empty());
         assert_eq!(batch.text.capacity(), capacity);
+    }
+}
+
+#[cfg(test)]
+mod timeout_codes {
+    use super::error_type;
+
+    #[test]
+    fn distinguishes_http_deadlines_from_other_failures() {
+        for (reason, code) in [
+            ("No complete response within 60.00 s", "Read timeout"),
+            ("connect to shop:443 timed out", "Connection timeout"),
+            (
+                "cannot connect to shop:443 (127.0.0.1:443): Operation timed out (os error 60)",
+                "Connection timeout",
+            ),
+            (
+                "HTTP/3 connection to shop:443 (127.0.0.1:443) got no answer",
+                "Connection timeout",
+            ),
+            ("NTLM reconnect timed out", "Connection timeout"),
+            ("UDP send timed out", "Timeout"),
+            (
+                "cannot connect to shop:443: connection refused",
+                "Transport error",
+            ),
+        ] {
+            assert_eq!(error_type(0, false, reason), code, "{reason}");
+        }
+        assert_eq!(
+            error_type(504, false, "no complete response within 60.00 s"),
+            "HTTP 504"
+        );
     }
 }

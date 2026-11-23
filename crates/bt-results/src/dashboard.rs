@@ -216,6 +216,13 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     }
     Ok(dashboard)
 }
+fn stored_error_type(code: &str, reason: &str) -> String {
+    match code {
+        "Read timeout" | "Connection timeout" => code.to_owned(),
+        _ => bt_sink::error_type(code.parse().unwrap_or(0), code == "CUSTOM", reason),
+    }
+}
+
 pub(super) fn latest_errors(db: &Embedded, path: &str, start: i64, end: i64) -> Result<Vec<Value>> {
     if end <= start {
         return Ok(Vec::new());
@@ -225,20 +232,31 @@ pub(super) fn latest_errors(db: &Embedded, path: &str, start: i64, end: i64) -> 
         &json!({"table":"requests_error",
         "start_us":start,"end_us":end,"latest":true,"limit":20}),
     )?;
-    let errors: Vec<_> = rows(&errors)?.iter().map(|r| {
-        let request = r[12].as_str().unwrap_or_default();
-        let (headers, body) = request.split_once("\r\n\r\n")
-            .or_else(|| request.split_once("\n\n")).unwrap_or((request, ""));
-        json!({
-            "type": "sample", "kind": "request", "ok": false,
-            "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
-            "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
-            "status": r[6].as_str().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0),
-            "error": r[11].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||r[10].as_str().unwrap_or("")),
-            "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
-            "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
+    let errors: Vec<_> = rows(&errors)?
+        .iter()
+        .map(|r| {
+            let code = r[6].as_str().unwrap_or_default();
+            let status = code.parse::<u16>().unwrap_or(0);
+            let reason = r[11]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| r[10].as_str().unwrap_or(""));
+            let request = r[12].as_str().unwrap_or_default();
+            let (headers, body) = request
+                .split_once("\r\n\r\n")
+                .or_else(|| request.split_once("\n\n"))
+                .unwrap_or((request, ""));
+            json!({
+                "type": "sample", "kind": "request", "ok": false,
+                "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
+                "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
+                "status": status, "errorType": stored_error_type(code, reason),
+                "error": reason,
+                "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
+                "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
+            })
         })
-    }).collect();
+        .collect();
     Ok(errors)
 }
 
@@ -557,11 +575,7 @@ fn chart_ticks(
         )?;
         for row in rows(&groups)? {
             let code = row[1].as_str().unwrap_or_default();
-            let kind = bt_sink::error_type(
-                code.parse().unwrap_or(0),
-                code == "CUSTOM",
-                row[2].as_str().unwrap_or_default(),
-            );
+            let kind = stored_error_type(code, row[2].as_str().unwrap_or_default());
             *error_types[slot(row[0].as_i64().ok_or("invalid error time")?)]
                 .entry(kind)
                 .or_default() += row[3].as_i64().unwrap_or(0);

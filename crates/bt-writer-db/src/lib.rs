@@ -326,6 +326,11 @@ impl Rows {
                 let mut digits = [0u8; 5];
                 let code = if row.kind == Kind::Custom && row.status == 0 {
                     "CUSTOM"
+                } else if row.status == 0 && !row.ok {
+                    match bt_sink::transport_error_code(row.error.unwrap_or_default()) {
+                        code @ ("Read timeout" | "Connection timeout") => code,
+                        _ => "error",
+                    }
                 } else if row.status == 0 {
                     "error"
                 } else {

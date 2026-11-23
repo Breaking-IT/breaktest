@@ -33,10 +33,10 @@
   <h3>Latest errors{zoomed ? " in selected period" : ""}</h3>
   {#if message}<p>{message}</p>{/if}
   {#if errors.length}
-    <div class="history"><table><thead><tr><th>Time</th><th>Request</th><th>Status</th><th>Reason</th></tr></thead><tbody>
+    <div class="history"><table><thead><tr><th>Time</th><th>Request</th><th>Code</th><th>Reason</th></tr></thead><tbody>
       {#each errors as error}
         <!-- svelte-ignore a11y_click_events_have_key_events (the request button handles keyboard activation) -->
-        <tr class:chosen={current===error} onclick={()=>{picked=error;view="response";showDiff=true;}}><td>{clock(error.endMs)}</td><td><button aria-pressed={current===error}>{error.name}</button></td><td>{error.status || "—"}</td><td>{error.error}</td></tr>
+        <tr class:chosen={current===error} onclick={()=>{picked=error;view="response";showDiff=true;}}><td>{clock(error.endMs)}</td><td><button aria-pressed={current===error}>{error.name}</button></td><td>{error.status || error.errorType || "—"}</td><td>{error.error}</td></tr>
       {/each}
     </tbody></table></div>
   {:else if !message}<p>{zoomed ? "No request errors in this period." : "No request errors recorded."}</p>{/if}
@@ -61,7 +61,7 @@
           {:else}<h5>Headers</h5><pre>{(view==="request"?current.requestHeaders:current.responseHeaders) || "No headers captured"}</pre><h5>Body</h5><pre>{(view==="request"?current.requestBody:current.responseBody) || "No body captured"}</pre>{/if}
         {/if}
       </article>
-      <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.status || "—"}</dd><dt>Reason</dt><dd>{current.error || "—"}</dd><dt>Path / URL</dt><dd>{current.url || "—"}</dd><dt>Name</dt><dd>{current.name}</dd><dt>Response time</dt><dd>{current.ms.toLocaleString()} ms</dd>
+      <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.status || current.errorType || "—"}</dd><dt>Reason</dt><dd>{current.error || "—"}</dd><dt>Path / URL</dt><dd>{current.url || "—"}</dd><dt>Name</dt><dd>{current.name}</dd><dt>Response time</dt><dd>{current.ms.toLocaleString()} ms</dd>
       {#if (current.responseStats?.connectionMs ?? current.connectMs)!=null}<dt>Connect time</dt><dd>{(current.responseStats?.connectionMs ?? current.connectMs)?.toLocaleString()} ms</dd>{/if}
       <dt>Transaction</dt><dd>{current.transaction || "—"}</dd><dt>Timestamp</dt><dd>{new Date(current.endMs).toLocaleDateString()} {clock(current.endMs)}</dd></dl></aside>
     </div>
