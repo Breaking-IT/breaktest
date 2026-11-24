@@ -411,6 +411,9 @@ impl Converter<'_> {
             request.insert("query".into(), Value::Object(query));
         }
 
+        if !element.flag("HTTPSampler.use_keepalive", true) {
+            scope.headers.push(("Connection".into(), "close".into()));
+        }
         let mut headers = merged(&scope.headers);
         if form_header
             && !headers
@@ -434,9 +437,6 @@ impl Converter<'_> {
             || element.flag("HTTPSampler.auto_redirects", scope.http.auto_redirects);
         // Resolve both JMeter flags before removing settings identical to the profile.
         request.insert("followRedirects".into(), json!(follows));
-        if !element.flag("HTTPSampler.use_keepalive", true) {
-            request.insert("keepAlive".into(), json!(false));
-        }
         for (key, name, inherited) in [
             (
                 "connectTimeout",

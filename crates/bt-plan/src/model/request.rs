@@ -72,7 +72,8 @@ pub struct Request {
     /// Default UTF-8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
-    /// Close the connection after this request (`false`), overriding the profile.
+    /// Legacy plans can still request a closed HTTP/1 connection.
+    #[schemars(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
     /// Time allowed to open a connection for this request.

@@ -11,7 +11,6 @@ pub const DEFAULT_MAX_CONNECTIONS_PER_HOST: usize = 6;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpSettings {
-    pub keep_alive: bool,
     /// Connections kept open per origin; requests beyond it wait for a free one.
     pub max_connections_per_host: usize,
     /// Local address to send from.
@@ -27,7 +26,6 @@ pub struct HttpSettings {
 impl Default for HttpSettings {
     fn default() -> Self {
         HttpSettings {
-            keep_alive: false,
             max_connections_per_host: DEFAULT_MAX_CONNECTIONS_PER_HOST,
             source: None,
             proxy: None,

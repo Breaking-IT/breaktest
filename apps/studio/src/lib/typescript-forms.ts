@@ -609,7 +609,7 @@ function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: s
     break;
   }
   const defaults: Fields = {};
-  for (const key of ["responseTimeout", "connectTimeout", "version", "followRedirects", "keepAlive"]) {
+  for (const key of ["responseTimeout", "connectTimeout", "version", "followRedirects"]) {
     const value = getIn(overrides, [key]) ?? getIn(profile, ["http", key]);
     if (value != null) defaults[key === "responseTimeout" ? "timeout" : key] = value;
   }

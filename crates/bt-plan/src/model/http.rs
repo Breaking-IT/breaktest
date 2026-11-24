@@ -29,7 +29,8 @@ pub struct HttpSettings {
     /// `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<HttpVersion>,
-    /// Keep connections open between requests. Default true.
+    /// Legacy plans can still request a closed HTTP/1 connection.
+    #[schemars(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
     /// Local IP address to send from, on a machine that has several.

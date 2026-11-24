@@ -141,8 +141,6 @@ declare module "breaktest/native" {
         "followRedirects"?: boolean | null;
         /** `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it. */
         "version"?: (HttpVersion) | (null);
-        /** Keep connections open between requests. Default true. */
-        "keepAlive"?: boolean | null;
         /** Local IP address to send from, on a machine that has several. */
         "sourceAddress"?: string | null;
         /** Send requests through a proxy. */
@@ -315,8 +313,6 @@ declare module "breaktest/native" {
         "followRedirects"?: boolean | null;
         /** Character set used to encode the body and form fields, for example `ISO-8859-1`. Default UTF-8. */
         "encoding"?: string | null;
-        /** Close the connection after this request (`false`), overriding the profile. */
-        "keepAlive"?: boolean | null;
         /** Time allowed to open a connection for this request. */
         "connectTimeout"?: (Duration) | (null);
         /** HTTP version for this request, overriding the profile. */

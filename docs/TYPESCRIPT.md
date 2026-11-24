@@ -235,7 +235,10 @@ as it is. Options:
 | `extract` | values taken from the response, see below |
 | `check` | one check or a list, see below |
 | `after` | a synchronous function `(response, sample) => {...}` |
-| `report`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
+| `report`, `timeout`, `followRedirects`, `encoding`, `version`, ... | as in the declarations |
+
+HTTP/1.1 reuses connections by default. To close the connection after a request, set
+`headers: { Connection: "close" }`. HTTP/2 and HTTP/3 multiplex requests and omit this header.
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
 `text()` and `json()`. Native requests, checks and extraction do not copy the response into

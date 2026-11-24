@@ -584,13 +584,6 @@
             }
           ]
         },
-        "keepAlive": {
-          "description": "Keep connections open between requests. Default true.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "sourceAddress": {
           "description": "Local IP address to send from, on a machine that has several.",
           "type": [
@@ -1277,13 +1270,6 @@
             "null"
           ],
           "description": "Character set used to encode the body and form fields, for example `ISO-8859-1`.\nDefault UTF-8."
-        },
-        "keepAlive": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Close the connection after this request (`false`), overriding the profile."
         },
         "connectTimeout": {
           "anyOf": [

@@ -60,14 +60,14 @@ export function variantLabel(s: FormSchema): string {
 const documentedDefaults: Record<string, unknown> = {
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
-  'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
+  'http.maxConnectionsPerHost': 6,
   'request.report': 'always',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;
   const field = path.at(-1);
-  if (path.at(-2) === 'request' && ['timeout','connectTimeout','version','keepAlive','followRedirects'].includes(String(field))) {
+  if (path.at(-2) === 'request' && ['timeout','connectTimeout','version','followRedirects'].includes(String(field))) {
     return documentedDefaults['http.' + (field === 'timeout' ? 'responseTimeout' : field)];
   }
   return documentedDefaults[path.slice(-2).join('.')];

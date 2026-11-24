@@ -215,7 +215,6 @@ impl Compiler<'_> {
                 }
             });
         crate::settings::HttpSettings {
-            keep_alive: http.keep_alive.unwrap_or(true),
             // Script flows can issue concurrent requests even without an explicit limit.
             // Use the HTTP/1 pool default and negotiate multiplexing for HTTP/2 and HTTP/3.
             max_connections_per_host: http
