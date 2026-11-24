@@ -432,7 +432,7 @@ impl Converter<'_> {
         // How it behaves.
         let follows = element.flag("HTTPSampler.follow_redirects", scope.http.follow_redirects)
             || element.flag("HTTPSampler.auto_redirects", scope.http.auto_redirects);
-        // Preserve the sampler's behavior even when importing into a profile that follows redirects.
+        // Resolve both JMeter flags before removing settings identical to the profile.
         request.insert("followRedirects".into(), json!(follows));
         if !element.flag("HTTPSampler.use_keepalive", true) {
             request.insert("keepAlive".into(), json!(false));

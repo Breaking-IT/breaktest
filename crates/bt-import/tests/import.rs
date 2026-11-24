@@ -85,7 +85,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     assert_eq!(profile["default"], true);
     assert_eq!(
         profile["http"],
-        json!({"baseUrl": "https://shop.example.com", "connectTimeout": "5s", "responseTimeout": "30s"})
+        json!({"followRedirects": false, "baseUrl": "https://shop.example.com", "connectTimeout": "5s", "responseTimeout": "30s"})
     );
     assert_eq!(
         profile["headers"],
@@ -512,15 +512,44 @@ fn redirect_flags_inherit_independently_and_sampler_false_overrides_defaults() {
         );
         let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
         let imported = bt_import::convert(&source, None, "redirects");
+        let profile_default = default_follow.unwrap_or(false) || default_auto.unwrap_or(false);
         assert_eq!(
-            requests(&imported.plan)[0]["followRedirects"],
-            expected,
+            imported.plan["profiles"]["default"]["http"]["followRedirects"],
+            profile_default
+        );
+        let setting = requests(&imported.plan)[0]
+            .get("followRedirects")
+            .and_then(Value::as_bool);
+        assert_eq!(
+            setting,
+            (expected != profile_default).then_some(expected),
             "{xml}"
         );
-        assert!(
-            common::typescript(&imported.plan).contains(&format!("followRedirects: {expected}"))
+        assert_eq!(
+            common::typescript(&imported.plan)
+                .matches("followRedirects:")
+                .count(),
+            1 + usize::from(setting.is_some())
         );
     }
+}
+
+#[test]
+fn a_group_redirect_default_only_overrides_the_profile_inside_that_group() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan/><hashTree>
+<ProfilesSection/><hashTree><SharedProfile/><hashTree><ConfigTestElement><stringProp name="HTTPSampler.domain">shop.test</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp></ConfigTestElement><hashTree/></hashTree></hashTree>
+<ThreadGroup testname="Scoped"/><hashTree><ConfigTestElement><boolProp name="HTTPSampler.follow_redirects">false</boolProp></ConfigTestElement><hashTree/>
+<HTTPSamplerProxy testname="Login"><stringProp name="HTTPSampler.path">/login</stringProp></HTTPSamplerProxy><hashTree/></hashTree>
+<ThreadGroup testname="Other"/><hashTree><HTTPSamplerProxy testname="Home"><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree>
+</hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let plan = bt_import::convert(&source, None, "scoped").plan;
+    assert_eq!(plan["profiles"]["default"]["http"]["followRedirects"], true);
+    assert_eq!(
+        requests(&plan["flows"]["scoped"])[0]["followRedirects"],
+        false
+    );
+    assert!(!requests(&plan["flows"]["other"])[0].contains_key("followRedirects"));
 }
 
 #[test]
@@ -775,7 +804,7 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
         "{:#}",
         imported.plan
     );
-    assert!(requests.iter().all(|r| r.follow_redirects == Some(false)));
+    assert!(requests.iter().all(|r| r.follow_redirects.is_none()));
     assert!(requests[5].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
     let text = imported.plan.to_string();

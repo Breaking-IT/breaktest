@@ -22,7 +22,6 @@ export const users = flow({ name: "Users", onError: "continue" }, async (vu) => 
         await vu.post("/login", {
             name: "Login",
             extract: { id: { regex: "\"id\":\"(\\w+)\"", which: "all", required: false, compat: "jmeterNames" } },
-            followRedirects: false,
         });
     });
     await vu.sleep("10ms");
@@ -33,26 +32,28 @@ export const users = flow({ name: "Users", onError: "continue" }, async (vu) => 
     for (const item of [vu.vars.id ?? []].flat()) {
         vu.vars.item = item;
         await vu.sleep("10ms");
-        await vu.get(`/items/${vu.vars.item}`, { name: "Item", followRedirects: false });
+        await vu.get(`/items/${vu.vars.item}`, { name: "Item" });
     }
     while (String(vu.vars.state) !== "done") {
         await vu.sleep("10ms");
-        await vu.get("/state", {
-            name: "State",
-            extract: { state: { regex: "state=(\\w+)", default: "done" } },
-            followRedirects: false,
-        });
+        await vu.get("/state", { name: "State", extract: { state: { regex: "state=(\\w+)", default: "done" } } });
     }
     // REVIEW(bt import): left out: HTTPSamplerProxy "Old page", disabled
     { // bt:off
-    // await vu.get("/old", { name: "Old page", followRedirects: false });
+    // await vu.get("/old", { name: "Old page" });
     }
     await vu.sleep("10ms");
-    await vu.get(`/list?page=${vu.vars.page}&m=${vu.vars.email}`, { name: "Page", followRedirects: false });
+    await vu.get(`/list?page=${vu.vars.page}&m=${vu.vars.email}`, { name: "Page" });
 });
 
 export default defineProject({
     name: "Untranslated",
-    profiles: { default: { default: true, http: { baseUrl: "http://untranslated.test:8080" }, cookies: false } },
+    profiles: {
+        default: {
+            default: true,
+            http: { baseUrl: "http://untranslated.test:8080", followRedirects: false },
+            cookies: false,
+        },
+    },
     tests: { load: { duration: "1h", flows: [{ flow: users, loops: 1 }] } },
 });

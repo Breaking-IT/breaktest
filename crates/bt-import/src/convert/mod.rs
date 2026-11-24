@@ -719,6 +719,8 @@ impl<'a> Converter<'a> {
         );
 
         let mut http = Map::new();
+        let follow_redirects = global.http.follow_redirects || global.http.auto_redirects;
+        http.insert("followRedirects".into(), json!(follow_redirects));
         if let Some(base) = &self.base {
             http.insert("baseUrl".into(), json!(base));
         }
@@ -808,6 +810,9 @@ impl<'a> Converter<'a> {
         let mut all = Vec::new();
         request::requests(&mut plan, &mut all);
         for request in all {
+            if request.get("followRedirects").and_then(Value::as_bool) == Some(follow_redirects) {
+                request.shift_remove("followRedirects");
+            }
             let written = request
                 .get("path")
                 .or_else(|| request.get("url"))

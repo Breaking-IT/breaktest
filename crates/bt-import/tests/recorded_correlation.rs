@@ -177,6 +177,23 @@ fn archived_exchanges_are_available_offline_after_import() {
     let status = bt_import::recorded::status(&store, &[]);
     assert_eq!(status.stored.len(), 3);
     assert!(status.orphaned.is_empty());
-    bt_import::import_typescript_into(&source, &project.join("breaktest.config.ts")).unwrap();
+    let config = project.join("breaktest.config.ts");
+    let original = std::fs::read_to_string(&config).unwrap();
+    assert!(original.contains("followRedirects: false"));
+    std::fs::write(
+        &config,
+        original.replace("followRedirects: false", "followRedirects: true"),
+    )
+    .unwrap();
+    let (module, _) = bt_import::import_typescript_into(&source, &config).unwrap();
+    let config_text = std::fs::read_to_string(config).unwrap();
+    assert!(config_text.contains("followRedirects: true"));
+    assert!(config_text.contains("followRedirects: false"));
+    assert!(
+        !std::fs::read_to_string(module)
+            .unwrap()
+            .contains("followRedirects")
+    );
+
     assert_eq!(bt_import::recorded::stored(&store).len(), 6);
 }
