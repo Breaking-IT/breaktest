@@ -220,6 +220,38 @@ fn js(code: &str) -> Fixture {
     )
 }
 #[test]
+fn jmx_date_and_transaction_timing_modes_run_in_typescript() {
+    let f = js(r#"
+        if (timeShift('yyyy-MM-dd','-P30D','2024-03-30') !== '2024-02-29') throw Error('date shift');
+        await vu.transaction('sum', async () => {
+            await vu.transaction('nested', async () => vu.sample('one', 17));
+            await vu.sleep('40ms');
+            vu.sample('two', 25);
+        }, { timing: 'sumSamples' });
+        await vu.transaction('wall', async () => {
+            await vu.transaction('without pauses', async () => {
+                await vu.parallel([() => vu.sleep('50ms'), () => vu.sleep('50ms')]);
+            }, { timing: 'excludeTimers' });
+        });
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    let report = s.to_json();
+    let elapsed = |name| {
+        report["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["avgMs"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(elapsed("sum"), 42.0);
+    assert!(elapsed("wall") - elapsed("without pauses") >= 40.0);
+}
+
+#[test]
 fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
     let f = js(r#"
         let tries = 0;
@@ -376,7 +408,7 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
             if(a.extracted.id !== '42') throw new Error('bad id');
             await vu.post('/done', {json:{id:a.extracted.id},check:{status:200}});
         });
-        await vu.get('/missing', {check:{status:404}});
+        await vu.get('/missing', {response:'keepOnError', check:{status:404}});
     "#;
     let data = js(code);
     let project = ts_flow("continue", code);

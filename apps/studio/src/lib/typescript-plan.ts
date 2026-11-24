@@ -848,7 +848,7 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
   if (from.array) throw new Error("A transaction in a parallel branch cannot be extracted. Edit the code instead.");
   const call = ts.isExpressionStatement(item) && ts.isAwaitExpression(item.expression) ? callOf(item) : undefined, body = call?.arguments[1];
-  if (!call || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "transaction" || !ts.isIdentifier(call.expression.expression) || call.arguments.length !== 2 || !(body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body)))) throw new Error("Only `await vu.transaction(\"…\", async () => { … });` can be extracted.");
+  if (!call || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "transaction" || !ts.isIdentifier(call.expression.expression) || call.arguments.length > 3 || !(body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body)))) throw new Error("Only `await vu.transaction(\"…\", async () => { … });` can be extracted.");
   let flowFn: ts.ArrowFunction | ts.FunctionExpression | undefined;
   for (let up: ts.Node | undefined = item.parent; up && !flowFn; up = up.parent) {
     if ((ts.isArrowFunction(up) || ts.isFunctionExpression(up)) && ts.isCallExpression(up.parent) && ts.isIdentifier(up.parent.expression) && up.parent.expression.text === "flow" && up.parent.arguments[1] === up) flowFn = up;

@@ -123,6 +123,11 @@ impl Emitter<'_> {
                     )
                 }
             },
+            ("timeShift", count @ (2 | 3)) => {
+                let args = (0..count).map(argument).collect::<Option<Vec<_>>>()?;
+                format!("timeShift({})", args.join(", "))
+            }
+            ("store", 2) => format!("({} = {})", self.read(&literal(0)?), argument(1)?),
             ("epochMs", 0) => "String(Date.now())".into(),
             ("time", 0) => "String(Date.now())".into(),
             ("time", 1) if literal(0).as_deref() == Some("") => "String(Date.now())".into(),

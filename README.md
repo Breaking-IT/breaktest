@@ -144,7 +144,7 @@ in the editor, untouched.
 ## Coding agents
 
 The desktop **Chat** panel supports Codex, Claude Code, Pi, OpenCode, Cursor CLI,
-Antigravity CLI, GitHub Copilot CLI and Gemini CLI. Choose an installed, signed-in agent
+Antigravity CLI and GitHub Copilot CLI. Choose an installed, signed-in agent
 to read and edit project files and check and validate the project with BreakTest. See [agent chat setup and behavior](docs/AGENT-CHAT.md).
 
 Outside Studio, `bt mcp --root /path/to/project` serves the same tools over stdio MCP,

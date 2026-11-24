@@ -36,6 +36,7 @@ impl SocketSample<'_, '_> {
             .as_ref()
             .map_or(self.transfer.sent, |s| s.get()) as u64;
         if let Some(tx) = self.tx {
+            tx.add_sample(elapsed);
             if error.is_some() {
                 tx.failed.set(true);
             }

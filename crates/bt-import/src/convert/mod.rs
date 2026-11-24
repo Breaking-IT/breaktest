@@ -32,6 +32,7 @@ pub struct Imported {
     /// What was left out outside the flows (disabled thread groups, disabled configuration of
     /// the whole plan): for the top of the project file and the report.
     pub comments: Vec<bt_codegen::Manual>,
+    pub(crate) recording_links: Vec<(String, usize)>,
 }
 
 /// HTTP Request Defaults, as far as they are set.
@@ -84,8 +85,9 @@ pub(crate) struct Converter<'a> {
     pub module_active: Vec<(Vec<String>, String)>,
     pub module_fragments: Map<String, Value>,
     pub cookies: bool,
-    /// Data sources found in the flow being converted; they go to its start.
-    pub data: Vec<Value>,
+    pub clear_iteration_cookies: bool,
+    /// CSV sources shared by the imported profile's flows.
+    pub profile_files: Vec<Value>,
     /// Script hash to its index in the report.
     pub scripts: HashMap<String, usize>,
     /// `scheme://host[:port]` that becomes the profile's `http.baseUrl`.
@@ -234,6 +236,25 @@ impl<'a> Converter<'a> {
             status: bt_codegen::Status::LeftOut,
             reason: format!("{} \"{}\", disabled", element.class, element.name),
         });
+    }
+
+    fn collect_profile(&mut self, children: &[Element], global: &mut Scope) {
+        let start = global.data_steps.len();
+        self.collect(children, global);
+        // A profile file supplies one row per iteration, including when a flow calls
+        // shared steps. Keep computed paths as steps so codegen reports their TODO.
+        let steps = global.data_steps.split_off(start);
+        for mut step in steps {
+            if step["csv"]["file"]
+                .as_str()
+                .is_some_and(|f| !f.contains("${"))
+            {
+                self.profile_files.push(step["csv"].take());
+            } else {
+                global.data_steps.push(step);
+            }
+        }
+        self.profile_rest(children);
     }
 
     /// The elements of a profile that `collect` does not take: data sets not converted yet,
@@ -474,6 +495,8 @@ impl<'a> Converter<'a> {
             "ConfigTestElement" => self.http_defaults(element, scope),
             "CookieManager" => {
                 self.cookies = true;
+                self.clear_iteration_cookies = element.flag("CookieManager.clearEachIteration", false)
+                    && !element.flag("CookieManager.controlledByThreadGroup", false);
                 let outcome = if element.elements("CookieManager.cookies").next().is_some() { Outcome::Review("user-defined cookies are not converted (WP1)".into()) } else { Outcome::Converted };
                 self.record(element, outcome);
             }
@@ -482,8 +505,7 @@ impl<'a> Converter<'a> {
                 self.record(element, Outcome::Converted);
             }
             "CSVDataSet" | "RandomCSVDataSetConfig" => {
-                let previous = self.data.len(); self.csv(element);
-                scope.data_steps.extend(self.data.drain(previous..));
+                scope.data_steps.push(json!({"csv": self.csv(element)}));
             },
             "CounterConfig" | "RandomVariableConfig" => {
                 let step = self.generator(element).unwrap_or_else(|| self.not_converted(element));
@@ -618,6 +640,7 @@ impl<'a> Converter<'a> {
         )
         .or_else(|| Self::common_origin(root));
 
+        let global_clear_cookies = self.clear_iteration_cookies;
         for ((element, path), (_, id)) in blocks.iter().zip(self.fragment_ids.clone()) {
             let old = std::mem::replace(&mut self.path, path.clone());
             let steps = self.walk(&element.children, &global);
@@ -629,16 +652,21 @@ impl<'a> Converter<'a> {
         let mut setup_flows = Vec::new();
         let mut teardown_flows = Vec::new();
         let mut flow_of: Vec<(&Element, String)> = Vec::new();
+        let disabled_groups: Vec<_> = groups
+            .iter()
+            .copied()
+            .filter(|group| !group.enabled)
+            .collect();
         for group in groups {
             if !group.enabled {
                 self.left_out(group);
                 continue;
             }
+            self.clear_iteration_cookies = global_clear_cookies;
             self.path.push(group.name.clone());
-            self.data.clear();
             self.at_group_top = true;
             let steps = self.walk(&group.children, &global);
-            let mut all = std::mem::take(&mut self.data);
+            let mut all = Vec::new();
             fn mentions(e: &Element, needle: &str) -> bool {
                 fn prop(p: &crate::jmx::Prop, needle: &str) -> bool {
                     match p {
@@ -660,6 +688,9 @@ impl<'a> Converter<'a> {
                 id.clone(),
                 json!({ "name": text(&group.name), "steps": all }),
             );
+            if self.clear_iteration_cookies {
+                flows[&id]["clearCookies"] = true.into();
+            }
             match group.class.as_str() {
                 "SetupThreadGroup" => {
                     setup_flows.push(id);
@@ -704,6 +735,12 @@ impl<'a> Converter<'a> {
         // Everything the requests start from lives on the one profile an import writes.
         let mut profile = Map::new();
         profile.insert("default".into(), json!(true));
+        if !self.profile_files.is_empty() {
+            profile.insert(
+                "files".into(),
+                std::mem::take(&mut self.profile_files).into(),
+            );
+        }
         if !http.is_empty() {
             profile.insert("http".into(), Value::Object(http));
         }
@@ -724,6 +761,7 @@ impl<'a> Converter<'a> {
         let mut tests = self.tests(
             &tests,
             &flow_of,
+            &disabled_groups,
             classic && root.flag("TestPlan.serialize_threadgroups", false),
         );
         if let Some(map) = tests.as_object_mut() {
@@ -797,13 +835,11 @@ impl<'a> Converter<'a> {
                 // An empty section says nothing.
                 _ if child.class.ends_with("Section") && child.children.is_empty() => {}
                 "SharedProfile" => {
-                    self.collect(&child.children, global);
-                    self.profile_rest(&child.children);
+                    self.collect_profile(&child.children, global);
                 }
                 "Profile" if !child.enabled => self.left_out(child),
                 "Profile" if child.flag("Profile.default", false) || child.children.is_empty() => {
-                    self.collect(&child.children, global);
-                    self.profile_rest(&child.children);
+                    self.collect_profile(&child.children, global);
                     self.record(child, Outcome::Converted);
                 }
                 "Profile" => self.record(child, Outcome::Review("only the default profile is converted; a plan profile holds variables, not settings (WP7)".into())),
@@ -827,6 +863,25 @@ impl<'a> Converter<'a> {
 /// Converts a test plan. `source_dir` is where data files the plan refers to are looked up;
 /// `name` names the plan when the JMX does not.
 pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Imported {
+    convert_for_project(source, source_dir, name, &recording_prefix(name))
+}
+
+pub(crate) fn recording_prefix(namespace: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let prefix = format!("{:x}", Sha256::digest(namespace.as_bytes()));
+    prefix[..12].into()
+}
+
+pub(crate) fn recording_id(prefix: &str, index: usize) -> String {
+    format!("jmx-{prefix}-{index}")
+}
+
+pub(crate) fn convert_for_project(
+    source: &Source,
+    source_dir: Option<&Path>,
+    name: &str,
+    namespace: &str,
+) -> Imported {
     let mut converter = Converter {
         report: Report::default(),
         files: Vec::new(),
@@ -840,7 +895,8 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         module_active: Vec::new(),
         module_fragments: Map::new(),
         cookies: false,
-        data: Vec::new(),
+        clear_iteration_cookies: false,
+        profile_files: Vec::new(),
         scripts: HashMap::new(),
         base: None,
         at_group_top: false,
@@ -851,7 +907,19 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         comments: Vec::new(),
     };
     let mut plan = converter.plan(&source.root, name);
-    correlate::recorded(&mut plan, &source.recorded, &mut converter.report);
+    for warning in &source.recording_warnings {
+        converter
+            .report
+            .record("Recording", name, Outcome::Review(warning.clone()));
+    }
+    let mut recording_links = Vec::new();
+    correlate::recorded(
+        &mut plan,
+        &source.recorded,
+        &mut converter.report,
+        &mut recording_links,
+        namespace,
+    );
     let text = serde_json::to_string(&plan).expect("json");
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");
     // `__jm__<loop>__idx` is a variable the plan sets, not a function left over.
@@ -870,5 +938,6 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         files: converter.files,
         report: converter.report,
         comments: converter.comments,
+        recording_links,
     }
 }

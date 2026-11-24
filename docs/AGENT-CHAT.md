@@ -10,12 +10,11 @@ active CLI process group; **New chat** starts a separate conversation.
 
 ## Setup and behavior
 
-- Install and sign in to a supported CLI on Studio's PATH. Codex (`codex`), Claude Code
+- Install and sign in to a supported CLI on your PATH. Codex (`codex`), Claude Code
   (`claude`) and GitHub Copilot CLI (`copilot`) receive the BreakTest MCP server for each turn.
-  OpenCode (`opencode`), Cursor CLI (`cursor-agent` or `agent`), Antigravity CLI (headless
-  `agy`) and Gemini CLI (`gemini`) use the engine's `guide`, `check` and `validate` commands;
+  OpenCode (`opencode`), Cursor CLI (`cursor-agent` or `agent`) and Antigravity CLI (headless
+  `agy`) use the engine's `guide`, `check` and `validate` commands;
   Pi (`pi`) gets no shell (see [Permissions](#permissions)).
-  For Gemini CLI, trust the project in an interactive Gemini session before opening its chat in Studio.
   Copilot returns reply text. Tool activity is displayed for providers that emit tool events.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
@@ -76,13 +75,12 @@ beside the agent picker.
 | Claude Code | project folder | `bt check`, `bt validate` | only through `bt validate` | `--tools`, `--allowedTools Edit(./**) Write(./**) Bash(bt check *)…`, `dontAsk` |
 | Copilot CLI | working directory | none | none (BreakTest MCP only) | `--allow-tool=write`, `--allow-tool=breaktest` |
 | OpenCode | project folder | `bt guide`, `bt check`, `bt validate` | only through `bt validate` | `OPENCODE_PERMISSION`: `*` denied, file tools allowed, `external_directory` denied, `bash` limited to the engine |
-| Gemini CLI | workspace | `bt guide`, `bt check`, `bt validate` | only through `bt validate`, plus its web search tool | `--approval-mode auto_edit`, `--allowed-tools run_shell_command(bt …)` |
 | Cursor CLI | workspace | Cursor's own allowlist, in its sandbox | as Cursor's sandbox settings allow | `--sandbox enabled --workspace <project>`, no `--force` |
 | Pi | **not confined** | none | none | `--tools read,grep,find,ls,edit,write` |
 | Antigravity CLI | **not confined by Studio** | its own settings | its own settings | none verified |
 
 Reading is not confined for Codex (its sandbox reads the whole disk), Claude Code (`Read`,
-`Glob` and `Grep` without a path), Pi or Antigravity; OpenCode, Gemini and Copilot keep reads
+`Glob` and `Grep` without a path), Pi or Antigravity; OpenCode and Copilot keep reads
 in the project too, and Cursor's reads follow its own permissions.
 
 What cannot be confined:
@@ -96,12 +94,10 @@ What cannot be confined:
   that file allows it.
 - **Antigravity CLI** permission flags could not be verified, so Studio passes none; its own
   settings decide what it may do.
-- **Gemini CLI** keeps its web search tool, which needs no approval. `--allowed-tools` is
-  deprecated in favour of policy files but still accepted.
 - **Copilot CLI** keeps its built-in GitHub MCP server.
 
 Flags were checked against `--help` of Pi 1.5.2, OpenCode 1.19.5 (`OPENCODE_PERMISSION` in its
-configuration loader), Cursor CLI 2026.08.11 and Gemini CLI 0.55.1. Copilot CLI and the
+configuration loader) and Cursor CLI 2026.08.11. Copilot CLI and the
 Antigravity CLI were not installed (the `agy` found was the Antigravity editor), so their flags
 are the ones Studio already used, unverified.
 

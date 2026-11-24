@@ -149,6 +149,7 @@ impl Emitter<'_> {
             if empty {
                 return Ok(());
             }
+            let checkpoint = self.checkpoint();
             let mut code = String::new();
             match group.filter(|_| imported) {
                 Some(group) => {
@@ -165,6 +166,8 @@ impl Emitter<'_> {
                 }
                 None => self.step(inner, &mut code, 0)?,
             }
+            // Keep guidance in the disabled code without counting it as active manual work.
+            self.rewind(checkpoint);
             if !code.trim().is_empty() {
                 line(out, depth, "{ // bt:off");
                 for part in code.lines() {

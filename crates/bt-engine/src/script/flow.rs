@@ -114,10 +114,12 @@ pub enum Op {
         retry: i32,
     },
     Sleep {
+        tx: i32,
         resolver: Resolver,
         delay: crate::program::Delay,
     },
     TxBegin {
+        timing: String,
         index: i32,
         name: String,
         parent: i32,

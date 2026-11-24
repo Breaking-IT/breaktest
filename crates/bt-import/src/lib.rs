@@ -67,7 +67,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, Error> {
             detail: "exists; give a new folder",
         });
     }
-    let mut imported = read_jmx(source)?;
+    let mut imported = read_jmx(source, "")?;
     let hints = hints(&imported);
     let emitted = bt_codegen::emit_project(&bt_codegen::ir::decode(&imported.plan)?, &hints)?;
     imported.report.manual = emitted.manual;
@@ -93,13 +93,35 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, Error> {
     Ok(imported)
 }
 
-fn read_jmx(source: &Path) -> Result<Imported, Error> {
+fn read_jmx(source: &Path, namespace: &str) -> Result<Imported, Error> {
     let read = jmx::read(source)?;
     let name = source
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Imported".into());
-    let imported = convert(&read, source.parent(), &name);
+    let prefix = convert::recording_prefix(namespace);
+    let mut imported = convert::convert_for_project(&read, source.parent(), &name, &prefix);
+    // Module expansion can produce several call sites for one original exchange.
+    // Each gets its own request id. Also keep uncited exchanges from selected captures.
+    let mut linked = vec![false; read.history.len()];
+    for (_, index) in &imported.recording_links {
+        linked[*index] = true;
+    }
+    for (index, _) in linked.iter().enumerate().filter(|(_, used)| !**used) {
+        imported.recording_links.push((
+            convert::recording_id(&prefix, imported.recording_links.len()),
+            index,
+        ));
+    }
+    for (id, index) in &imported.recording_links {
+        let mut record = read.history[*index].clone();
+        record.id.clone_from(id);
+        for (file, bytes) in recorded::files(std::slice::from_ref(&record))? {
+            imported
+                .files
+                .push((format!("recorded/history/{file}"), bytes));
+        }
+    }
     if imported.report.flows == 0 {
         return Err(format!(
             "{} has no enabled thread group: there is no flow to convert",

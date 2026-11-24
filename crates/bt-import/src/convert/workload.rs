@@ -488,6 +488,7 @@ impl Converter<'_> {
         &mut self,
         tests: &[&Element],
         flows: &[(&Element, String)],
+        disabled_groups: &[&Element],
         sequence: bool,
     ) -> Value {
         let mut out = Map::new();
@@ -550,9 +551,13 @@ impl Converter<'_> {
             let mut entries: Vec<Entry> = Vec::new();
             for settings in test.elements("Scenario.workloads") {
                 let id = settings.text("ScenarioWorkload.thread_group_id");
-                let flow = flows.iter().find(|(group, _)| {
-                    group.text("BreakTest.threadGroup.id") == id || group.name == settings.name
-                });
+                let matches_id = |group: &Element| {
+                    !id.is_empty() && group.text("BreakTest.threadGroup.id") == id
+                };
+                let flow = flows
+                    .iter()
+                    .find(|(group, _)| matches_id(group))
+                    .or_else(|| flows.iter().find(|(group, _)| group.name == settings.name));
                 match flow {
                     Some((_, flow)) => {
                         let mut entry = self.workload(settings, flow, &mut notes);
@@ -568,10 +573,20 @@ impl Converter<'_> {
                         }
                         entries.push(entry);
                     }
-                    None => notes.push(format!(
-                        "the workload `{}` refers to a thread group that is missing or disabled",
-                        settings.name
-                    )),
+                    None => {
+                        let state = if disabled_groups
+                            .iter()
+                            .any(|group| matches_id(group) || group.name == settings.name)
+                        {
+                            "disabled"
+                        } else {
+                            "missing"
+                        };
+                        notes.push(format!(
+                            "skipped workload `{}` because its thread group is {state} in the current plan",
+                            settings.name
+                        ));
+                    }
                 }
             }
             let sequence = test.flag("Scenario.run_consecutively", false);

@@ -280,7 +280,7 @@ function read(text: string, node: OutlineNode, project: FormProject = {}): { kin
   try {
     if (method === "request" || HTTP_METHODS.includes(method)) { const fields = requestFields(root, call, method, project.headerSets); return fields && { kind: "request", call, method, root, ...fields }; }
     if (method === "sleep" && call.arguments.length === 1) return done("think", { think: toValue(root, call.arguments[0], codes) });
-    if (method === "transaction" && call.arguments.length === 2) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
+    if (method === "transaction" && (call.arguments.length === 2 || call.arguments.length === 3)) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
     if (method === "parallel") {
       const options = call.arguments[1];
       const fields = options ? toValue(root, options, codes) : {};

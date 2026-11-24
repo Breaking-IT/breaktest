@@ -341,7 +341,11 @@ fn files_that_are_not_test_plans_are_refused_with_a_reason() {
 
 #[test]
 fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
-    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Native"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Native"/><hashTree>
+<Profile testclass="Profile" testname="Default"><boolProp name="Profile.default">true</boolProp></Profile><hashTree>
+<CookieManager testclass="CookieManager" testname="Cookies"><boolProp name="CookieManager.clearEachIteration">true</boolProp><boolProp name="CookieManager.controlledByThreadGroup">false</boolProp></CookieManager><hashTree/>
+<CSVDataSet testclass="CSVDataSet" testname="Accounts"><stringProp name="filename">accounts.csv</stringProp><stringProp name="variableNames">name,id</stringProp><boolProp name="randomOrder">true</boolProp></CSVDataSet><hashTree/>
+</hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <CounterConfig testclass="CounterConfig" testname="Counter"><stringProp name="CounterConfig.name">n</stringProp><stringProp name="CounterConfig.start">1</stringProp><stringProp name="CounterConfig.end">10</stringProp><stringProp name="CounterConfig.incr">1</stringProp><boolProp name="CounterConfig.per_user">true</boolProp></CounterConfig><hashTree/>
 <RandomVariableConfig testclass="RandomVariableConfig" testname="Random"><stringProp name="variableName">r</stringProp><stringProp name="minimumValue">1</stringProp><stringProp name="maximumValue">9</stringProp><stringProp name="randomSeed">42</stringProp></RandomVariableConfig><hashTree/>
 <CSVDataSet testclass="CSVDataSet" testname="CSV"><stringProp name="filename">data.csv</stringProp><stringProp name="variableNames">name</stringProp><stringProp name="shareMode">shareMode.group</stringProp><boolProp name="ignoreFirstLine">true</boolProp><boolProp name="quotedData">true</boolProp></CSVDataSet><hashTree/>
@@ -350,7 +354,15 @@ fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "native");
     let plan: serde_json::Value = imported.plan.clone();
+    assert_eq!(plan["flows"]["users"]["clearCookies"], true);
     let steps = &plan["flows"]["users"]["steps"];
+    assert_eq!(
+        plan["profiles"]["default"]["files"],
+        serde_json::json!([{
+            "file": "data/accounts.csv", "variables": ["name", "id"],
+            "quoted": false, "order": "random"
+        }])
+    );
     assert_eq!(steps[0]["counter"]["variable"], "n");
     assert_eq!(steps[1]["random"]["seed"], 42);
     assert_eq!(steps[2]["csv"]["sharing"], "workload");

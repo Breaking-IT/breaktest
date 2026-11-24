@@ -79,7 +79,8 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let target = Config::read(&original)?;
     let tests = target.tests.as_ref().map_err(Clone::clone)?;
     let profiles = target.profiles.as_ref().map_err(Clone::clone)?;
-    let mut imported = crate::read_jmx(source)?;
+    // A subsequent import into the same manifest must get a fresh set of recording ids.
+    let mut imported = crate::read_jmx(source, &original)?;
     let stem = source
         .file_stem()
         .and_then(|stem| stem.to_str())

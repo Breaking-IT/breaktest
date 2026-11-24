@@ -39,6 +39,8 @@ declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer,
  *  machine's time zone.
  * @example format(new Date(), "yyyy-MM-dd HH:mm:ss.SSS") */
 declare function format(date: Date | number | undefined, pattern: string): string;
+/** Shift the supplied local date or the current time by an ISO duration. */
+declare function timeShift(pattern: string, amount: string, base?: string): string;
 
 /** Parse text written in Java pattern letters (machine's time zone unless the pattern has an
  *  offset). Throws when the text does not match.
@@ -251,8 +253,8 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Keep the body for text() or json(). Defaults to "discard". */
-        response?: "discard" | "keep";
+        /** Use "keep" for text() or json(), or "keepOnError" to retain error bodies in results. */
+        response?: Native.ResponsePolicy;
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
@@ -404,6 +406,11 @@ declare module "breaktest" {
         /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
         failOnTimeout?: boolean;
     }
+    export interface TransactionOptions {
+        /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
+        timing?: "elapsed" | "sumSamples" | "excludeTimers";
+    }
+
     export interface ParallelOptions {
         /** Maximum branches started by this block at once. Defaults to starting all branches. */
         concurrency?: number;
@@ -539,7 +546,7 @@ declare module "breaktest" {
         /** Group requests into one timed transaction and return the callback result.
          * @example await vu.transaction("Login", async () => { await vu.get("/login"); })
          */
-        transaction<T>(name: string, body: () => Promise<T>): Promise<T>;
+        transaction<T>(name: string, body: () => Promise<T>, options?: TransactionOptions): Promise<T>;
         /** Run branches concurrently and return their results in input order.
          * @example await vu.parallel([() => vu.get("/a"), () => vu.get("/b")])
          */

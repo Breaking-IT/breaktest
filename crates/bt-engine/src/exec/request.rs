@@ -555,6 +555,9 @@ impl<'p> User<'p> {
             });
         }
         if let Some(tx) = tx.filter(|_| report || flow_request) {
+            if report {
+                tx.add_sample(elapsed);
+            }
             tx.sent.set(tx.sent.get() + sent);
             tx.received.set(tx.received.get() + received);
             if !ok {

@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// The authoring API the code must use: the declarations a project type-checks against.
@@ -572,7 +572,7 @@ pub fn ask(agent: &str, prompt: &str) -> Result<String, String> {
 
 fn run(agent: &str, program: &Path, folder: &Path, prompt: &str) -> Result<String, String> {
     let answer = folder.join("answer.txt");
-    let mut command = Command::new(program);
+    let mut command = crate::agents::command(&program);
     command
         .args(arguments(agent, folder, &answer))
         .current_dir(folder)

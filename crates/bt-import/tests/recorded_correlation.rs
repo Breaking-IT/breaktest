@@ -22,7 +22,11 @@ fn argument(name: &str, value: &str) -> String {
 }
 
 fn archive() -> Vec<u8> {
-    let jmx = format!(
+    versioned_archive(false)
+}
+
+fn versioned_archive(linked: bool) -> Vec<u8> {
+    let mut jmx = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <jmeterTestPlan version="1.2"><hashTree>
 <TestPlan testclass="TestPlan" testname="Shop" enabled="true"/><hashTree>
@@ -39,18 +43,33 @@ fn archive() -> Vec<u8> {
         ),
         sampler("Orders", "GET", "/api/orders", "ex-3", ""),
     );
+    if linked {
+        jmx = jmx.replace("<stringProp name=\"ThreadGroup.num_threads\">",
+            "<stringProp name=\"BreakTest.recording.manifest\">recordings/manifests/r1.json</stringProp><stringProp name=\"ThreadGroup.num_threads\">");
+    }
     let exchanges = serde_json::json!({"format": "breaktest-exchanges", "version": 1, "exchanges": [
         {"id": "ex-1", "response": {"status": 200, "headers": [{"name": "content-type", "value": "text/html"}],
             "content": {"mimeType": "text/html", "_breaktestBodyRef": "recordings/bodies/page", "_breaktestBodyEncoding": "utf8"}}},
         {"id": "ex-2", "response": {"status": 302, "headers": [{"name": "Location", "value": "/api/orders"}], "content": {}}},
         {"id": "ex-3", "response": {"status": 200, "headers": [], "content": {"text": "[]"}}},
     ]});
-    let manifest = serde_json::json!({"format": "breaktest-recording", "version": 1, "activeCaptureId": "c1",
+    let mut manifest = serde_json::json!({"format": "breaktest-recording", "version": 1, "activeCaptureId": "c1",
         "captures": [{"id": "c1", "exchanges": "recordings/captures/c1/exchanges.json"}]});
+    let old = serde_json::json!({"id":"old","exchanges":"recordings/captures/old/missing.json"});
+    let versions = manifest["captures"].as_array_mut().unwrap();
+    if linked {
+        versions.push(old); // Active selection wins over array order.
+    } else {
+        versions.insert(0, old);
+        manifest.as_object_mut().unwrap().remove("activeCaptureId");
+    }
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
     for (name, bytes) in [
+        ("versions/99/testplan.jmx", b"historical invalid XML".to_vec()),
         ("testplan.jmx", jmx.into_bytes()),
+        ("recordings/manifests/removed.json", br#"{"captures":[{"id":"removed","exchanges":"recordings/captures/removed/exchanges.json"}]}"#.to_vec()),
+        ("recordings/captures/removed/exchanges.json", br#"{"exchanges":[{"id":"EmergencyPDF"}]}"#.to_vec()),
         ("recordings/manifests/r1.json", manifest.to_string().into_bytes()),
         ("recordings/captures/c1/exchanges.json", exchanges.to_string().into_bytes()),
         ("recordings/bodies/page", br#"<form><input type="hidden" name="__VIEWSTATE" value="fixture-viewstate-0001==" /></form>"#.to_vec()),
@@ -59,6 +78,20 @@ fn archive() -> Vec<u8> {
         zip.write_all(&bytes).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn only_current_plan_and_capture_are_imported() {
+    for linked in [true, false] {
+        let source = bt_import::jmx::read_bytes(&versioned_archive(linked)).unwrap();
+        assert_eq!(source.history.len(), 3);
+        assert!(!source.recorded.contains_key("EmergencyPDF"));
+        assert!(
+            source.recording_warnings.is_empty(),
+            "{:?}",
+            source.recording_warnings
+        );
+    }
 }
 
 #[test]
@@ -117,4 +150,33 @@ fn a_plain_jmx_has_no_exchange_ids_left() {
         imported.plan
     );
     assert!(imported.report.correlations.is_empty());
+}
+
+#[test]
+fn archived_exchanges_are_available_offline_after_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("shop.jmx");
+    std::fs::write(&source, archive()).unwrap();
+    let project = dir.path().join("project");
+    let imported = bt_import::import_typescript(&source, &project).unwrap();
+    let id = imported.plan["flows"]["users"]["steps"][0]["request"]["id"]
+        .as_str()
+        .unwrap();
+    let store = project.join("recorded");
+    let entry = bt_import::recorded::load(&store, id).unwrap();
+    assert!(
+        entry
+            .response
+            .body
+            .unwrap()
+            .as_text()
+            .unwrap()
+            .contains("__VIEWSTATE")
+    );
+    assert_eq!(entry.response.status, 200);
+    let status = bt_import::recorded::status(&store, &[]);
+    assert_eq!(status.stored.len(), 3);
+    assert!(status.orphaned.is_empty());
+    bt_import::import_typescript_into(&source, &project.join("breaktest.config.ts")).unwrap();
+    assert_eq!(bt_import::recorded::stored(&store).len(), 6);
 }

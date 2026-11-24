@@ -84,7 +84,7 @@ test("hover on vu.transaction shows its signature", () => {
   const { service, text } = open(body(`  await vu.transaction("t", async () => {});`));
   const hover = service.hover(FLOW, text.indexOf("transaction") + 3)!;
   assert.equal(text.slice(hover.start, hover.start + hover.length), "transaction");
-  assert.match(hover.display, /transaction<\w+>\(name: string, body: \(\) => Promise<\w+>\): Promise<\w+>/);
+  assert.match(hover.display, /transaction<\w+>\(name: string, body: \(\) => Promise<\w+>, options\?: TransactionOptions\): Promise<\w+>/);
 });
 
 test("hover shows the doc comment of the declaration", () => {

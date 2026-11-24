@@ -13,6 +13,7 @@
   let agent=$state(untrack(() => defaultAgent));
   let appliedDefault=untrack(() => defaultAgent);
   let agents=$state<string[]>([]), draft=$state(''), error=$state(''), sending=$state(false), fresh=$state(false);
+  let discovering=$state(true);
   let chat=$state<ChatState>(emptyChat('',''));
   let transcript:HTMLDivElement;
   let follow=$state(true);
@@ -31,9 +32,9 @@
     if(!preview)void invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
-    if(preview){agents=catalog.map(a=>a.id);return;}
+    if(preview){agents=catalog.map(a=>a.id);discovering=false;return;}
     let disposed=false,unlisten:(()=>void)|undefined;
-    void invoke<string[]>('agent_list').then(found=>{agents=found;if(found.length&&!found.includes(agent))agent=found[0];}).catch(e=>error=String(e));
+    void invoke<string[]>('agent_list').then(found=>{agents=found;if(found.length&&!found.includes(agent))agent=found[0];}).catch(e=>error=String(e)).finally(()=>discovering=false);
     void listen<ChatState>('bt-agent-chat',e=>{if(e.payload.path===path&&e.payload.agent===agent){chat=e.payload;fresh=false;}}).then(off=>{if(disposed)off();else unlisten=off;}).catch(e=>error=String(e));
     return ()=>{disposed=true;unlisten?.();};
   });
@@ -61,7 +62,7 @@
 </script>
 <section class="agent-chat" aria-label="Agent chat">
   <header><strong>Chat</strong><span class="grow"></span><button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
-  <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending} options={agents.map(value=>({value,label:label(value)}))}/></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
+  <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} placeholder="Select agent" disabled={chat.running||sending||!agents.length} options={agents.map(value=>({value,label:label(value)}))}/></label><span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
   {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
@@ -89,7 +90,7 @@
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
-  {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
+  {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
   <form onsubmit={e=>{e.preventDefault();void send();}}>
     <textarea aria-label="Message" placeholder="Message about this plan…" rows="3" bind:value={draft} disabled={preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
     <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||!draft.trim()||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>

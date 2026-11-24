@@ -63,6 +63,9 @@ pub struct Shared {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
+    /// Clear the cookie jar at the start of every iteration.
+    #[serde(default)]
+    pub clear_cookies: bool,
     /// Display name; the id is used when absent.
     #[serde(default)]
     pub name: Option<String>,
@@ -284,6 +287,8 @@ impl Step {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transaction {
+    #[serde(default)]
+    pub timing: Option<String>,
     /// Transaction name shown in the results.
     pub name: String,
     /// Pause before starting this transaction; excluded from its measured duration.
