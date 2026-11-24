@@ -68,7 +68,15 @@ impl Emitter<'_> {
         self.nested(Some(name), Some(false), || {
             self.steps(&transaction.steps, out, inner + 1)
         })?;
-        line(out, inner, "});");
+        if let Some(timing) = &transaction.timing {
+            line(
+                out,
+                inner,
+                &format!("}}, {{ timing: {} }});", quote(timing)),
+            );
+        } else {
+            line(out, inner, "});");
+        }
         if let Some(Some((target, shown))) = pacing {
             line(
                 out,

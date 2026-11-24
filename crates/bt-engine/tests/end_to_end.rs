@@ -138,9 +138,11 @@ fn new_user_each_iteration_loses_the_session() {
     let keep = run("keep", &plan(false), options());
     // First iteration has no order yet; the next two see their own order.
     assert_eq!(count(&keep, Kind::Request, "Seen paid").0, 2, "{keep}");
-    let mut fresh_flow = main.clone();
-    fresh_flow["newUserEachIteration"] = json!(true);
-    let fresh_plan = single(&base, fresh_flow, once(3));
+    let mut reuse_flow = main.clone();
+    reuse_flow["newUserEachIteration"] = json!(false);
+    let reuse = run("reuse-flow", &single(&base, reuse_flow, once(3)), options());
+    assert_eq!(count(&reuse, Kind::Request, "Seen paid").0, 2, "{reuse}");
+    let fresh_plan = single(&base, main, once(3));
     let fresh = run("fresh", &fresh_plan, options());
     assert_eq!(count(&fresh, Kind::Request, "New user").0, 3, "{fresh}");
     assert_eq!(count(&fresh, Kind::Request, "Seen refused").0, 3, "{fresh}");

@@ -77,44 +77,6 @@ impl Chat {
                     _ => {}
                 }
             }
-            "gemini" => match kind {
-                "init" => self.remember(&v["session_id"]),
-                "message" if v["role"] == "assistant" => self.block(
-                    "reply",
-                    v["content"].as_str().unwrap_or_default(),
-                    v["delta"] == true,
-                ),
-                "tool_use" => self.activity(
-                    v["tool_id"].as_str().unwrap_or("tool"),
-                    v["tool_name"].as_str().unwrap_or("tool"),
-                    "running",
-                ),
-                "tool_result" => {
-                    let id = v["tool_id"].as_str().unwrap_or("tool");
-                    if let Some(item) = self
-                        .turns
-                        .last_mut()
-                        .and_then(|t| t["activity"].as_array_mut())
-                        .and_then(|a| a.iter_mut().find(|i| i["id"] == id))
-                    {
-                        item["status"] = if v["status"] == "error" {
-                            "failed"
-                        } else {
-                            "completed"
-                        }
-                        .into();
-                    }
-                }
-                "result" if v["status"] == "error" => self.failure(
-                    v["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Gemini request failed"),
-                ),
-                "error" if v["severity"] != "warning" => {
-                    self.failure(v["message"].as_str().unwrap_or("Gemini request failed"))
-                }
-                _ => {}
-            },
             "antigravity" => match v["event"].as_str() {
                 Some("init") => self.remember(&v["conversation_id"]),
                 Some("step_update") => {
@@ -231,15 +193,6 @@ mod tests {
                     json!({"event":"init","conversation_id":session}),
                     json!({"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hel"}}),
                     json!({"event":"result","result":{"status":"SUCCESS","response":"hello","conversation_id":session}}),
-                ],
-            ),
-            (
-                "gemini",
-                "--resume",
-                vec![
-                    json!({"type":"init","session_id":session}),
-                    json!({"type":"message","role":"assistant","content":"hel","delta":true}),
-                    json!({"type":"message","role":"assistant","content":"lo","delta":true}),
                 ],
             ),
             ("copilot", "--session-id", vec![]),

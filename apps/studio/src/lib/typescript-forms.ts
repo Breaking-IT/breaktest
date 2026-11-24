@@ -280,7 +280,7 @@ function read(text: string, node: OutlineNode, project: FormProject = {}): { kin
   try {
     if (method === "request" || HTTP_METHODS.includes(method)) { const fields = requestFields(root, call, method, project.headerSets); return fields && { kind: "request", call, method, root, ...fields }; }
     if (method === "sleep" && call.arguments.length === 1) return done("think", { think: toValue(root, call.arguments[0], codes) });
-    if (method === "transaction" && call.arguments.length === 2) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
+    if (method === "transaction" && (call.arguments.length === 2 || call.arguments.length === 3)) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
     if (method === "parallel") {
       const options = call.arguments[1];
       const fields = options ? toValue(root, options, codes) : {};
@@ -609,7 +609,7 @@ function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: s
     break;
   }
   const defaults: Fields = {};
-  for (const key of ["responseTimeout", "connectTimeout", "version", "followRedirects", "keepAlive"]) {
+  for (const key of ["responseTimeout", "connectTimeout", "version", "followRedirects"]) {
     const value = getIn(overrides, [key]) ?? getIn(profile, ["http", key]);
     if (value != null) defaults[key === "responseTimeout" ? "timeout" : key] = value;
   }
@@ -699,6 +699,9 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (named.kind === "profile") ctx.headerOwner = named.object;
     if (named.kind === "flow") {
       const overrides = named.object.properties.find(p => p.name && keyOf(p.name) === "overrides");
+      if (overrides && next.overrides !== undefined && read.raw.overrides === undefined) {
+        throw new Error("This flow computes its overrides. Edit them in the code view.");
+      }
       if (overrides && ts.isPropertyAssignment(overrides) && ts.isObjectLiteralExpression(overrides.initializer)) ctx.headerOwner = overrides.initializer;
     }
     if (named.kind === "test" && next.thresholds !== undefined && read.raw.thresholds === undefined &&

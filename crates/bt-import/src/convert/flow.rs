@@ -623,6 +623,18 @@ impl Converter<'_> {
                         .text(&format!("TransactionController.{name}"))
                         .to_owned()
                 };
+                let timing = match element.text("TransactionController.timingMode") {
+                    "total_exclude_timers" => Some("excludeTimers"),
+                    "sum_child_samples" => Some("sumSamples"),
+                    "total_include_timers" => None,
+                    _ if !element.flag("TransactionController.includeTimers", true) => {
+                        Some("sumSamples")
+                    }
+                    _ => None,
+                };
+                if let Some(timing) = timing {
+                    transaction.insert("timing".into(), timing.into());
+                }
                 let fixed_delay = if get("delay").is_empty() {
                     get("fixedDelay")
                 } else {

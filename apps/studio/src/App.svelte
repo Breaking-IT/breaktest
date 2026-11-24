@@ -24,6 +24,7 @@
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
   let assistantOpen = $state(true);
+  let assistant = $state<Assistant>();
   let revision = $state(0);
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
@@ -780,7 +781,8 @@
   let jmxImport = $state<JmxImportState>(null);
   // Coding-agent CLIs on PATH (none in the browser), the one that translates imported scripts
   // (the chat's choice to start with), and the translations of the report's entries, by index.
-  let agents = $state<string[]>([]);
+  let chatAgents = $state<string[]>([]);
+  const agents = $derived(chatAgents.filter(id => catalog.some(a => a.id === id && a.translation)));
   let translator = $state("");
   type Translation = { status: "running" | "done" | "failed"; message: string; notes?: string };
   let translations = $state<Record<number, Translation>>({});
@@ -818,6 +820,7 @@
     let folder = nodes.find(node => node.kind === "folder" && node.file === "results");
     if (!folder) {
       [folder] = fileNodes([{name:"results", path:"results", dir:true, children:[], size:0}]);
+      folder.path = ["@results"];
       nodes.push(folder);
     }
     folder.children = [...resultNodes, ...folder.children];
@@ -959,7 +962,7 @@
     if (pendingLine && view === "code") {
       const node = findNode(checked.outline, pendingLine.key), focus = pendingLine.focus;
       pendingLine = null;
-      if (node) queueMicrotask(() => codeEditor?.goToLine(node.line, focus));
+      if (node) queueReveal(node, focus);
     }
     // Keep the selection on the same item when the text around it changed.
     // A test, profile or flow whose statement moved (an import was added above it) is found
@@ -1322,6 +1325,19 @@
     return (jmx?.report.manual ?? []).flatMap((note, i) => (note.status === "todo" && scriptOfNote(note.reason) && !["running", "done"].includes(translations[i]?.status ?? "") ? [i] : []));
   }
 
+  async function translateImportInChat() {
+    if (!jmx || !translator || jmx.path !== plan) return;
+    const file = jmx.module ? fileOf(jmx.module) : nameOf(jmx.path);
+    if (!file) { message = "The imported flow is outside the open project"; return; }
+    const project = jmx.path, agent = translator;
+    const prompt = `Translate all remaining JMeter script TODO(bt import) markers in ${JSON.stringify(file)} into working BreakTest TypeScript. Read each original script referenced by a marker and apply its behavior at every marked call site, including repeated uses of the same script. Keep the original script files. Leave any marker you cannot translate accurately and explain what it needs. Check the edited project offline and summarize the changes and remaining markers.`;
+    jmxOpen = false;
+    section = "design";
+    assistantOpen = true;
+    await tick();
+    if (plan === project && assistant) await assistant.translateImport(project, agent, prompt);
+  }
+
   /** Translates report entries, three at a time. An entry is matched to the markers of its
    * script in the plan file in order, skipping the entries of that script already translated. */
   async function translateEntries(indexes: number[]) {
@@ -1672,7 +1688,7 @@
 
   /** Puts another file of the project in the editor; unsaved text of the current one is kept. */
   let switchSeq = 0;
-  async function switchFile(file: string) {
+  async function switchFile(file: string, selection?: number) {
     if (!api || file === activeFile || plan === null) return;
     const target = absOf(file);
     // Two switches at once (quick selections in different files): only the last one applies,
@@ -1681,7 +1697,7 @@
     // Unsaved text is kept; a file without changes is read again, as it may have changed on disk.
     const kept = others[target] && others[target].text !== others[target].saved ? others[target] : undefined;
     const next = kept ? kept.text : await api.readFile(target);
-    if (seq !== switchSeq) return;
+    if (seq !== switchSeq || (selection !== undefined && selection !== selectSeq)) return;
     if (path) others[path] = { text, saved: savedText };
     delete others[target];
     path = target;
@@ -1791,6 +1807,57 @@
     // the paths of before this removal.
     return queued(() => removeNow(node));
   }
+  async function deleteProjectEntries(nodes: OutlineNode[]) {
+    if (!api || !plan) return;
+    const project = plan, root = base;
+    const directories = new Set(nodes.filter(n => n.kind === "folder").map(n => n.file));
+    const targets = nodes.filter(n => {
+      const parts = n.file!.split("/");
+      return !parts.some((_, i) => i > 0 && directories.has(parts.slice(0, i).join("/")));
+    });
+    if (targets.some(n => absOf(n.file!) === project)) throw new Error("The open project manifest cannot be deleted.");
+    const paths = targets.map(n => n.file + (n.kind === "folder" ? "/" : ""));
+    const prompt = paths.length === 1 ? "Delete " + paths[0] + "?" : "Delete these " + paths.length + " entries?\n" + paths.join("\n");
+    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + "\nThis cannot be undone.") || plan !== project) return;
+    const removed: string[] = [];
+    try {
+      ++selectSeq;
+      ++switchSeq;
+      for (const node of targets) {
+        if (plan !== project) break;
+        const target = absOf(node.file!), directory = node.kind === "folder";
+        const normalize = /^[A-Za-z]:[\\/]|^[\\/]{2}/.test(root)
+          ? (file: string) => file.replaceAll("\\", "/")
+          : (file: string) => file;
+        const targetPath = normalize(target);
+        const matches = (file: string) => {
+          const entry = normalize(file);
+          return entry === targetPath || (directory && entry.startsWith(targetPath + "/"));
+        };
+        if (path && matches(path)) {
+          await switchFile("");
+          if (plan !== project || path !== project) throw new Error("The active file changed. Select the entries again.");
+        }
+        await api.deleteFile(target, {root, manifest: project, directory});
+        removed.push(node.file!);
+        if (plan !== project) break;
+        for (const file of Object.keys(others)) if (matches(file)) delete others[file];
+        selected = null;
+        outlineSelected = null;
+      }
+    } catch (error) {
+      throw new Error((removed.length ? "Deleted " + removed.length + " entries before the error. " : "") + errorText(error));
+    } finally {
+      if (plan === project) {
+        searchDisk.clear();
+        await refreshFiles();
+        clearTimeout(checkTimer);
+        await recheck();
+        historyRevision++;
+      }
+    }
+    if (plan === project) message = "Deleted " + (removed.length === 1 ? removed[0] : removed.length + " entries");
+  }
   async function removeNow(node: OutlineNode) {
     if (!api) return;
     try {
@@ -1807,16 +1874,8 @@
         } else await editEntities(deleteEntity(sources,node),nodeKey(node));
         offerUndo("Removed "+node.label,"");return;
       }
-      if (node.kind === "file" || (node.file && !node.path.length)) {
-        const target = absOf(node.file!);
-        if (target === plan) throw new Error(`${plan.split(/[\\/]/).pop()} itself cannot be deleted here.`);
-        if (!(await api.confirm(`Delete ${node.file}? This cannot be undone.`))) return;
-        if (path === target) await switchFile("");
-        delete others[target];
-        await api.deleteFile(target);
-        selected = null;
-        await refreshFiles(); clearTimeout(checkTimer); await recheck();
-        message = `Deleted ${node.file}${await orphanNote()}`;
+      if (node.path[0] === "@file" || node.kind === "file" || (node.file && !node.path.length)) {
+        await deleteProjectEntries([node]);
         return;
       }
       await editIn(node.file ?? "", node);
@@ -1860,8 +1919,19 @@
   /** Scrolls the code editor to `node`, once its line is known: an explorer edit's tree has the
    * lines of before the edit until its check returns. `focus` puts the cursor in the editor. */
   let pendingLine: { key: string; focus: boolean } | null = null;
+  function cancelExplorerReveal() {
+    ++selectSeq;
+    pendingLine = null;
+  }
+  function queueReveal(node: OutlineNode, focus: boolean) {
+    const seq = selectSeq;
+    queueMicrotask(() => {
+      if (seq === selectSeq && view === "code" && (node.file ?? "") === activeFile)
+        codeEditor?.goToLine(node.line, focus);
+    });
+  }
   function revealNode(node: OutlineNode, focus = true) {
-    if (checkedText === text) { pendingLine = null; queueMicrotask(() => codeEditor?.goToLine(node.line, focus)); }
+    if (checkedText === text) { pendingLine = null; queueReveal(node, focus); }
     else { pendingLine = { key: nodeKey(node), focus }; clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
   }
 
@@ -1872,16 +1942,17 @@
   async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
+    pendingLine = null;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
       if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
-      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!); } catch (error) { message = String(error); return; }
+      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!, seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq) return;
       selected = node;
       return;
     }
     if ((node.file ?? "") !== activeFile) {
-      try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
+      try { await switchFile(node.file ?? "", seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq || (node.file ?? "") !== activeFile) return;
     }
     selected = node;
@@ -2044,6 +2115,10 @@
   function removeSelected(nodes:OutlineNode[]){
     return queued(async()=>{
       try {
+        if (nodes.length && nodes.every(n => n.path[0] === "@file")) {
+          await deleteProjectEntries(nodes);
+          return;
+        }
         const chosen=new Set(nodes.map(nodeKey)), targets:TypeScriptNode[]=[];
         function visit(n:OutlineNode){if(chosen.has(nodeKey(n))) targets.push(n as TypeScriptNode);else n.children.forEach(visit);}
         checked.outline.forEach(visit);
@@ -2259,7 +2334,7 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, k6, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
@@ -2324,7 +2399,7 @@
     ready = true;
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
-    api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); translator = agents.includes(defaultAgent) ? defaultAgent : (agents[0] ?? ""); }).catch(() => {});
+    api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
@@ -2464,16 +2539,16 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
+          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
+      {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
       <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
@@ -2668,6 +2743,7 @@
     onJmx={openJmx}
     initial={importFrom}
     newProject={importing === "new-project"}
+    k6Project={plan}
     project={root ? plan : null}
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
@@ -2677,12 +2753,14 @@
       importFrom = null;
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
-      const file = root ? fileOf(imported) : null;
+      const file = fileOf(imported);
       if (file && plan) {
         await openPath(plan);
         const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
         if (node) await select(node);
-      } else await openPath(imported);
+      } else {
+        await openPath(imported);
+      }
       notes = importNotes;
     }}
   />
@@ -2693,8 +2771,7 @@
 
 {#if jmxImport}
   {@const name = jmxImport.source.split(/[\\/]/).pop() || "the JMX"}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => { if (jmxImport?.phase === "failed") jmxImport = null; }}>
+  <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="sheet jmx-report" role={jmxImport.phase === "failed" ? "alertdialog" : "dialog"} tabindex="-1" aria-labelledby="jmx-import-title" aria-busy={jmxImport.phase === "converting"} onclick={(event) => event.stopPropagation()}>
       {#if jmxImport.phase === "converting"}
@@ -2714,8 +2791,7 @@
 {/if}
 
 {#if jmx && jmxOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (jmxOpen = false)}>
+  <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="sheet jmx-report" role="dialog" tabindex="-1" aria-labelledby="jmx-report-title" onclick={(event) => event.stopPropagation()}>
       <h3 id="jmx-report-title">Opened {jmx.source.split(/[\\/]/).pop()}</h3>
@@ -2750,13 +2826,13 @@
         <h4>In the TypeScript ({jmx.report.manual.length})</h4>
         <p class="dim">Each is marked where it stands with a <code>TODO(bt import)</code> or <code>REVIEW(bt import)</code> comment; search the project for <code>(bt import)</code>.</p>
         {@const open = translatable()}
-        {#if agents.length && open.length}
+        {#if chatAgents.length && open.length}
           <div class="translate-row">
-            {#if agents.length > 1}
-              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={agents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
+            {#if chatAgents.length > 1}
+              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={chatAgents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
             {/if}
-            <button onclick={() => translateEntries(open)} disabled={!translator}>Translate all {open.length} script{open.length === 1 ? "" : "s"}{agents.length === 1 ? ` with ${agentName(translator)}` : ""}</button>
-            <span class="dim">One request per script to your own agent, without tools; Studio puts the code in place of the script's TODO(bt import) marker, as an edit you can undo, and keeps the original. Review it, then save.</span>
+            <button onclick={translateImportInChat} disabled={!translator || Object.values(translations).some(t => t.status === "running")}>Translate all {open.length} script marker{open.length === 1 ? "" : "s"} in chat</button>
+            <span class="dim">Opens Agent Chat with the imported file and starts translating the remaining markers.</span>
           </div>
         {/if}
         {#each [["todo", "To translate"], ["translated", "Translated"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
@@ -2769,7 +2845,7 @@
                   {@const t = translations[i]}
                   <li>
                     <strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span>
-                    {#if note.status === "todo" && agents.length && scriptOfNote(note.reason) && t?.status !== "running"}
+                    {#if note.status === "todo" && agents.includes(translator) && scriptOfNote(note.reason) && t?.status !== "running"}
                       <button class="link" onclick={() => translateEntries([i])} disabled={!translator}>{t?.status === "failed" ? "Try again" : "Translate"} with {agentName(translator)}</button>
                     {/if}
                     {#if t}
@@ -2815,8 +2891,7 @@
 {/if}
 
 {#if notes.length}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (notes = [])}>
+  <div class="backdrop">
     <div class="sheet">
       <h3>Import finished</h3>
       <ul class="notes">

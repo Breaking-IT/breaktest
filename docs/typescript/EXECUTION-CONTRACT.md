@@ -230,8 +230,7 @@ with `which: "all"` reads as a fresh `string[]` per access (see "All matches" be
 
 HTTP calls retain bodies when the script consumes the result or supplies an after hook.
 The handle exposes the final prepared request through `request`. Standalone awaited calls
-skip the handle when they have no after hook. Explicit `response: discard` disables body
-reads even when checks or diagnostics need bytes.
+skip the handle when they have no after hook. Checks, extractors and diagnostics can still read the bytes they need.
 text() and json() materialize only their requested representation and cache it; repeated json()
 returns the same JS object, whose mutation never changes native bytes. No automatic deep copy
 or freeze of returned parsed JSON is promised. releaseBody() invalidates subsequent body reads

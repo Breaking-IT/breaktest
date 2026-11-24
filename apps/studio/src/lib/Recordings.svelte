@@ -2,7 +2,8 @@
   // The store of recordings against the plan: recordings nothing uses, ids that are shared
   // by copies, and ids without a recording.
   import type { Backend } from "./backend";
-  import type { RecordedStatus } from "./recorded";
+  import RecordedMessage from "./RecordedMessage.svelte";
+  import type { Recorded, RecordedStatus } from "./recorded";
   import { dropRequestId, requestIds } from "./typescript-plan";
 
   let { api, plan, buffers, text, fileName, onEdit, onClose }: {
@@ -18,6 +19,21 @@
   let message = $state("");
   let busy = $state(false);
   let dialog = $state<HTMLDivElement>();
+
+  let selected = $state("");
+  let recording = $state<Recorded | null>(null);
+  let recordingError = $state("");
+  let side = $state<"request" | "response">("request");
+  $effect(() => {
+    const id = selected;
+    let current = true;
+    recording = null;
+    recordingError = "";
+    if (id) void api.recordedRead(plan, id).then(value => {
+      if (current) recording = value;
+    }).catch(error => { if (current) recordingError = String(error); });
+    return () => { current = false; };
+  });
 
   async function refresh() {
     try { status = await api.recordedStatus(plan, buffers()); } catch (error) { message = String(error); }
@@ -57,7 +73,7 @@
       {#if !status}
         <p class="dim" role="status">{message || "Reading the store…"}</p>
       {:else}
-        <p class="dim small">A HAR import keeps what was recorded for each request, found by the request's <span class="mono">id</span>. Validate, then use <b>Compare</b> on the Request or Response tab of a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
+        <p class="dim small">HAR and JMX imports keep recorded exchanges, found by the request's <span class="mono">id</span>. Validate, then use <b>Compare</b> on the Request or Response tab of a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
         <div class="tiles">
           <div><span class="dim">Recordings</span><b>{status.stored.length}</b></div>
           <div><span class="dim">On disk</span><b>{size(total)}</b></div>
@@ -66,6 +82,19 @@
           <div><span class="dim">Without recording</span><b>{status.missing.length}</b></div>
         </div>
 
+        {#if status.stored.length}
+          <section>
+            <label>Browse recording <select bind:value={selected}>
+              <option value="">Select an exchange</option>
+              {#each status.stored as [id]}<option value={id}>{status.labels?.[id] ?? id} · {id}</option>{/each}
+            </select></label>
+            {#if recording}
+              <p class="dim small">{recording.source} · {recording.startedAt}</p>
+              <div class="heading"><button aria-pressed={side === "request"} onclick={() => side = "request"}>Request</button><button aria-pressed={side === "response"} onclick={() => side = "response"}>Response</button></div>
+              <RecordedMessage recorded={recording} {side}/>
+            {:else if recordingError}<p role="alert">{recordingError}</p>{/if}
+          </section>
+        {/if}
         <section>
           <div class="heading"><h4>Orphaned recordings</h4><button disabled={!status.orphaned.length || status.planErrors || busy} onclick={clean}>Remove orphaned recordings</button></div>
           {#if status.uncertain?.length}<p class="note">These requests have an id that cannot be read from the code, so it is not known which recordings are in use. Give them a literal <code>id</code> before removing recordings:</p><ul class="note">{#each status.uncertain as where}<li><code>{where}</code></li>{/each}</ul>
@@ -73,7 +102,7 @@
           {#if status.orphaned.length}
             <p class="dim small">No request names these: the request was deleted, or lost its <span class="mono">id</span>. Unsaved changes count.</p>
             <ul class="ids">{#each status.orphaned as id}<li><span class="mono">{id}</span><span class="dim">{size(sizes.get(id) ?? 0)}</span></li>{/each}</ul>
-          {:else}<p class="dim small">Every recording is used by a request.</p>{/if}
+          {:else}<p class="dim small">No orphaned recordings.</p>{/if}
         </section>
 
         {#if status.shared.length}

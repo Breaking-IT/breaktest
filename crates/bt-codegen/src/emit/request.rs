@@ -146,7 +146,7 @@ impl Emitter<'_> {
         if !r.assert.is_empty() {
             options.push((Some("check".into()), self.value(&r.assert)?));
         }
-        for (key, value) in &passed_through(r, !after_code.is_empty())? {
+        for (key, value) in &passed_through(r)? {
             options.push((Some(key.clone()), self.data(value)?));
         }
         // The engine keeps what is extracted in `vu.vars`, before `after` runs.
@@ -181,8 +181,8 @@ impl Emitter<'_> {
 }
 
 /// What a request passes on as written: its options that have no form of their own in the
-/// call, in the order imports have always printed them, omitting retention overrides when an imported hook needs the body.
-fn passed_through(r: &Request, has_after: bool) -> Result<Map<String, Value>, String> {
+/// call, in the order imports have always printed them.
+fn passed_through(r: &Request) -> Result<Map<String, Value>, String> {
     let Value::Object(mut map) = data_of(r)? else {
         return Err("Invalid request".into());
     };
@@ -196,9 +196,6 @@ fn passed_through(r: &Request, has_after: bool) -> Result<Map<String, Value>, St
         "encoding",
     ] {
         map.remove(key);
-    }
-    if has_after {
-        map.remove("response");
     }
     map.remove("method");
     if map.remove("url").is_none() {

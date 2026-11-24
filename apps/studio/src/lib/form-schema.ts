@@ -45,7 +45,7 @@ export function variantIndex(s: FormSchema, value: unknown, variants: FormSchema
   return index < 0 ? 0 : index;
 }
 export function fieldLabel(key: string): string {
-  const labels: Record<string,string> = {in:'Input', not:'Negated checks', equals:'Equals', status:'HTTP status', contains:'Contains text', notContains:'Does not contain', regex:'Regular expression', jsonpath:'JSONPath', css:'CSS selector', xpath:'XPath', header:'Header', boundary:'Left / right boundaries', namespaces:'XML namespaces', fragment:'Return XML fragment', required:'Fail if no match', default:'Fallback value', compat:'Additional variable names', from:'Source', which:'Which match', as:'Variable', of:'Percent', for:'Duration', by:'Choose by', maxConnectionsPerHost:'Connections per host', response:'Retain response', report:'Record results', perUser:'Independent per user'};
+  const labels: Record<string,string> = {in:'Input', not:'Negated checks', equals:'Equals', status:'HTTP status', contains:'Contains text', notContains:'Does not contain', regex:'Regular expression', jsonpath:'JSONPath', css:'CSS selector', xpath:'XPath', header:'Header', boundary:'Left / right boundaries', namespaces:'XML namespaces', fragment:'Return XML fragment', required:'Fail if no match', default:'Fallback value', compat:'Additional variable names', from:'Source', which:'Which match', as:'Variable', of:'Percent', for:'Duration', by:'Choose by', maxConnectionsPerHost:'Connections per host', report:'Record results', perUser:'Independent per user'};
   return labels[key] ?? key.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => `${a} ${b.toLowerCase()}`).replace(/\b(url|http|csv|tls|dns|json|xml)\b/g, w => w.toUpperCase()).replace(/^./, c => c.toUpperCase());
 }
 export function propertyLabel(key: string, child: FormSchema): string {
@@ -60,14 +60,14 @@ export function variantLabel(s: FormSchema): string {
 const documentedDefaults: Record<string, unknown> = {
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
-  'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
-  'request.response': 'Analysis and validation only', 'request.report': 'always',
+  'http.maxConnectionsPerHost': 6,
+  'request.report': 'always',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;
   const field = path.at(-1);
-  if (path.at(-2) === 'request' && ['timeout','connectTimeout','version','keepAlive','followRedirects'].includes(String(field))) {
+  if (path.at(-2) === 'request' && ['timeout','connectTimeout','version','followRedirects'].includes(String(field))) {
     return documentedDefaults['http.' + (field === 'timeout' ? 'responseTimeout' : field)];
   }
   return documentedDefaults[path.slice(-2).join('.')];

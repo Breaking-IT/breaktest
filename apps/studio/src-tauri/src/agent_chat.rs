@@ -443,8 +443,7 @@ fn environment(agent: &str, engine: &Path) -> Vec<(String, String)> {
 /// nothing that would stop to ask. Codex gets a writable sandbox for the project folder with
 /// network (validation reaches the target host); Claude Code the file tools with edits
 /// confined to the project folder plus the engine's `check` and `validate` (`dontAsk` denies
-/// the rest). The others as close as their CLIs allow: Gemini edits in its workspace and runs
-/// only the engine commands; Cursor runs in its sandbox confined to the workspace; Copilot
+/// the rest). The others as close as their CLIs allow: Cursor runs in its sandbox confined to the workspace; Copilot
 /// writes within the working directory with only the BreakTest server; Pi has no shell (it
 /// cannot confine one). OpenCode's permissions come from `environment`. Antigravity has no
 /// permission flags Studio could verify; `agents.json` tells the user what each cannot confine.
@@ -513,21 +512,6 @@ fn arguments(
             "--workspace".into(),
             root.to_string_lossy().into(),
         ],
-        // auto_edit approves edits in the workspace; other shell commands are denied headless.
-        "gemini" => [
-            "--output-format",
-            "stream-json",
-            "--approval-mode",
-            "auto_edit",
-        ]
-        .map(String::from)
-        .into_iter()
-        .chain(
-            engine_shell(engine)
-                .into_iter()
-                .flat_map(|c| ["--allowed-tools".into(), format!("run_shell_command({c})")]),
-        )
-        .collect(),
         "antigravity" => ["--output-format", "stream-json"]
             .map(String::from)
             .to_vec(),
@@ -901,11 +885,11 @@ fn turn_command(
     args: Vec<String>,
     instruction: String,
 ) -> Command {
-    let mut command = Command::new(executable);
+    let mut command = crate::agents::command(executable);
     command
         .args(args)
         .arg(match agent {
-            "gemini" | "antigravity" | "copilot" => "-p",
+            "antigravity" | "copilot" => "-p",
             _ => "--",
         })
         .arg(instruction)
@@ -1142,7 +1126,7 @@ mod tests {
     #[test]
     fn every_agent_has_an_exact_confined_command_line() {
         let mcp = r#"["mcp","--root","/p","--project","/p/breaktest.config.ts"]"#;
-        let expected: [(&str, Vec<String>, &[&str]); 8] = [
+        let expected: [(&str, Vec<String>, &[&str]); 7] = [
             ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "-c", "model_reasoning_effort=\"low\"", "-c"].map(String::from).into_iter()
                 .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
             ("claude", ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
@@ -1151,7 +1135,6 @@ mod tests {
             ("pi", ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(), &["--session", "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b"]),
             ("opencode", ["run", "--format", "json", "--dir", "/p"].map(String::from).to_vec(), &["--session", "s-1"]),
             ("cursor", ["--print", "--output-format", "stream-json", "--sandbox", "enabled", "--workspace", "/p"].map(String::from).to_vec(), &["--resume", "s-1"]),
-            ("gemini", ["--output-format", "stream-json", "--approval-mode", "auto_edit", "--allowed-tools", "run_shell_command(/opt/bt guide)", "--allowed-tools", "run_shell_command(/opt/bt check)", "--allowed-tools", "run_shell_command(/opt/bt validate)"].map(String::from).to_vec(), &["--resume", "s-1"]),
             ("antigravity", ["--output-format", "stream-json"].map(String::from).to_vec(), &["--conversation", "s-1"]),
             ("copilot", ["--silent", "--allow-tool=breaktest", "--allow-tool=write"].map(String::from).into_iter()
                 .chain([format!(r#"--additional-mcp-config={{"mcpServers":{{"breaktest":{{"type":"local","command":"/opt/bt","args":{mcp},"tools":["*"],"timeout":130000}}}}}}"#)]).collect(), &["--session-id", "s-1"]),
@@ -1219,7 +1202,7 @@ mod tests {
                 "Fix it".into(),
             );
             assert_eq!(command.get_current_dir(), Some(Path::new("/p")), "{agent}");
-            let separator = if matches!(agent, "gemini" | "antigravity" | "copilot") {
+            let separator = if matches!(agent, "antigravity" | "copilot") {
                 "-p"
             } else {
                 "--"
@@ -1238,7 +1221,7 @@ mod tests {
             );
             assert_eq!(
                 command.get_envs().count(),
-                usize::from(agent == "opencode"),
+                1 + usize::from(agent == "opencode"),
                 "{agent}"
             );
         }

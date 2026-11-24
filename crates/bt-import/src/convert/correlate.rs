@@ -54,6 +54,8 @@ pub(super) fn recorded(
     plan: &mut Value,
     recordings: &HashMap<String, Recorded>,
     report: &mut Report,
+    recording_links: &mut Vec<(String, usize)>,
+    namespace: &str,
 ) {
     let mut requests = Vec::new();
     super::request::requests(plan, &mut requests);
@@ -66,6 +68,13 @@ pub(super) fn recorded(
         .collect();
     if recordings.is_empty() || ids.iter().all(Option::is_none) {
         return;
+    }
+    for (request, id) in requests.iter_mut().zip(&ids) {
+        if let Some(recorded) = id.as_ref().and_then(|id| recordings.get(id)) {
+            let id = super::recording_id(namespace, recording_links.len());
+            request.insert("id".into(), id.clone().into());
+            recording_links.push((id, recorded.history_index));
+        }
     }
     let exchanges: Vec<Exchange> = requests
         .iter_mut()

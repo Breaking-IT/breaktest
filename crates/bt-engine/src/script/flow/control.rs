@@ -269,7 +269,11 @@ pub(in crate::script) fn sleep_callback(
     let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) else {
         return;
     };
-    ops.ops.borrow_mut().push(Op::Sleep { resolver, delay });
+    ops.ops.borrow_mut().push(Op::Sleep {
+        resolver,
+        delay,
+        tx,
+    });
 }
 pub(in crate::script) fn tx_begin_callback(
     scope: &mut v8::PinScope,
@@ -291,6 +295,7 @@ pub(in crate::script) fn tx_begin_callback(
         ops.tx_pending.borrow_mut().resize(index as usize + 1, 0);
     }
     ops.ops.borrow_mut().push(Op::TxBegin {
+        timing: host::arg(scope, &args, 3),
         index,
         name,
         parent,

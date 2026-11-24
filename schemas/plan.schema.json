@@ -537,17 +537,6 @@
           "format": "uint32",
           "minimum": 0
         },
-        "response": {
-          "description": "Default response body retention. Omitted: keep only for analysis/validation.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ResponsePolicy"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "baseUrl": {
           "description": "Prefix for requests that give a `path`.",
           "type": [
@@ -593,13 +582,6 @@
             {
               "type": "null"
             }
-          ]
-        },
-        "keepAlive": {
-          "description": "Keep connections open between requests. Default true.",
-          "type": [
-            "boolean",
-            "null"
           ]
         },
         "sourceAddress": {
@@ -672,14 +654,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "ResponsePolicy": {
-      "description": "Retain response bodies after assertions, extractors and hooks have read them.",
-      "type": "string",
-      "enum": [
-        "discard",
-        "keepOnError"
-      ]
     },
     "HttpVersion": {
       "type": "string",
@@ -1155,17 +1129,6 @@
           },
           "description": "Scoped fixed host addresses, merged over the profile's."
         },
-        "response": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ResponsePolicy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body."
-        },
         "report": {
           "anyOf": [
             {
@@ -1307,13 +1270,6 @@
             "null"
           ],
           "description": "Character set used to encode the body and form fields, for example `ISO-8859-1`.\nDefault UTF-8."
-        },
-        "keepAlive": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Close the connection after this request (`false`), overriding the profile."
         },
         "connectTimeout": {
           "anyOf": [

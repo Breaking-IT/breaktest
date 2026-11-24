@@ -224,6 +224,38 @@ fn js(code: &str) -> Fixture {
     )
 }
 #[test]
+fn jmx_date_and_transaction_timing_modes_run_in_typescript() {
+    let f = js(r#"
+        if (timeShift('yyyy-MM-dd','-P30D','2024-03-30') !== '2024-02-29') throw Error('date shift');
+        await vu.transaction('sum', async () => {
+            await vu.transaction('nested', async () => vu.sample('one', 17));
+            await vu.sleep('40ms');
+            vu.sample('two', 25);
+        }, { timing: 'sumSamples' });
+        await vu.transaction('wall', async () => {
+            await vu.transaction('without pauses', async () => {
+                await vu.parallel([() => vu.sleep('50ms'), () => vu.sleep('50ms')]);
+            }, { timing: 'excludeTimers' });
+        });
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    let report = s.to_json();
+    let elapsed = |name| {
+        report["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["avgMs"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(elapsed("sum"), 42.0);
+    assert!(elapsed("wall") - elapsed("without pauses") >= 40.0);
+}
+
+#[test]
 fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
     let f = js(r#"
         let tries = 0;
@@ -393,7 +425,7 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
     assert_eq!(entries(&from_data), entries(&from_project));
 }
 #[test]
-fn after_reads_the_body_by_default_and_respects_explicit_discard() {
+fn consumed_results_and_after_hooks_retain_bodies_even_with_legacy_policies() {
     let f = js(r#"
         await vu.get('/json',{name:'manual',after(r,s){
             if(r.json().order.id!==42) throw new Error('bad body');
@@ -401,17 +433,14 @@ fn after_reads_the_body_by_default_and_respects_explicit_discard() {
             s.fail('manual failure');
         }});
         await vu.get('/json',{name:'unretained',response:'discard',after(r,s){r.text();}});
+        const response=await vu.get('/json',{response:'keepOnError'});
+        if(response.json().order.id!==42) throw new Error('missing assigned body');
         await vu.get('/done');
     "#);
     let s = run(&f);
-    assert_eq!(s.errors(), 2, "{:?}", reasons(&s));
-    assert_eq!(paths(&f).len(), 3);
+    assert_eq!(s.errors(), 1, "{:?}", reasons(&s));
+    assert_eq!(paths(&f).len(), 4);
     assert!(reasons(&s).iter().any(|r| r.contains("manual failure")));
-    assert!(
-        reasons(&s)
-            .iter()
-            .any(|r| r.contains("BodyUnavailableError"))
-    );
 }
 #[test]
 fn parallel_transactions_have_independent_parentage() {
@@ -467,7 +496,7 @@ fn validation_events_include_dynamic_extractions_without_panicking() {
 fn js_module(source: &str) -> Fixture {
     flow_fixture(
         &format!("\"use flow\";\n{source}\n"),
-        serde_json::json!({"flow": "main", "loops": 2}),
+        serde_json::json!({"flow": "main", "loops": 2, "newUserEachIteration": false}),
     )
 }
 #[test]
@@ -1131,7 +1160,7 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
                 await vu.get(path,{{name:'pool-'+(n%3),headers:{{Cookie:'d='+n+'-'+vu.iteration}}}});
             }}
         }});
-        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2,newUserEachIteration:false}}]}}}}}});
     "#,
         base = serde_json::to_string(&base).unwrap()
     );
@@ -1242,7 +1271,7 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
             if(vu.vars.unknown!==undefined)throw new Error('unknown name has a value');
             await vu.get(`/done?sent=${{vu.vars.who}}-${{vu.vars.par}}`);
         }});
-        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2,newUserEachIteration:false}}]}}}}}});
     "#,
         base = serde_json::to_string(&base).unwrap()
     );
@@ -1316,7 +1345,7 @@ fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
             if(!failures[1].includes('query parameter "token" is undefined'))throw new Error(failures[1]);
             if(!failures[2].includes('request path is undefined'))throw new Error(failures[2]);
         }});
-        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2,newUserEachIteration:false}}]}}}}}});
     "#,
         base = serde_json::to_string(&base).unwrap()
     );
@@ -1710,7 +1739,7 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
                     || reply.bytes()[0] !== 0 || reply.bytes()[1] !== 255) throw Error("damaged datagram");
             });
         });
-        export default defineProject({profiles:{local:{default:true,http:{hosts:{"datagram.test":"localhost"}}}},tests:{test:{duration:"8s",flows:[{flow:main,stages:[{users:2}],loops:2}]}}});
+        export default defineProject({profiles:{local:{default:true,http:{hosts:{"datagram.test":"localhost"}}}},tests:{test:{duration:"8s",flows:[{flow:main,stages:[{users:2}],loops:2,newUserEachIteration:false}]}}});
     "#.replace("PORT", &port.to_string());
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
@@ -2124,7 +2153,7 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
             }
             await vu.parallel([()=>exercise("orders"),()=>exercise("prices")]);
         });
-        export default defineProject({name:"ws",profiles:{local:{cookies:true}},tests:{test:{profile:"local",duration:"10s",flows:[{flow:main,loops:2,stages:[{users:2}]}]}}});
+        export default defineProject({name:"ws",profiles:{local:{cookies:true}},tests:{test:{profile:"local",duration:"10s",flows:[{flow:main,loops:2,newUserEachIteration:false,stages:[{users:2}]}]}}});
     "#.replace("ADDRESS",&address.to_string()).replace("COOKIE_CHECK_URL", &f.base);
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, src).unwrap();
@@ -2334,7 +2363,7 @@ fn sse_each_vu_consumes_its_setup_streams_across_iterations() {
                     throw Error("event crossed a VU, stream, or iteration");
             }
         });
-        export default defineProject({tests:{test:{duration:"5s",flows:[{flow:main,stages:[{users:4}],loops:3}]}}});
+        export default defineProject({tests:{test:{duration:"5s",flows:[{flow:main,stages:[{users:4}],loops:3,newUserEachIteration:false}]}}});
     "#.replace("BASE",&serde_json::to_string(&fixture.base).unwrap());
     let path = fixture.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();

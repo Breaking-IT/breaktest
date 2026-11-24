@@ -149,6 +149,7 @@ impl Emitter<'_> {
             if empty {
                 return Ok(());
             }
+            let checkpoint = self.checkpoint();
             let mut code = String::new();
             match group.filter(|_| imported) {
                 Some(group) => {
@@ -165,6 +166,8 @@ impl Emitter<'_> {
                 }
                 None => self.step(inner, &mut code, 0)?,
             }
+            // Keep guidance in the disabled code without counting it as active manual work.
+            self.rewind(checkpoint);
             if !code.trim().is_empty() {
                 line(out, depth, "{ // bt:off");
                 for part in code.lines() {
@@ -177,6 +180,30 @@ impl Emitter<'_> {
         match step {
             Step::Disabled(_) => unreachable!("handled above"),
             Step::Request(request) => self.request(request)?.statement(out, depth),
+            Step::UdpSend(udp) | Step::UdpReceive(udp) => {
+                let mut options = Vec::new();
+                for (key, value) in &udp.options {
+                    let code = match (key.as_str(), value.as_str()) {
+                        ("port" | "bindPort", Some(raw)) => {
+                            Code::Text(format!("Number({})", self.text(raw)?))
+                        }
+                        ("timeout", Some(raw)) if raw.contains("${") => {
+                            let ms = raw.strip_suffix("ms").unwrap_or(raw);
+                            Code::Text(format!("`${{Number({})}}ms`", self.text(ms)?))
+                        }
+                        ("payload", Some(raw)) if udp.hex_payload => {
+                            let payload = self.text(raw)?;
+                            Code::Text(format!(
+                                "((hex: string) => {{\n    if (!/^(?:[0-9a-f]{{2}})*$/i.test(hex)) {{\n        throw new Error(\"Invalid hex UDP payload\");\n    }}\n    return Uint8Array.from(hex.match(/../g) ?? [], pair => parseInt(pair, 16));\n}})({payload})"
+                            ))
+                        }
+                        _ => self.value(value)?,
+                    };
+                    options.push((Some(key.clone()), code));
+                }
+                let options = Code::Object(options).print(0, depth * 4 + 18);
+                line(out, depth, &format!("await vu.{}({options});", step.kind()));
+            }
             Step::Think(think) => self.sleep(think, out, depth)?,
             Step::Transaction(transaction) => self.transaction(transaction, out, depth)?,
             Step::Parallel(parallel) => {

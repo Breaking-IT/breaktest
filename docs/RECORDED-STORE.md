@@ -5,7 +5,12 @@ project) gives every request a readable `id` (`api-csrf`) and keeps what was rec
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
 
-Code: `crates/bt-import/src/recorded.rs`.
+BreakTest JMX imports use the root `testplan.jmx` and skip archived plan versions. For each
+recording manifest linked by the current plan, the importer saves the active capture under
+`recorded/history/`. When a manifest has no active capture ID, it uses the last capture.
+Samplers with only an exchange ID import matching exchanges from current captures. Expanded
+module calls receive distinct request IDs. Studio’s **Recordings** dialog lets you inspect
+a stored request or response before running the plan. Orphan cleanup preserves capture history.
 
 ## Where
 

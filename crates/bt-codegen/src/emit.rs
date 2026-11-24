@@ -384,6 +384,9 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
             "\n{head}{}, async (vu) => {{\n",
             Code::Object(members).print(0, head.len() + 16)
         ));
+        if flow.clear_cookies {
+            line(&mut body, 1, "vu.cookies.clear();");
+        }
         emitter.nested(Some(&label), Some(false), || {
             emitter.steps(&flow.steps, &mut body, 1)
         })?;

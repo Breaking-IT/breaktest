@@ -42,12 +42,38 @@ pub enum Abort {
 
 /// A running transaction: what its steps add up to.
 struct Tx {
+    sum_samples: bool,
+    sample_time: Cell<Duration>,
+    exclude_timers: bool,
+    // Timer pauses of concurrent branches overlap and can finish out of start order.
+    intervals: Option<RefCell<Vec<(Instant, Instant)>>>,
     started: Instant,
     id: String,
     name: String,
     failed: Cell<bool>,
     sent: Cell<u64>,
     received: Cell<u64>,
+}
+
+impl Tx {
+    fn add_interval(&self, start: Instant, end: Instant) {
+        if let Some(intervals) = &self.intervals {
+            let mut spans = intervals.borrow_mut();
+            let first = spans.partition_point(|&(_, b)| b < start);
+            let last = spans.partition_point(|&(a, _)| a <= end);
+            let merged = if last > first {
+                (start.min(spans[first].0), end.max(spans[last - 1].1))
+            } else {
+                (start, end)
+            };
+            spans.splice(first..last, [merged]);
+        }
+    }
+
+    fn add_sample(&self, elapsed: Duration) {
+        self.sample_time
+            .set(self.sample_time.get().saturating_add(elapsed));
+    }
 }
 
 impl<'a> Sample<'a> {

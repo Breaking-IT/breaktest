@@ -61,6 +61,7 @@ globalThis.cookies = freeze({
 // Dates in Java's pattern letters (yyyy-MM-dd HH:mm:ss.SSS), in the machine's time zone.
 const millis = (date) => (date === undefined ? Date.now() : date instanceof Date ? date.getTime() : Number(date));
 globalThis.format = (date, pattern) => __date(0, millis(date), text(pattern));
+globalThis.timeShift = (pattern, amount, base = "") => __date(2, text(amount), text(pattern), text(base));
 globalThis.parseDate = (value, pattern) => new Date(__date(1, text(value), text(pattern)));
 
 globalThis.atob = (data) => __base64(0, text(data));
@@ -502,8 +503,10 @@ const FlowVu = freeze({
             undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
-    async transaction(name, body) {
-        const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1);
+    async transaction(name, body, options = {}) {
+        const timing = options.timing ?? "elapsed";
+        if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
+        const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         let pending, value, error, failed=false;
         flowContextSet(nested);

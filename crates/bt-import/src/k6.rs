@@ -1,4 +1,6 @@
 //! Conservative k6 source converter. It does not execute k6 and diagnoses unsupported APIs.
+mod headers;
+mod requests;
 use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
@@ -14,6 +16,28 @@ pub struct Converted {
     pub source: String,
     pub notes: Vec<String>,
 }
+/// Convert a script to a standalone project without replacing an existing file.
+pub fn convert_file(
+    script: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    let source =
+        std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
+    let converted = convert(&source).map_err(|errors| errors.join("\n"))?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
+    file.write_all(converted.source.as_bytes())
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    file.persist_noclobber(out)
+        .map_err(|e| format!("{}: {}", out.display(), e.error))?;
+    Ok(converted.notes)
+}
+
 #[derive(Clone)]
 struct Function {
     start: usize,
@@ -141,11 +165,30 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 }
 pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
+    convert_script(source, "convertedFlow", None)
+}
+
+/// Emit a flow module and its scenario workloads for an existing Studio project.
+pub fn convert_module(source: &str, export: &str) -> Result<Converted, Vec<String>> {
+    convert_script(source, export, Some(export))
+}
+
+fn convert_script(
+    source: &str,
+    export: &str,
+    module_name: Option<&str>,
+) -> Result<Converted, Vec<String>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.iter().map(ToString::to_string).collect());
     }
+    let program = allocator.alloc(parsed.program);
+    let semantics = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    let headers = headers::Headers::collect(&semantics);
     let mut scan = Scan {
         source,
         functions: vec![],
@@ -158,7 +201,7 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
         imports: vec![],
         module_bindings: HashSet::new(),
     };
-    for statement in &parsed.program.body {
+    for statement in &program.body {
         match statement {
             Statement::ImportDeclaration(import) => {
                 scan.imports
@@ -206,9 +249,25 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
                     scan.errors
                         .push("Default export must be a function declaration".into());
                 }
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                    &default.declaration
+                    && let Some(body) = &function.body
+                {
+                    // k6 keeps each VU's identity and iteration counter but resets its cookie jar.
+                    let start = body.span.start as usize + 1;
+                    scan.edits
+                        .push((start, start, "\n  vu.cookies.clear();\n".into()));
+                }
                 let span = default.declaration.span();
                 scan.main = Some((span.start as usize, span.end as usize));
-                scan.edits.push((default.span.start as usize,span.start as usize,"export const convertedFlow = flow({name: 'Imported k6', onError: 'continue'}, ".into()));
+                scan.edits.push((
+                    default.span.start as usize,
+                    span.start as usize,
+                    format!(
+                        "export const {export} = flow({{name: {}, onError: 'continue', newUserEachIteration: false}}, ",
+                        bt_plan::ts_syntax::quote(module_name.unwrap_or("Imported k6"))
+                    ),
+                ));
                 scan.edits
                     .push((span.end as usize, span.end as usize, ");".into()));
             }
@@ -243,8 +302,17 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
                             oxc_ast::ast::Expression::ObjectExpression(_)
                                 | oxc_ast::ast::Expression::ArrayExpression(_)
                         )
-                    }) {
-                        scan.errors.push("Mutable module state objects/arrays must move to vu.state before conversion".into());
+                    }) && !d
+                        .id
+                        .get_binding_identifier()
+                        .and_then(|id| id.symbol_id.get())
+                        .is_some_and(|id| headers.constants.contains(&id))
+                    {
+                        let span = d.id.span();
+                        let name = &source[span.start as usize..span.end as usize];
+                        scan.errors.push(format!(
+                            "Mutable module state `{name}` needs per-user storage in vu.state"
+                        ));
                     }
                     let span = d.id.span();
                     let name = &source[span.start as usize..span.end as usize];
@@ -265,7 +333,7 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
     if scan.main.is_none() {
         scan.errors.push("Missing default flow function".into());
     }
-    scan.visit_program(&parsed.program);
+    scan.visit_program(program);
     for (_, _, callee, _, _) in &scan.calls {
         let root = callee.split(['.', '[']).next().unwrap_or(callee);
         if scan.module_bindings.contains(root) && callee != root {
@@ -295,9 +363,6 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
                 scan.errors
                     .push("k6 HTTP/sleep/group at module scope is unsupported".into());
             }
-        }
-        if callee == "check" {
-            scan.errors.push("Convert k6 check() to native check options or after(response,sample) before importing; post-request checks cannot change an already published sample".into());
         }
     }
     loop {
@@ -344,6 +409,7 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
         }
         let callee_end = *start + callee.len();
         if let Some(method) = callee.strip_prefix("http.") {
+            let method = if method == "del" { "delete" } else { method };
             if method == "batch" {
                 scan.edits
                     .push((*start, callee_end, "await __batch".into()));
@@ -406,6 +472,12 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
         .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
         .map(|(s, e, v)| (s, e, v.to_string()))
         .collect();
+    let header_edits: Vec<_> = headers
+        .edits
+        .into_iter()
+        .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
+        .collect();
+    scan.edits.extend(header_edits);
     scan.edits.extend(environment_edits);
     if !scan.errors.is_empty() {
         scan.errors.sort();
@@ -426,34 +498,81 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
         cursor = end;
     }
     out.push_str(&source[cursor..]);
+    let out = requests::lower(&out).map_err(|e| vec![e])?;
     let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
-    let notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    let mut notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    if scan.calls.iter().any(|(_, _, name, _, _)| name == "check") {
+        notes.push("Converted k6 checks are native BreakTest request assertions. A failed assertion counts as a failed request in BreakTest reports.".into());
+    }
+    let workloads = format!("__tests(typeof options === 'undefined' ? {{}} : options,{export})");
+    let declaration = if module_name.is_some() {
+        format!(
+            "export const k6Workloads: Parameters<typeof defineProject>[0]['tests'] = {workloads};"
+        )
+    } else {
+        format!("export default defineProject({{name:'Imported k6',tests:{workloads}}});")
+    };
+    let batch = out.contains("await __batch");
+    let mut helpers = String::new();
+    if batch || out.contains("...__params(") {
+        helpers.push_str(PARAMS);
+    }
+    if batch || out.contains("__response(") {
+        helpers.push_str(RESPONSE);
+    }
+    if batch {
+        helpers.push_str(BATCH);
+    }
+    if out.contains("await __sleep(") {
+        helpers.push_str(SLEEP);
+    }
     Ok(Converted {
-        source: format!(
-            "{prefix}{out}\n{HELPERS}\nexport default defineProject({{name:'Imported k6',tests:__tests(typeof options === 'undefined' ? {{}} : options,convertedFlow)}});\n"
-        ),
+        source: format!("{prefix}{out}\n{helpers}{WORKLOADS}\n{declaration}\n"),
         notes,
     })
 }
-const HELPERS: &str = r#"
+const PARAMS: &str = r#"
 function __params(p = {}) {
   for (const key of Object.keys(p)) if (!['headers','tags','timeout','responseType'].includes(key)) throw new Error('Unsupported k6 request option: '+key);
   if (p.tags && Object.keys(p.tags).some(key=>key!=='name')) throw new Error('Custom k6 tags require manual conversion');
-  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout,response:p.responseType==='none'||options.discardResponseBodies?'discard':undefined};
+  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout};
 }
-async function __request(vu, method, url, bodyOrParams, params) {
-  const bodyMethod=['POST','PUT','PATCH'].includes(method);
-  const response=await vu.request(method,url,{...__params(bodyMethod?params:bodyOrParams),...(bodyMethod?{body:bodyOrParams}:{})});
+"#;
+const RESPONSE: &str = r#"
+function __response(response) {
   return new Proxy(response,{get(target,key){if(key==='body')return target.text();const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
 }
+"#;
+const SLEEP: &str = r#"
 function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
-function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named k6 batches require manual conversion');return vu.parallel(requests.map(item=>()=>typeof item==='string'?__request(vu,'GET',item):Array.isArray(item)?__request(vu,item[0],item[1],item[2],item[3]):__request(vu,item.method||'GET',item.url,['POST','PUT','PATCH'].includes(item.method)?item.body:item.params,item.params)),{concurrency:options.batch||20});}
+"#;
+const BATCH: &str = r#"
+async function __request(vu, method, url, body, params) {
+  const response = await vu.request(method, url, {...__params(params), ...(body == null ? {} : {body})});
+  return __response(response);
+}
+function __batch(vu, requests) {
+  if (!Array.isArray(requests)) throw new Error('Named k6 batches require manual conversion');
+  const branches = requests.map(item => () => {
+    if (typeof item === 'string') return __request(vu, 'GET', item);
+    if (Array.isArray(item)) return __request(vu, item[0], item[1], item[2], item[3]);
+    return __request(vu, item.method || 'GET', item.url, item.body, item.params);
+  });
+  return vu.parallel(branches, {concurrency: (typeof options !== 'undefined' && options.batch) || 20});
+}
+"#;
+const WORKLOADS: &str = r#"
 function __tests(options,flow) {
-  for(const key of Object.keys(options))if(!['vus','duration','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
+  for(const key of Object.keys(options))if(!['vus','duration','iterations','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
   if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');
   if(options.insecureSkipTLSVerify)throw new Error('Remove insecureSkipTLSVerify after selecting the explicit BreakTest TLS verification setting');
-  if(options.batchPerHost)throw new Error('k6 batchPerHost requires explicit per-host policy review');
+  if(options.batchPerHost && options.batchPerHost < (options.batch || 20))throw new Error('k6 batchPerHost requires explicit per-host policy review');
   const tests={};
+  if(options.iterations !== undefined) {
+    if(options.scenarios || options.duration || (options.vus ?? 1) !== 1 || !Number.isSafeInteger(options.iterations) || options.iterations < 1)
+      throw new Error('The k6 iterations shortcut requires one user and a positive iteration count; shared iterations across users require manual conversion');
+    return {default:{duration:'10m',flows:[{flow,loops:options.iterations,stages:[{users:1}]}]}};
+  }
   const scenarios=options.scenarios||{default:{executor:'constant-vus',vus:options.vus||1,duration:options.duration||'30s'}};
   for(const [name,s]of Object.entries(scenarios)){
     for(const key of Object.keys(s))if(!['executor','vus','duration'].includes(key))throw new Error('Unsupported k6 scenario option: '+key);

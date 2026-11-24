@@ -63,8 +63,8 @@ impl Converter<'_> {
         }
     }
 
-    /// CSV Data Set Config: becomes a `csv` step at the start of its flow.
-    pub(super) fn csv(&mut self, element: &Element) {
+    /// Reading options shared by profile files and flow-local CSV steps.
+    pub(super) fn csv(&mut self, element: &Element) -> Value {
         let mut notes: Vec<String> = Vec::new();
         let file = self.file(element.text("filename"), "data", &mut notes);
         let delimiter = match element.text("delimiter") {
@@ -89,10 +89,10 @@ impl Converter<'_> {
         if !element.flag("quotedData", false) {
             csv.insert("quoted".into(), json!(false));
         }
+        if element.flag("randomOrder", false) {
+            csv.insert("order".into(), json!("random"));
+        }
         if element.class == "RandomCSVDataSetConfig" {
-            if element.flag("randomOrder", false) {
-                csv.insert("order".into(), json!("random"));
-            }
             if element.flag("independentListPerThread", false) {
                 csv.insert("sharing".into(), json!("user"));
             }
@@ -123,7 +123,6 @@ impl Converter<'_> {
                 notes.push("at the end of the file JMeter keeps the last values; the plan starts again from the top".into());
             }
         }
-        self.data.push(json!({ "csv": csv }));
         self.record(
             element,
             if notes.is_empty() {
@@ -132,6 +131,7 @@ impl Converter<'_> {
                 Outcome::Review(notes.join("; "))
             },
         );
+        Value::Object(csv)
     }
 }
 

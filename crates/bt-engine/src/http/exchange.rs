@@ -280,6 +280,16 @@ impl Client {
                 }
                 if let Transport::Lean(lean) = &mut conn.transport {
                     let mut headers = self.headers(request, &origin, true, true)?;
+                    let close_after_reply =
+                        headers
+                            .get_all(http::header::CONNECTION)
+                            .iter()
+                            .any(|value| {
+                                value
+                                    .as_bytes()
+                                    .split(|b| *b == b',')
+                                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
+                            });
                     if ntlm.is_some() {
                         headers.remove(http::header::CONNECTION);
                     }
@@ -369,7 +379,7 @@ impl Client {
                                 );
                             }
                             self.note_alt_svc(&origin, &reply.headers);
-                            if !request.keep_alive || (ntlm.is_some() && reply.status == 401) {
+                            if close_after_reply || (ntlm.is_some() && reply.status == 401) {
                                 lean.closed = true;
                             }
                             let (status, headers, sent, received) =
@@ -587,7 +597,7 @@ impl Client {
                 .as_ref()
                 .map_or(0, |r| Arc::as_ptr(r) as usize),
         };
-        let headers = self.headers(request, &origin, false, true)?;
+        let headers = self.multiplexed_headers(request, &origin)?;
         let sent =
             (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len())
                 as u64

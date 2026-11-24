@@ -5,7 +5,6 @@ use super::*;
 #[derive(Clone)]
 pub struct Request {
     pub auth: Option<Vec<AuthRule>>,
-    pub response: Option<m::ResponsePolicy>,
     pub report: m::ReportPolicy,
     pub route: Option<Arc<crate::settings::HttpSettings>>,
     pub header_names: Option<Arc<std::collections::HashMap<HeaderName, String>>>,
@@ -162,7 +161,6 @@ impl Compiler<'_> {
         let auth = flow_auth.map(|rules| self.auth(&rules));
         Some(Request {
             auth,
-            response: settings.http.response,
             report: m::ReportPolicy::Always,
             route,
             header_names,
@@ -217,7 +215,6 @@ impl Compiler<'_> {
                 }
             });
         crate::settings::HttpSettings {
-            keep_alive: http.keep_alive.unwrap_or(true),
             // Script flows can issue concurrent requests even without an explicit limit.
             // Use the HTTP/1 pool default and negotiate multiplexing for HTTP/2 and HTTP/3.
             max_connections_per_host: http

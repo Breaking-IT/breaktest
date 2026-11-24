@@ -3,38 +3,28 @@
 use super::*;
 
 impl Client {
+    /// HTTP/2 and HTTP/3 do not carry HTTP/1 connection-specific fields.
+    pub(super) fn multiplexed_headers(
+        &self,
+        request: &Prepared,
+        origin: &Origin,
+    ) -> Result<HeaderMap, String> {
+        let mut headers = self.headers(request, origin, false, true)?;
+        strip_connection_headers(&mut headers);
+        Ok(headers)
+    }
+
     pub(super) fn build_h2(
         &self,
         request: &Prepared,
         origin: &Origin,
     ) -> Result<(Request<Bytes>, u64), String> {
-        let mut headers = self.headers(request, origin, false, true)?;
+        let mut headers = self.multiplexed_headers(request, origin)?;
         let sent = (request.method.as_str().len()
             + request.url[url::Position::BeforePath..url::Position::AfterQuery].len()
             + 12) as u64
             + request.body.len() as u64
             + header_bytes(&headers);
-        for name in [
-            "keep-alive",
-            "proxy-connection",
-            "transfer-encoding",
-            "upgrade",
-        ] {
-            headers.remove(name);
-        }
-        if headers
-            .get(http::header::TE)
-            .is_some_and(|v| v != "trailers")
-        {
-            headers.remove(http::header::TE);
-        }
-        if let Some(connection) = headers.remove(http::header::CONNECTION)
-            && let Ok(names) = connection.to_str()
-        {
-            for name in names.split(',') {
-                headers.remove(name.trim());
-            }
-        }
         if !request.body.is_empty()
             || !matches!(
                 request.method,
@@ -216,5 +206,58 @@ impl Client {
             );
         }
         Ok(headers)
+    }
+}
+
+fn strip_connection_headers(headers: &mut HeaderMap) {
+    for name in [
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+    if headers.get_all(http::header::TE).iter().any(|value| {
+        !value
+            .as_bytes()
+            .trim_ascii()
+            .eq_ignore_ascii_case(b"trailers")
+    }) {
+        headers.remove(http::header::TE);
+    } else if headers.contains_key(http::header::TE) {
+        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
+    }
+    let names: Vec<_> = headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|b| *b == b','))
+        .filter_map(|token| HeaderName::from_bytes(token.trim_ascii()).ok())
+        .collect();
+    headers.remove(http::header::CONNECTION);
+    for name in names {
+        headers.remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplexed_requests_strip_fields_named_by_each_connection_value() {
+        let mut h = HeaderMap::new();
+        h.append("connection", HeaderValue::from_static("first"));
+        h.append("connection", HeaderValue::from_static("second, third"));
+        for key in ["first", "second", "third"] {
+            h.insert(key, HeaderValue::from_static("hop"));
+        }
+        h.append("te", HeaderValue::from_static("trailers"));
+        h.append("te", HeaderValue::from_static("deflate"));
+        strip_connection_headers(&mut h);
+        assert!(h.is_empty());
+        h.insert("te", HeaderValue::from_static("Trailers"));
+        strip_connection_headers(&mut h);
+        assert_eq!(h["te"], "trailers");
     }
 }

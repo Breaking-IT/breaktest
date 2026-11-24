@@ -557,29 +557,17 @@ impl ImportK6 {
     pub fn run(self, format: Format) -> ExitCode {
         let Self { script, out } = self;
         let result = (|| -> Result<(), String> {
-            let source = std::fs::read_to_string(&script).map_err(|e| e.to_string())?;
-            let converted = bt_import::k6::convert(&source).map_err(|errors| errors.join("\n"))?;
             let out = out.unwrap_or_else(|| script.with_extension("ts"));
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&out)
-                .map_err(|e| format!("{}: {e}", out.display()))?;
-            file.write_all(converted.source.as_bytes())
-                .map_err(|e| e.to_string())?;
+            let notes = bt_import::k6::convert_file(&script, &out)?;
             match format {
                 Format::Text => {
                     println!("{}", out.display());
-                    for note in converted.notes {
+                    for note in notes {
                         eprintln!("review: {note}");
                     }
                 }
                 Format::Json => {
-                    println!(
-                        "{}",
-                        serde_json::json!({"path": out, "review": converted.notes})
-                    )
+                    println!("{}", serde_json::json!({"path": out, "review": notes}))
                 }
             }
             Ok(())

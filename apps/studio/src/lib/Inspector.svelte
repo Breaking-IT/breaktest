@@ -422,7 +422,7 @@
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {data} path={base} {onEdit} inherited={requestDefaults} only={["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"]}/>
+      <SchemaForm {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects"]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}

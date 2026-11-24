@@ -186,6 +186,14 @@ pub(super) fn date_callback(
 ) {
     use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
     let pattern = arg(scope, &args, 2);
+    if op(scope, &args) == 2 {
+        let amount = arg(scope, &args, 1);
+        let base = arg(scope, &args, 3);
+        return match crate::functions::dates::shift(&pattern, &amount, Some(&base)) {
+            Ok(result) => set_text(scope, &mut rv, &result),
+            Err(error) => throw(scope, &error),
+        };
+    }
     let format = match crate::functions::dates::pattern(&pattern) {
         Ok(format) => format,
         Err(error) => return throw(scope, &format!("date pattern `{pattern}`: {error}")),

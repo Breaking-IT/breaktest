@@ -229,11 +229,11 @@ test("an extractor of all matches round-trips through the form", () => {
 });
 
 test("request defaults use the flow's validation profile and HTTP overrides without writing them to the request", () => {
-  const text = source.replace('name: "Recorded"', 'name: "Recorded", profile: "staging", overrides: {http: {keepAlive: false}}');
+  const text = source.replace('name: "Recorded"', 'name: "Recorded", profile: "staging", overrides: {http: {followRedirects: true}}');
   const config = 'export default defineProject({ profiles: { local: { default:true, http:{responseTimeout:"5s"} }, staging:{http:{responseTimeout:"24s", keepAlive:true, followRedirects:false}} } });';
   const request = pick(text, "Login page");
   const model = formModel(text, request, {config})!;
-  assert.deepEqual(model.requestDefaults, {timeout:"24s", keepAlive:false, followRedirects:false});
+  assert.deepEqual(model.requestDefaults, {timeout:"24s", followRedirects:true});
   assert.equal(getIn(model.data, [...model.path, "timeout"]), undefined);
   assert.equal(applyForm(text, text, request, model.data), text);
 });
@@ -244,4 +244,12 @@ test("renaming a DNS override writes a quoted hostname and preserves the literal
   const form=formModel(text,node)!;
   const result=applyForm(text,text,node,setIn(form.data,[...form.path,"http","hosts"],{"benchmark.example":"1.2.3.4"}));
   assert.match(result,/"benchmark\.example":"1\.2\.3\.4"/);
+});
+
+test("adding a flow override preserves an overrides object composed with a spread", () => {
+  const text = source.replace('name: "Recorded"', 'name: "Recorded", overrides: { ...sharedOverrides }');
+  const node = pick(text, "Recorded");
+  const model = formModel(text, node)!;
+  const next = setIn(model.data, [...model.path, "overrides", "http", "followRedirects"], false);
+  assert.throws(() => applyForm(text, text, node, next), /computes its overrides/);
 });

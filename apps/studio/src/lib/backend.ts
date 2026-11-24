@@ -170,6 +170,8 @@ export interface Backend {
    *  text. The browser preview reads it from the file picker. */
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
+  pickK6(): Promise<string | null>;
+  k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
@@ -232,7 +234,7 @@ export interface Backend {
   /** Files and folders under a folder, folders first. */
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
-  deleteFile(path: string): Promise<void>;
+  deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
@@ -289,6 +291,11 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickK6: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "k6 JavaScript", extensions: ["js", "mjs"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    k6Import: (path, manifest) => invoke("k6_import", { path, manifest }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
@@ -324,7 +331,11 @@ async function tauriBackend(): Promise<Transport> {
     readFile,
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
-    deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
+    deleteFile: async (path, entry) => {
+      await invoke("delete_file", { path, entry });
+      revisions.delete(path);
+      if (entry?.directory) for (const file of revisions.keys()) if (file.startsWith(path + "/")) revisions.delete(file);
+    },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, insecure: false }),
@@ -500,6 +511,8 @@ function previewBackend(): Transport {
       return manifest;
     },
     pickHar: async () => "recording.har",
+    pickK6: async () => { throw new Error("Open Studio on your desktop to import a local k6 script."); },
+    k6Import: async () => { throw new Error("k6 conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
     jmxImport: async (_source, manifest) => {
       const path = manifest ?? "shop-plan/breaktest.config.ts";
@@ -556,7 +569,11 @@ function previewBackend(): Transport {
     },
     enableEditorSupport: async () => "Open a local project in Studio to enable editor support on disk.",
     listFiles: async (folder) => previewEntries(files, folder),
-    deleteFile: async (path) => { files.delete(path); },
+    deleteFile: async (path, entry) => {
+      if (entry?.directory) {
+        for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file);
+      } else files.delete(path);
+    },
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false) => {

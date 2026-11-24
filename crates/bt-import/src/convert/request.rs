@@ -186,6 +186,8 @@ impl Converter<'_> {
             return self.other(element);
         }
         let http = &mut scope.http;
+        http.follow_redirects = element.flag("HTTPSampler.follow_redirects", http.follow_redirects);
+        http.auto_redirects = element.flag("HTTPSampler.auto_redirects", http.auto_redirects);
         for (field, name) in [
             (&mut http.protocol, "HTTPSampler.protocol"),
             (&mut http.domain, "HTTPSampler.domain"),
@@ -409,6 +411,9 @@ impl Converter<'_> {
             request.insert("query".into(), Value::Object(query));
         }
 
+        if !element.flag("HTTPSampler.use_keepalive", true) {
+            scope.headers.push(("Connection".into(), "close".into()));
+        }
         let mut headers = merged(&scope.headers);
         if form_header
             && !headers
@@ -428,15 +433,10 @@ impl Converter<'_> {
         }
 
         // How it behaves.
-        let follows = element.flag("HTTPSampler.follow_redirects", true)
-            || element.flag("HTTPSampler.auto_redirects", false);
-        // The engine does not follow redirects unless told to.
-        if follows {
-            request.insert("followRedirects".into(), json!(true));
-        }
-        if !element.flag("HTTPSampler.use_keepalive", true) {
-            request.insert("keepAlive".into(), json!(false));
-        }
+        let follows = element.flag("HTTPSampler.follow_redirects", scope.http.follow_redirects)
+            || element.flag("HTTPSampler.auto_redirects", scope.http.auto_redirects);
+        // Resolve both JMeter flags before removing settings identical to the profile.
+        request.insert("followRedirects".into(), json!(follows));
         for (key, name, inherited) in [
             (
                 "connectTimeout",
@@ -584,13 +584,12 @@ fn transport(element: &Element, request: &mut Map<String, Value>, notes: &mut Ve
     }
     if let Some(mode) = element.given("HTTPSampler.responseProcessingMode") {
         match mode {
-            "STORE_COMPRESSED" | "response_processing_store_compressed" => {}
-            "FETCH_AND_DISCARD" | "response_processing_fetch_discard" => {
-                request.insert("response".into(), json!("discard"));
-            }
-            "STORE_ON_ERROR" | "response_processing_store_on_error" => {
-                request.insert("response".into(), json!("keepOnError"));
-            }
+            "STORE_COMPRESSED"
+            | "response_processing_store_compressed"
+            | "FETCH_AND_DISCARD"
+            | "response_processing_fetch_discard"
+            | "STORE_ON_ERROR"
+            | "response_processing_store_on_error" => {}
             _ => notes.push(
                 "response processing mode is unsupported (MD5 response modes are out of scope)"
                     .into(),

@@ -413,7 +413,7 @@ impl Compiler<'_> {
             new_user_each_iteration: !w.is_open()
                 && w.new_user_each_iteration
                     .or_else(|| self.plan.flows.get(&w.flow)?.new_user_each_iteration)
-                    .unwrap_or(false),
+                    .unwrap_or(true),
         }
     }
 }

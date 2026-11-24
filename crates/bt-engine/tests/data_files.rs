@@ -77,7 +77,7 @@ fn profile_template_functions_and_loops_reach_the_flow() {
 fn csv_header_quoting_multiline_and_eof_are_native() {
     let (_dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {header: true, quoted: true, sharing: 'user', onEnd: 'stopUser'});\nawait vu.get('/headers', {name: `${row.name}/${row.value.length}`});",
-        json!([{"flow": "main", "loops": 4, "stages": [{"users": 2}]}]),
+        json!([{"flow": "main", "loops": 4, "newUserEachIteration": false, "stages": [{"users": 2}]}]),
         "name,value\nfirst,\"a\nb\"\nsecond,\"x, y\"\n",
     );
     assert_eq!(
@@ -87,13 +87,13 @@ fn csv_header_quoting_multiline_and_eof_are_native() {
 }
 #[test]
 fn csv_cursor_scopes_and_random_permutation() {
-    let two_users = json!({"flow": "main", "loops": 4, "stages": [{"users": 2}]});
+    let two_users = json!({"flow": "main", "loops": 4, "newUserEachIteration": false, "stages": [{"users": 2}]});
     for (sharing, workloads, expected) in [
         ("all", json!([two_users]), 3),
         ("user", json!([two_users]), 6),
         (
             "workload",
-            json!([{"flow": "main", "name": "a", "loops": 4, "stages": [{"users": 2}]}, {"flow": "main", "name": "b", "loops": 4, "stages": [{"users": 2}]}]),
+            json!([{"flow": "main", "name": "a", "loops": 4, "newUserEachIteration": false, "stages": [{"users": 2}]}, {"flow": "main", "name": "b", "loops": 4, "newUserEachIteration": false, "stages": [{"users": 2}]}]),
             6,
         ),
     ] {
