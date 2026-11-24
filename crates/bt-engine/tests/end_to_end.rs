@@ -713,8 +713,7 @@ fn preflight_sends_cors_headers_and_times_both_modes() {
     assert_eq!(summary.script_errors, 0, "{summary}");
     let requests = server.requests();
     assert_eq!(requests.len(), 5);
-    for pair in requests[1..].chunks_exact(2) {
-        let (probe, main) = (&pair[0], &pair[1]);
+    for [probe, main] in requests[1..].as_chunks::<2>().0 {
         assert_eq!(probe.method, "OPTIONS");
         assert_eq!(probe.target, "/save?q=a+b");
         assert_eq!(probe.target, main.target);
