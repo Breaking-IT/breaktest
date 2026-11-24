@@ -1,4 +1,5 @@
 //! Conservative k6 source converter. It does not execute k6 and diagnoses unsupported APIs.
+mod requests;
 use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
@@ -338,9 +339,6 @@ fn convert_script(
                     .push("k6 HTTP/sleep/group at module scope is unsupported".into());
             }
         }
-        if callee == "check" {
-            scan.errors.push("Convert k6 check() to native check options or after(response,sample) before importing; post-request checks cannot change an already published sample".into());
-        }
     }
     loop {
         let mut changed = false;
@@ -468,6 +466,7 @@ fn convert_script(
         cursor = end;
     }
     out.push_str(&source[cursor..]);
+    let out = requests::lower(&out).map_err(|e| vec![e])?;
     let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
     let notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
     let workloads = format!("__tests(typeof options === 'undefined' ? {{}} : options,{export})");
@@ -478,24 +477,49 @@ fn convert_script(
     } else {
         format!("export default defineProject({{name:'Imported k6',tests:{workloads}}});")
     };
+    let batch = out.contains("await __batch");
+    let mut helpers = String::new();
+    if batch || out.contains("...__params(") {
+        helpers.push_str(PARAMS);
+    }
+    if batch || out.contains("__response(") {
+        helpers.push_str(RESPONSE);
+    }
+    if batch {
+        helpers.push_str(BATCH);
+    }
+    if out.contains("await __sleep(") {
+        helpers.push_str(SLEEP);
+    }
     Ok(Converted {
-        source: format!("{prefix}{out}\n{HELPERS}\n{declaration}\n"),
+        source: format!("{prefix}{out}\n{helpers}{WORKLOADS}\n{declaration}\n"),
         notes,
     })
 }
-const HELPERS: &str = r#"
+const PARAMS: &str = r#"
 function __params(p = {}) {
   for (const key of Object.keys(p)) if (!['headers','tags','timeout','responseType'].includes(key)) throw new Error('Unsupported k6 request option: '+key);
   if (p.tags && Object.keys(p.tags).some(key=>key!=='name')) throw new Error('Custom k6 tags require manual conversion');
-  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout,response:p.responseType==='none'||options.discardResponseBodies?'discard':undefined};
+  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout};
 }
+"#;
+const RESPONSE: &str = r#"
+function __response(response) {
+  return new Proxy(response,{get(target,key){if(key==='body')return target.text();const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
+}
+"#;
+const SLEEP: &str = r#"
+function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
+"#;
+const BATCH: &str = r#"
 async function __request(vu, method, url, bodyOrParams, params) {
   const bodyMethod=['POST','PUT','PATCH'].includes(method);
   const response=await vu.request(method,url,{...__params(bodyMethod?params:bodyOrParams),...(bodyMethod?{body:bodyOrParams}:{})});
-  return new Proxy(response,{get(target,key){if(key==='body')return target.text();const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
+  return __response(response);
 }
-function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
-function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named k6 batches require manual conversion');return vu.parallel(requests.map(item=>()=>typeof item==='string'?__request(vu,'GET',item):Array.isArray(item)?__request(vu,item[0],item[1],item[2],item[3]):__request(vu,item.method||'GET',item.url,['POST','PUT','PATCH'].includes(item.method)?item.body:item.params,item.params)),{concurrency:options.batch||20});}
+function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named k6 batches require manual conversion');return vu.parallel(requests.map(item=>()=>typeof item==='string'?__request(vu,'GET',item):Array.isArray(item)?__request(vu,item[0],item[1],item[2],item[3]):__request(vu,item.method||'GET',item.url,['POST','PUT','PATCH'].includes(item.method)?item.body:item.params,item.params)),{concurrency:(typeof options !== 'undefined' && options.batch)||20});}
+"#;
+const WORKLOADS: &str = r#"
 function __tests(options,flow) {
   for(const key of Object.keys(options))if(!['vus','duration','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
   if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');

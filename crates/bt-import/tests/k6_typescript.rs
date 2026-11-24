@@ -4,7 +4,7 @@ fn converts_async_calls_and_deferred_groups_without_executing_source() {
     let source = "import http from 'k6/http'; import {group, sleep} from 'k6'; export const options={vus:1,duration:'1s'}; export default function(){group('Page',()=>{http.get('http://localhost/',{tags:{name:'Home'}});});sleep(1);}";
     let converted = k6::convert(source).unwrap();
     assert!(converted.source.contains("await vu.transaction"));
-    assert!(converted.source.contains("await __request(vu, \"GET\""));
+    assert!(converted.source.contains("await vu.get("));
     let dir = bt_test_support::TestDir::new("k6-convert");
     let path = dir.join("flow.ts");
     std::fs::write(&path, &converted.source).unwrap();
@@ -41,4 +41,73 @@ fn rejects_post_request_checks_and_shared_mutation() {
             .iter()
             .any(|s| s.contains("Mutable module state"))
     );
+}
+
+#[test]
+fn native_requests_discard_unused_assignments_and_fold_response_consumers() {
+    let plan = k6::convert(
+        r#"import http from 'k6/http'; import {check} from 'k6';
+export default function() {
+  let response;
+  response = http.get('/first');
+  response = http.post('/login','payload',{headers:{Accept:'text/plain'}});
+  check(response, {'success': r => r.status === 200, 'welcome': r => r.body.includes('Welcome')});
+  const token = response.headers['X-Token'];
+  const name = String(response.json('user.name'));
+  http.get('/next', {headers:{token,name}});
+}"#,
+    )
+    .unwrap()
+    .source;
+    let flow = plan.split("function __tests").next().unwrap();
+    assert!(
+        !flow.contains("response =") && !flow.contains("__response("),
+        "{flow}"
+    );
+    for expected in [
+        "await vu.get('/first')",
+        "await vu.post('/login'",
+        "body: 'payload'",
+        "status: 200",
+        "contains:",
+        "jsonpath:",
+        "header:",
+        "vu.vars[",
+    ] {
+        assert!(flow.contains(expected), "{expected} missing from {flow}");
+    }
+}
+#[test]
+fn retains_values_used_by_custom_code_and_obeys_shadowing() {
+    let plan=k6::convert("import http from 'k6/http'; export default function(){ const r=http.get('/used'); {const r=http.get('/unused');} return r.body; }").unwrap().source;
+    let flow = plan.split("function __tests").next().unwrap();
+    assert!(flow.contains("const r=await vu.get('/used')"));
+    assert!(flow.contains("return r.text()"));
+    assert!(flow.contains("{await vu.get('/unused');}"));
+}
+
+#[test]
+fn checks_inline_requests_and_keeps_only_the_live_assignment() {
+    let result = k6::convert("import http from 'k6/http'; import {check} from 'k6'; export default function(){ check(http.get('/inline'),{ok:r=>r.status===204}); let r; r=http.get('/unused'); r=http.get('/live'); http.post('/echo',r.body); }").unwrap().source;
+    assert!(result.contains("await vu.get('/inline', { check: [{ status: 204 }] })"));
+    assert!(!result.contains("r=await vu.get('/unused')"));
+    assert!(result.contains("r=await vu.get('/live')"));
+    assert!(result.contains("body: r.text()"));
+}
+
+#[test]
+fn keeps_json_types_for_arithmetic_and_extracts_interpolated_tokens() {
+    let source = r#"import http from 'k6/http'; export default function(){
+        const r=http.get('/session');
+        const token=r.json('session.token');
+        const count=r.json('count');
+        http.get(`/items/${token}/${count+1}`);
+    }"#;
+    let result = k6::convert(source).unwrap().source;
+    assert!(
+        result.contains(r#"jsonpath: "$.session.token""#)
+            || result.contains("jsonpath: '$.session.token'")
+    );
+    assert!(result.contains("const r=await vu.get("));
+    assert!(result.contains("const count=r.json()?.["));
 }

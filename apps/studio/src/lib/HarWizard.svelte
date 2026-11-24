@@ -7,6 +7,7 @@
   import chromeIcon from "../assets/import/chrome.png";
   import edgeIcon from "../assets/import/edge.png";
   import firefoxIcon from "../assets/import/firefox.png";
+  import k6Icon from "../assets/import/k6.svg";
   import jmeterIcon from "../assets/import/jmeter.png";
   import stores from "./recorder-stores.json";
   import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -410,7 +411,7 @@
         <div class="source" role="tablist">
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
-          <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}>k6 script</button>
+          <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}><img src={k6Icon} alt="" width="18" height="18" /> k6 script</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={busy || !!recordingAt}>Paste curl</button>
           <button role="tab" disabled={busy} class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
         </div>

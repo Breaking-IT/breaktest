@@ -10,7 +10,10 @@ passes `bt check`.
 
 Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans and k6
 scripts. In an open project, choose **k6 script** and **Import into project** to add the
-converted flow and its workloads. To create a standalone TypeScript project from the
+converted flow and its workloads. Direct HTTP calls appear as request steps. The importer
+drops unused response assignments and folds adjacent status and body-contains checks,
+header extractions, and text-only JSON selectors into the request. JavaScript that uses
+a typed JSON value can still read the response directly. To create a standalone TypeScript project from the
 command line, use `bt import-k6 script.js --out converted.ts`.
 
 ## Project layout

@@ -1,0 +1,619 @@
+//! Lower the asynchronous k6 calls after nested arguments and callbacks have been converted.
+use bt_codegen::config::inner;
+use bt_plan::ts_syntax::quote;
+use oxc_allocator::Allocator;
+use oxc_ast::{AstKind, ast::*};
+use oxc_parser::Parser;
+use oxc_semantic::{Semantic, SemanticBuilder, SymbolId};
+use oxc_span::{GetSpan, SourceType, Span};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+struct Uses {
+    checks: Vec<String>,
+    extracts: Vec<String>,
+    reads: HashSet<u32>,
+}
+
+fn ident<'a>(expr: &'a Expression) -> Option<&'a str> {
+    match expr.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        _ => None,
+    }
+}
+
+fn string<'a>(expr: &'a Expression) -> Option<&'a str> {
+    match expr.get_inner_expression() {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        _ => None,
+    }
+}
+
+fn member<'a>(expr: &'a Expression) -> Option<(&'a Expression<'a>, &'a str)> {
+    match expr.get_inner_expression() {
+        Expression::StaticMemberExpression(m) => Some((&m.object, m.property.name.as_str())),
+        Expression::ComputedMemberExpression(m) => Some((&m.object, string(&m.expression)?)),
+        _ => None,
+    }
+}
+
+fn predicate(expr: &Expression, param: &str) -> Option<String> {
+    match expr.get_inner_expression() {
+        Expression::BinaryExpression(b) if matches!(b.operator.as_str(), "===" | "==") => {
+            let (object, prop) = member(&b.left)?;
+            if ident(object) != Some(param) || prop != "status" {
+                return None;
+            }
+            let Expression::NumericLiteral(n) = &b.right else {
+                return None;
+            };
+            Some(format!("{{ status: {} }}", n.value))
+        }
+        Expression::CallExpression(c) if c.arguments.len() == 1 => {
+            let (object, method) = member(&c.callee)?;
+            let (r, field) = member(object)?;
+            if ident(r) != Some(param) || field != "body" || method != "includes" {
+                return None;
+            }
+            Some(format!(
+                "{{ contains: {} }}",
+                quote(string(c.arguments[0].as_expression()?)?)
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn checks<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Expression<'a>, Vec<String>)> {
+    let Statement::ExpressionStatement(s) = stmt else {
+        return None;
+    };
+    let Expression::CallExpression(c) = &s.expression else {
+        return None;
+    };
+    if ident(&c.callee) != Some("check") || c.arguments.len() != 2 {
+        return None;
+    }
+    let r = c.arguments[0].as_expression()?;
+    let Argument::ObjectExpression(obj) = &c.arguments[1] else {
+        return None;
+    };
+    let mut checks = vec![];
+    for prop in &obj.properties {
+        let ObjectPropertyKind::ObjectProperty(p) = prop else {
+            return None;
+        };
+        if p.computed {
+            return None;
+        }
+        let Expression::ArrowFunctionExpression(f) = &p.value else {
+            return None;
+        };
+        if f.r#async || f.params.items.len() != 1 || f.params.rest.is_some() {
+            return None;
+        }
+        let arg = &f.params.items[0];
+        if arg.initializer.is_some() {
+            return None;
+        }
+        let param = arg.pattern.get_binding_identifier()?.name.as_str();
+        checks.push(predicate(f.body.as_expression()?, param)?);
+    }
+    (!checks.is_empty()).then_some((r, checks))
+}
+
+// Native extractors produce text. Preserve typed JSON reads for custom code, and lower
+// JSON selectors when the script explicitly requests text. Headers already return text.
+fn extraction(stmt: &Statement, name: &str, sem: &Semantic) -> Option<(Span, u32, String, String)> {
+    let Statement::VariableDeclaration(d) = stmt else {
+        return None;
+    };
+    let [decl] = d.declarations.as_slice() else {
+        return None;
+    };
+    let binding = decl.id.get_binding_identifier()?;
+    let key = binding.name.as_str();
+    let init = decl.init.as_ref()?;
+    let header = member(init).and_then(|(headers, key)| {
+        let (r, field) = member(headers)?;
+        (field == "headers").then_some((r, key))
+    });
+    let (read, field, selector, coerce) = if let Some((r, header)) = header {
+        (r, "header", header.to_owned(), false)
+    } else {
+        let coercion = match init {
+            Expression::CallExpression(c)
+                if ident(&c.callee) == Some("String") && c.arguments.len() == 1 =>
+            {
+                c.arguments[0].as_expression()
+            }
+            _ => None,
+        };
+        // Only replace a typed JSON value by text if all its consumers interpolate it.
+        if coercion.is_none()
+            && !sem
+                .scoping()
+                .get_resolved_references(binding.symbol_id.get()?)
+                .all(|r| {
+                    matches!(
+                        sem.nodes().parent_kind(r.node_id()),
+                        AstKind::TemplateLiteral(_)
+                    )
+                })
+        {
+            return None;
+        }
+        let arg = coercion.unwrap_or(init);
+        let mut path = vec![];
+        let mut base = arg;
+        while let Some((object, field)) = member(base) {
+            path.push(field);
+            base = object;
+        }
+        let Expression::CallExpression(json) = base else {
+            return None;
+        };
+        let (r, method) = member(&json.callee)?;
+        if method != "json" {
+            return None;
+        }
+        path.reverse();
+        if let [sel] = json.arguments.as_slice() {
+            let selector = string(sel.as_expression()?)?;
+            if !path.is_empty() {
+                return None;
+            }
+            path.extend(selector.split('.'));
+        } else if !json.arguments.is_empty() {
+            return None;
+        }
+        if path.is_empty()
+            || path
+                .iter()
+                .any(|f| f.is_empty() || !f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return None;
+        }
+        (
+            r,
+            "jsonpath",
+            format!("$.{}", path.join(".")),
+            coercion.is_some(),
+        )
+    };
+    if ident(read) != Some(name) {
+        return None;
+    }
+    let access = format!("vu.vars[{}]", quote(key));
+    Some((
+        init.span(),
+        read.span().start,
+        format!("{}: {{ {field}: {} }}", quote(key), quote(&selector)),
+        if coerce {
+            format!("String({access})")
+        } else {
+            access
+        },
+    ))
+}
+
+fn request<'a>(expr: &'a Expression<'a>) -> Option<&'a CallExpression<'a>> {
+    let Expression::AwaitExpression(a) = expr else {
+        return None;
+    };
+    let Expression::CallExpression(c) = &a.argument else {
+        return None;
+    };
+    (ident(&c.callee) == Some("__request")).then_some(c)
+}
+
+fn assigned<'a>(
+    stmt: &'a Statement<'a>,
+    semantic: &Semantic,
+) -> Option<(SymbolId, &'a str, &'a Expression<'a>, u32)> {
+    match stmt {
+        Statement::ExpressionStatement(s) => {
+            let Expression::AssignmentExpression(a) = &s.expression else {
+                return None;
+            };
+            let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left else {
+                return None;
+            };
+            if a.operator.as_str() != "=" {
+                return None;
+            }
+            let symbol = semantic
+                .scoping()
+                .get_reference(id.reference_id.get()?)
+                .symbol_id()?;
+            Some((symbol, id.name.as_str(), &a.right, id.span.start))
+        }
+        Statement::VariableDeclaration(d) if d.declarations.len() == 1 => {
+            let decl = &d.declarations[0];
+            let id = decl.id.get_binding_identifier()?;
+            Some((
+                id.symbol_id.get()?,
+                id.name.as_str(),
+                decl.init.as_ref()?,
+                id.span.start,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn render(
+    source: &str,
+    c: &CallExpression,
+    uses: Option<&Uses>,
+    edits: &mut Vec<(Span, String)>,
+) -> Result<String, String> {
+    let args = &c.arguments;
+    let method = args
+        .get(1)
+        .and_then(Argument::as_expression)
+        .and_then(string)
+        .ok_or("Invalid k6 method")?;
+    // Apply already-lowered child expressions before rearranging the k6 arguments.
+    let mut arg = |i: usize| {
+        args.get(i).map(|a| {
+            let span = a.span();
+            let mut nested = Vec::new();
+            edits.retain(|(s, v)| {
+                if span.start <= s.start && s.end <= span.end {
+                    nested.push((*s, v.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            nested.sort_by_key(|(s, _)| std::cmp::Reverse(s.start));
+            let mut text = span.source_text(source).to_owned();
+            for (s, v) in nested {
+                text.replace_range(
+                    (s.start - span.start) as usize..(s.end - span.start) as usize,
+                    &v,
+                );
+            }
+            text
+        })
+    };
+    let url = arg(2).ok_or("Missing k6 request URL")?;
+    let body_method = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS");
+    let mut fields = vec![];
+    if body_method
+        && let Some(body) = arg(3)
+        && body != "null"
+    {
+        fields.push(format!("body: {body}"));
+    }
+    let params_index = if body_method { 4 } else { 3 };
+    if args.len() > params_index + 1 {
+        return Err(format!("Unexpected arguments to k6 {method}"));
+    }
+    if let Some(params) = arg(params_index) {
+        // Keep ordinary headers visible and editable. Dynamic options use the existing
+        // parameter adapter, which checks unsupported keys at execution.
+        let literal = inner(&params, "k6 request options").ok().and_then(|obj| {
+            obj.members
+                .iter()
+                .map(|m| match m.key.as_str() {
+                    "headers" | "timeout" => Some(format!("{}: {}", m.key, m.value)),
+                    "tags" => {
+                        let tags = inner(&m.value, "k6 tags").ok()?;
+                        (tags.members.len() == 1)
+                            .then(|| tags.value("name"))
+                            .flatten()
+                            .map(|n| format!("name: {n}"))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        fields.extend(literal.unwrap_or_else(|| vec![format!("...__params({params})")]));
+    }
+    if let Some(u) = uses {
+        if !u.checks.is_empty() {
+            fields.push(format!("check: [{}]", u.checks.join(", ")));
+        }
+        if !u.extracts.is_empty() {
+            fields.push(format!("extract: {{ {} }}", u.extracts.join(", ")));
+        }
+    }
+    let options = if fields.is_empty() {
+        String::new()
+    } else {
+        format!(", {{ {} }}", fields.join(", "))
+    };
+    Ok(if method == "OPTIONS" {
+        format!("await vu.request(\"OPTIONS\", {url}{options})")
+    } else {
+        format!("await vu.{}({url}{options})", method.to_lowercase())
+    })
+}
+
+pub(super) fn lower(source: &str) -> Result<String, String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    if let Some(err) = parsed.diagnostics.first() {
+        return Err(err.to_string());
+    }
+    let sem = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(allocator.alloc(parsed.program))
+        .semantic;
+    let nodes = sem.nodes();
+    let scopes = sem.scoping();
+    if nodes
+        .iter()
+        .any(|n| matches!(n.kind(),AstKind::CallExpression(c) if ident(&c.callee)==Some("eval")))
+    {
+        return Err("Response use inside eval cannot be determined during k6 import".into());
+    }
+    let mut edits: Vec<(Span, String)> = vec![];
+    let mut uses = HashMap::new();
+    let mut allowed_reads: HashMap<SymbolId, HashSet<u32>> = HashMap::new();
+    let mut assignments = vec![];
+    let mut overwritten = HashSet::new();
+    let mut empty = vec![];
+    let mut converted_checks = HashSet::new();
+    let mut discarded = HashSet::new();
+    for node in nodes.iter() {
+        let statements = match node.kind() {
+            AstKind::FunctionBody(b) => b.statements.as_slice(),
+            AstKind::BlockStatement(b) => b.body.as_slice(),
+            _ => continue,
+        };
+        for (i, stmt) in statements.iter().enumerate() {
+            if let Statement::VariableDeclaration(d) = stmt
+                && let [v] = d.declarations.as_slice()
+                && v.init.is_none()
+                && let Some(id) = v.id.get_binding_identifier()
+            {
+                empty.push((id.symbol_id.get().unwrap(), stmt.span()));
+            }
+            if let Some((expr, checks)) = checks(stmt)
+                && let Some(c) = request(expr)
+            {
+                converted_checks.insert(stmt.span().start);
+                edits.push((
+                    Span::new(stmt.span().start, expr.span().start),
+                    String::new(),
+                ));
+                edits.push((Span::new(expr.span().end, stmt.span().end), ";".into()));
+                uses.insert(
+                    c.span.start,
+                    Uses {
+                        checks,
+                        ..Default::default()
+                    },
+                );
+                discarded.insert(expr.span().start);
+            }
+            let Some((symbol, name, expr, pos)) = assigned(stmt, &sem) else {
+                continue;
+            };
+            let Some(c) = request(expr) else { continue };
+            if scopes.symbol_scope_id(symbol) == scopes.root_scope_id() {
+                continue;
+            }
+            // An unconditional overwrite in this same block kills the previous value.
+            // Reads from closures or exception handlers can observe it between statements.
+            let next_write = statements[i + 1..].iter().find_map(|next| {
+                let (id, _, rhs, _) = assigned(next, &sem)?;
+                (id == symbol && request(rhs).is_some()).then(|| next.span().end)
+            });
+            if let Some(end) = next_write
+                && scopes
+                    .get_resolved_references(symbol)
+                    .filter(|r| r.is_read())
+                    .all(|r| {
+                        let at = nodes.get_node(r.node_id()).kind().span().start;
+                        !(stmt.span().end..end).contains(&at)
+                            && nodes
+                                .ancestors(r.node_id())
+                                .find(|n| {
+                                    matches!(
+                                        n.kind(),
+                                        AstKind::FunctionBody(_)
+                                            | AstKind::BlockStatement(_)
+                                            | AstKind::ArrowFunctionExpression(_)
+                                    )
+                                })
+                                .is_some_and(|owner| owner.id() == node.id())
+                    })
+            {
+                overwritten.insert(pos);
+            }
+            if scopes.symbol_flags(symbol).is_const_variable()
+                && scopes.get_resolved_references(symbol).any(|r| r.is_write())
+            {
+                return Err(format!(
+                    "Cannot assign a k6 response to the constant {name}"
+                ));
+            }
+            let mut u = Uses::default();
+            for next in &statements[i + 1..] {
+                if let Some((read, checks)) = checks(next)
+                    && ident(read) == Some(name)
+                {
+                    u.checks.extend(checks);
+                    u.reads.insert(read.span().start);
+                    converted_checks.insert(next.span().start);
+                    edits.push((next.span(), String::new()));
+                } else if let Some((span, read, field, access)) = extraction(next, name, &sem) {
+                    u.extracts.push(field);
+                    u.reads.insert(read);
+                    edits.push((span, access));
+                } else {
+                    break;
+                }
+            }
+            allowed_reads.entry(symbol).or_default().extend(&u.reads);
+            uses.insert(c.span.start, u);
+            assignments.push((symbol, pos, stmt, expr));
+        }
+    }
+    // A response read as text/status/JSON can use the native response API directly
+    // when every value reaching the binding came from one of these requests.
+    let mut native_values = HashSet::new();
+    let mut native_members = HashSet::new();
+    let writes: HashSet<_> = assignments.iter().map(|(_, pos, _, _)| *pos).collect();
+    let bindings: HashSet<_> = assignments
+        .iter()
+        .filter_map(|(id, _, stmt, _)| {
+            matches!(stmt, Statement::VariableDeclaration(_)).then_some(*id)
+        })
+        .chain(empty.iter().map(|(id, _)| *id))
+        .collect();
+    for (&id, consumed) in &allowed_reads {
+        if !bindings.contains(&id) {
+            continue;
+        }
+        let mut member_edits = Vec::new();
+        let compatible = scopes.get_resolved_references(id).all(|reference| {
+            let pos = nodes.get_node(reference.node_id()).kind().span().start;
+            if reference.is_write() {
+                return writes.contains(&pos);
+            }
+            if consumed.contains(&pos) {
+                return true;
+            }
+            let parent = nodes.parent_node(reference.node_id());
+            let AstKind::StaticMemberExpression(member) = parent.kind() else {
+                return false;
+            };
+            match member.property.name.as_str() {
+                "body" => {
+                    member_edits.push((member.property.span, "text()".to_owned()));
+                    true
+                }
+                "status" => true,
+                "json" => {
+                    let AstKind::CallExpression(call) = nodes.parent_kind(parent.id()) else {
+                        return false;
+                    };
+                    if call.callee.span() != member.span {
+                        return false;
+                    }
+                    if call.arguments.is_empty() {
+                        return true;
+                    }
+                    let [selector] = call.arguments.as_slice() else {
+                        return false;
+                    };
+                    let Some(path) = selector.as_expression().and_then(string) else {
+                        return false;
+                    };
+                    let mut read = "json()".to_owned();
+                    for key in path.split('.') {
+                        if key.is_empty()
+                            || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                        {
+                            return false;
+                        }
+                        read.push_str(&format!("?.[{}]", quote(key)));
+                    }
+                    member_edits.push((Span::new(member.property.span.start, call.span.end), read));
+                    true
+                }
+                _ => false,
+            }
+        });
+        if compatible {
+            native_values.insert(id);
+            for (span, value) in member_edits {
+                if native_members.insert(span.start) {
+                    edits.push((span, value));
+                }
+            }
+        }
+    }
+    let mut removed = HashSet::new();
+    for (symbol, pos, stmt, expr) in assignments {
+        if native_values.contains(&symbol) {
+            discarded.insert(expr.span().start);
+        }
+        let refs = || scopes.get_resolved_references(symbol);
+        if !overwritten.contains(&pos)
+            && refs().any(|r| {
+                r.is_read()
+                    && !allowed_reads[&symbol]
+                        .contains(&nodes.get_node(r.node_id()).kind().span().start)
+            })
+        {
+            continue;
+        }
+        let mutable_binding =
+            matches!(stmt, Statement::VariableDeclaration(_)) && refs().any(|r| r.is_write());
+        let prefix = if mutable_binding {
+            format!(
+                "{} {}; ",
+                if let Statement::VariableDeclaration(d) = stmt {
+                    d.kind.as_str()
+                } else {
+                    "let"
+                },
+                scopes.symbol_name(symbol)
+            )
+        } else {
+            String::new()
+        };
+        edits.push((Span::new(stmt.span().start, expr.span().start), prefix));
+        removed.insert(pos);
+        discarded.insert(expr.span().start);
+    }
+    for (symbol, span) in empty {
+        if scopes.get_resolved_references(symbol).all(|r| {
+            let pos = nodes.get_node(r.node_id()).kind().span().start;
+            removed.contains(&pos)
+                || allowed_reads
+                    .get(&symbol)
+                    .is_some_and(|read| read.contains(&pos))
+        }) {
+            if allowed_reads.contains_key(&symbol) {
+                edits.push((span, String::new()));
+            }
+        }
+    }
+    for node in nodes.iter().collect::<Vec<_>>().into_iter().rev() {
+        let AstKind::CallExpression(c) = node.kind() else {
+            continue;
+        };
+        if ident(&c.callee) == Some("check") && !converted_checks.contains(&c.span.start) {
+            return Err("A k6 check uses a custom predicate, its return value, or is separated from the request. Convert it to a native check or after callback.".into());
+        }
+        if ident(&c.callee) != Some("__request") {
+            continue;
+        }
+        let await_node = nodes.parent_node(node.id());
+        let span = await_node.kind().span();
+        let native = render(source, c, uses.get(&c.span.start), &mut edits)?;
+        let ignored = discarded.contains(&span.start)
+            || matches!(
+                nodes.parent_kind(await_node.id()),
+                AstKind::ExpressionStatement(_)
+            );
+        edits.push((
+            span,
+            if ignored {
+                native
+            } else {
+                format!("__response({native})")
+            },
+        ));
+    }
+    edits.sort_by_key(|(s, _)| (s.start, s.end));
+    let mut result = String::new();
+    let mut at = 0;
+    for (span, value) in edits {
+        if (span.start as usize) < at {
+            return Err("Nested k6 request expressions require manual conversion".into());
+        }
+        result.push_str(&source[at..span.start as usize]);
+        result.push_str(&value);
+        at = span.end as usize;
+    }
+    result.push_str(&source[at..]);
+    Ok(result)
+}
