@@ -245,3 +245,11 @@ test("renaming a DNS override writes a quoted hostname and preserves the literal
   const result=applyForm(text,text,node,setIn(form.data,[...form.path,"http","hosts"],{"benchmark.example":"1.2.3.4"}));
   assert.match(result,/"benchmark\.example":"1\.2\.3\.4"/);
 });
+
+test("adding a flow override preserves an overrides object composed with a spread", () => {
+  const text = source.replace('name: "Recorded"', 'name: "Recorded", overrides: { ...sharedOverrides }');
+  const node = pick(text, "Recorded");
+  const model = formModel(text, node)!;
+  const next = setIn(model.data, [...model.path, "overrides", "http", "followRedirects"], false);
+  assert.throws(() => applyForm(text, text, node, next), /computes its overrides/);
+});

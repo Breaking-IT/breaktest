@@ -699,6 +699,9 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (named.kind === "profile") ctx.headerOwner = named.object;
     if (named.kind === "flow") {
       const overrides = named.object.properties.find(p => p.name && keyOf(p.name) === "overrides");
+      if (overrides && next.overrides !== undefined && read.raw.overrides === undefined) {
+        throw new Error("This flow computes its overrides. Edit them in the code view.");
+      }
       if (overrides && ts.isPropertyAssignment(overrides) && ts.isObjectLiteralExpression(overrides.initializer)) ctx.headerOwner = overrides.initializer;
     }
     if (named.kind === "test" && next.thresholds !== undefined && read.raw.thresholds === undefined &&
