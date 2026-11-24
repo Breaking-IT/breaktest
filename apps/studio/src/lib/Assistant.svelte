@@ -19,6 +19,7 @@
   let follow=$state(true);
   let generation=0;
   let loading=$state(false);
+  let restored:Promise<void>=Promise.resolve();
   $effect(()=>{
     const preferred=defaultAgent;
     // A preference change can wait for a turn or a draft in the current chat.
@@ -29,7 +30,7 @@
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
     chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';loading=!preview;
-    if(!preview)void invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
+    if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation && !chat.turns.length)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
     if(preview){agents=catalog.map(a=>a.id);discovering=false;return;}
@@ -39,7 +40,20 @@
     return ()=>{disposed=true;unlisten?.();};
   });
   $effect(()=>{chat.turns;chat.running;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
-  async function send(message=draft){
+  export async function translateImport(project:string, chosen:string, message:string) {
+    if(path!==project)return;
+    if(sending||chat.running){error='Wait for the current chat turn to finish, then retry Translate all.';return;}
+    if(agent!==chosen && draft.trim()){error='Send or clear your draft before switching the chat agent for translation.';return;}
+    agent=chosen;
+    await tick();
+    const round=generation;
+    await restored;
+    if(path!==project || agent!==chosen || round!==generation)return;
+    if(preview){error='Open the desktop app to translate imported scripts.';return;}
+    if(chat.running||sending){error='Wait for the current chat turn to finish, then retry Translate all.';return;}
+    await send(message, true);
+  }
+  async function send(message=draft, preserveDraft=false){
     if(!message.trim()||loading||sending||chat.running||preview)return;
     const currentPath=path,currentAgent=agent,round=generation;
     sending=true;error='';follow=true;
@@ -47,7 +61,7 @@
       await sync();
       if(round!==generation)return;
       const state=await invoke<ChatState>('agent_send',{path:currentPath,agent:currentAgent,prompt:message,newChat:fresh});
-      if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;draft='';fresh=false;}
+      if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;if(!preserveDraft)draft='';fresh=false;}
     }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
   }
   async function stop(){try{await invoke('agent_stop',{path,agent});}catch(e){error=String(e);}}

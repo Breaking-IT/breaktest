@@ -106,10 +106,13 @@ Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over
 
 ## JMeter scripts
 
-The JMX import report offers tool-free script translation with Codex, Claude Code or Pi.
-Studio validates the returned TypeScript and applies it to the matching import marker in
-the editor. For a script that needs project context, ask any supported chat agent to port
-it in the project and validate the result.
+In the JMX import report, **Translate all** opens Agent Chat and sends the selected agent
+a request to translate the remaining script markers in the imported TypeScript file.
+Activity, edits and errors appear in that conversation. Each marker represents a call site,
+so one original script can appear several times.
+
+The individual **Translate** actions use Codex, Claude Code or Pi to translate a single
+marker. Studio validates the reply and applies it in the editor.
 
 ## Verification
 

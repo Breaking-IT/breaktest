@@ -24,6 +24,7 @@
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
   let assistantOpen = $state(true);
+  let assistant = $state<Assistant>();
   let revision = $state(0);
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
@@ -780,7 +781,8 @@
   let jmxImport = $state<JmxImportState>(null);
   // Coding-agent CLIs on PATH (none in the browser), the one that translates imported scripts
   // (the chat's choice to start with), and the translations of the report's entries, by index.
-  let agents = $state<string[]>([]);
+  let chatAgents = $state<string[]>([]);
+  const agents = $derived(chatAgents.filter(id => catalog.some(a => a.id === id && a.translation)));
   let translator = $state("");
   type Translation = { status: "running" | "done" | "failed"; message: string; notes?: string };
   let translations = $state<Record<number, Translation>>({});
@@ -1320,6 +1322,19 @@
   /** Report entries an agent can translate: scripts still to translate, not running or done. */
   function translatable(): number[] {
     return (jmx?.report.manual ?? []).flatMap((note, i) => (note.status === "todo" && scriptOfNote(note.reason) && !["running", "done"].includes(translations[i]?.status ?? "") ? [i] : []));
+  }
+
+  async function translateImportInChat() {
+    if (!jmx || !translator || jmx.path !== plan) return;
+    const file = jmx.module ? fileOf(jmx.module) : nameOf(jmx.path);
+    if (!file) { message = "The imported flow is outside the open project"; return; }
+    const project = jmx.path, agent = translator;
+    const prompt = `Translate all remaining JMeter script TODO(bt import) markers in ${JSON.stringify(file)} into working BreakTest TypeScript. Read each original script referenced by a marker and apply its behavior at every marked call site, including repeated uses of the same script. Keep the original script files. Leave any marker you cannot translate accurately and explain what it needs. Check the edited project offline and summarize the changes and remaining markers.`;
+    jmxOpen = false;
+    section = "design";
+    assistantOpen = true;
+    await tick();
+    if (plan === project && assistant) await assistant.translateImport(project, agent, prompt);
   }
 
   /** Translates report entries, three at a time. An entry is matched to the markers of its
@@ -2336,7 +2351,7 @@
     ready = true;
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
-    api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); translator = agents.includes(defaultAgent) ? defaultAgent : (agents[0] ?? ""); }).catch(() => {});
+    api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
@@ -2485,7 +2500,7 @@
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
+      {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
       <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
@@ -2762,13 +2777,13 @@
         <h4>In the TypeScript ({jmx.report.manual.length})</h4>
         <p class="dim">Each is marked where it stands with a <code>TODO(bt import)</code> or <code>REVIEW(bt import)</code> comment; search the project for <code>(bt import)</code>.</p>
         {@const open = translatable()}
-        {#if agents.length && open.length}
+        {#if chatAgents.length && open.length}
           <div class="translate-row">
-            {#if agents.length > 1}
-              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={agents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
+            {#if chatAgents.length > 1}
+              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={chatAgents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
             {/if}
-            <button onclick={() => translateEntries(open)} disabled={!translator}>Translate all {open.length} script{open.length === 1 ? "" : "s"}{agents.length === 1 ? ` with ${agentName(translator)}` : ""}</button>
-            <span class="dim">One request per script to your own agent, without tools; Studio puts the code in place of the script's TODO(bt import) marker, as an edit you can undo, and keeps the original. Review it, then save.</span>
+            <button onclick={translateImportInChat} disabled={!translator || Object.values(translations).some(t => t.status === "running")}>Translate all {open.length} script marker{open.length === 1 ? "" : "s"} in chat</button>
+            <span class="dim">Opens Agent Chat with the imported file and starts translating the remaining markers.</span>
           </div>
         {/if}
         {#each [["todo", "To translate"], ["translated", "Translated"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
@@ -2781,7 +2796,7 @@
                   {@const t = translations[i]}
                   <li>
                     <strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span>
-                    {#if note.status === "todo" && agents.length && scriptOfNote(note.reason) && t?.status !== "running"}
+                    {#if note.status === "todo" && agents.includes(translator) && scriptOfNote(note.reason) && t?.status !== "running"}
                       <button class="link" onclick={() => translateEntries([i])} disabled={!translator}>{t?.status === "failed" ? "Try again" : "Translate"} with {agentName(translator)}</button>
                     {/if}
                     {#if t}
