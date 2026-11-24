@@ -483,6 +483,47 @@ fn module_targets_inherit_call_site_headers_and_cycles_are_left_out() {
 }
 
 #[test]
+fn redirect_flags_inherit_independently_and_sampler_false_overrides_defaults() {
+    let flags = |follow: Option<bool>, auto: Option<bool>| {
+        [("follow_redirects", follow), ("auto_redirects", auto)]
+            .into_iter()
+            .filter_map(|(key, value)| {
+                value.map(|v| format!(r#"<boolProp name="HTTPSampler.{key}">{v}</boolProp>"#))
+            })
+            .collect::<String>()
+    };
+    for (default_follow, default_auto, follow, auto, expected) in [
+        (None, None, None, None, false),
+        (None, None, Some(false), Some(false), false),
+        (None, None, Some(true), None, true),
+        (None, None, None, Some(true), true),
+        (Some(true), None, None, None, true),
+        (Some(true), None, Some(false), None, false),
+        (Some(true), Some(true), Some(false), None, true),
+        (None, Some(true), None, Some(false), false),
+    ] {
+        let defaults = flags(default_follow, default_auto);
+        let sampler = flags(follow, auto);
+        let xml = format!(
+            r#"<jmeterTestPlan><hashTree><TestPlan testname="Redirects"/><hashTree>
+<ConfigTestElement testname="Defaults"><stringProp name="HTTPSampler.domain">shop.test</stringProp>{defaults}</ConfigTestElement><hashTree/>
+<ThreadGroup testname="Users"/><hashTree><HTTPSamplerProxy testname="Login"><stringProp name="HTTPSampler.path">/login</stringProp>{sampler}</HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#
+        );
+        let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+        let imported = bt_import::convert(&source, None, "redirects");
+        assert_eq!(
+            requests(&imported.plan)[0]["followRedirects"],
+            expected,
+            "{xml}"
+        );
+        assert!(
+            common::typescript(&imported.plan).contains(&format!("followRedirects: {expected}"))
+        );
+    }
+}
+
+#[test]
 fn transport_managers_and_reporting_keep_their_scope() {
     let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Transport"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <DNSCacheManager testclass="DNSCacheManager" testname="DNS"><collectionProp name="DNSCacheManager.hosts"><elementProp name="host" elementType="StaticHost"><stringProp name="StaticHost.Name">app.test</stringProp><stringProp name="StaticHost.Address">127.0.0.1</stringProp></elementProp></collectionProp></DNSCacheManager><hashTree/>
@@ -734,6 +775,7 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
         "{:#}",
         imported.plan
     );
+    assert!(requests.iter().all(|r| r.follow_redirects == Some(false)));
     assert!(requests[5].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
     let text = imported.plan.to_string();
@@ -742,7 +784,6 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
         "\"method\":\"GET\"",
         "\"version\":\"",
         "\"model\"",
-        "\"followRedirects\":false",
         "\"maxConcurrency\"",
     ] {
         assert!(

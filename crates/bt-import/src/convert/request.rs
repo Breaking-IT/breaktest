@@ -186,6 +186,8 @@ impl Converter<'_> {
             return self.other(element);
         }
         let http = &mut scope.http;
+        http.follow_redirects = element.flag("HTTPSampler.follow_redirects", http.follow_redirects);
+        http.auto_redirects = element.flag("HTTPSampler.auto_redirects", http.auto_redirects);
         for (field, name) in [
             (&mut http.protocol, "HTTPSampler.protocol"),
             (&mut http.domain, "HTTPSampler.domain"),
@@ -428,12 +430,10 @@ impl Converter<'_> {
         }
 
         // How it behaves.
-        let follows = element.flag("HTTPSampler.follow_redirects", true)
-            || element.flag("HTTPSampler.auto_redirects", false);
-        // The engine does not follow redirects unless told to.
-        if follows {
-            request.insert("followRedirects".into(), json!(true));
-        }
+        let follows = element.flag("HTTPSampler.follow_redirects", scope.http.follow_redirects)
+            || element.flag("HTTPSampler.auto_redirects", scope.http.auto_redirects);
+        // Preserve the sampler's behavior even when importing into a profile that follows redirects.
+        request.insert("followRedirects".into(), json!(follows));
         if !element.flag("HTTPSampler.use_keepalive", true) {
             request.insert("keepAlive".into(), json!(false));
         }

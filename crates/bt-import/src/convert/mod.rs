@@ -38,6 +38,8 @@ pub struct Imported {
 /// HTTP Request Defaults, as far as they are set.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HttpDefaults {
+    pub follow_redirects: bool,
+    pub auto_redirects: bool,
     pub protocol: String,
     pub domain: String,
     pub port: String,
