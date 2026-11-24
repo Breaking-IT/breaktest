@@ -294,7 +294,7 @@ check(files.lines("out/log.txt").length === 6, "appends are read back in order: 
     ));
     let f = fixture(
         &[("main", main), ("last", last)],
-        json!({"teardown": ["last"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 3}], "loops": 2}]}),
+        json!({"teardown": ["last"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 3}], "loops": 2, "newUserEachIteration": false}]}),
         json!({}),
     );
     std::fs::create_dir_all(f.dir.join("data")).unwrap();
@@ -323,7 +323,7 @@ await vu.get(`/${{vu.id}}/${{vu.iteration}}`);"##
     ));
     let f = fixture(
         &[("main", main)],
-        json!({"duration": "1m", "flows": [{"name": "shoppers", "flow": "main", "stages": [{"users": 2}], "loops": 2}]}),
+        json!({"duration": "1m", "flows": [{"name": "shoppers", "flow": "main", "stages": [{"users": 2}], "loops": 2, "newUserEachIteration": false}]}),
         json!({}),
     );
     assert_clean(&run(&f));
@@ -441,7 +441,7 @@ main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};
                 "if (vu.iteration === 1) vu.stop('iteration');\nawait vu.get('/skipped');",
             ),
         )],
-        json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}),
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": false}]}),
         json!({}),
     );
     assert_clean(&run(&f));

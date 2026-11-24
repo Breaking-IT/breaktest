@@ -34,7 +34,7 @@
   </nav>
   {#if tab === 'General'}
   <label class="row"><span>Name</span><input value={flow.name ?? ''} placeholder={id} title="Shown in the explorer and the results; the id when empty" onchange={e => set(['name'], e.currentTarget.value.trim())} /></label>
-  <label class="row"><span>New user on new iteration</span><input type="checkbox" checked={flow.newUserEachIteration === true} onchange={e => set(['newUserEachIteration'], e.currentTarget.checked || undefined)} /></label>
+  <label class="row"><span>New user on new iteration</span><input type="checkbox" checked={flow.newUserEachIteration !== false} onchange={e => set(['newUserEachIteration'], e.currentTarget.checked ? undefined : false)} /></label>
   <div class="row"><span>On error</span>
     <div class="choice" role="radiogroup" aria-label="On error">
       <button role="radio" aria-checked={flow.onError !== 'continue'} class:on={flow.onError !== 'continue'} onclick={() => set(['onError'], flow.onError === 'stop' ? 'stop' : undefined)}>Stop on error{#if flow.onError == null}<span class="dim"> (default)</span>{/if}</button>

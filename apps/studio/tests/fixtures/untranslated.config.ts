@@ -55,5 +55,5 @@ export default defineProject({
             cookies: false,
         },
     },
-    tests: { load: { duration: "1h", flows: [{ flow: users, loops: 1 }] } },
+    tests: { load: { duration: "1h", flows: [{ flow: users, loops: 1, newUserEachIteration: false }] } },
 });

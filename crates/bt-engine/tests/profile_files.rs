@@ -69,7 +69,7 @@ export default defineProject({
         },
     },
     tests: {
-        run: {setup: [prepare], duration: '30s', flows: [{flow: main, loops: 5}]},
+        run: {setup: [prepare], duration: '30s', flows: [{flow: main, loops: 5, newUserEachIteration: false}]},
     },
 });
 "#;

@@ -305,7 +305,7 @@ fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
         "tunnel",
         http,
         &flow,
-        json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2}]}),
+        json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2, "newUserEachIteration": false}]}),
     );
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Own version"), (4, 0), "{summary}");

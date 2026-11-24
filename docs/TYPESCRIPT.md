@@ -124,7 +124,8 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
 
-Set `newUserEachIteration: true` on a flow to give each closed-model iteration a new virtual user.
+Each closed-model iteration starts with a fresh virtual user by default. Set
+`newUserEachIteration: false` on the flow to reuse the user across iterations.
 Each user runs setup and teardown and starts with its configured variables, fresh script state,
 and new connections. A closed test entry can override the flow setting. Open arrivals already
 create one user per arrival. To delay a flow, start its stages with zero users (or zero arrivals)

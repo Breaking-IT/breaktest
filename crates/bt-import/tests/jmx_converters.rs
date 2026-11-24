@@ -106,12 +106,12 @@ fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     // closes it.
     assert_eq!(
         by_flow("delayed"),
-        &json!({ "flow": "delayed", "stages": [{ "users": 0, "hold": "30s" }, { "users": 4, "ramp": "10s", "hold": "110s" }, { "users": 0 }] })
+        &json!({ "flow": "delayed", "newUserEachIteration": false, "stages": [{ "users": 0, "hold": "30s" }, { "users": 4, "ramp": "10s", "hold": "110s" }, { "users": 0 }] })
     );
     // A phase that keeps the number of users is the `hold` of the stage before it.
     assert_eq!(
         by_flow("stepped"),
-        &json!({ "flow": "stepped", "stages": [
+        &json!({ "flow": "stepped", "newUserEachIteration": false, "stages": [
         { "users": 10, "ramp": "1m", "hold": "5m" }, { "users": 50, "ramp": "2m" }, { "users": 0, "ramp": "30s" }
     ] })
     );
@@ -128,7 +128,7 @@ fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     );
     assert_eq!(
         by_flow("virtual_users"),
-        &json!({ "flow": "virtual_users", "stages": [{ "users": 3, "ramp": "3s" }], "loops": 2 })
+        &json!({ "flow": "virtual_users", "newUserEachIteration": false, "stages": [{ "users": 3, "ramp": "3s" }], "loops": 2 })
     );
     // The error action is the flow's: JMeter goes on unless told otherwise, a flow stops its
     // iteration unless told otherwise. `stop` (start next loop) is the default and not written.

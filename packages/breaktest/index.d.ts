@@ -584,7 +584,7 @@ declare module "breaktest" {
         name: string;
         /** Action after failure. Defaults to "stop", ending the iteration. */
         onError?: OnError;
-        /** Create a fresh virtual user for each closed-model iteration. A test entry can override this setting. */
+        /** Create a fresh virtual user for each closed-model iteration (default true). A test entry can override this setting. */
         newUserEachIteration?: boolean;
         /** Select a named environment for this run. */
         profile?: string;

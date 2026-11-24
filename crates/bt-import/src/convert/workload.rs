@@ -476,9 +476,9 @@ impl Converter<'_> {
             notes.push(format!("the flow `{flow}` is used with different error actions; `onError: {on_error}` is written on the flow"));
         }
         if workload.get("model") != Some(&json!("open"))
-            && !settings.flag("ThreadGroup.same_user_on_next_iteration", true)
+            && settings.flag("ThreadGroup.same_user_on_next_iteration", true)
         {
-            workload.insert("newUserEachIteration".into(), json!(true));
+            workload.insert("newUserEachIteration".into(), json!(false));
         }
     }
 

@@ -195,7 +195,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
     assert_eq!(
         plan["tests"],
-        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true}]}})
+        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3}]}})
     );
     lacks("onError");
     // The disabled sampler, and the UDP sampler and the unknown element, which are not converted.
