@@ -23,7 +23,7 @@ pub(super) fn quote(text: &str) -> String {
 }
 
 /// How much of a body the load-run error details keep.
-const ERROR_BODY_LIMIT: usize = 64 * 1024;
+const ERROR_BODY_LIMIT: usize = crate::http::DIAGNOSTIC_LIMIT;
 
 /// The character set a `Content-Type` value names (`text/html; charset=ISO-8859-1`), when it
 /// names one this build knows.
@@ -136,13 +136,16 @@ impl<'p> User<'p> {
         }
         let mut headers = Vec::with_capacity(request.headers.len());
         for (name, value) in &request.headers {
-            let text = self.render(value);
-            headers.push((
-                name.clone(),
-                HeaderValue::from_str(&text).map_err(|_| {
-                    format!("header `{name}` has a value that cannot be sent: {text:?}")
-                })?,
-            ));
+            let header = match value {
+                HeaderTemplate::Literal(value) => value.clone(),
+                HeaderTemplate::Template(tpl) => {
+                    let text = self.render(tpl);
+                    HeaderValue::from_str(&text).map_err(|_| {
+                        format!("header `{name}` has a value that cannot be sent: {text:?}")
+                    })?
+                }
+            };
+            headers.push((name.clone(), header));
         }
         // Text is sent in the request's character set: UTF-8 unless the plan names another.
         let encode = |text: String| -> Vec<u8> {
@@ -286,7 +289,10 @@ impl<'p> User<'p> {
         request: &Request,
         tx: Option<&Tx>,
         has_after: bool,
-        mut hook: Option<&mut dyn FnMut(&Response, &mut Vec<String>) -> Option<Duration>>,
+        keep_for_script: bool,
+        mut hook: Option<
+            &mut dyn FnMut(&Response, &Prepared, &mut Vec<String>) -> Option<Duration>,
+        >,
     ) -> Result<(), Abort> {
         let flow_request = hook.is_some();
         let name = self.render(&request.name);
@@ -314,12 +320,12 @@ impl<'p> User<'p> {
         let inspect_success_body =
             run_details && (has_after || !request.checks.is_empty() || !request.extract.is_empty());
         let db_body = self.recorder.borrow().wants.response_bodies;
-        let mode = if request.needs_body
-            || capture
-            || inspect_success_body
-            || request.response == Some(bt_plan::model::ResponsePolicy::Keep)
-        {
+        let mode = if request.needs_body || (capture && !keep_for_script) {
             crate::http::BodyMode::Keep
+        } else if keep_for_script {
+            crate::http::BodyMode::Retain
+        } else if inspect_success_body {
+            crate::http::BodyMode::ErrorPreview
         } else if run_details
             || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)
         {
@@ -370,7 +376,13 @@ impl<'p> User<'p> {
                 }
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 if let Some(hook) = hook.as_mut() {
-                    let duration = hook(&response, &mut problems);
+                    let duration = hook(
+                        &response,
+                        prepared
+                            .as_ref()
+                            .expect("successful send has a prepared request"),
+                        &mut problems,
+                    );
                     if let Some(duration) = duration {
                         let stats =
                             response

@@ -81,7 +81,7 @@ export type Sample = {
   variables?: Variable[] | null;
 };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
-export type RunError = Sample & {endMs:number;connectMs?:number|null};
+export type RunError = Sample & {errorType?:string;endMs:number;connectMs?:number|null};
 export type TickRow = {
   points?: RawPoint[]; parent?: string | null; kind: string; name: string;
   count: number; errors: number; avgMs: number; minMs?: number; maxMs: number;
@@ -91,11 +91,13 @@ export type TickRow = {
   latencyBins?: [number, number][];
 };
 export type MetricsPrecision = "milliseconds" | "microseconds";
-export type Tick = { startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
+export type ErrorHistory = {type:"errorHistory";range:[number,number];errors?:RunError[];message?:string};
+export type Tick = {
+  sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
-export type EngineEvent = {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { origins: [string, string][]; requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
@@ -145,7 +147,7 @@ export type HistoryEdit =
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
   | {action:"delete"; ids:string[]};
-export type RunRecord = {metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -239,11 +241,14 @@ export interface Backend {
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   importResult(path:string):Promise<RunRecord|null>;
+  recoverRun(path:string,id:string):Promise<RunRecord>;
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
   historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
+  errorRange(range:[number,number]|null):Promise<void>;
+  historicalErrors(path:string,id:string,range:[number,number]):Promise<RunError[]>;
   historicalWindow(path:string,id:string,range:[number,number]):Promise<SummaryRow[]>;
   scatter(series:ScatterSeries|null):Promise<void>;
   stop(force?: boolean): Promise<void>;
@@ -334,11 +339,14 @@ async function tauriBackend(): Promise<Transport> {
       const file = await dialog.open({multiple:false,filters:archiveFilter});
       return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
     },
+    recoverRun: (path,id) => invoke("result_history",{path,id,record:true}),
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
     historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
+    errorRange: range => invoke("error_range",{range}),
+    historicalErrors: (path,id,range) => invoke("result_history",{path,id,range,errors:true}),
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
     scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
@@ -469,11 +477,14 @@ function previewBackend(): Transport {
     resultLibrary: async () => PREVIEW,
     importResult: async () => {throw new Error("Open Studio to import a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
+    recoverRun: async () => { throw Error("No stored preview run"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
     historicalScatter: async () => [],
     historicalChart: async () => ({ticks:[],start:0,width:1}),
+    errorRange: async () => {},
+    historicalErrors: async () => [],
     historicalWindow: async () => [],
     scatter: async () => {},
     chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),

@@ -35,8 +35,10 @@ Each uses the declarations bundled with BreakTest. If you supply a custom
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
 the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
-runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
-`bt run <project> --test load` runs a test.
+runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request’s response time and received bytes.
+`bt run <project> --test load` prints a progress row about every five seconds. Average response
+time, requests per second and current errors cover requests completed since the previous row.
+Total errors and their percentage cover all completed requests since the run started.
 
 ```ts
 // breaktest.config.ts
@@ -236,7 +238,12 @@ as it is. Options:
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
 `text()` and `json()`. Native requests, checks and extraction do not copy the response into
-JavaScript; `text()` and `json()` need `response: "keep"` on the request and read the body on demand.
+JavaScript. Assigned results and `after` hooks can read the body on demand with `text()`,
+`bytes()` or `json()`. Use `r.request` to inspect the final prepared request’s method, URL,
+headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
+discards a successful result after checks and extraction. Use `response: "discard"`
+to keep only metadata on an assigned result. A body over 16 MiB is not retained: reading it
+throws `BodyUnavailableError`, while status and headers remain available.
 
 ```ts
 // flows/login.ts
@@ -351,7 +358,6 @@ export default flow({ name: "After" }, async (vu) => {
   await vu.post("/api/orders", {
     json: { product: "p1" },
     extract: { orderId: { jsonpath: "$.id" } },
-    response: "keep",
     after(response, sample) {
       if (!response.extracted.orderId) sample.fail("no order id");
       else if (response.json<{ total: number }>().total <= 0) sample.fail("empty order");

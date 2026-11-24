@@ -188,11 +188,11 @@ impl Drop for Held<'_> {
 
 impl<'p> User<'p> {
     /// Runs `main` while this user's background branches run beside it.
-    pub async fn drive<F: std::future::Future>(&self, main: F) -> F::Output {
+    /// The caller owns the pinned flow, so this driver only stores a reference across polls.
+    pub async fn drive<F: std::future::Future>(&self, mut main: Pin<&mut F>) -> F::Output {
         let Some(background) = &self.background else {
             return main.await;
         };
-        let mut main = std::pin::pin!(main);
         std::future::poll_fn(|cx| {
             if let Poll::Ready(value) = main.as_mut().poll(cx) {
                 return Poll::Ready(value);
@@ -289,7 +289,7 @@ impl<'p> User<'p> {
         let Some(background) = &self.background else {
             return main.await;
         };
-        self.drive(async {
+        self.drive(std::pin::pin!(async {
             background.end_iteration.set(0);
             let result = tokio::select! {
                 biased;
@@ -328,7 +328,7 @@ impl<'p> User<'p> {
             background.wait(&waits).await;
             background.end_iteration.set(0);
             result
-        })
+        }))
         .await
     }
 
@@ -350,7 +350,7 @@ impl<'p> User<'p> {
                 at_once || (!self.run_stopped() && branch.on_test_end == BackgroundFinal::Cancel),
             );
         }
-        self.drive(background.wait(&branches)).await;
+        self.drive(std::pin::pin!(background.wait(&branches))).await;
         background.clear();
     }
 }

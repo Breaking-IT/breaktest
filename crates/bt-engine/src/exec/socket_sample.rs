@@ -293,6 +293,7 @@ impl User<'_> {
         let ms = elapsed.as_secs_f64() * 1000.0;
         Some((
             NativeResponse {
+                request: None,
                 ok: error.is_none(),
                 status,
                 latency: ms,
@@ -306,6 +307,7 @@ impl User<'_> {
                 extracted,
                 read_once,
                 body: keep.then(|| body.unwrap_or_default()),
+                body_unavailable: None,
             },
             error,
         ))

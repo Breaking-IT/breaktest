@@ -129,7 +129,7 @@ fn paths(f: &Fixture) -> Vec<String> {
 fn after_hooks_read_the_response_and_fail_its_sample() {
     let f = script(
         r##"
-await vu.get('/json', {name: 'order', response: 'keep', extract: {order: {jsonpath: '$.order.id'}}, after(response, sample) {
+await vu.get('/json', {name: 'order', extract: {order: {jsonpath: '$.order.id'}}, after(response, sample) {
     check(response.status === 200, "status");
     check(response.header("x-trace") === "abc" && response.header("X-Trace") === "abc", "headers");
     check(response.header("x-multi") === "a", "first of the repeated headers " + response.header("x-multi"));
@@ -139,7 +139,7 @@ await vu.get('/json', {name: 'order', response: 'keep', extract: {order: {jsonpa
     check(response.ok === true, "verdict so far");
     check(response.extracted.order === "42", "extracted " + response.extracted.order);
 }});
-await vu.get('/json', {name: 'rejected-by-hook', response: 'keep', after(response, sample) {
+await vu.get('/json', {name: 'rejected-by-hook', after(response, sample) {
     if (response.json().order.id === 42) sample.fail("order 42 is on hold");
 }});
 await vu.get('/missing', {name: 'expected-404', check: {status: 404}});
@@ -362,7 +362,7 @@ check(cookies.get("session") === undefined, "the global cookies are the same jar
 #[test]
 fn xml_parse_and_find() {
     let f = script(
-        r##"const response = await vu.get('/xml', {response: 'keep'});
+        r##"const response = await vu.get('/xml');
 const doc = xml.parse(response.text());
 const items = doc.find("//item");
 check(items.length === 2, "items");

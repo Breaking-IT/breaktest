@@ -222,6 +222,8 @@ name and description, and start recording to BreakTest DB with live metrics. Ret
 to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains the first 100,000 points for the selected series and time range and coarsens older chart
 intervals. Open a stored run in **Results** to see the same dashboard with its saved time series, final statistics, and captured errors. Selecting a metric or zooming the table queries the sealed database for that series or time range.
 
+The network chart shows request bytes sent and received in KiB/s. The process charts show resident memory in MiB and CPU usage for the load generator and, for Studio runs, BreakTest Studio. One fully occupied logical core is 100% CPU. The stacked error chart counts failed samples by type in each interval. Drag across a chart and select **Zoom All** to see the latest 20 recorded errors within that period.
+
 In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
 
 To share a run, select it in **Results**, open **Edit**, and choose **Export result…**

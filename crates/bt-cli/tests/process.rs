@@ -83,6 +83,67 @@ fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn text_validation_reports_individual_measurements_and_run_reports_intervals() {
+    let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(15));
+    edit_config(
+        &plan,
+        "{ flow: main, pacing: '10ms' }",
+        "{ flow: main, loops: 1 }",
+    );
+    write_module(
+        &plan,
+        r#"import { flow } from 'breaktest';
+export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
+    await vu.get('/', { name: 'Probe' });
+    await vu.get('/', { name: 'Probe', check: { status: 201 } });
+    await vu.sleep('12s');
+});"#,
+    );
+    let invoke = |command| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg(command)
+            .arg(&plan)
+            .args(["--test", "load"])
+            .env_remove("BT_DB_URL")
+            .output()
+            .unwrap()
+    };
+    let validation = invoke("validate");
+    let text = String::from_utf8(validation.stdout).unwrap();
+    assert!(!text.contains("p95"), "{text}");
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.ends_with("  Probe"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert!(rows[0].contains("ok") && rows[1].contains("FAIL"), "{text}");
+    for row in rows {
+        assert!(row.contains("ms") && row.contains(" B "), "{row}");
+    }
+
+    let load = invoke("run");
+    let log = String::from_utf8(load.stderr).unwrap();
+    assert!(load.status.success(), "{log}");
+    let mut lines = log
+        .lines()
+        .skip_while(|line| !line.starts_with("Timestamp"));
+    assert!(lines.next().unwrap().contains("Total errors (%)"));
+    let first: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(first[3], "1", "{log}");
+    assert!(first[4].parse::<f64>().unwrap() >= 15.0, "{log}");
+    assert!(first[5].parse::<f64>().unwrap() > 0.0, "{log}");
+    assert_eq!(&first[6..], ["1", "1", "(50.00%)"], "{log}");
+    let idle: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(&idle[4..], ["—", "0.0", "0", "1", "(50.00%)"], "{log}");
+    let summary = String::from_utf8(load.stdout).unwrap();
+    assert!(summary.contains("p95"));
+    assert_eq!(
+        summary.lines().last(),
+        Some("No thresholds were configured to validate this run.")
+    );
+}
+
+#[test]
 fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
     let (_dir, plan, csv) = fixture();
     let run = || {
@@ -826,7 +887,7 @@ fn response_retention_is_visible_in_validation_and_report_filters_csv() {
     write_flow(
         &plan,
         r#"  await vu.transaction('Visit', async () => {
-    await vu.get('/', { name: 'Keep', response: 'keep' });
+    await vu.get('/', { name: 'Keep' });
     await vu.get('/', { name: 'Discard', response: 'discard' });
     await vu.get('/', { name: 'Default' });
     await vu.get('/', { name: 'Bad', check: { contains: 'missing' } });
@@ -2128,10 +2189,10 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
         .args(["--test", "load"])
         .output()
         .unwrap();
-    let report = format!(
-        "{}{}",
-        String::from_utf8_lossy(&text.stdout),
-        String::from_utf8_lossy(&text.stderr)
+    let report = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(
+        report.lines().last(),
+        Some("Thresholds FAIL: 1 of 2 passed")
     );
     assert!(
         report.contains("Threshold PASS: Request Pass › Home")
@@ -2489,6 +2550,184 @@ fn opening_scatter_after_a_series_ends_reads_its_stored_successes_and_errors() {
 }
 
 #[test]
+fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = HttpServer::start(|_| Response::ok("unavailable").status(503));
+    let plan = project(
+        dir.path(),
+        server.address(),
+        r#"
+        await vu.get("/", {name: "Early", check: {status: 200}});
+        await vu.sleep("250ms");
+        for (let i = 0; i < 24; i++) vu.sample("Late", 10, false);
+        await vu.sleep("4s");
+    "#,
+        "{ flow: main, loops: 1 }",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--control", "--events", "--workers", "1"])
+        .args(["--on-error", "continue"])
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .env("BT_CONTROLLER_PID", std::process::id().to_string())
+        .env_remove("BT_DB_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ticks = Vec::new();
+    let mut first = None;
+    let mut recovered = false;
+    let mut id = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        match event["type"].as_str() {
+            Some("tick") => {
+                if event["errorTypes"]["Custom sample"] == 24 {
+                    let late = event["recentErrors"][0]["endMs"].as_i64().unwrap();
+                    writeln!(
+                        child.stdin.as_mut().unwrap(),
+                        "{}",
+                        serde_json::json!({"errorRange":[late-60_000,late-100]})
+                    )
+                    .unwrap();
+                }
+                ticks.push(event);
+            }
+            Some("errorHistory") if event["errors"][0]["name"] == "Early" => {
+                first = event["errors"][0]["endMs"].as_i64();
+                assert_eq!(event["errors"].as_array().unwrap().len(), 1);
+                if !recovered {
+                    writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
+                }
+                recovered = true;
+            }
+            Some("savedRun") => id = event["id"].as_str().unwrap().into(),
+            _ => {}
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    assert!(
+        recovered,
+        "first={first:?}, groups={:?}",
+        ticks.iter().map(|t| &t["errorTypes"]).collect::<Vec<_>>()
+    );
+    let root = dir.path().join("results");
+    let data: serde_json::Value =
+        serde_json::from_str(bt_results::dashboard(&root, &id).unwrap().json()).unwrap();
+    let saved = data["ticks"].as_array().unwrap();
+    let bytes = |ticks: &[serde_json::Value], key: &str| {
+        ticks.iter().filter_map(|t| t[key].as_u64()).sum::<u64>()
+    };
+    for key in ["sentBytes", "receivedBytes"] {
+        assert!(bytes(&ticks, key) > 0);
+        assert_eq!(bytes(&ticks, key), bytes(saved, key));
+    }
+    for reports in [&ticks, saved] {
+        for key in [
+            "generator_rss_bytes",
+            "controller_rss_bytes",
+            "controller_cpu_percent",
+            "generator_cpu_percent",
+        ] {
+            assert!(
+                reports.iter().any(|t| t["resources"][key].is_number()),
+                "missing {key}"
+            );
+        }
+        for (kind, count) in [("HTTP 503", 1), ("Custom sample", 24)] {
+            assert_eq!(
+                reports
+                    .iter()
+                    .filter_map(|t| t["errorTypes"][kind].as_u64())
+                    .sum::<u64>(),
+                count
+            );
+        }
+    }
+    assert_eq!(data["runErrors"].as_array().unwrap().len(), 20);
+    assert!(
+        data["runErrors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] == "Late")
+    );
+    let start = (first.unwrap() - data["startMs"].as_i64().unwrap()) as f64 / 1000.;
+    // The stored origin retains submillisecond precision.
+    let range = [start - 0.001, start + 0.002];
+    let errors = bt_results::window_errors(&root, &id, range).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["name"], "Early");
+    assert!(
+        bt_results::window_errors(&root, &id, [start + 0.01, start + 0.02])
+            .unwrap()
+            .is_empty()
+    );
+    let raw = bt_results::chart_window(&root, &id, range, 0.1).unwrap();
+    assert_eq!(
+        bytes(raw.0["ticks"].as_array().unwrap(), "receivedBytes"),
+        bytes(saved, "receivedBytes")
+    );
+}
+
+#[test]
+fn opening_a_force_stopped_run_seals_it_once_and_updates_its_history_row() {
+    let (dir, plan, _) = fixture();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--events"])
+        .env_remove("BT_DB_URL")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let id = loop {
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0);
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if event["type"] == "runCreated" {
+            break event["id"].as_str().unwrap().to_owned();
+        }
+    };
+    let root = dir.join("results");
+    assert!(
+        bt_results::recover(&root, &id)
+            .unwrap_err()
+            .message()
+            .contains("still writing")
+    );
+    // Reading a run never seals it.
+    assert!(bt_results::record(&root, &id).unwrap().totals().is_none());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        bt_results::list(&root).unwrap()[0].status().as_str(),
+        "interrupted"
+    );
+    assert!(bt_results::dashboard(&root, &id).is_err());
+    assert!(bt_results::record(&root, &id).unwrap().totals().is_none());
+    let recovered = bt_results::recover(&root, &id).unwrap().into_json();
+    assert_eq!(recovered["status"], "incomplete");
+    assert!(recovered["totals"]["requests"]["count"].is_number());
+    assert_eq!(
+        bt_results::recover(&root, &id).unwrap().into_json(),
+        recovered
+    );
+    assert_eq!(
+        bt_results::record(&root, &id).unwrap().into_json(),
+        recovered
+    );
+    assert_eq!(
+        bt_results::list(&root).unwrap().remove(0).into_json(),
+        recovered
+    );
+    assert!(bt_results::dashboard(&root, &id).is_ok());
+}
+
+#[test]
 fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     use serde_json::{Value, json};
     let (_dir, plan, _) = fixture();
@@ -2695,7 +2934,13 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "{stderr}");
     assert!(stderr.contains("running without local results"), "{stderr}");
-    assert!(String::from_utf8_lossy(&plain.stdout).contains("Threshold PASS"));
+    assert!(
+        String::from_utf8_lossy(&plain.stdout)
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("Threshold PASS:")
+    );
     for extra in [&["--events"][..], &["--run-name", "nightly"][..]] {
         let required = run(extra);
         assert_eq!(required.status.code(), Some(1), "{extra:?}");

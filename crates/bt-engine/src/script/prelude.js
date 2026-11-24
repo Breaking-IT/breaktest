@@ -699,6 +699,22 @@ function consumeBody(receiver,field){
     return result;
 }
 const FlowResponse=freeze({
+    get request(){
+        const data=responseData(this);
+        if (!data.request) {
+            if (!__flowRead(data.id,17)) return undefined;
+            const owner=this, id=data.id;
+            // Keep the native response reachable while a script holds only its request view.
+            data.request=freeze({
+                get method(){return __flowRead(responseData(owner).id,12);},
+                get url(){return __flowRead(id,13);},
+                header(name){return __flowRead(id,14,text(name));},
+                text(){return __flowRead(id,15);},
+                bytes(){return __flowRead(id,16);},
+            });
+        }
+        return data.request;
+    },
     get ok(){return __flowRead(responseData(this).id,1);},
     get latency(){return __flowRead(responseData(this).id,2);},
     get size(){return __flowRead(responseData(this).id,3);},

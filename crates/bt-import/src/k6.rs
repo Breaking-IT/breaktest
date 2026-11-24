@@ -439,7 +439,7 @@ const HELPERS: &str = r#"
 function __params(p = {}) {
   for (const key of Object.keys(p)) if (!['headers','tags','timeout','responseType'].includes(key)) throw new Error('Unsupported k6 request option: '+key);
   if (p.tags && Object.keys(p.tags).some(key=>key!=='name')) throw new Error('Custom k6 tags require manual conversion');
-  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout,response:p.responseType==='none'||options.discardResponseBodies?'discard':'keep'};
+  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout,response:p.responseType==='none'||options.discardResponseBodies?'discard':undefined};
 }
 async function __request(vu, method, url, bodyOrParams, params) {
   const bodyMethod=['POST','PUT','PATCH'].includes(method);

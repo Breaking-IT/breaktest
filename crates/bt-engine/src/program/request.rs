@@ -16,7 +16,7 @@ pub struct Request {
     pub method: Method,
     pub url: Tpl,
     pub query: Vec<(String, Tpl)>,
-    pub headers: Vec<(HeaderName, Tpl)>,
+    pub headers: Vec<(HeaderName, HeaderTemplate)>,
     pub body: Body,
     pub extract: Arc<[Extractor]>,
     pub checks: Arc<[Check]>,
@@ -34,6 +34,34 @@ pub struct Request {
     pub keep_alive: bool,
     pub connect_timeout: Option<Duration>,
     pub version: Option<m::HttpVersion>,
+}
+
+/// Reuse parsed literal bytes when a call site sends the same HTTP headers across VUs.
+#[derive(Clone)]
+pub enum HeaderTemplate {
+    Literal(http::HeaderValue),
+    Template(Tpl),
+}
+impl HeaderTemplate {
+    fn from_tpl(tpl: Tpl) -> Self {
+        if let [Seg::Text(text)] = tpl.0.as_slice()
+            && let Ok(value) = http::HeaderValue::from_str(text)
+        {
+            return Self::Literal(value);
+        }
+        Self::Template(tpl)
+    }
+    pub(crate) fn literal(text: &str) -> Self {
+        // Invalid literals follow the ordinary preparation path so the request records
+        // the same error as an invalid rendered variable.
+        http::HeaderValue::from_str(text)
+            .map_or_else(|_| Self::Template(Tpl::literal(text)), Self::Literal)
+    }
+    pub(crate) fn set_literal(&mut self, text: &str) {
+        if !matches!(self, Self::Literal(value) if value.as_bytes() == text.as_bytes()) {
+            *self = Self::literal(text);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -102,9 +130,9 @@ impl Compiler<'_> {
                         .collect(),
                 )
             });
-        let headers: Vec<(HeaderName, Tpl)> = merged
+        let headers: Vec<(HeaderName, HeaderTemplate)> = merged
             .into_values()
-            .map(|(header, _, value)| (header, self.tpl(&value)))
+            .map(|(header, _, value)| (header, HeaderTemplate::from_tpl(self.tpl(&value))))
             .collect();
         let flow_route = self.contexts[self.context].route.clone();
         // The flow overrides connection settings of the run's profile.

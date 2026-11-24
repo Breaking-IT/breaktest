@@ -11,7 +11,7 @@ pub struct Request {
     /// Scoped fixed host addresses, merged over the profile's.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
-    /// Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.
+    /// Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponsePolicy>,
     /// Record always (default), only failures, or never. Execution and error actions are unaffected.
@@ -209,7 +209,6 @@ pub struct ScriptRef {
 #[serde(rename_all = "camelCase")]
 pub enum ResponsePolicy {
     Discard,
-    Keep,
     KeepOnError,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

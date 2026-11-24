@@ -2,7 +2,36 @@
 
 use super::*;
 
+pub struct HttpRequestSnapshot {
+    method: http::Method,
+    url: String,
+    headers: FlatHeaders,
+    body: Option<Bytes>,
+}
+impl HttpRequestSnapshot {
+    pub fn new(request: &crate::http::Prepared, keep: bool) -> Self {
+        Self {
+            method: request.method.clone(),
+            url: request.url.to_string(),
+            headers: FlatHeaders::from_pairs(
+                request.headers.iter().map(|(name, value)| (name, value)),
+            ),
+            body: keep.then(|| request.body.clone()),
+        }
+    }
+    fn holds_body(&self) -> bool {
+        self.body.as_ref().is_some_and(|body| !body.is_empty())
+    }
+    fn retained_size(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.url.len()
+            + self.headers.retained_size()
+            + self.body.as_ref().map_or(0, Bytes::len)
+    }
+}
+
 pub struct NativeResponse {
+    pub request: Option<Box<HttpRequestSnapshot>>,
     pub status: u16,
     pub duration: f64,
     pub ok: bool,
@@ -10,6 +39,8 @@ pub struct NativeResponse {
     pub size: u64,
     pub headers: FlatHeaders,
     pub body: Option<Bytes>,
+    /// Why a body the script could otherwise read was not kept.
+    pub body_unavailable: Option<String>,
     pub read_once: bool,
     /// Each extracted name that has a value.
     pub extracted: HashMap<String, Extracted>,
@@ -18,7 +49,9 @@ impl NativeResponse {
     pub(super) fn retained_size(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.body.as_ref().map_or(0, |b| b.len())
+            + self.body_unavailable.as_ref().map_or(0, String::len)
             + self.headers.retained_size()
+            + self.request.as_ref().map_or(0, |r| r.retained_size())
             + self
                 .extracted
                 .iter()
@@ -35,9 +68,14 @@ pub struct FlatHeaders {
 }
 impl FlatHeaders {
     pub fn new(map: &http::HeaderMap) -> Self {
+        Self::from_pairs(map.iter())
+    }
+    fn from_pairs<'a>(
+        pairs: impl Iterator<Item = (&'a http::HeaderName, &'a http::HeaderValue)>,
+    ) -> Self {
         let mut bytes = Vec::with_capacity(256);
-        let mut ends = Vec::with_capacity(map.len());
-        for (name, value) in map {
+        let mut ends = Vec::with_capacity(pairs.size_hint().0);
+        for (name, value) in pairs {
             bytes.extend_from_slice(name.as_str().as_bytes());
             let name_end = bytes.len() as u32;
             bytes.extend_from_slice(value.as_bytes());
@@ -80,6 +118,12 @@ pub(super) struct ResponseEntry {
     /// Whether its size was reported to V8 as external memory.
     pub(super) external: bool,
 }
+fn body_unavailable(response: &NativeResponse) -> String {
+    match &response.body_unavailable {
+        Some(reason) => format!("BodyUnavailableError: {reason}"),
+        None => "BodyUnavailableError: response body is unavailable".into(),
+    }
+}
 fn response_error(scope: &mut v8::PinScope, message: &str) {
     let function = global_function(scope, "__flowError");
     let message = v8::String::new(scope, message).unwrap();
@@ -99,7 +143,7 @@ pub(in crate::script) fn read_callback(
     let id = args.get(0).number_value(scope).unwrap_or(-1.0) as u64;
     // The field is a number the prelude passes; only header and extract have a key.
     let field = index_arg(&args, 1);
-    let key = if matches!(field, 7 | 8) {
+    let key = if matches!(field, 7 | 8 | 14) {
         host::arg(scope, &args, 2)
     } else {
         String::new()
@@ -154,7 +198,7 @@ pub(in crate::script) fn read_callback(
                     rv.set(host::bytes_value(scope, body.into()));
                 }
             } else if field == 11 {
-                response_error(scope, "BodyUnavailableError: response body is unavailable");
+                response_error(scope, &body_unavailable(response));
             }
         }
         7 => {
@@ -177,15 +221,43 @@ pub(in crate::script) fn read_callback(
                     rv.set(s.into())
                 }
             }
-            None => response_error(
-                scope,
-                "BodyUnavailableError: request response: keep before reading its body",
-            ),
+            None => response_error(scope, &body_unavailable(response)),
         },
         10 => match &response.body {
             Some(body) => rv.set(host::bytes_value(scope, body.to_vec())),
-            None => response_error(scope, "BodyUnavailableError: response body is unavailable"),
+            None => response_error(scope, &body_unavailable(response)),
         },
+        17 => rv.set(v8::Boolean::new(scope, response.request.is_some()).into()),
+        12..=16 => {
+            let Some(request) = &response.request else {
+                return;
+            };
+            let value = match field {
+                12 => Some(request.method.as_str()),
+                13 => Some(request.url.as_str()),
+                14 => request.headers.get(&key),
+                15 | 16 => {
+                    let Some(body) = &request.body else {
+                        return response_error(
+                            scope,
+                            "BodyUnavailableError: request body is unavailable",
+                        );
+                    };
+                    if field == 15 {
+                        if let Some(s) = v8::String::new(scope, &String::from_utf8_lossy(body)) {
+                            rv.set(s.into());
+                        }
+                    } else {
+                        rv.set(host::bytes_value(scope, body.to_vec()));
+                    }
+                    return;
+                }
+                _ => unreachable!(),
+            };
+            if let Some(s) = value.and_then(|s| v8::String::new(scope, s)) {
+                rv.set(s.into());
+            }
+        }
         _ => host::throw(scope, "unknown response field"),
     }
 }
@@ -207,7 +279,11 @@ pub(super) fn response_object<'s>(
     let payload = ops.responses.borrow().get(&id)?.payload.clone();
     let (weak, bytes) = match payload.borrow().as_ref() {
         Some(native) => (
-            native.body.is_some() || ops.untracked.get() >= UNTRACKED_HANDLES,
+            // Track a handle weakly when it holds a body. The request's method, URL and
+            // headers are small, like the response metadata of a scoped handle.
+            native.body.is_some()
+                || native.request.as_ref().is_some_and(|r| r.holds_body())
+                || ops.untracked.get() >= UNTRACKED_HANDLES,
             native.retained_size(),
         ),
         None => return Some(response),
