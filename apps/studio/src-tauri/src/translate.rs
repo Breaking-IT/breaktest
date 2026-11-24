@@ -572,7 +572,7 @@ pub fn ask(agent: &str, prompt: &str) -> Result<String, String> {
 
 fn run(agent: &str, program: &Path, folder: &Path, prompt: &str) -> Result<String, String> {
     let answer = folder.join("answer.txt");
-    let mut command = crate::agents::command(&program);
+    let mut command = crate::agents::command(program);
     command
         .args(arguments(agent, folder, &answer))
         .current_dir(folder)
