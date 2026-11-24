@@ -401,6 +401,11 @@ fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String
     Ok(json!({"calls":calls,"notes":notes}))
 }
 
+#[tauri::command(async)]
+fn k6_import(path: PathBuf, out: PathBuf) -> Result<Vec<String>, String> {
+    bt_import::k6::convert_file(&path, &out)
+}
+
 #[derive(Serialize)]
 struct JmxImported {
     path: String,
@@ -990,6 +995,7 @@ fn main() {
             record::record_stop,
             record::record_cancel,
             jmx_import,
+            k6_import,
             export_pack,
             translate::translate_script,
             har_project::har_import_project,
@@ -1071,6 +1077,35 @@ mod pack_tests {
                 .unwrap_err()
                 .contains("boom")
         );
+    }
+}
+
+#[cfg(test)]
+mod k6_tests {
+    use super::*;
+
+    #[test]
+    fn imports_scripts_with_notes_and_preserves_files_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("load.js");
+        let out = dir.path().join("load.ts");
+        let original = "import http from 'k6/http'; export default function() { http.get('https://example.test/'); }";
+        std::fs::write(&source, original).unwrap();
+        let convert = || k6_import(source.clone(), out.clone());
+        assert!(!convert().unwrap().is_empty());
+        let converted = std::fs::read_to_string(&out).unwrap();
+        assert!(converted.contains("export default defineProject"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert!(convert().is_err());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), converted);
+        let invalid = dir.path().join("unsupported.ts");
+        std::fs::write(
+            &source,
+            "import ws from 'k6/ws'; export default function() {}",
+        )
+        .unwrap();
+        assert!(k6_import(source, invalid.clone()).is_err());
+        assert!(!invalid.exists());
     }
 }
 

@@ -30,7 +30,7 @@
     onCurl?: (source: string) => Promise<void>;
     onJmx: (source: string) => Promise<void>;
     onClose: () => void;
-    onImported: (path: string, notes: string[]) => void;
+    onImported: (path: string, notes: string[], standalone?: boolean) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
   let flowId = $state("");
@@ -147,7 +147,32 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "jmx" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "k6" | "curl" | "record">("har");
+
+  let k6Path = $state("");
+  async function chooseK6() {
+    busy = true;
+    problem = "";
+    try {
+      const picked = await api.pickK6();
+      if (picked) k6Path = picked;
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  async function importK6() {
+    busy = true;
+    problem = "";
+    try {
+      const out = await api.pickSavePlan(k6Path.replace(/\.m?js$/i, "") + ".ts");
+      if (!out) return;
+      if (!/\.ts$/i.test(out)) throw new Error("Choose a .ts file for the converted project.");
+      if (beforeImport && !(await beforeImport())) throw new Error("Save the current project before importing.");
+      const notes = await api.k6Import(k6Path, out);
+      onImported(out, notes, true);
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
 
   async function chooseJmx() {
     try {
@@ -384,10 +409,11 @@
       {#if step === 1}
         {#if newProject && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist">
-          <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
+          <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
-          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={!!recordingAt}>Paste curl</button>
-          <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
+          <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}>k6 script</button>
+          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={busy || !!recordingAt}>Paste curl</button>
+          <button role="tab" disabled={busy} class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
         </div>
       {/if}
       {#if step === 1 && source === "record"}
@@ -409,6 +435,9 @@
           </div>
           {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
         {/if}
+      {:else if step === 1 && source === "k6"}
+        <p>Convert a k6 JavaScript file and open it as a new BreakTest project.</p>
+        <div class="file"><button onclick={chooseK6} disabled={busy}>Choose k6 script…</button>{#if k6Path}<span class="mono">{k6Path}</span>{/if}</div>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "curl"}
@@ -600,6 +629,8 @@
         {:else}
           <button class="primary" onclick={startRecording} disabled={busy}>Start recording</button>
         {/if}
+      {:else if source === "k6"}
+        <button class="primary" onclick={importK6} disabled={busy || !k6Path}>{busy ? "Importing…" : "Save project as…"}</button>
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "curl"}
@@ -879,6 +910,7 @@
   }
 
   .bad {
+    white-space: pre-wrap;
     color: var(--bad);
   }
 </style>

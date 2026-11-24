@@ -2327,7 +2327,7 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, k6, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
@@ -2740,17 +2740,23 @@
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
     onClose={() => ((importing = false), (importFrom = null))}
-    onImported={async (imported, importNotes) => {
+    onImported={async (imported, importNotes, standalone) => {
       importing = false;
       importFrom = null;
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
-      const file = root ? fileOf(imported) : null;
+      const file = root && !standalone ? fileOf(imported) : null;
       if (file && plan) {
         await openPath(plan);
         const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
         if (node) await select(node);
-      } else await openPath(imported);
+      } else {
+        await openPath(imported);
+        if (standalone && plan !== imported) {
+          message = `Saved ${imported}. Could not open it. ${message}`;
+          return;
+        }
+      }
       notes = importNotes;
     }}
   />

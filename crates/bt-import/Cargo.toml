@@ -16,6 +16,7 @@ roxmltree.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 serde_json_path.workspace = true
+tempfile.workspace = true
 sha2.workspace = true
 url.workspace = true
 zip = { workspace = true, features = ["deflate"] }
@@ -28,7 +29,6 @@ oxc_span.workspace = true
 
 [dev-dependencies]
 bt-test-support.workspace = true
-tempfile.workspace = true
 zip = { workspace = true, features = ["deflate"] }
 
 [lints]

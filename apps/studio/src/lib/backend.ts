@@ -170,6 +170,8 @@ export interface Backend {
    *  text. The browser preview reads it from the file picker. */
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
+  pickK6(): Promise<string | null>;
+  k6Import(path: string, out: string): Promise<string[]>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
@@ -289,6 +291,11 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickK6: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "k6 JavaScript", extensions: ["js", "mjs"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    k6Import: (path, out) => invoke("k6_import", { path, out }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
@@ -504,6 +511,8 @@ function previewBackend(): Transport {
       return manifest;
     },
     pickHar: async () => "recording.har",
+    pickK6: async () => { throw new Error("Open Studio on your desktop to import a local k6 script."); },
+    k6Import: async () => { throw new Error("k6 conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
     jmxImport: async (_source, manifest) => {
       const path = manifest ?? "shop-plan/breaktest.config.ts";

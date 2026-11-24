@@ -8,9 +8,10 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 `bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
 passes `bt check`.
 
-Import a recording, curl
-commands or a JMeter plan (`bt import-har`, `import-curl`, `import-jmx`, `import-k6`) or write
-the flows by hand.
+Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans and k6
+scripts. Choose **k6 script** to convert JavaScript into a standalone TypeScript project.
+Studio opens the saved project and shows the converter’s review notes. The equivalent CLI
+command is `bt import-k6 script.js --out converted.ts`.
 
 ## Project layout
 

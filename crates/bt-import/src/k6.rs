@@ -14,6 +14,28 @@ pub struct Converted {
     pub source: String,
     pub notes: Vec<String>,
 }
+/// Convert a script to a standalone project without replacing an existing file.
+pub fn convert_file(
+    script: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    let source =
+        std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
+    let converted = convert(&source).map_err(|errors| errors.join("\n"))?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
+    file.write_all(converted.source.as_bytes())
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    file.persist_noclobber(out)
+        .map_err(|e| format!("{}: {}", out.display(), e.error))?;
+    Ok(converted.notes)
+}
+
 #[derive(Clone)]
 struct Function {
     start: usize,
