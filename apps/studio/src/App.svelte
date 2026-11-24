@@ -959,7 +959,7 @@
     if (pendingLine && view === "code") {
       const node = findNode(checked.outline, pendingLine.key), focus = pendingLine.focus;
       pendingLine = null;
-      if (node) queueMicrotask(() => codeEditor?.goToLine(node.line, focus));
+      if (node) queueReveal(node, focus);
     }
     // Keep the selection on the same item when the text around it changed.
     // A test, profile or flow whose statement moved (an import was added above it) is found
@@ -1672,7 +1672,7 @@
 
   /** Puts another file of the project in the editor; unsaved text of the current one is kept. */
   let switchSeq = 0;
-  async function switchFile(file: string) {
+  async function switchFile(file: string, selection?: number) {
     if (!api || file === activeFile || plan === null) return;
     const target = absOf(file);
     // Two switches at once (quick selections in different files): only the last one applies,
@@ -1681,7 +1681,7 @@
     // Unsaved text is kept; a file without changes is read again, as it may have changed on disk.
     const kept = others[target] && others[target].text !== others[target].saved ? others[target] : undefined;
     const next = kept ? kept.text : await api.readFile(target);
-    if (seq !== switchSeq) return;
+    if (seq !== switchSeq || (selection !== undefined && selection !== selectSeq)) return;
     if (path) others[path] = { text, saved: savedText };
     delete others[target];
     path = target;
@@ -1860,8 +1860,19 @@
   /** Scrolls the code editor to `node`, once its line is known: an explorer edit's tree has the
    * lines of before the edit until its check returns. `focus` puts the cursor in the editor. */
   let pendingLine: { key: string; focus: boolean } | null = null;
+  function cancelExplorerReveal() {
+    ++selectSeq;
+    pendingLine = null;
+  }
+  function queueReveal(node: OutlineNode, focus: boolean) {
+    const seq = selectSeq;
+    queueMicrotask(() => {
+      if (seq === selectSeq && view === "code" && (node.file ?? "") === activeFile)
+        codeEditor?.goToLine(node.line, focus);
+    });
+  }
   function revealNode(node: OutlineNode, focus = true) {
-    if (checkedText === text) { pendingLine = null; queueMicrotask(() => codeEditor?.goToLine(node.line, focus)); }
+    if (checkedText === text) { pendingLine = null; queueReveal(node, focus); }
     else { pendingLine = { key: nodeKey(node), focus }; clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
   }
 
@@ -1872,16 +1883,17 @@
   async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
+    pendingLine = null;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
       if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
-      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!); } catch (error) { message = String(error); return; }
+      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!, seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq) return;
       selected = node;
       return;
     }
     if ((node.file ?? "") !== activeFile) {
-      try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
+      try { await switchFile(node.file ?? "", seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq || (node.file ?? "") !== activeFile) return;
     }
     selected = node;
@@ -2469,7 +2481,7 @@
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
+          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}

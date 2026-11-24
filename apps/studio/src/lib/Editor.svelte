@@ -101,8 +101,17 @@
           readOnly.of(EditorState.readOnly.of(false)),
           // The app's own shortcuts win over the editor's for these keys.
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
-          Prec.highest(EditorView.domEventHandlers({ mousedown() {
+          Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {
             onPointerEdit?.();
+            if (event.button === 0 && !editor.hasFocus) {
+              // WebKit can scroll back to the old caret on focus. Finish the focus
+              // transfer before CodeMirror resolves the click and starts its drag.
+              const scroller = editor.scrollDOM;
+              const { scrollTop, scrollLeft } = scroller;
+              editor.focus();
+              scroller.scrollTop = scrollTop;
+              scroller.scrollLeft = scrollLeft;
+            }
             return false;
           }, keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
           EditorView.updateListener.of((update) => {
