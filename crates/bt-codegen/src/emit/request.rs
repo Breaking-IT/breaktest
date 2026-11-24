@@ -197,7 +197,8 @@ fn passed_through(r: &Request, has_after: bool) -> Result<Map<String, Value>, St
     ] {
         map.remove(key);
     }
-    if has_after {
+    // TypeScript supports only an explicit discard. Used responses and hooks retain bodies automatically.
+    if has_after || map.get("response").and_then(Value::as_str) != Some("discard") {
         map.remove("response");
     }
     map.remove("method");
