@@ -41,7 +41,7 @@ pub fn kind(class: &str) -> Kind {
         | "CustomThreadGroup"
         | "OpenModelThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction"
-        | "DummySampler" => Sampler,
+        | "DummySampler" | "UDPSampler" | "UDPReceiverSampler" => Sampler,
         "TransactionController"
         | "ParallelController"
         | "LoopController"
@@ -122,11 +122,11 @@ pub fn kind(class: &str) -> Kind {
         }
         "JSR223Listener" | "BeanShellListener" => Pending("WP6"),
 
-        "UDPSampler" | "UDPReceiverSampler" | "JDBCSampler" | "JDBCDataSource" | "SmtpSampler"
-        | "MailReaderSampler" | "JMSSampler" | "SubscriberSampler" | "PublisherSampler"
-        | "HTTP2Sampler" | "SseSampler" | "SseCloseSampler" | "SseMatchController"
-        | "FTPSampler" | "TCPSampler" | "LDAPSampler" | "JavaSampler" | "SystemSampler"
-        | "AjpSampler" | "AccessLogSampler" | "BoltSampler" => OutOfScope,
+        "JDBCSampler" | "JDBCDataSource" | "SmtpSampler" | "MailReaderSampler" | "JMSSampler"
+        | "SubscriberSampler" | "PublisherSampler" | "HTTP2Sampler" | "SseSampler"
+        | "SseCloseSampler" | "SseMatchController" | "FTPSampler" | "TCPSampler"
+        | "LDAPSampler" | "JavaSampler" | "SystemSampler" | "AjpSampler" | "AccessLogSampler"
+        | "BoltSampler" => OutOfScope,
         other
             if other.contains("WebSocket")
                 || other.starts_with("PingPong")

@@ -21,6 +21,7 @@ mod flow;
 mod functions;
 mod request;
 mod script;
+mod udp;
 mod workload;
 
 pub struct Imported {
@@ -479,6 +480,7 @@ impl<'a> Converter<'a> {
                 .map(|pause| json!({ "think": pause }))
                 .chain(self.script_step(element))
                 .collect(),
+            "UDPSampler" | "UDPReceiverSampler" => self.udp(element, scope),
             "DummySampler" => self.dummy(element),
             "TestAction" => self.action(element, scope),
             _ => self.request(element, scope),

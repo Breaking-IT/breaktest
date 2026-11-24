@@ -944,3 +944,43 @@ fn imported_dummy_records_the_configured_measurement_without_sleeping() {
     );
     assert!(!source.contains("vu.sleep("));
 }
+
+#[test]
+fn udp_samplers_emit_socket_options_binary_payloads_and_receive_steps() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testname="UDP"/><hashTree>
+<ThreadGroup testname="Users"/><hashTree>
+<kg.apc.jmeter.samplers.UDPSampler testname="Send">
+<stringProp name="hostname">${host}</stringProp><stringProp name="port">${port}</stringProp>
+<stringProp name="socket_id">sip</stringProp><stringProp name="bind_address">127.0.0.1</stringProp>
+<stringProp name="bind_port">5060</stringProp><stringProp name="data">${packet}</stringProp>
+<stringProp name="encodeclass">kg.apc.jmeter.samplers.HexStringUDPDecoder</stringProp>
+<boolProp name="waitresponse">false</boolProp><stringProp name="timeout">${deadline}</stringProp>
+</kg.apc.jmeter.samplers.UDPSampler><hashTree/>
+<UDPSampler testname="Reuse"><stringProp name="socket_id">sip</stringProp>
+<stringProp name="data">ping</stringProp><boolProp name="closechannel">true</boolProp></UDPSampler><hashTree/>
+<UDPReceiverSampler testname="Receive"><stringProp name="socket_id">sip</stringProp>
+<boolProp name="fail_on_timeout">true</boolProp></UDPReceiverSampler><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "udp");
+    assert_eq!(imported.report.requests, 3);
+    let ts = common::typescript(&imported.plan);
+    assert_eq!(ts.matches("await vu.udpSend(").count(), 2);
+    assert_eq!(ts.matches("await vu.udpReceive(").count(), 1);
+    for option in [
+        "host: vu.vars.host",
+        "port: Number(vu.vars.port)",
+        "bindPort: 5060",
+        "bindAddress: \"127.0.0.1\"",
+        "socketId: \"sip\"",
+        "waitForResponse: false",
+        "closeSocket: true",
+        "failOnTimeout: true",
+        "Uint8Array.from(",
+        "vu.vars.packet",
+        "timeout: `${Number(vu.vars.deadline)}ms`",
+        "payload: \"ping\"",
+    ] {
+        assert!(ts.contains(option), "{option} missing from {ts}");
+    }
+}
