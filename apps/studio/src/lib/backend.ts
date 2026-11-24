@@ -232,7 +232,7 @@ export interface Backend {
   /** Files and folders under a folder, folders first. */
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
-  deleteFile(path: string): Promise<void>;
+  deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
@@ -324,7 +324,11 @@ async function tauriBackend(): Promise<Transport> {
     readFile,
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
-    deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
+    deleteFile: async (path, entry) => {
+      await invoke("delete_file", { path, entry });
+      revisions.delete(path);
+      if (entry?.directory) for (const file of revisions.keys()) if (file.startsWith(path + "/")) revisions.delete(file);
+    },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, insecure: false }),
@@ -556,7 +560,11 @@ function previewBackend(): Transport {
     },
     enableEditorSupport: async () => "Open a local project in Studio to enable editor support on disk.",
     listFiles: async (folder) => previewEntries(files, folder),
-    deleteFile: async (path) => { files.delete(path); },
+    deleteFile: async (path, entry) => {
+      if (entry?.directory) {
+        for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file);
+      } else files.delete(path);
+    },
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false) => {

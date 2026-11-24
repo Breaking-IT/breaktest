@@ -820,6 +820,7 @@
     let folder = nodes.find(node => node.kind === "folder" && node.file === "results");
     if (!folder) {
       [folder] = fileNodes([{name:"results", path:"results", dir:true, children:[], size:0}]);
+      folder.path = ["@results"];
       nodes.push(folder);
     }
     folder.children = [...resultNodes, ...folder.children];
@@ -1806,6 +1807,50 @@
     // the paths of before this removal.
     return queued(() => removeNow(node));
   }
+  async function deleteProjectEntries(nodes: OutlineNode[]) {
+    if (!api || !plan) return;
+    const project = plan, root = base;
+    const directories = new Set(nodes.filter(n => n.kind === "folder").map(n => n.file));
+    const targets = nodes.filter(n => {
+      const parts = n.file!.split("/");
+      return !parts.some((_, i) => i > 0 && directories.has(parts.slice(0, i).join("/")));
+    });
+    if (targets.some(n => absOf(n.file!) === project)) throw new Error("The open project manifest cannot be deleted.");
+    const paths = targets.map(n => n.file + (n.kind === "folder" ? "/" : ""));
+    const prompt = paths.length === 1 ? "Delete " + paths[0] + "?" : "Delete these " + paths.length + " entries?\n" + paths.join("\n");
+    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + "\nThis cannot be undone.") || plan !== project) return;
+    const removed: string[] = [];
+    try {
+      ++selectSeq;
+      ++switchSeq;
+      for (const node of targets) {
+        if (plan !== project) break;
+        const target = absOf(node.file!), directory = node.kind === "folder";
+        const matches = (file: string) => file === target || (directory && file.startsWith(target + "/"));
+        if (path && matches(path)) {
+          await switchFile("");
+          if (plan !== project || path !== project) throw new Error("The active file changed. Select the entries again.");
+        }
+        await api.deleteFile(target, {root, manifest: project, directory});
+        removed.push(node.file!);
+        if (plan !== project) break;
+        for (const file of Object.keys(others)) if (matches(file)) delete others[file];
+        selected = null;
+        outlineSelected = null;
+      }
+    } catch (error) {
+      throw new Error((removed.length ? "Deleted " + removed.length + " entries before the error. " : "") + errorText(error));
+    } finally {
+      if (plan === project) {
+        searchDisk.clear();
+        await refreshFiles();
+        clearTimeout(checkTimer);
+        await recheck();
+        historyRevision++;
+      }
+    }
+    if (plan === project) message = "Deleted " + (removed.length === 1 ? removed[0] : removed.length + " entries");
+  }
   async function removeNow(node: OutlineNode) {
     if (!api) return;
     try {
@@ -1822,16 +1867,8 @@
         } else await editEntities(deleteEntity(sources,node),nodeKey(node));
         offerUndo("Removed "+node.label,"");return;
       }
-      if (node.kind === "file" || (node.file && !node.path.length)) {
-        const target = absOf(node.file!);
-        if (target === plan) throw new Error(`${plan.split(/[\\/]/).pop()} itself cannot be deleted here.`);
-        if (!(await api.confirm(`Delete ${node.file}? This cannot be undone.`))) return;
-        if (path === target) await switchFile("");
-        delete others[target];
-        await api.deleteFile(target);
-        selected = null;
-        await refreshFiles(); clearTimeout(checkTimer); await recheck();
-        message = `Deleted ${node.file}${await orphanNote()}`;
+      if (node.path[0] === "@file" || node.kind === "file" || (node.file && !node.path.length)) {
+        await deleteProjectEntries([node]);
         return;
       }
       await editIn(node.file ?? "", node);
@@ -2071,6 +2108,10 @@
   function removeSelected(nodes:OutlineNode[]){
     return queued(async()=>{
       try {
+        if (nodes.length && nodes.every(n => n.path[0] === "@file")) {
+          await deleteProjectEntries(nodes);
+          return;
+        }
         const chosen=new Set(nodes.map(nodeKey)), targets:TypeScriptNode[]=[];
         function visit(n:OutlineNode){if(chosen.has(nodeKey(n))) targets.push(n as TypeScriptNode);else n.children.forEach(visit);}
         checked.outline.forEach(visit);
@@ -2491,7 +2532,7 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
