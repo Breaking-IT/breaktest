@@ -239,13 +239,13 @@ declare module "breaktest" {
             readonly url: string;
             /** Read a sent request header by name. Missing headers return undefined. */
             header(name: string): string | undefined;
-            /** The sent request body as text. Fails with response: "discard". */
+            /** The sent request body as text. */
             text(): string;
-            /** Copy the sent request body as raw bytes. Fails with response: "discard". */
+            /** Copy the sent request body as raw bytes. */
             bytes(): Uint8Array;
         };
     }
-    export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
+    export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body"> {
         /** Label in request results. Defaults to the request path without the query. */
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
@@ -268,8 +268,6 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Used results and after hooks retain bodies by default. Set "discard" for metadata only. */
-        response?: "discard";
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }

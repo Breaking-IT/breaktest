@@ -326,11 +326,9 @@ impl<'p> User<'p> {
             crate::http::BodyMode::Retain
         } else if inspect_success_body {
             crate::http::BodyMode::ErrorPreview
-        } else if run_details
-            || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)
-        {
+        } else if run_details {
             crate::http::BodyMode::OnError
-        } else if db_body && request.response != Some(bt_plan::model::ResponsePolicy::Discard) {
+        } else if db_body {
             crate::http::BodyMode::Diagnostics
         } else {
             crate::http::BodyMode::Discard
@@ -369,7 +367,7 @@ impl<'p> User<'p> {
             .elapsed()
             .saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
         let elapsed = outcome.as_ref().map_or(failed_elapsed, |r| r.elapsed);
-        let (ok, error, mut response) = match outcome {
+        let (ok, error, response) = match outcome {
             Ok(mut response) => {
                 if let Some(stats) = response.stats.as_mut() {
                     stats.finish_sample(wall_elapsed);
@@ -406,13 +404,6 @@ impl<'p> User<'p> {
             }
             Err(message) => (false, Some(message), None),
         };
-        if ((!run_details || ok)
-            && request.response == Some(bt_plan::model::ResponsePolicy::Discard)
-            || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)))
-            && let Some(response) = &mut response
-        {
-            response.body = Bytes::new();
-        }
         let (sent, received) = response
             .as_ref()
             .map(|r| (r.sent, r.received))

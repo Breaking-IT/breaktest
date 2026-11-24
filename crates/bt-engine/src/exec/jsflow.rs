@@ -507,7 +507,7 @@ impl<'p> User<'p> {
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
-                            let keep = !discard && shape.request.response.is_none();
+                            let keep = !discard;
                             let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;

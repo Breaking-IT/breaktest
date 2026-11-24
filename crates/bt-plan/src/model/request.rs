@@ -11,9 +11,10 @@ pub struct Request {
     /// Scoped fixed host addresses, merged over the profile's.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
-    /// Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ResponsePolicy>,
+    /// Read older plans without applying their manual retention setting.
+    #[schemars(skip)]
+    #[serde(default, rename = "response", skip_serializing)]
+    pub legacy_response: Option<ResponsePolicy>,
     /// Record always (default), only failures, or never. Execution and error actions are unaffected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<ReportPolicy>,

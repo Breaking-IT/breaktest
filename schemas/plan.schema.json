@@ -537,17 +537,6 @@
           "format": "uint32",
           "minimum": 0
         },
-        "response": {
-          "description": "Default response body retention. Omitted: keep only for analysis/validation.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ResponsePolicy"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "baseUrl": {
           "description": "Prefix for requests that give a `path`.",
           "type": [
@@ -672,14 +661,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "ResponsePolicy": {
-      "description": "Retain response bodies after assertions, extractors and hooks have read them.",
-      "type": "string",
-      "enum": [
-        "discard",
-        "keepOnError"
-      ]
     },
     "HttpVersion": {
       "type": "string",
@@ -1154,17 +1135,6 @@
             "type": "string"
           },
           "description": "Scoped fixed host addresses, merged over the profile's."
-        },
-        "response": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ResponsePolicy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body."
         },
         "report": {
           "anyOf": [

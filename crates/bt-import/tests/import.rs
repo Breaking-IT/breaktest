@@ -570,7 +570,7 @@ fn transport_managers_and_reporting_keep_their_scope() {
     assert!(a["cache"].is_null() && a["cacheExpires"].is_null());
     assert_eq!(a["proxy"]["url"], "http://127.0.0.1:8080");
     assert_eq!(a["sourceAddress"], "127.0.0.1");
-    assert_eq!(a["response"], "keepOnError");
+    assert!(a.get("response").is_none());
     assert!(!common::typescript(&plan).contains("keepOnError"));
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());

@@ -235,15 +235,15 @@ as it is. Options:
 | `extract` | values taken from the response, see below |
 | `check` | one check or a list, see below |
 | `after` | a synchronous function `(response, sample) => {...}` |
-| `report`, `response`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
+| `report`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
 `text()` and `json()`. Native requests, checks and extraction do not copy the response into
 JavaScript. Assigned results and `after` hooks can read the body on demand with `text()`,
 `bytes()` or `json()`. Use `r.request` to inspect the final prepared request’s method, URL,
 headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
-discards a successful result after checks and extraction. Use `response: "discard"`
-to keep only metadata on an assigned result. A body over 16 MiB is not retained: reading it
+discards the script result after checks and extraction. Validation and configured diagnostics
+can still capture the body. A body over 16 MiB is not retained: reading it
 throws `BodyUnavailableError`, while status and headers remain available.
 
 ```ts

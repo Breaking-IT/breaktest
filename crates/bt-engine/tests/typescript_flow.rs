@@ -425,7 +425,7 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
     assert_eq!(entries(&from_data), entries(&from_project));
 }
 #[test]
-fn after_reads_the_body_by_default_and_respects_explicit_discard() {
+fn consumed_results_and_after_hooks_retain_bodies_even_with_legacy_policies() {
     let f = js(r#"
         await vu.get('/json',{name:'manual',after(r,s){
             if(r.json().order.id!==42) throw new Error('bad body');
@@ -433,17 +433,14 @@ fn after_reads_the_body_by_default_and_respects_explicit_discard() {
             s.fail('manual failure');
         }});
         await vu.get('/json',{name:'unretained',response:'discard',after(r,s){r.text();}});
+        const response=await vu.get('/json',{response:'keepOnError'});
+        if(response.json().order.id!==42) throw new Error('missing assigned body');
         await vu.get('/done');
     "#);
     let s = run(&f);
-    assert_eq!(s.errors(), 2, "{:?}", reasons(&s));
-    assert_eq!(paths(&f).len(), 3);
+    assert_eq!(s.errors(), 1, "{:?}", reasons(&s));
+    assert_eq!(paths(&f).len(), 4);
     assert!(reasons(&s).iter().any(|r| r.contains("manual failure")));
-    assert!(
-        reasons(&s)
-            .iter()
-            .any(|r| r.contains("BodyUnavailableError"))
-    );
 }
 #[test]
 fn parallel_transactions_have_independent_parentage() {

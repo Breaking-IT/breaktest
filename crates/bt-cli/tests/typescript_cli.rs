@@ -439,7 +439,7 @@ fn request_id_names_the_request_in_validation_samples() {
 }
 
 #[test]
-fn validation_shows_response_bodies_unless_the_request_discards_them() {
+fn validation_shows_response_bodies_even_with_a_legacy_discard() {
     let f = Fixture::new();
     let base = &f.base;
     f.write(
@@ -463,7 +463,7 @@ fn validation_shows_response_bodies_unless_the_request_discards_them() {
     assert_eq!(body("plain"), shown, "{samples:?}");
     assert_eq!(body("extracts"), shown);
     assert_eq!(body("keep"), shown);
-    assert!(body("discard").is_null());
+    assert_eq!(body("discard"), shown);
 }
 
 #[test]

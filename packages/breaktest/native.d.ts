@@ -131,8 +131,6 @@ declare module "breaktest/native" {
     export type HttpSettings = {
         /** HTTP/1.1 connections per user and origin during parallel requests (default 6). Time waiting for a slot is excluded from response timing and response timeout. */
         "maxConnectionsPerHost"?: number | null;
-        /** Default response body retention. Omitted: keep only for analysis/validation. */
-        "response"?: (ResponsePolicy) | (null);
         /** Prefix for requests that give a `path`. */
         "baseUrl"?: string | null;
         /** Time allowed to establish a connection. */
@@ -164,7 +162,6 @@ declare module "breaktest/native" {
         /** Certificate this client presents to servers that ask for one (mutual TLS). */
         "clientCertificate"?: (ClientCertificate) | (null)
     };
-    export type ResponsePolicy = "discard" | "keepOnError";
     export type HttpVersion = "auto" | "1.1" | "2" | "3";
     export type Proxy = {
         /** For example `http://proxy.example.com:3128`. */
@@ -276,8 +273,6 @@ declare module "breaktest/native" {
         "hosts"?: {
         [key: string]: string
     };
-        /** Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body. */
-        "response"?: (ResponsePolicy) | (null);
         /** Record always (default), only failures, or never. Execution and error actions are unaffected. */
         "report"?: (ReportPolicy) | (null);
         /** Proxy for this request, overriding the profile's. */
