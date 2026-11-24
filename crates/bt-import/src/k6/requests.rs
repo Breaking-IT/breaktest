@@ -650,16 +650,13 @@ pub(super) fn lower(source: &str) -> Result<String, String> {
         discarded.insert(expr.span().start);
     }
     for (symbol, span) in empty {
-        if scopes.get_resolved_references(symbol).all(|r| {
-            let pos = nodes.get_node(r.node_id()).kind().span().start;
-            removed.contains(&pos)
-                || allowed_reads
-                    .get(&symbol)
-                    .is_some_and(|read| read.contains(&pos))
-        }) {
-            if allowed_reads.contains_key(&symbol) {
-                edits.push((span, String::new()));
-            }
+        if let Some(reads) = allowed_reads.get(&symbol)
+            && scopes.get_resolved_references(symbol).all(|r| {
+                let pos = nodes.get_node(r.node_id()).kind().span().start;
+                removed.contains(&pos) || reads.contains(&pos)
+            })
+        {
+            edits.push((span, String::new()));
         }
     }
     for node in nodes.iter().collect::<Vec<_>>().into_iter().rev() {
