@@ -774,7 +774,7 @@ fn profile_csv_files_give_empty_text_for_missing_fields_and_warn_once() {
         "id,email,name\n1,a@x,Ann\n2,b@x\n3,c@x,Cy,extra\n",
     );
     // A load run does not show requests, so the flow fails when a row is not what it expects.
-    f.write("breaktest.config.ts", &format!("import {{flow,defineProject}} from 'breaktest';\nconst expected = ['1/a@x/Ann', '2/b@x/', '3/c@x/Cy'];\nexport const main = flow({{name:'Users'}}, async vu => {{ const got = `${{vu.vars.id}}/${{vu.vars.email}}/${{vu.vars.name}}`; if (got !== expected[vu.iteration]) throw new Error('row ' + vu.iteration + ' was ' + got); await vu.get('/ok'); }});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}},files:['data/users.csv']}}}},tests:{{smoke:{{duration:'5s',profile:'local',flows:[{{flow:main,loops:3}}]}}}}}});\n", f.base));
+    f.write("breaktest.config.ts", &format!("import {{flow,defineProject}} from 'breaktest';\nconst expected = ['1/a@x/Ann', '2/b@x/', '3/c@x/Cy'];\nexport const main = flow({{name:'Users'}}, async vu => {{ const got = `${{vu.vars.id}}/${{vu.vars.email}}/${{vu.vars.name}}`; if (got !== expected[vu.iteration]) throw new Error('row ' + vu.iteration + ' was ' + got); await vu.get('/ok'); }});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}},files:['data/users.csv']}}}},tests:{{smoke:{{duration:'5s',profile:'local',flows:[{{flow:main,loops:3,newUserEachIteration:false}}]}}}}}});\n", f.base));
     let output = f.bt(&[
         "--format",
         "json",
@@ -1096,4 +1096,70 @@ export default flow({ name: "Offline" }, async vu => {
     assert_eq!(cart["received"], 0);
     assert_eq!(cart["ms"], 60000.0);
     assert_eq!(cart["transaction"], "Checkout");
+}
+
+#[test]
+fn imported_k6_iterations_reset_cookies_and_keep_optional_extractions_current() {
+    let server = HttpServer::start(|request| match request.target.as_str() {
+        "/rows/0" => Response::json(r#"{"items":[{"id":"first"}]}"#)
+            .header("X-Token", "abc")
+            .header("Set-Cookie", "sid=one; Path=/"),
+        "/rows/1" => Response::json(r#"{"items":[]}"#),
+        _ => Response::ok("ok"),
+    });
+    let f = Fixture {
+        dir: TestDir::new("k6-optional"),
+        base: server.base_url(),
+    };
+    f.write("input.js", &r#"import http from 'k6/http';
+export const options = {vus:1, iterations:2};
+export default function() {
+    const r = http.get(BASE + '/rows/' + __ITER);
+    const token = r.headers['X-Token'];
+    const id = String(r.json('items.0.id'));
+    http.del(BASE + '/' + token + '/' + id, 'direct');
+    const batch = [{method:'OPTIONS',url:BASE+'/batch',body:'batch',params:{headers:{'X-Batch':'yes'}}}];
+    http.batch(batch);
+}"#.replace("BASE", &format!("{:?}",f.base)));
+    let imported = f.bt(&["import-k6", "input.js", "--out", "plan.ts"]);
+    assert!(imported.status.success(), "{}", stderr_of(&imported));
+    let result = f.bt(&[
+        "--format",
+        "json",
+        "run",
+        "plan.ts",
+        "--test",
+        "default",
+        "--workers",
+        "1",
+        "--quiet",
+    ]);
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        stderr_of(&result)
+    );
+    assert_eq!(summary(&result)["errors"], 0);
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.target.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "/rows/0",
+            "/abc/first",
+            "/batch",
+            "/rows/1",
+            "/undefined/undefined",
+            "/batch"
+        ]
+    );
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(requests[1].body, b"direct");
+    assert_eq!(requests[1].header("cookie"), Some("sid=one"));
+    assert_eq!(requests[2].body, b"batch");
+    assert_eq!(requests[2].header("X-Batch"), Some("yes"));
+    assert_eq!(requests[3].header("cookie"), None);
 }

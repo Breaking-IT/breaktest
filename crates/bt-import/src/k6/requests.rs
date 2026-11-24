@@ -104,7 +104,15 @@ fn checks<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Expression<'a>, Vec<String
 
 // Native extractors produce text. Preserve typed JSON reads for custom code, and lower
 // JSON selectors when the script explicitly requests text. Headers already return text.
-fn extraction(stmt: &Statement, name: &str, sem: &Semantic) -> Option<(Span, u32, String, String)> {
+struct Extraction {
+    init: Span,
+    read: u32,
+    field: String,
+    access: String,
+    replacement: String,
+}
+
+fn extraction(stmt: &Statement, name: &str, sem: &Semantic) -> Option<Extraction> {
     let Statement::VariableDeclaration(d) = stmt else {
         return None;
     };
@@ -174,27 +182,43 @@ fn extraction(stmt: &Statement, name: &str, sem: &Semantic) -> Option<(Span, u32
         {
             return None;
         }
-        (
-            r,
-            "jsonpath",
-            format!("$.{}", path.join(".")),
-            coercion.is_some(),
-        )
+        let mut selector = String::from("$");
+        for segment in path {
+            if let Some(index) = segment
+                .parse::<u32>()
+                .ok()
+                .filter(|i| i.to_string() == segment)
+            {
+                // Numeric properties work on both JS arrays and objects with numeric keys.
+                selector.push_str(&format!("[{index},'{segment}']"));
+            } else if segment.as_bytes()[0].is_ascii_digit() {
+                selector.push_str(&format!("['{segment}']"));
+            } else {
+                selector.push('.');
+                selector.push_str(segment);
+            }
+        }
+        (r, "jsonpath", selector, coercion.is_some())
     };
     if ident(read) != Some(name) {
         return None;
     }
     let access = format!("vu.vars[{}]", quote(key));
-    Some((
-        init.span(),
-        read.span().start,
-        format!("{}: {{ {field}: {} }}", quote(key), quote(&selector)),
-        if coerce {
+    Some(Extraction {
+        init: init.span(),
+        read: read.span().start,
+        field: format!(
+            "{}: {{ {field}: {}, required: false }}",
+            quote(key),
+            quote(&selector)
+        ),
+        replacement: if coerce {
             format!("String({access})")
         } else {
-            access
+            access.clone()
         },
-    ))
+        access,
+    })
 }
 
 fn request<'a>(expr: &'a Expression<'a>) -> Option<&'a CallExpression<'a>> {
@@ -527,10 +551,17 @@ pub(super) fn lower(source: &str) -> Result<String, String> {
                     u.reads.insert(read.span().start);
                     converted_checks.insert(next.span().start);
                     edits.push((next.span(), String::new()));
-                } else if let Some((span, read, field, access)) = extraction(next, name, &sem) {
-                    u.extracts.push(field);
-                    u.reads.insert(read);
-                    edits.push((span, access));
+                } else if let Some(extraction) = extraction(next, name, &sem) {
+                    // An optional miss leaves vu.vars untouched. k6 returns undefined even
+                    // when a previous request or iteration found a value under this name.
+                    let start = stmt.span().start;
+                    edits.push((
+                        Span::new(start, start),
+                        format!("delete {};\n", extraction.access),
+                    ));
+                    u.extracts.push(extraction.field);
+                    u.reads.insert(extraction.read);
+                    edits.push((extraction.init, extraction.replacement));
                 } else {
                     break;
                 }

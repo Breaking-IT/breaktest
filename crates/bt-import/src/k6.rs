@@ -249,13 +249,22 @@ fn convert_script(
                     scan.errors
                         .push("Default export must be a function declaration".into());
                 }
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                    &default.declaration
+                    && let Some(body) = &function.body
+                {
+                    // k6 keeps each VU's identity and iteration counter but resets its cookie jar.
+                    let start = body.span.start as usize + 1;
+                    scan.edits
+                        .push((start, start, "\n  vu.cookies.clear();\n".into()));
+                }
                 let span = default.declaration.span();
                 scan.main = Some((span.start as usize, span.end as usize));
                 scan.edits.push((
                     default.span.start as usize,
                     span.start as usize,
                     format!(
-                        "export const {export} = flow({{name: {}, onError: 'continue'}}, ",
+                        "export const {export} = flow({{name: {}, onError: 'continue', newUserEachIteration: false}}, ",
                         bt_plan::ts_syntax::quote(module_name.unwrap_or("Imported k6"))
                     ),
                 ));
@@ -400,6 +409,7 @@ fn convert_script(
         }
         let callee_end = *start + callee.len();
         if let Some(method) = callee.strip_prefix("http.") {
+            let method = if method == "del" { "delete" } else { method };
             if method == "batch" {
                 scan.edits
                     .push((*start, callee_end, "await __batch".into()));
@@ -490,7 +500,10 @@ fn convert_script(
     out.push_str(&source[cursor..]);
     let out = requests::lower(&out).map_err(|e| vec![e])?;
     let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
-    let notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    let mut notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    if scan.calls.iter().any(|(_, _, name, _, _)| name == "check") {
+        notes.push("Converted k6 checks are native BreakTest request assertions. A failed assertion counts as a failed request in BreakTest reports.".into());
+    }
     let workloads = format!("__tests(typeof options === 'undefined' ? {{}} : options,{export})");
     let declaration = if module_name.is_some() {
         format!(
@@ -534,12 +547,19 @@ const SLEEP: &str = r#"
 function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
 "#;
 const BATCH: &str = r#"
-async function __request(vu, method, url, bodyOrParams, params) {
-  const bodyMethod=['POST','PUT','PATCH'].includes(method);
-  const response=await vu.request(method,url,{...__params(bodyMethod?params:bodyOrParams),...(bodyMethod?{body:bodyOrParams}:{})});
+async function __request(vu, method, url, body, params) {
+  const response = await vu.request(method, url, {...__params(params), ...(body == null ? {} : {body})});
   return __response(response);
 }
-function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named k6 batches require manual conversion');return vu.parallel(requests.map(item=>()=>typeof item==='string'?__request(vu,'GET',item):Array.isArray(item)?__request(vu,item[0],item[1],item[2],item[3]):__request(vu,item.method||'GET',item.url,['POST','PUT','PATCH'].includes(item.method)?item.body:item.params,item.params)),{concurrency:(typeof options !== 'undefined' && options.batch)||20});}
+function __batch(vu, requests) {
+  if (!Array.isArray(requests)) throw new Error('Named k6 batches require manual conversion');
+  const branches = requests.map(item => () => {
+    if (typeof item === 'string') return __request(vu, 'GET', item);
+    if (Array.isArray(item)) return __request(vu, item[0], item[1], item[2], item[3]);
+    return __request(vu, item.method || 'GET', item.url, item.body, item.params);
+  });
+  return vu.parallel(branches, {concurrency: (typeof options !== 'undefined' && options.batch) || 20});
+}
 "#;
 const WORKLOADS: &str = r#"
 function __tests(options,flow) {

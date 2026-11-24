@@ -11,6 +11,12 @@ A test is a **TypeScript project**: a folder with `breaktest.config.ts`. That is
 format. The engine strips the TypeScript itself, so Node is not
 needed to run a project (only for the optional `--typecheck`).
 
+## Upgrading existing workloads
+
+Closed-model workloads now start a fresh virtual user on each iteration by default.
+This resets cookies, connections and the per-user iteration counter and can change benchmark timings.
+Set `newUserEachIteration: false` on the flow or workload to preserve returning-user behavior.
+
 ## Quick start
 
 ```sh

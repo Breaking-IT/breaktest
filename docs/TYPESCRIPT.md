@@ -13,7 +13,8 @@ scripts. In an open project, choose **k6 script** and **Import into project** to
 converted flow and its workloads. Direct HTTP calls appear as request steps. The importer
 drops unused response assignments and folds adjacent status and body-contains checks,
 header extractions, and text-only JSON selectors into the request. JavaScript that uses
-a typed JSON value can still read the response directly. To create a standalone TypeScript project from the
+a typed JSON value can still read the response directly. A failed imported k6 check counts
+as a failed request in BreakTest reports. An optional extraction can return no value. To create a standalone TypeScript project from the
 command line, use `bt import-k6 script.js --out converted.ts`.
 
 ## Project layout

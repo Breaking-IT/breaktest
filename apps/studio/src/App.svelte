@@ -1826,7 +1826,14 @@
       for (const node of targets) {
         if (plan !== project) break;
         const target = absOf(node.file!), directory = node.kind === "folder";
-        const matches = (file: string) => file === target || (directory && file.startsWith(target + "/"));
+        const normalize = /^[A-Za-z]:[\\/]|^[\\/]{2}/.test(root)
+          ? (file: string) => file.replaceAll("\\", "/")
+          : (file: string) => file;
+        const targetPath = normalize(target);
+        const matches = (file: string) => {
+          const entry = normalize(file);
+          return entry === targetPath || (directory && entry.startsWith(targetPath + "/"));
+        };
         if (path && matches(path)) {
           await switchFile("");
           if (plan !== project || path !== project) throw new Error("The active file changed. Select the entries again.");
