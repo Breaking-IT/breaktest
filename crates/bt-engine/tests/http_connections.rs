@@ -89,6 +89,23 @@ fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     );
 }
 #[test]
+fn connection_close_retires_the_http1_socket_even_if_the_server_keeps_it_open() {
+    let s = server(Duration::ZERO, "ok", 200);
+    let body = r#"await vu.get('/first');
+        await vu.get('/close', { headers: { Connection: 'custom, Close' } });
+        await vu.get('/next');"#;
+    let result = run(&plan(&s.url, json!({}), body));
+    assert_eq!(result.requests(), 3);
+    assert_eq!(result.errors(), 0);
+    assert_eq!(s.connections.load(Ordering::Relaxed), 2);
+    assert!(
+        s.heads.lock().unwrap()[1]
+            .to_lowercase()
+            .contains("connection: custom, close\r\n")
+    );
+}
+
+#[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
     let s = server(Duration::ZERO, "ok", 200);
     // The profile's spelling is sent as written; a request's header replaces the profile's of

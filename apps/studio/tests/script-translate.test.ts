@@ -71,7 +71,7 @@ test('a pre-processor: statements before its request, and options it changed mer
     '        // REVIEW(bt translate): JMeter hashed with md5; the API has no hash function\n' +
     '        vu.vars.signature = String(Date.now());\n' +
     '        // TODO(bt import): translate the JSR223 post-processor "Keep token"'), next);
-  assert.ok(next.includes('            followRedirects: true,\n            headers: { "x-signature": vu.vars.signature },\n        });'), next);
+  assert.ok(next.includes('            headers: { "x-signature": vu.vars.signature },\n        });'), next);
   assert.equal(typescriptOutline(next).diagnostics.length, 0);
   // Outside the marker line and the request's options, nothing changed.
   const start = IMPORTED.indexOf('        // TODO(bt import): translate the JSR223 pre-processor');
@@ -87,7 +87,6 @@ test('a post-processor: an after hook on its request, with the options it needs'
   }), 'Codex');
   assert.ok(next.includes('        // Translated from scripts/keep_token-46ba23e7.groovy by Codex — review\n        await vu.post("/login", {'), next);
   assert.ok(next.includes(
-    '            followRedirects: true,\n' +
     '            report: "always",\n' +
     '            after(response, sample) {\n' +
     '                const found = /x-token: (\\w+)/.exec(`x-token: ${response.header("x-token") ?? ""}`);\n' +

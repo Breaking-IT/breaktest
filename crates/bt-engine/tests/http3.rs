@@ -225,7 +225,10 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
             is_preflight: false,
             method: http::Method::GET,
             url: format!("https://127.0.0.1:{tcp}/").parse().unwrap(),
-            headers: Vec::new(),
+            headers: vec![(
+                http::header::CONNECTION,
+                http::HeaderValue::from_static("close"),
+            )],
             body: Bytes::new(),
             keep_alive: true,
             connect_timeout: None,
@@ -241,7 +244,9 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
             .await
             .unwrap();
         assert!(warm.http2 && !warm.http3);
-        assert_eq!(warm.wire.unwrap().protocol, "HTTP/2");
+        let wire = warm.wire.unwrap();
+        assert_eq!(wire.protocol, "HTTP/2");
+        assert!(!wire.request.to_ascii_lowercase().contains("connection:"));
         let replies = futures_util::future::join_all((0..8).map(|_| async {
             client
                 .send(&mut request(), BodyMode::Keep, false)
@@ -249,6 +254,14 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
                 .unwrap()
         }))
         .await;
+        assert!(replies.iter().all(|r| {
+            !r.wire
+                .as_ref()
+                .unwrap()
+                .request
+                .to_ascii_lowercase()
+                .contains("connection:")
+        }));
         // Error rows name the version from these flags when the wire was not kept.
         assert!(
             replies
@@ -306,7 +319,7 @@ fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
         "tunnel",
         http,
         &flow,
-        json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2}]}),
+        json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2, "newUserEachIteration": false}]}),
     );
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Own version"), (4, 0), "{summary}");

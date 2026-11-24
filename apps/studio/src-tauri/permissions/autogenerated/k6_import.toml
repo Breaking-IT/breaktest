@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-k6-import"
+description = "Enables the k6_import command without any pre-configured scope."
+commands.allow = ["k6_import"]
+
+[[permission]]
+identifier = "deny-k6-import"
+description = "Denies the k6_import command without any pre-configured scope."
+commands.deny = ["k6_import"]

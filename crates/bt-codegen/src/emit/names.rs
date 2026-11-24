@@ -51,6 +51,7 @@ const RESERVED: &[&str] = &[
     "variable",
     "State",
     "csv",
+    "timeShift",
 ];
 /// `recorded-common` → `recordedCommon`: a name for a constant or function, unique in the file.
 pub(super) fn symbol(name: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {

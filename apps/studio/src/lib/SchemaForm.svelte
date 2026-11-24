@@ -31,7 +31,9 @@
   const extractionKind = $derived(extractorKinds.find(k=>k !== 'whole' && plain?.[k] !== undefined) ?? 'whole');
   const fields = $derived(Object.entries(active.properties ?? {}).filter(([key]) => (!only || only.includes(key)) && !exclude.includes(key) && (!extractor || visibleExtract(key)) && (!assertion || key === 'in' || plain?.[key] !== undefined)) as [string, FormSchema][]);
   const dynamic = $derived(active.additionalProperties && typeof active.additionalProperties === 'object' ? active.additionalProperties : null);
-  const keys = $derived(plain && typeof plain === 'object' && !Array.isArray(plain) ? Object.keys(plain).filter(k => !(k in (active.properties ?? {})) && !(path.includes('extract') && ['match','source'].includes(k) && active.properties?.which)) : []);
+  // Older projects can still contain legacy HTTP settings.
+  const httpOptions = $derived(spec.$ref === '#/$defs/HttpSettings' || spec.$ref === '#/$defs/Request' || path.length === 1 && path[0] === 'request');
+  const keys = $derived(plain && typeof plain === 'object' && !Array.isArray(plain) ? Object.keys(plain).filter(k => !(httpOptions && (k === 'response' || k === 'keepAlive')) && !(k in (active.properties ?? {})) && !(path.includes('extract') && ['match','source'].includes(k) && active.properties?.which)) : []);
   const choices = $derived([...new Set((variants.every(v=>v.enum || v.const !== undefined || v.type==='boolean') ? variants : [active]).flatMap(v => v.enum ?? (v.const !== undefined ? [v.const] : null) ?? ([v.type].flat().includes('boolean') ? [true,false] : []))) ]);
   const mixed = $derived(variants.length > 1 && !variants.every(v => !v.properties && !['object','array'].includes(v.type) && (v.enum || v.const !== undefined || v.type === 'boolean')));
   const scalarOf = (s:FormSchema, v:unknown) => (v === undefined || v === null || typeof v !== 'object') && schemaVariants(s).every(x => !x.properties && ![x.type].flat().some(t => ['object','array'].includes(t)));

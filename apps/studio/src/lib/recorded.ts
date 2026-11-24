@@ -20,7 +20,7 @@ export type Recorded = {
   webSocketMessagesTruncated?: boolean;
 };
 /** How the store fits the plan: see `recorded::Status`. */
-export type RecordedStatus = { dir: string; stored: [string, number][]; orphaned: string[]; missing: string[]; shared: string[]; planErrors: boolean; uncertain?: string[] };
+export type RecordedStatus = { dir: string; stored: [string, number][]; labels?: Record<string, string>; orphaned: string[]; missing: string[]; shared: string[]; planErrors: boolean; uncertain?: string[] };
 /** A variable of the virtual user after a request, and whether that request set or changed it. */
 export type Variable = { name: string; value: string; changed: boolean; truncated?: boolean };
 

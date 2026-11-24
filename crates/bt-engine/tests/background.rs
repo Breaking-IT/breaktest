@@ -73,7 +73,7 @@ fn fixture_flow(
     let plan = common::plan(
         &base,
         &[("main", flow)],
-        json!({"duration": "1m", "flows": [{"flow": "main", "loops": loops}]}),
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": loops, "newUserEachIteration": false}]}),
     );
     let loaded = common::load(&dir, &plan);
     (dir, loaded, seen)

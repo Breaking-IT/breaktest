@@ -332,11 +332,9 @@ impl<'p> User<'p> {
             crate::http::BodyMode::Retain
         } else if inspect_success_body {
             crate::http::BodyMode::ErrorPreview
-        } else if run_details
-            || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)
-        {
+        } else if run_details {
             crate::http::BodyMode::OnError
-        } else if db_body && request.response != Some(bt_plan::model::ResponsePolicy::Discard) {
+        } else if db_body {
             crate::http::BodyMode::Diagnostics
         } else {
             crate::http::BodyMode::Discard
@@ -460,13 +458,6 @@ impl<'p> User<'p> {
             Err(message) => Some(message.clone()),
         };
         let ok = error.is_none();
-        if ((!run_details || ok)
-            && request.response == Some(bt_plan::model::ResponsePolicy::Discard)
-            || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)))
-            && let Ok(response) = &mut exchange.outcome
-        {
-            response.body = Bytes::new();
-        }
         self.record_http(
             request,
             name,
@@ -684,6 +675,9 @@ impl<'p> User<'p> {
             });
         }
         if let Some(tx) = tx.filter(|_| report || flow_request) {
+            if report {
+                tx.add_sample(elapsed);
+            }
             tx.sent.set(tx.sent.get() + sent);
             tx.received.set(tx.received.get() + received);
             if !ok {

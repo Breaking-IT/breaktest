@@ -9,9 +9,10 @@ pub struct HttpSettings {
     /// Time waiting for a slot is excluded from response timing and response timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_connections_per_host: Option<u32>,
-    /// Default response body retention. Omitted: keep only for analysis/validation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ResponsePolicy>,
+    /// Read older plans without applying their manual retention setting.
+    #[schemars(skip)]
+    #[serde(default, rename = "response", skip_serializing)]
+    pub legacy_response: Option<ResponsePolicy>,
     /// Prefix for requests that give a `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -28,7 +29,8 @@ pub struct HttpSettings {
     /// `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<HttpVersion>,
-    /// Keep connections open between requests. Default true.
+    /// Legacy plans can still request a closed HTTP/1 connection.
+    #[schemars(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
     /// Local IP address to send from, on a machine that has several.
@@ -93,7 +95,7 @@ impl HttpSettings {
             max_connections_per_host: self
                 .max_connections_per_host
                 .or(base.max_connections_per_host),
-            response: self.response.or(base.response),
+            legacy_response: None,
             base_url: self.base_url.clone().or_else(|| base.base_url.clone()),
             connect_timeout: self.connect_timeout.or(base.connect_timeout),
             response_timeout: self.response_timeout.or(base.response_timeout),

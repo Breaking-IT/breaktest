@@ -85,7 +85,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     assert_eq!(profile["default"], true);
     assert_eq!(
         profile["http"],
-        json!({"baseUrl": "https://shop.example.com", "connectTimeout": "5s", "responseTimeout": "30s"})
+        json!({"followRedirects": false, "baseUrl": "https://shop.example.com", "connectTimeout": "5s", "responseTimeout": "30s"})
     );
     assert_eq!(
         profile["headers"],
@@ -195,7 +195,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
     assert_eq!(
         plan["tests"],
-        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true}]}})
+        json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3}]}})
     );
     lacks("onError");
     // The disabled sampler, and the UDP sampler and the unknown element, which are not converted.
@@ -341,7 +341,11 @@ fn files_that_are_not_test_plans_are_refused_with_a_reason() {
 
 #[test]
 fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
-    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Native"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Native"/><hashTree>
+<Profile testclass="Profile" testname="Default"><boolProp name="Profile.default">true</boolProp></Profile><hashTree>
+<CookieManager testclass="CookieManager" testname="Cookies"><boolProp name="CookieManager.clearEachIteration">true</boolProp><boolProp name="CookieManager.controlledByThreadGroup">false</boolProp></CookieManager><hashTree/>
+<CSVDataSet testclass="CSVDataSet" testname="Accounts"><stringProp name="filename">accounts.csv</stringProp><stringProp name="variableNames">name,id</stringProp><boolProp name="randomOrder">true</boolProp></CSVDataSet><hashTree/>
+</hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <CounterConfig testclass="CounterConfig" testname="Counter"><stringProp name="CounterConfig.name">n</stringProp><stringProp name="CounterConfig.start">1</stringProp><stringProp name="CounterConfig.end">10</stringProp><stringProp name="CounterConfig.incr">1</stringProp><boolProp name="CounterConfig.per_user">true</boolProp></CounterConfig><hashTree/>
 <RandomVariableConfig testclass="RandomVariableConfig" testname="Random"><stringProp name="variableName">r</stringProp><stringProp name="minimumValue">1</stringProp><stringProp name="maximumValue">9</stringProp><stringProp name="randomSeed">42</stringProp></RandomVariableConfig><hashTree/>
 <CSVDataSet testclass="CSVDataSet" testname="CSV"><stringProp name="filename">data.csv</stringProp><stringProp name="variableNames">name</stringProp><stringProp name="shareMode">shareMode.group</stringProp><boolProp name="ignoreFirstLine">true</boolProp><boolProp name="quotedData">true</boolProp></CSVDataSet><hashTree/>
@@ -350,7 +354,15 @@ fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "native");
     let plan: serde_json::Value = imported.plan.clone();
+    assert_eq!(plan["flows"]["users"]["clearCookies"], true);
     let steps = &plan["flows"]["users"]["steps"];
+    assert_eq!(
+        plan["profiles"]["default"]["files"],
+        serde_json::json!([{
+            "file": "data/accounts.csv", "variables": ["name", "id"],
+            "quoted": false, "order": "random"
+        }])
+    );
     assert_eq!(steps[0]["counter"]["variable"], "n");
     assert_eq!(steps[1]["random"]["seed"], 42);
     assert_eq!(steps[2]["csv"]["sharing"], "workload");
@@ -471,12 +483,82 @@ fn module_targets_inherit_call_site_headers_and_cycles_are_left_out() {
 }
 
 #[test]
+fn redirect_flags_inherit_independently_and_sampler_false_overrides_defaults() {
+    let flags = |follow: Option<bool>, auto: Option<bool>| {
+        [("follow_redirects", follow), ("auto_redirects", auto)]
+            .into_iter()
+            .filter_map(|(key, value)| {
+                value.map(|v| format!(r#"<boolProp name="HTTPSampler.{key}">{v}</boolProp>"#))
+            })
+            .collect::<String>()
+    };
+    for (default_follow, default_auto, follow, auto, expected) in [
+        (None, None, None, None, false),
+        (None, None, Some(false), Some(false), false),
+        (None, None, Some(true), None, true),
+        (None, None, None, Some(true), true),
+        (Some(true), None, None, None, true),
+        (Some(true), None, Some(false), None, false),
+        (Some(true), Some(true), Some(false), None, true),
+        (None, Some(true), None, Some(false), false),
+    ] {
+        let defaults = flags(default_follow, default_auto);
+        let sampler = flags(follow, auto);
+        let xml = format!(
+            r#"<jmeterTestPlan><hashTree><TestPlan testname="Redirects"/><hashTree>
+<ConfigTestElement testname="Defaults"><stringProp name="HTTPSampler.domain">shop.test</stringProp>{defaults}</ConfigTestElement><hashTree/>
+<ThreadGroup testname="Users"/><hashTree><HTTPSamplerProxy testname="Login"><stringProp name="HTTPSampler.path">/login</stringProp>{sampler}</HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#
+        );
+        let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+        let imported = bt_import::convert(&source, None, "redirects");
+        let profile_default = default_follow.unwrap_or(false) || default_auto.unwrap_or(false);
+        assert_eq!(
+            imported.plan["profiles"]["default"]["http"]["followRedirects"],
+            profile_default
+        );
+        let setting = requests(&imported.plan)[0]
+            .get("followRedirects")
+            .and_then(Value::as_bool);
+        assert_eq!(
+            setting,
+            (expected != profile_default).then_some(expected),
+            "{xml}"
+        );
+        assert_eq!(
+            common::typescript(&imported.plan)
+                .matches("followRedirects:")
+                .count(),
+            1 + usize::from(setting.is_some())
+        );
+    }
+}
+
+#[test]
+fn a_group_redirect_default_only_overrides_the_profile_inside_that_group() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan/><hashTree>
+<ProfilesSection/><hashTree><SharedProfile/><hashTree><ConfigTestElement><stringProp name="HTTPSampler.domain">shop.test</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp></ConfigTestElement><hashTree/></hashTree></hashTree>
+<ThreadGroup testname="Scoped"/><hashTree><ConfigTestElement><boolProp name="HTTPSampler.follow_redirects">false</boolProp></ConfigTestElement><hashTree/>
+<HTTPSamplerProxy testname="Login"><stringProp name="HTTPSampler.path">/login</stringProp></HTTPSamplerProxy><hashTree/></hashTree>
+<ThreadGroup testname="Other"/><hashTree><HTTPSamplerProxy testname="Home"><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree>
+</hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let plan = bt_import::convert(&source, None, "scoped").plan;
+    assert_eq!(plan["profiles"]["default"]["http"]["followRedirects"], true);
+    assert_eq!(
+        requests(&plan["flows"]["scoped"])[0]["followRedirects"],
+        false
+    );
+    assert!(!requests(&plan["flows"]["other"])[0].contains_key("followRedirects"));
+}
+
+#[test]
 fn transport_managers_and_reporting_keep_their_scope() {
     let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Transport"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
 <DNSCacheManager testclass="DNSCacheManager" testname="DNS"><collectionProp name="DNSCacheManager.hosts"><elementProp name="host" elementType="StaticHost"><stringProp name="StaticHost.Name">app.test</stringProp><stringProp name="StaticHost.Address">127.0.0.1</stringProp></elementProp></collectionProp></DNSCacheManager><hashTree/>
 <AuthManager testclass="AuthManager" testname="Auth"><collectionProp name="AuthManager.auth_list"><elementProp name="entry" elementType="Authorization"><stringProp name="Authorization.url">http://app.test</stringProp><stringProp name="Authorization.username">demo</stringProp><stringProp name="Authorization.password">example-only</stringProp><stringProp name="Authorization.mechanism">DIGEST</stringProp></elementProp></collectionProp></AuthManager><hashTree/>
 <CacheManager testclass="CacheManager" testname="Cache"><boolProp name="useExpires">true</boolProp></CacheManager><hashTree/>
-<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><boolProp name="HTTPSampler.use_keepalive">false</boolProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree><ThreadGroup testclass="ThreadGroup" testname="Other"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="B"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "transport");
@@ -488,7 +570,10 @@ fn transport_managers_and_reporting_keep_their_scope() {
     assert!(a["cache"].is_null() && a["cacheExpires"].is_null());
     assert_eq!(a["proxy"]["url"], "http://127.0.0.1:8080");
     assert_eq!(a["sourceAddress"], "127.0.0.1");
-    assert_eq!(a["response"], "keepOnError");
+    assert_eq!(a["headers"]["Connection"], "close");
+    assert!(a.get("keepAlive").is_none());
+    assert!(a.get("response").is_none());
+    assert!(!common::typescript(&plan).contains("keepOnError"));
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());
     common::imported(&imported.plan);
@@ -721,6 +806,7 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
         "{:#}",
         imported.plan
     );
+    assert!(requests.iter().all(|r| r.follow_redirects.is_none()));
     assert!(requests[5].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
     let text = imported.plan.to_string();
@@ -729,7 +815,6 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
         "\"method\":\"GET\"",
         "\"version\":\"",
         "\"model\"",
-        "\"followRedirects\":false",
         "\"maxConcurrency\"",
     ] {
         assert!(
@@ -860,4 +945,44 @@ fn imported_dummy_records_the_configured_measurement_without_sleeping() {
         "{source}"
     );
     assert!(!source.contains("vu.sleep("));
+}
+
+#[test]
+fn udp_samplers_emit_socket_options_binary_payloads_and_receive_steps() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testname="UDP"/><hashTree>
+<ThreadGroup testname="Users"/><hashTree>
+<kg.apc.jmeter.samplers.UDPSampler testname="Send">
+<stringProp name="hostname">${host}</stringProp><stringProp name="port">${port}</stringProp>
+<stringProp name="socket_id">sip</stringProp><stringProp name="bind_address">127.0.0.1</stringProp>
+<stringProp name="bind_port">5060</stringProp><stringProp name="data">${packet}</stringProp>
+<stringProp name="encodeclass">kg.apc.jmeter.samplers.HexStringUDPDecoder</stringProp>
+<boolProp name="waitresponse">false</boolProp><stringProp name="timeout">${deadline}</stringProp>
+</kg.apc.jmeter.samplers.UDPSampler><hashTree/>
+<UDPSampler testname="Reuse"><stringProp name="socket_id">sip</stringProp>
+<stringProp name="data">ping</stringProp><boolProp name="closechannel">true</boolProp></UDPSampler><hashTree/>
+<UDPReceiverSampler testname="Receive"><stringProp name="socket_id">sip</stringProp>
+<boolProp name="fail_on_timeout">true</boolProp></UDPReceiverSampler><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "udp");
+    assert_eq!(imported.report.requests, 3);
+    let ts = common::typescript(&imported.plan);
+    assert_eq!(ts.matches("await vu.udpSend(").count(), 2);
+    assert_eq!(ts.matches("await vu.udpReceive(").count(), 1);
+    for option in [
+        "host: vu.vars.host",
+        "port: Number(vu.vars.port)",
+        "bindPort: 5060",
+        "bindAddress: \"127.0.0.1\"",
+        "socketId: \"sip\"",
+        "waitForResponse: false",
+        "closeSocket: true",
+        "failOnTimeout: true",
+        "Uint8Array.from(",
+        "vu.vars.packet",
+        "timeout: `${Number(vu.vars.deadline)}ms`",
+        "payload: \"ping\"",
+    ] {
+        assert!(ts.contains(option), "{option} missing from {ts}");
+    }
 }

@@ -63,6 +63,9 @@ pub struct Shared {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
+    /// Clear the cookie jar at the start of every iteration.
+    #[serde(default)]
+    pub clear_cookies: bool,
     /// Display name; the id is used when absent.
     #[serde(default)]
     pub name: Option<String>,
@@ -89,6 +92,15 @@ pub struct Fragment {
     pub steps: Vec<Step>,
 }
 
+/// UDP sampler options plus the encoding of the outgoing JMeter payload.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Udp {
+    pub options: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub hex_payload: bool,
+}
+
 /// One thing a user does. In the data an object with a single key, for example
 /// `{ "request": {...} }`, and optionally `"enabled": false`.
 #[derive(Debug, Clone)]
@@ -97,6 +109,8 @@ pub enum Step {
     Disabled(Box<Step>),
     /// Send an HTTP request.
     Request(Request),
+    UdpSend(Udp),
+    UdpReceive(Udp),
     /// Group steps and report their total time under one name.
     Transaction(Transaction),
     /// Run steps at the same time, as a browser fetches page resources.
@@ -170,6 +184,8 @@ macro_rules! step_kinds {
 
 step_kinds! {
     "request" => Request,
+    "udpSend" => UdpSend,
+    "udpReceive" => UdpReceive,
     "transaction" => Transaction,
     "parallel" => Parallel,
     "background" => Background,
@@ -284,6 +300,8 @@ impl Step {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transaction {
+    #[serde(default)]
+    pub timing: Option<String>,
     /// Transaction name shown in the results.
     pub name: String,
     /// Pause before starting this transaction; excluded from its measured duration.
@@ -649,7 +667,7 @@ mod tests {
             );
             assert!(message.contains(&format!("`{kind}`")), "{message}");
         }
-        assert_eq!(STEP_KINDS.len(), 26);
+        assert_eq!(STEP_KINDS.len(), 28);
     }
 
     #[test]

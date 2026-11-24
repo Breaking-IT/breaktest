@@ -8,9 +8,14 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 `bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
 passes `bt check`.
 
-Import a recording, curl
-commands or a JMeter plan (`bt import-har`, `import-curl`, `import-jmx`, `import-k6`) or write
-the flows by hand.
+Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans and k6
+scripts. In an open project, choose **k6 script** and **Import into project** to add the
+converted flow and its workloads. Direct HTTP calls appear as request steps. The importer
+drops unused response assignments and folds adjacent status and body-contains checks,
+header extractions, and text-only JSON selectors into the request. JavaScript that uses
+a typed JSON value can still read the response directly. A failed imported k6 check counts
+as a failed request in BreakTest reports. An optional extraction can return no value. To create a standalone TypeScript project from the
+command line, use `bt import-k6 script.js --out converted.ts`.
 
 ## Project layout
 
@@ -124,7 +129,8 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
 
-Set `newUserEachIteration: true` on a flow to give each closed-model iteration a new virtual user.
+Each closed-model iteration starts with a fresh virtual user by default. Set
+`newUserEachIteration: false` on the flow to reuse the user across iterations.
 Each user runs setup and teardown and starts with its configured variables, fresh script state,
 and new connections. A closed test entry can override the flow setting. Open arrivals already
 create one user per arrival. To delay a flow, start its stages with zero users (or zero arrivals)
@@ -237,15 +243,18 @@ as it is. Options:
 | `preflight: true` | Send a bodyless OPTIONS to the same URL and query first, with `Origin`, `Access-Control-Request-Method`, and the names of applicable headers in `Access-Control-Request-Headers`. Origin comes from the request’s Origin header, then its Referer, then the flow base URL, with `null` as the fallback. Cookies and HTTP authentication apply only to the main request. Each call sends a fresh OPTIONS using the flow’s transport settings, including its TLS client certificate if configured. Any 2xx proceeds. Other statuses and transport failures end the call with OPTIONS diagnostics. |
 | `preflightCors` | HAR import preserves the recorded OPTIONS origin and requested header names here. For example, `{ origin: "https://app.example", requestHeaders: ["content-type"] }`. An empty list omits `Access-Control-Request-Headers`. Remove the option to derive the CORS fields from the main request. |
 | `preflightSuffix` | With preflight enabled, OPTIONS gets its own sample named after the request plus `"_preflight"` by default. Set a custom suffix such as `"_options"`, or set `""` to include OPTIONS time in the main sample. |
-| `report`, `response`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
+| `report`, `timeout`, `followRedirects`, `encoding`, `version`, ... | as in the declarations |
+
+HTTP/1.1 reuses connections by default. To close the connection after a request, set
+`headers: { Connection: "close" }`. HTTP/2 and HTTP/3 multiplex requests and omit this header.
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
 `text()` and `json()`. Native requests, checks and extraction do not copy the response into
 JavaScript. Assigned results and `after` hooks can read the body on demand with `text()`,
 `bytes()` or `json()`. Use `r.request` to inspect the final prepared request’s method, URL,
 headers by name, or body with `text()` and `bytes()`. A standalone `await vu.get(...)`
-discards a successful result after checks and extraction. Use `response: "discard"`
-to keep only metadata on an assigned result. A body over 16 MiB is not retained: reading it
+discards the script result after checks and extraction. Validation and configured diagnostics
+can still capture the body. A body over 16 MiB is not retained: reading it
 throws `BodyUnavailableError`, while status and headers remain available.
 
 ```ts

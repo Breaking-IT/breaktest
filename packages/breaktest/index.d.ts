@@ -39,6 +39,8 @@ declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer,
  *  machine's time zone.
  * @example format(new Date(), "yyyy-MM-dd HH:mm:ss.SSS") */
 declare function format(date: Date | number | undefined, pattern: string): string;
+/** Shift the supplied local date or the current time by an ISO duration. */
+declare function timeShift(pattern: string, amount: string, base?: string): string;
 
 /** Parse text written in Java pattern letters (machine's time zone unless the pattern has an
  *  offset). Throws when the text does not match.
@@ -237,13 +239,13 @@ declare module "breaktest" {
             readonly url: string;
             /** Read a sent request header by name. Missing headers return undefined. */
             header(name: string): string | undefined;
-            /** The sent request body as text. Fails with response: "discard". */
+            /** The sent request body as text. */
             text(): string;
-            /** Copy the sent request body as raw bytes. Fails with response: "discard". */
+            /** Copy the sent request body as raw bytes. */
             bytes(): Uint8Array;
         };
     }
-    export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
+    export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body"> {
         /** Label in request results. Defaults to the request path without the query. */
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
@@ -266,8 +268,6 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Used results and after hooks retain bodies by default. Set "discard" for metadata only. */
-        response?: "discard";
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }
@@ -419,6 +419,11 @@ declare module "breaktest" {
         /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
         failOnTimeout?: boolean;
     }
+    export interface TransactionOptions {
+        /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
+        timing?: "elapsed" | "sumSamples" | "excludeTimers";
+    }
+
     export interface ParallelOptions {
         /** Maximum branches started by this block at once. Defaults to starting all branches. */
         concurrency?: number;
@@ -554,7 +559,7 @@ declare module "breaktest" {
         /** Group requests into one timed transaction and return the callback result.
          * @example await vu.transaction("Login", async () => { await vu.get("/login"); })
          */
-        transaction<T>(name: string, body: () => Promise<T>): Promise<T>;
+        transaction<T>(name: string, body: () => Promise<T>, options?: TransactionOptions): Promise<T>;
         /** Run branches concurrently and return their results in input order.
          * @example await vu.parallel([() => vu.get("/a"), () => vu.get("/b")])
          */
@@ -577,7 +582,7 @@ declare module "breaktest" {
         name: string;
         /** Action after failure. Defaults to "stop", ending the iteration. */
         onError?: OnError;
-        /** Create a fresh virtual user for each closed-model iteration. A test entry can override this setting. */
+        /** Create a fresh virtual user for each closed-model iteration (default true). A test entry can override this setting. */
         newUserEachIteration?: boolean;
         /** Select a named environment for this run. */
         profile?: string;

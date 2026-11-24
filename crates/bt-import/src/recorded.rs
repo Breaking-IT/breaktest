@@ -199,7 +199,7 @@ pub fn from_har(root: &Value, recorded: &[(String, usize)], source: &str) -> Vec
         .collect()
 }
 
-fn recording(id: &str, entry: &Value, source: &str) -> Recording {
+pub(crate) fn recording(id: &str, entry: &Value, source: &str) -> Recording {
     let (request, response) = (&entry["request"], &entry["response"]);
     let post = &request["postData"];
     let request_body = post
@@ -386,6 +386,12 @@ pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), Error> {
 /// Every id the store folder `dir` has a file for, a recording or not: ids a new recording must
 /// not take.
 pub fn taken(dir: &Path) -> BTreeSet<String> {
+    let mut ids = taken_in(dir);
+    ids.extend(taken_in(&dir.join("history")));
+    ids
+}
+
+fn taken_in(dir: &Path) -> BTreeSet<String> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -404,11 +410,16 @@ pub fn taken(dir: &Path) -> BTreeSet<String> {
 /// Whether `<id>.json` in `dir` is a recording of this store: it reads as one, in this
 /// version of the format, under its own id. Other JSON files in the folder are not.
 fn is_recording(dir: &Path, id: &str) -> bool {
-    valid_id(id)
-        && std::fs::read(dir.join(format!("{id}.json")))
-            .ok()
-            .and_then(|json| serde_json::from_slice::<Recording>(&json).ok())
-            .is_some_and(|r| r.version == VERSION && r.id == id)
+    read_entry(dir, id).is_some()
+}
+
+fn read_entry(dir: &Path, id: &str) -> Option<Recording> {
+    if !valid_id(id) {
+        return None;
+    }
+    let data = std::fs::read(dir.join(format!("{id}.json"))).ok()?;
+    let entry: Recording = serde_json::from_slice(&data).ok()?;
+    (entry.version == VERSION && entry.id == id).then_some(entry)
 }
 
 /// Reads the recording `id` with the bodies it keeps in files of their own.
@@ -416,6 +427,14 @@ pub fn load(dir: &Path, id: &str) -> Result<Recording, Error> {
     if !valid_id(id) {
         return Err(format!("`{id}` cannot name a recording").into());
     }
+    let history = dir.join("history");
+    let dir = if !dir.join(format!("{id}.json")).exists()
+        && history.join(format!("{id}.json")).exists()
+    {
+        history.as_path()
+    } else {
+        dir
+    };
     let file = dir.join(format!("{id}.json"));
     let json = std::fs::read_to_string(&file).map_err(crate::error::io("cannot read", &file))?;
     let mut recording: Recording = serde_json::from_str(&json)
@@ -449,15 +468,21 @@ pub fn load(dir: &Path, id: &str) -> Result<Recording, Error> {
 /// The ids of the recordings in `dir` with the bytes each takes on disk, by id. Only files
 /// that are recordings count (see `is_recording`), and a body file only with its recording.
 pub fn stored(dir: &Path) -> BTreeMap<String, u64> {
+    let mut entries = stored_in(&dir.join("history"), |_, _| {});
+    entries.extend(stored_in(dir, |_, _| {}));
+    entries
+}
+
+fn stored_in(dir: &Path, mut visit: impl FnMut(&str, Recording)) -> BTreeMap<String, u64> {
     let mut out: BTreeMap<String, u64> = BTreeMap::new();
     let mut sides: Vec<(String, u64)> = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if let Some(id) = name
-            .strip_suffix(".json")
-            .filter(|id| is_recording(dir, id))
+        if let Some(id) = name.strip_suffix(".json")
+            && let Some(entry) = read_entry(dir, id)
         {
+            visit(id, entry);
             *out.entry(id.to_owned()).or_default() += size;
         } else if let Some(id) = name
             .strip_suffix(".request.body")
@@ -505,6 +530,8 @@ pub struct Status {
     pub dir: String,
     /// Recordings in the store: id and bytes on disk.
     pub stored: Vec<(String, u64)>,
+    /// Method and path for choosing an exchange without loading its body into the UI.
+    pub labels: BTreeMap<String, String>,
     /// Recordings no request of the plan names.
     pub orphaned: Vec<String>,
     /// Ids requests name that have no recording.
@@ -516,7 +543,20 @@ pub struct Status {
 /// Compares the store in `dir` with the `rec` ids the plan's requests carry (`used`, one per
 /// request, so an id two requests share is there twice).
 pub fn status(dir: &Path, used: &[String]) -> Status {
-    let stored = stored(dir);
+    let mut labels = BTreeMap::new();
+    let mut label = |id: &str, r: Recording| {
+        let path = url::Url::parse(&r.request.url)
+            .ok()
+            .map(|url| url.path().to_owned())
+            .unwrap_or_else(|| r.request.url.split('?').next().unwrap_or("").to_owned());
+        labels.insert(
+            id.to_owned(),
+            format!("{} {path} · {}", r.request.method, r.response.status),
+        );
+    };
+    let mut stored = stored_in(&dir.join("history"), &mut label);
+    let attached = stored_in(dir, label);
+    stored.extend(attached.iter().map(|(id, size)| (id.clone(), *size)));
     let names: BTreeSet<&String> = used.iter().collect();
     let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
     for id in used {
@@ -524,7 +564,7 @@ pub fn status(dir: &Path, used: &[String]) -> Status {
     }
     Status {
         dir: dir.to_string_lossy().into_owned(),
-        orphaned: stored
+        orphaned: attached
             .keys()
             .filter(|id| !names.contains(id))
             .cloned()
@@ -539,6 +579,7 @@ pub fn status(dir: &Path, used: &[String]) -> Status {
             .filter(|(_, n)| *n > 1)
             .map(|(id, _)| id.clone())
             .collect(),
+        labels,
         stored: stored.into_iter().collect(),
     }
 }

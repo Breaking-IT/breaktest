@@ -137,6 +137,7 @@ impl<'p> User<'p> {
             for op in queued {
                 match op {
                     Op::TxBegin {
+                        timing,
                         index,
                         name,
                         parent,
@@ -150,7 +151,18 @@ impl<'p> User<'p> {
                         }
                         tx_attempts[index] = attempts.get(&retry).map(|a| a.0.clone());
                         parents[index] = parent;
+                        let exclude_timers = timing == "excludeTimers";
+                        let collect = exclude_timers
+                            || txs
+                                .get(parent as usize)
+                                .and_then(Option::as_deref)
+                                .or(outer)
+                                .is_some_and(|tx| tx.intervals.is_some());
                         txs[index] = Some(Rc::new(Tx {
+                            exclude_timers,
+                            sum_samples: timing == "sumSamples",
+                            sample_time: Cell::default(),
+                            intervals: collect.then(Default::default),
                             started: Instant::now(),
                             id: format!("{:016x}", fastrand::u64(..)),
                             name,
@@ -278,6 +290,7 @@ impl<'p> User<'p> {
                         let sent = u64::from(fields.sent_bytes);
                         let received = u64::from(fields.received_bytes);
                         if let Some(tx) = parent {
+                            tx.add_sample(elapsed);
                             if !ok {
                                 tx.failed.set(true);
                             }
@@ -320,7 +333,11 @@ impl<'p> User<'p> {
                             record();
                         }
                     }
-                    Op::Sleep { resolver, delay } => {
+                    Op::Sleep {
+                        resolver,
+                        delay,
+                        tx,
+                    } => {
                         if stop.is_some() {
                             engine.borrow_mut().flow_resume(
                                 resolver,
@@ -330,10 +347,15 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
+                        let transaction = txs.get(tx as usize).and_then(Clone::clone);
                         waiting.push(Box::pin(async move {
                             if !self.skips_pauses() {
                                 let duration = delay.pick(&mut self.rng.borrow_mut());
+                                let started = Instant::now();
                                 self.pause(duration).await;
+                                if let Some(tx) = transaction.as_deref().or(outer) {
+                                    tx.add_interval(started, Instant::now());
+                                }
                             }
                             (resolver, Settle::Undefined, None)
                         }));
@@ -485,7 +507,7 @@ impl<'p> User<'p> {
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
-                            let keep = !discard && shape.request.response.is_none();
+                            let keep = !discard;
                             let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;
@@ -687,7 +709,21 @@ impl<'p> User<'p> {
                 transaction_started: Some(inner.started),
                 parent: up.map(|p| p.name.as_str()),
                 ok: !inner.failed.get(),
-                elapsed: inner.started.elapsed(),
+                elapsed: if inner.sum_samples {
+                    inner.sample_time.get()
+                } else if inner.exclude_timers {
+                    let pauses = inner
+                        .intervals
+                        .as_ref()
+                        .unwrap()
+                        .borrow()
+                        .iter()
+                        .map(|&(a, b)| b - a)
+                        .sum();
+                    inner.started.elapsed().saturating_sub(pauses)
+                } else {
+                    inner.started.elapsed()
+                },
                 sent: inner.sent.get(),
                 received: inner.received.get(),
                 ..Sample::new(Kind::Transaction, &inner.name)
@@ -699,6 +735,14 @@ impl<'p> User<'p> {
             record();
         }
         if let Some(up) = up {
+            if up.intervals.is_some()
+                && let Some(intervals) = &inner.intervals
+            {
+                for &(start, end) in intervals.borrow().iter() {
+                    up.add_interval(start, end);
+                }
+            }
+            up.add_sample(inner.sample_time.get());
             up.failed.set(up.failed.get() || inner.failed.get());
             up.sent.set(up.sent.get() + inner.sent.get());
             up.received.set(up.received.get() + inner.received.get());

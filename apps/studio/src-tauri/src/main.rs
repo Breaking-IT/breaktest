@@ -14,6 +14,7 @@ mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_limit;
 mod har_project;
+mod k6;
 mod menu;
 mod record;
 mod recorded;
@@ -22,6 +23,7 @@ mod rules;
 mod translate;
 mod validation_window;
 
+use k6::k6_import;
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -175,10 +177,48 @@ fn add_project_entry(
     Ok(())
 }
 
-/// Deletes one file of the project; the interface asks first.
+#[derive(serde::Deserialize)]
+struct DeleteEntry {
+    root: String,
+    manifest: String,
+    directory: bool,
+}
+
+/// Recursive deletion is available only for a directory selected within the project.
 #[tauri::command]
-fn delete_file(path: String) -> Result<(), String> {
+fn delete_file(path: String, entry: Option<DeleteEntry>) -> Result<(), String> {
     let target = Path::new(&path);
+    if let Some(entry) = entry {
+        let canonical = |p: &Path| {
+            p.canonicalize()
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let root = canonical(Path::new(&entry.root))?;
+        let parent = canonical(target.parent().ok_or("Missing project folder")?)?;
+        let name = target
+            .file_name()
+            .ok_or("Choose an entry inside the project")?;
+        let candidate = parent.join(name);
+        let manifest = canonical(Path::new(&entry.manifest))?;
+        if !parent.starts_with(&root)
+            || manifest.starts_with(&candidate)
+            || Path::new(&entry.manifest) == target
+        {
+            return Err("Choose an entry inside the project other than its manifest".into());
+        }
+        let meta = candidate
+            .symlink_metadata()
+            .map_err(|e| format!("{path}: {e}"))?;
+        if meta.is_symlink() || (meta.is_file() && !entry.directory) {
+            return std::fs::remove_file(candidate)
+                .map_err(|e| format!("cannot delete {path}: {e}"));
+        }
+        if meta.is_dir() && entry.directory {
+            return std::fs::remove_dir_all(candidate)
+                .map_err(|e| format!("cannot delete {path}: {e}"));
+        }
+        return Err(format!("{path} changed type; select it again"));
+    }
     if !target.is_file() {
         return Err(format!("{path} is not a file"));
     }
@@ -952,6 +992,7 @@ fn main() {
             record::record_stop,
             record::record_cancel,
             jmx_import,
+            k6_import,
             export_pack,
             translate::translate_script,
             har_project::har_import_project,
@@ -1137,6 +1178,39 @@ mod project_tests {
     }
 
     #[test]
+    fn explorer_deletion_removes_directory_contents_and_protects_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let manifest = root.join("breaktest.config.ts");
+        std::fs::write(&manifest, "").unwrap();
+        let delete = |target: &Path, directory| {
+            delete_file(
+                target.to_string_lossy().into_owned(),
+                Some(DeleteEntry {
+                    root: root.to_string_lossy().into_owned(),
+                    manifest: manifest.to_string_lossy().into_owned(),
+                    directory,
+                }),
+            )
+        };
+        let dir = root.join("data");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/users.txt"), "hello").unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let outside = external.path().join("keep");
+        std::fs::write(&outside, "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(external.path(), dir.join("link")).unwrap();
+        assert!(delete(&outside, false).is_err());
+        assert!(delete(&manifest, false).is_err());
+        assert!(delete(root, true).is_err());
+        assert!(delete(&dir, false).is_err());
+        delete(&dir, true).unwrap();
+        assert!(!dir.exists());
+        assert!(outside.exists() && manifest.exists());
+    }
+
+    #[test]
     fn the_file_tree_lists_folders_first_and_skips_hidden_files() {
         let dir = bt_test_support::TestDir::new("studio-files");
         std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -1150,8 +1224,12 @@ mod project_tests {
         );
         assert_eq!(listed[0].children[0].path, "data/users.csv");
         assert_eq!(listed[0].children[0].size, 10);
-        delete_file(dir.join("data/users.csv").to_string_lossy().into_owned()).unwrap();
-        assert!(delete_file(dir.join("data").to_string_lossy().into_owned()).is_err());
+        delete_file(
+            dir.join("data/users.csv").to_string_lossy().into_owned(),
+            None,
+        )
+        .unwrap();
+        assert!(delete_file(dir.join("data").to_string_lossy().into_owned(), None).is_err());
         assert!(
             list_files(dir.to_string_lossy().into_owned())[0]
                 .children

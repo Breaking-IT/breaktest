@@ -235,12 +235,12 @@ impl<'p> User<'p> {
         let needs_body =
             extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
         let last_slot = self.program.vars.len() + flow.slots.lock().unwrap().len();
-        let response = match o.get("response").and_then(Value::as_str) {
-            Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
-            // The caller decides the default from whether the script receives a handle.
-            None => None,
-            Some(_) => return Err("HTTP response must be omitted or set to discard".into()),
-        };
+        // Older scripts may still specify a response policy. Retention follows handle use.
+        if let Some(value) = o.get("response")
+            && !matches!(value.as_str(), Some("discard" | "keepOnError"))
+        {
+            return Err("invalid legacy HTTP response policy".into());
+        }
         let report = match o.get("report") {
             Some(v) => serde_json::from_value(v.clone())
                 .map_err(|e| format!("invalid report policy: {e}"))?,
@@ -316,7 +316,6 @@ impl<'p> User<'p> {
             .or(t.encoding);
         let request = Request {
             auth,
-            response,
             report,
             route,
             header_names: t.header_names.clone(),

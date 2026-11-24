@@ -156,7 +156,7 @@ await vu.get('/end');
     );
     let (_dir, p, seen) = fixture(
         &[("main", main)],
-        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2}]}),
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "newUserEachIteration": false}]}),
     );
     let s = run(&p);
     assert_eq!(s.errors(), 0);

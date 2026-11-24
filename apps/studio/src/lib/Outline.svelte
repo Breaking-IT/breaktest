@@ -12,7 +12,7 @@
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
 
-  let { onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
@@ -65,7 +65,8 @@
       menuElement.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     });
   }
-  const removable = (node: OutlineNode | null) => !!node && node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
+  const diskEntry = (node: OutlineNode | null | undefined) => node?.path[0] === "@file";
+  const removable = (node: OutlineNode | null) => !!node && (diskEntry(node) ? !!node.file && node.file !== manifestFile : node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length))));
   function add(kind: string) {
     if (menu) {
       if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
@@ -83,28 +84,33 @@
     const visit = (items: OutlineNode[]) => { for (const node of items) { result.push(node); visit(node.children); } };
     visit(nodes); return result;
   });
-  const selectedNode =$derived(flattened.find(node => key(node) === selected));
+
   let marked=$state<string[]>([]);
   let anchor="";
   const markedNodes=$derived(flattened.filter(node=>marked.includes(key(node))));
-  const editable=(node:OutlineNode)=>removable(node) && node.kind!=="file" && !node.path.includes("@caller");
-  function extendSelection(event:MouseEvent,node:OutlineNode){
+  const editable=(node:OutlineNode)=>removable(node) && !node.path.includes("@caller");
+  function extendSelection(event:MouseEvent | KeyboardEvent,node:OutlineNode){
     const id=key(node);
+    const compatible = (other: OutlineNode) => editable(other) && diskEntry(other) === diskEntry(node);
     if(!(event.shiftKey || event.ctrlKey || event.metaKey) || !editable(node)){
       marked=[];anchor=id;return false;
     }
     if(event.shiftKey){
-      const a=rowAt.get(anchor || cursor) ?? rowAt.get(id)!, b=rowAt.get(id)!;
-      marked=rows.slice(Math.min(a,b),Math.max(a,b)+1).flatMap(row=>row.node && editable(row.node)?[row.id]:[]);
+      const b=rowAt.get(id)!;
+      const start=rowAt.get(anchor || cursor);
+      const first=start===undefined ? undefined : rows[start]?.node;
+      const a=first && diskEntry(first)===diskEntry(node) ? start! : b;
+      marked=rows.slice(Math.min(a,b),Math.max(a,b)+1).flatMap(row=>row.node && compatible(row.node)?[row.id]:[]);
     }else{
-      const previous=marked.length ? marked : (selectedNode && editable(selectedNode)?[selected]:[]);
+      const previousNode = rows[rowAt.get(cursor) ?? -1]?.node;
+      const previous=marked.length ? markedNodes.filter(compatible).map(key) : (previousNode && compatible(previousNode)?[key(previousNode)]:[]);
       marked=previous.includes(id)?previous.filter(k=>k!==id):[...previous,id];
       anchor=id;
     }
     pointAt(id);return true;
   }
   async function deleteMarked(){
-    if(removing || !current)return;
+    if(removing || (!current && !markedNodes.every(diskEntry)))return;
     removing=true;
     try{ await onRemoveMany(markedNodes); marked=[]; }
     finally {removing=false;focusTree();}
@@ -267,7 +273,7 @@
   }
   async function removeAtCursor(index: number) {
     const node = rows[index]?.node;
-    if (!node || !current || !removable(node) || removing) return;
+    if (!node || (!current && !diskEntry(node)) || !removable(node) || removing) return;
     removing = true;
     const before = rows;
     clearTimeout(timer); timer = undefined;
@@ -310,7 +316,14 @@
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const action = keyAction(rows, index, event.key);
-    if (action?.type === "move") {marked=[];moveTo(action.to);}
+    if (action?.type === "move") {
+      const next = rows[action.to];
+      if (event.shiftKey && diskEntry(rows[index]?.node) && next?.node && diskEntry(next.node) && editable(next.node)) {
+        if (!marked.length) anchor = cursor;
+        extendSelection(event, next.node);
+        reveal(next.id);
+      } else { marked=[];anchor=next.id;moveTo(action.to); }
+    }
     else if (action) setOpen(index, action.type === "open");
   }
 
@@ -343,7 +356,7 @@
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
     <div class="section" data-project-folder={section.id==="files" ? "" : undefined} oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
-      <button class="section-head ghost" tabindex="-1" onclick={() => { pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
+      <button class="section-head ghost" tabindex="-1" onclick={() => { marked=[];anchor="";pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
       {#if ["flows","tests","profiles"].includes(section.id)}<button class="ghost" aria-label={"Add to "+section.label} onclick={()=>onEntity(section.id as Entity)}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
@@ -358,7 +371,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="item" data-project-folder={node.path[0]==="@file" ? node.kind==="folder" ? node.file : (node.file ?? "").split("/").slice(0,-1).join("/") : undefined} class:disabled-step={!!node.disabled} class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={marked.length ? marked.includes(key(node)) : cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if shown.length}
-            <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
+            <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { marked=[];anchor=key(node);pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
           <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}" aria-hidden="true">{#if node.kind === "think"}
@@ -395,7 +408,7 @@
     {#if menu.node?.kind === "profile" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
     {#if menu.node && scriptActions}{#each scriptActions(menu.node) as action (action.label)}<button disabled={!current} onclick={()=>{action.run();menu=null;}}>{action.label}</button>{/each}{/if}
     {#if menu.node?.kind === "transaction" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
-    {#if markedNodes.length}<button class="danger" disabled={!current} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
+    {#if markedNodes.length}<button class="danger" disabled={!current && !markedNodes.every(diskEntry)} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current && !diskEntry(menu.node)} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "folder" ? "Delete directory…" : menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if menu.node?.kind === "wsConnect" && !menu.node.disabled}

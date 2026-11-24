@@ -914,7 +914,7 @@ fn response_retention_is_visible_in_validation_and_report_filters_csv() {
             .unwrap_or_else(|| panic!("no {name}: {samples:?}"))
     };
     assert_eq!(sample("Keep")["responseBody"], "ok");
-    assert!(sample("Discard")["responseBody"].is_null());
+    assert_eq!(sample("Discard")["responseBody"], "ok");
     // Validation keeps the body of a request that does not say, and of a failed one.
     assert_eq!(sample("Default")["responseBody"], "ok");
     assert_eq!(sample("Bad")["responseBody"], "ok");
