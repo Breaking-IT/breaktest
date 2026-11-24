@@ -111,3 +111,41 @@ fn keeps_json_types_for_arithmetic_and_extracts_interpolated_tokens() {
     assert!(result.contains("const r=await vu.get("));
     assert!(result.contains("const count=r.json()?.["));
 }
+
+#[test]
+fn quotes_header_keys_and_preserves_shorthand_and_computed_values() {
+    let result = k6::convert(
+        r#"import http from 'k6/http';
+const sharedHeaders = { Accept: '*/*', 'X-Test': 'yes' };
+export default function() {
+    const origin = 'example', custom = 'X-Custom', other = {};
+    http.get('/a', {headers: {origin, [custom]: origin, ...other}});
+    http.batch([{url: '/b', params: {headers: sharedHeaders}}]);
+}"#,
+    )
+    .unwrap()
+    .source;
+    assert!(result.contains(r#""Accept": '*/*'"#));
+    assert!(result.contains(r#""X-Test": 'yes'"#));
+    assert!(result.contains(r#""origin": origin, [custom]: origin"#));
+    assert!(result.contains("await vu.parallel("));
+    assert!(result.contains("await vu.get('/b'"));
+}
+
+#[test]
+fn reports_the_header_binding_if_it_can_escape_or_be_mutated() {
+    for mutation in [
+        "const alias = h; alias.Accept = 'other';",
+        "h.Accept = 'other';",
+    ] {
+        let source = format!(
+            "import http from 'k6/http'; const h={{Accept:'*/*'}}; export default function(){{{mutation} http.get('/',{{headers:h}});}}"
+        );
+        assert!(
+            k6::convert(&source)
+                .unwrap_err()
+                .iter()
+                .any(|error| error.contains("Mutable module state `h`"))
+        );
+    }
+}

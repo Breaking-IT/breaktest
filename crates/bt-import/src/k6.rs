@@ -1,4 +1,5 @@
 //! Conservative k6 source converter. It does not execute k6 and diagnoses unsupported APIs.
+mod headers;
 mod requests;
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -182,6 +183,12 @@ fn convert_script(
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.iter().map(ToString::to_string).collect());
     }
+    let program = allocator.alloc(parsed.program);
+    let semantics = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    let headers = headers::Headers::collect(&semantics);
     let mut scan = Scan {
         source,
         functions: vec![],
@@ -194,7 +201,7 @@ fn convert_script(
         imports: vec![],
         module_bindings: HashSet::new(),
     };
-    for statement in &parsed.program.body {
+    for statement in &program.body {
         match statement {
             Statement::ImportDeclaration(import) => {
                 scan.imports
@@ -286,8 +293,17 @@ fn convert_script(
                             oxc_ast::ast::Expression::ObjectExpression(_)
                                 | oxc_ast::ast::Expression::ArrayExpression(_)
                         )
-                    }) {
-                        scan.errors.push("Mutable module state objects/arrays must move to vu.state before conversion".into());
+                    }) && !d
+                        .id
+                        .get_binding_identifier()
+                        .and_then(|id| id.symbol_id.get())
+                        .is_some_and(|id| headers.constants.contains(&id))
+                    {
+                        let span = d.id.span();
+                        let name = &source[span.start as usize..span.end as usize];
+                        scan.errors.push(format!(
+                            "Mutable module state `{name}` needs per-user storage in vu.state"
+                        ));
                     }
                     let span = d.id.span();
                     let name = &source[span.start as usize..span.end as usize];
@@ -308,7 +324,7 @@ fn convert_script(
     if scan.main.is_none() {
         scan.errors.push("Missing default flow function".into());
     }
-    scan.visit_program(&parsed.program);
+    scan.visit_program(program);
     for (_, _, callee, _, _) in &scan.calls {
         let root = callee.split(['.', '[']).next().unwrap_or(callee);
         if scan.module_bindings.contains(root) && callee != root {
@@ -446,6 +462,12 @@ fn convert_script(
         .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
         .map(|(s, e, v)| (s, e, v.to_string()))
         .collect();
+    let header_edits: Vec<_> = headers
+        .edits
+        .into_iter()
+        .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
+        .collect();
+    scan.edits.extend(header_edits);
     scan.edits.extend(environment_edits);
     if !scan.errors.is_empty() {
         scan.errors.sort();
@@ -521,11 +543,16 @@ function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named
 "#;
 const WORKLOADS: &str = r#"
 function __tests(options,flow) {
-  for(const key of Object.keys(options))if(!['vus','duration','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
+  for(const key of Object.keys(options))if(!['vus','duration','iterations','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
   if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');
   if(options.insecureSkipTLSVerify)throw new Error('Remove insecureSkipTLSVerify after selecting the explicit BreakTest TLS verification setting');
-  if(options.batchPerHost)throw new Error('k6 batchPerHost requires explicit per-host policy review');
+  if(options.batchPerHost && options.batchPerHost < (options.batch || 20))throw new Error('k6 batchPerHost requires explicit per-host policy review');
   const tests={};
+  if(options.iterations !== undefined) {
+    if(options.scenarios || options.duration || (options.vus ?? 1) !== 1 || !Number.isSafeInteger(options.iterations) || options.iterations < 1)
+      throw new Error('The k6 iterations shortcut requires one user and a positive iteration count; shared iterations across users require manual conversion');
+    return {default:{duration:'10m',flows:[{flow,loops:options.iterations,stages:[{users:1}]}]}};
+  }
   const scenarios=options.scenarios||{default:{executor:'constant-vus',vus:options.vus||1,duration:options.duration||'30s'}};
   for(const [name,s]of Object.entries(scenarios)){
     for(const key of Object.keys(s))if(!['executor','vus','duration'].includes(key))throw new Error('Unsupported k6 scenario option: '+key);

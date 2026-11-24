@@ -153,6 +153,23 @@ pub fn k6_import(path: PathBuf, manifest: PathBuf) -> Result<Imported, String> {
 mod tests {
     use super::*;
     #[test]
+    fn imports_single_iteration_with_shared_headers_and_parallel_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
+        let script = dir.path().join("benchmark.js");
+        fs::write(&script, "import http from 'k6/http'; export let options={vus:1,iterations:1,batch:100,batchPerHost:100}; const headers={Accept:'text/plain'}; export default function(){http.batch([{method:'GET',url:'/a',params:{headers}},{method:'POST',url:'/b',body:'data'}]);}").unwrap();
+        let imported = k6_import(script, manifest.clone()).unwrap();
+        let code = fs::read_to_string(imported.path).unwrap();
+        assert!(code.contains(r#""Accept":'text/plain'"#));
+        assert!(code.contains("await vu.parallel("));
+        let (_, resolved) = bt_check::project(&manifest, Default::default(), &Default::default());
+        let plan = resolved.unwrap().plan.unwrap();
+        let run = &plan.tests["k6Benchmark"].flows[0];
+        assert_eq!(run.loops, Some(1));
+        assert_eq!(run.stages[0].users, Some(1));
+    }
+
+    #[test]
     fn adds_scenarios_and_reimports_without_replacing_files() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = dir.path().join("breaktest.config.ts");

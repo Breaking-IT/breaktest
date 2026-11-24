@@ -280,21 +280,35 @@ fn render(
     };
     let url = arg(2).ok_or("Missing k6 request URL")?;
     let body_method = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS");
-    let mut fields = vec![];
-    if body_method
-        && let Some(body) = arg(3)
-        && body != "null"
-    {
-        fields.push(format!("body: {body}"));
-    }
     let params_index = if body_method { 4 } else { 3 };
     if args.len() > params_index + 1 {
         return Err(format!("Unexpected arguments to k6 {method}"));
     }
-    if let Some(params) = arg(params_index) {
+    let body = if body_method { arg(3) } else { None };
+    Ok(native_call(
+        method,
+        &url,
+        body.as_deref(),
+        arg(params_index).as_deref(),
+        uses,
+    ))
+}
+
+fn native_call(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    params: Option<&str>,
+    uses: Option<&Uses>,
+) -> String {
+    let mut fields = vec![];
+    if let Some(body) = body.filter(|b| *b != "null") {
+        fields.push(format!("body: {body}"));
+    }
+    if let Some(params) = params {
         // Keep ordinary headers visible and editable. Dynamic options use the existing
         // parameter adapter, which checks unsupported keys at execution.
-        let literal = inner(&params, "k6 request options").ok().and_then(|obj| {
+        let literal = inner(params, "k6 request options").ok().and_then(|obj| {
             obj.members
                 .iter()
                 .map(|m| match m.key.as_str() {
@@ -325,11 +339,77 @@ fn render(
     } else {
         format!(", {{ {} }}", fields.join(", "))
     };
-    Ok(if method == "OPTIONS" {
+    if method == "OPTIONS" {
         format!("await vu.request(\"OPTIONS\", {url}{options})")
     } else {
         format!("await vu.{}({url}{options})", method.to_lowercase())
-    })
+    }
+}
+
+// A recorded batch whose result is unused can expose each request as an editor step.
+// Restrict this to data literals and constant bindings so deferring a branch cannot
+// reorder calls or change the value of a request argument.
+fn static_data(expr: &Expression, sem: &Semantic) -> bool {
+    match expr {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BooleanLiteral(_) => true,
+        Expression::Identifier(id) => sem
+            .scoping()
+            .get_reference(id.reference_id.get().unwrap())
+            .symbol_id()
+            .is_some_and(|sym| sem.scoping().symbol_flags(sym).is_const_variable()),
+        Expression::ObjectExpression(obj) => obj.properties.iter().all(|p| {
+            matches!(p, ObjectPropertyKind::ObjectProperty(prop)
+            if !prop.computed && prop.kind == PropertyKind::Init && static_data(&prop.value,sem))
+        }),
+        _ => false,
+    }
+}
+
+fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<String> {
+    let [_, Argument::ArrayExpression(batch)] = c.arguments.as_slice() else {
+        return None;
+    };
+    let mut branches = Vec::new();
+    for entry in &batch.elements {
+        let expr = entry.as_expression()?;
+        if !static_data(expr, sem) {
+            return None;
+        }
+        let Expression::ObjectExpression(obj) = expr else {
+            return None;
+        };
+        let mut method = "GET";
+        let (mut url, mut params, mut body) = (None, None, None);
+        for p in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = p else {
+                return None;
+            };
+            let key = p.key.static_name()?;
+            let value = p.value.span().source_text(source);
+            match key.as_js_str().as_str()? {
+                "method" => method = string(&p.value)?,
+                "url" => url = Some(value),
+                "body" => body = Some(value),
+                "params" => params = Some(value),
+                _ => return None,
+            }
+        }
+        if !matches!(
+            method,
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+        ) {
+            return None;
+        }
+        let call = native_call(method, url?, body, params, None);
+        branches.push(format!("  async () => {{ {call}; }}"));
+    }
+    Some(format!(
+        "await vu.parallel([\n{}\n], {{ concurrency: (typeof options !== 'undefined' && options.batch) || 20 }})",
+        branches.join(",\n")
+    ))
 }
 
 pub(super) fn lower(source: &str) -> Result<String, String> {
@@ -582,6 +662,18 @@ pub(super) fn lower(source: &str) -> Result<String, String> {
         };
         if ident(&c.callee) == Some("check") && !converted_checks.contains(&c.span.start) {
             return Err("A k6 check uses a custom predicate, its return value, or is separated from the request. Convert it to a native check or after callback.".into());
+        }
+        if ident(&c.callee) == Some("__batch") {
+            let awaited = nodes.parent_node(node.id());
+            if matches!(awaited.kind(), AstKind::AwaitExpression(_))
+                && matches!(
+                    nodes.parent_kind(awaited.id()),
+                    AstKind::ExpressionStatement(_)
+                )
+                && let Some(parallel) = literal_batch(source, c, &sem)
+            {
+                edits.push((awaited.kind().span(), parallel));
+            }
         }
         if ident(&c.callee) != Some("__request") {
             continue;
