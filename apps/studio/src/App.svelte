@@ -2736,26 +2736,23 @@
     onJmx={openJmx}
     initial={importFrom}
     newProject={importing === "new-project"}
+    k6Project={plan}
     project={root ? plan : null}
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
     onClose={() => ((importing = false), (importFrom = null))}
-    onImported={async (imported, importNotes, standalone) => {
+    onImported={async (imported, importNotes) => {
       importing = false;
       importFrom = null;
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
-      const file = root && !standalone ? fileOf(imported) : null;
+      const file = fileOf(imported);
       if (file && plan) {
         await openPath(plan);
         const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
         if (node) await select(node);
       } else {
         await openPath(imported);
-        if (standalone && plan !== imported) {
-          message = `Saved ${imported}. Could not open it. ${message}`;
-          return;
-        }
       }
       notes = importNotes;
     }}
@@ -2767,8 +2764,7 @@
 
 {#if jmxImport}
   {@const name = jmxImport.source.split(/[\\/]/).pop() || "the JMX"}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => { if (jmxImport?.phase === "failed") jmxImport = null; }}>
+  <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="sheet jmx-report" role={jmxImport.phase === "failed" ? "alertdialog" : "dialog"} tabindex="-1" aria-labelledby="jmx-import-title" aria-busy={jmxImport.phase === "converting"} onclick={(event) => event.stopPropagation()}>
       {#if jmxImport.phase === "converting"}
@@ -2788,8 +2784,7 @@
 {/if}
 
 {#if jmx && jmxOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (jmxOpen = false)}>
+  <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="sheet jmx-report" role="dialog" tabindex="-1" aria-labelledby="jmx-report-title" onclick={(event) => event.stopPropagation()}>
       <h3 id="jmx-report-title">Opened {jmx.source.split(/[\\/]/).pop()}</h3>
@@ -2889,8 +2884,7 @@
 {/if}
 
 {#if notes.length}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (notes = [])}>
+  <div class="backdrop">
     <div class="sheet">
       <h3>Import finished</h3>
       <ul class="notes">

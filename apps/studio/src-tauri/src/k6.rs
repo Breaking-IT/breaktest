@@ -1,0 +1,176 @@
+use bt_codegen::config::{Config, Edits};
+use bt_plan::ts_syntax::{property, quote};
+use serde::Serialize;
+use std::{fs, io::Write, path::PathBuf, sync::Mutex};
+
+#[derive(Serialize)]
+pub struct Imported {
+    path: PathBuf,
+    notes: Vec<String>,
+}
+
+#[tauri::command(async)]
+pub fn k6_import(path: PathBuf, manifest: PathBuf) -> Result<Imported, String> {
+    // Imports from different Studio windows can target the same manifest.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = manifest.parent().ok_or("Missing project directory")?;
+    let read =
+        |p: &std::path::Path| fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let original = read(&manifest)?;
+    let script = read(&path)?;
+    let config = Config::read(&original)?;
+    let tests = config.tests.as_ref().map_err(Clone::clone)?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("script");
+    let base = bt_codegen::identifier(&format!("k6-{stem}"), &Default::default());
+    let folder = root.join("flows");
+    if folder.exists()
+        && !folder
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(root.canonicalize().map_err(|e| e.to_string())?)
+    {
+        return Err("The flows directory is outside the project".into());
+    }
+    let mut taken = config.names.clone();
+    taken.extend(
+        script
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+            .map(str::to_owned),
+    );
+    let export = loop {
+        let name = bt_codegen::identifier(&base, &taken);
+        taken.insert(name.clone());
+        if !folder
+            .join(format!("{name}.ts"))
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            break name;
+        }
+    };
+    let module = folder.join(format!("{export}.ts"));
+    let converted = bt_import::k6::convert_module(&script, &export).map_err(|e| e.join("\n"))?;
+    // Resolve scenario names using the same offline configuration evaluator as Studio.
+    // The actual workloads stay in the module so their parameter expressions survive.
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let entry = scratch.path().join("breaktest.config.ts");
+    let preview = bt_plan::Buffers::from([
+        (scratch.path().join("converted.ts"), converted.source.clone()),
+        (entry.clone(), "import { defineProject } from 'breaktest';\nimport { k6Workloads } from './converted';\nexport default defineProject({ name: 'Imported k6', tests: k6Workloads });".into()),
+    ]);
+    let (checked, resolved) = bt_check::project(&entry, preview, &Default::default());
+    let plan = resolved.and_then(|p| p.plan).ok_or_else(|| {
+        checked
+            .diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    if plan.tests.is_empty() {
+        return Err("The k6 script defines no scenarios".into());
+    }
+    let workloads = bt_codegen::identifier(&format!("{export}Workloads"), &taken);
+    let mut edits = Edits::default();
+    edits.insert(config.add_import(&format!(
+        "import {{ k6Workloads as {workloads} }} from \"./flows/{export}\";"
+    )));
+    let mut members = Vec::new();
+    let mut names = tests
+        .members
+        .iter()
+        .map(|m| m.key.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    for scenario in plan.tests.keys() {
+        let base = if scenario == "default" {
+            export.clone()
+        } else {
+            format!("{export}-{scenario}")
+        };
+        let mut name = base.clone();
+        for n in 2.. {
+            if names.insert(name.clone()) {
+                break;
+            }
+            name = format!("{base}-{n}");
+        }
+        members.push(format!(
+            "{}: {workloads}[{}]",
+            property(&name),
+            quote(scenario)
+        ));
+    }
+    edits.insert(tests.add(&members.join(",\n")));
+    let updated = edits.apply(&original)?;
+    let buffers = bt_plan::Buffers::from([
+        (manifest.clone(), updated.clone()),
+        (module.clone(), converted.source.clone()),
+    ]);
+    bt_plan::typescript::prepare_buffers(&manifest, buffers).map_err(|issues| {
+        issues
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let mut staged = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    staged
+        .as_file()
+        .set_permissions(
+            fs::metadata(&manifest)
+                .map_err(|e| e.to_string())?
+                .permissions(),
+        )
+        .map_err(|e| e.to_string())?;
+    staged
+        .write_all(updated.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let written =
+        bt_import::har_project::write_all(&[(module.clone(), converted.source.into_bytes())])
+            .map_err(|e| e.to_string())?;
+    let commit = || {
+        if read(&manifest)? != original {
+            return Err("The project changed during import".into());
+        }
+        staged.persist(&manifest).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    if let Err(error) = commit() {
+        written.undo();
+        return Err(error);
+    }
+    Ok(Imported {
+        path: module,
+        notes: converted.notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adds_scenarios_and_reimports_without_replacing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("breaktest.config.ts");
+        fs::write(&manifest, "import { defineProject } from 'breaktest';\nexport default defineProject({name:'Open project', tests:{}});").unwrap();
+        let path = dir.path().join("load.js");
+        fs::write(&path,"import http from 'k6/http'; export const options={scenarios:{browse:{executor:'constant-vus',vus:3,duration:'5m'}}}; export default function(){http.get('https://example.test');}").unwrap();
+        let import = || k6_import(path.clone(), manifest.clone());
+        let first = import().unwrap();
+        let second = import().unwrap();
+        assert_ne!(first.path, second.path);
+        let (_, resolved) = bt_check::project(&manifest, Default::default(), &Default::default());
+        let plan = resolved.unwrap().plan.unwrap();
+        assert_eq!(plan.name, "Open project");
+        assert_eq!(plan.tests.len(), 2);
+        assert_eq!(plan.flows.len(), 2);
+        let original = fs::read_to_string(&manifest).unwrap();
+        fs::write(&path, "import ws from 'k6/ws'; export default function(){}").unwrap();
+        assert!(import().is_err());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
+    }
+}

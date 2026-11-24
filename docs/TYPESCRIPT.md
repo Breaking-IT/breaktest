@@ -9,9 +9,9 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 passes `bt check`.
 
 Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans and k6
-scripts. Choose **k6 script** to convert JavaScript into a standalone TypeScript project.
-Studio opens the saved project and shows the converter’s review notes. The equivalent CLI
-command is `bt import-k6 script.js --out converted.ts`.
+scripts. In an open project, choose **k6 script** and **Import into project** to add the
+converted flow and its workloads. To create a standalone TypeScript project from the
+command line, use `bt import-k6 script.js --out converted.ts`.
 
 ## Project layout
 

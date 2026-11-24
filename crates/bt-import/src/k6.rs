@@ -163,6 +163,19 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 }
 pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
+    convert_script(source, "convertedFlow", None)
+}
+
+/// Emit a flow module and its scenario workloads for an existing Studio project.
+pub fn convert_module(source: &str, export: &str) -> Result<Converted, Vec<String>> {
+    convert_script(source, export, Some(export))
+}
+
+fn convert_script(
+    source: &str,
+    export: &str,
+    module_name: Option<&str>,
+) -> Result<Converted, Vec<String>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
@@ -230,7 +243,14 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
                 }
                 let span = default.declaration.span();
                 scan.main = Some((span.start as usize, span.end as usize));
-                scan.edits.push((default.span.start as usize,span.start as usize,"export const convertedFlow = flow({name: 'Imported k6', onError: 'continue'}, ".into()));
+                scan.edits.push((
+                    default.span.start as usize,
+                    span.start as usize,
+                    format!(
+                        "export const {export} = flow({{name: {}, onError: 'continue'}}, ",
+                        bt_plan::ts_syntax::quote(module_name.unwrap_or("Imported k6"))
+                    ),
+                ));
                 scan.edits
                     .push((span.end as usize, span.end as usize, ");".into()));
             }
@@ -450,10 +470,16 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
     out.push_str(&source[cursor..]);
     let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
     let notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    let workloads = format!("__tests(typeof options === 'undefined' ? {{}} : options,{export})");
+    let declaration = if module_name.is_some() {
+        format!(
+            "export const k6Workloads: Parameters<typeof defineProject>[0]['tests'] = {workloads};"
+        )
+    } else {
+        format!("export default defineProject({{name:'Imported k6',tests:{workloads}}});")
+    };
     Ok(Converted {
-        source: format!(
-            "{prefix}{out}\n{HELPERS}\nexport default defineProject({{name:'Imported k6',tests:__tests(typeof options === 'undefined' ? {{}} : options,convertedFlow)}});\n"
-        ),
+        source: format!("{prefix}{out}\n{HELPERS}\n{declaration}\n"),
         notes,
     })
 }

@@ -17,11 +17,12 @@
   import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
-  let { api, initial = null, project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
+  let { api, initial = null, project = null, k6Project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
     /** The open project's manifest or configuration: the recording becomes a new flow of it. */
     project?: string | null;
+    k6Project?: string | null;
     newProject?: boolean;
     /** The project's flows (outline details), whose ids a new flow cannot take. */
     flows?: string[];
@@ -30,7 +31,7 @@
     onCurl?: (source: string) => Promise<void>;
     onJmx: (source: string) => Promise<void>;
     onClose: () => void;
-    onImported: (path: string, notes: string[], standalone?: boolean) => void;
+    onImported: (path: string, notes: string[]) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
   let flowId = $state("");
@@ -164,12 +165,10 @@
     busy = true;
     problem = "";
     try {
-      const out = await api.pickSavePlan(k6Path.replace(/\.m?js$/i, "") + ".ts");
-      if (!out) return;
-      if (!/\.ts$/i.test(out)) throw new Error("Choose a .ts file for the converted project.");
-      if (beforeImport && !(await beforeImport())) throw new Error("Save the current project before importing.");
-      const notes = await api.k6Import(k6Path, out);
-      onImported(out, notes, true);
+      if (!k6Project) return;
+      if (beforeImport && !(await beforeImport())) return;
+      const result = await api.k6Import(k6Path, k6Project);
+      onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
@@ -390,11 +389,10 @@
   <button class="certificate-link" onclick={openCertificateFolder} disabled={busy}>Open certificate folder</button>
 {/snippet}
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="backdrop" onclick={close}>
-  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && close()}>
+<div class="backdrop">
+  <div class="wizard" role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1" onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : "Import"}</h3>
+      <h3 id="import-title">{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : "Import"}</h3>
       {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
@@ -403,11 +401,12 @@
         <li class:on={step === 4}>Correlations</li>
       </ol>
       {/if}
+      <button class="ghost" aria-label="Close import" title="Close import" onclick={close} disabled={busy}>×</button>
     </header>
 
     <div class="body">
       {#if step === 1}
-        {#if newProject && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
+        {#if newProject && source !== "k6" && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist">
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
@@ -436,8 +435,8 @@
           {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
         {/if}
       {:else if step === 1 && source === "k6"}
-        <p>Convert a k6 JavaScript file and open it as a new BreakTest project.</p>
-        <div class="file"><button onclick={chooseK6} disabled={busy}>Choose k6 script…</button>{#if k6Path}<span class="mono">{k6Path}</span>{/if}</div>
+        <p>{k6Project ? "Add the flows and tests from a k6 script to this project." : "Open a project to import a k6 script."}</p>
+        <div class="file"><button onclick={chooseK6} disabled={busy || !k6Project}>Choose k6 script…</button>{#if k6Path}<span class="mono">{k6Path}</span>{/if}</div>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "curl"}
@@ -620,7 +619,7 @@
     </div>
 
     <footer>
-      <button class="ghost" onclick={close} disabled={busy}>{newProject && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
+      <button class="ghost" onclick={close} disabled={busy}>{newProject && source !== "k6" && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
       <span class="spacer"></span>
       <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing}>Back</button>
       {#if source === "record"}
@@ -630,7 +629,7 @@
           <button class="primary" onclick={startRecording} disabled={busy}>Start recording</button>
         {/if}
       {:else if source === "k6"}
-        <button class="primary" onclick={importK6} disabled={busy || !k6Path}>{busy ? "Importing…" : "Save project as…"}</button>
+        <button class="primary" onclick={importK6} disabled={busy || !k6Project || !k6Path}>{busy ? "Importing…" : "Import into project"}</button>
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "curl"}

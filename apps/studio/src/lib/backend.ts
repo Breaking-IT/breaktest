@@ -171,7 +171,7 @@ export interface Backend {
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickK6(): Promise<string | null>;
-  k6Import(path: string, out: string): Promise<string[]>;
+  k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
@@ -295,7 +295,7 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "k6 JavaScript", extensions: ["js", "mjs"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    k6Import: (path, out) => invoke("k6_import", { path, out }),
+    k6Import: (path, manifest) => invoke("k6_import", { path, manifest }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
