@@ -366,7 +366,7 @@ impl<'p> User<'p> {
                 };
                 let mut probe = self
                     .send_http(
-                        main.preflight(flow_base),
+                        main.preflight(flow_base, request.preflight_cors.as_deref()),
                         body_mode,
                         false,
                         false,

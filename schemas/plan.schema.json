@@ -1152,6 +1152,17 @@
           ],
           "description": "Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample."
         },
+        "preflightCors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreflightCors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Recorded CORS fields for the OPTIONS request. Omit to derive them from the main request."
+        },
         "auth": {
           "type": [
             "array",
@@ -1359,6 +1370,29 @@
           "description": "Stable identity of this request, unique in the project, optional: it links the request\nto its recording (`recorded/<id>.json`) and lets tools find it, for example\n`api-csrf`. It never changes what is sent."
         }
       }
+    },
+    "PreflightCors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Recorded Origin, when available."
+        },
+        "requestHeaders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Header names advertised by OPTIONS. An empty list omits Access-Control-Request-Headers."
+        }
+      },
+      "required": [
+        "requestHeaders"
+      ]
     },
     "ReportPolicy": {
       "type": "string",

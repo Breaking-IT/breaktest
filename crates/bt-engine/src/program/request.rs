@@ -22,6 +22,7 @@ pub struct Request {
     pub checks: Arc<[Check]>,
     pub timeout: Option<Duration>,
     pub preflight: bool,
+    pub(crate) preflight_cors: Option<Arc<crate::http::PreflightCors>>,
     pub preflight_suffix: Option<Box<str>>,
     pub follow_redirects: bool,
     /// Whether anything reads the response body. When nothing does, it is discarded as it
@@ -180,6 +181,7 @@ impl Compiler<'_> {
             checks: Vec::new().into(),
             timeout: flow_timeout,
             preflight: false,
+            preflight_cors: None,
             preflight_suffix: None,
             follow_redirects: settings.http.follow_redirects.unwrap_or(false),
             needs_body: false,

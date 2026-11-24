@@ -234,7 +234,8 @@ as it is. Options:
 | `extract` | values taken from the response, see below |
 | `check` | one check or a list, see below |
 | `after` | a synchronous function `(response, sample) => {...}` |
-| `preflight: true` | Send a bodyless OPTIONS to the same URL and query first, with `Origin`, `Access-Control-Request-Method`, and the names of applicable headers in `Access-Control-Request-Headers`. Origin comes from the request’s Origin header, then its Referer, then the flow base URL, with `null` as the fallback. Cookies and server credentials apply only to the main request. Any 2xx proceeds. Other statuses and transport failures end the call with OPTIONS diagnostics. |
+| `preflight: true` | Send a bodyless OPTIONS to the same URL and query first, with `Origin`, `Access-Control-Request-Method`, and the names of applicable headers in `Access-Control-Request-Headers`. Origin comes from the request’s Origin header, then its Referer, then the flow base URL, with `null` as the fallback. Cookies and HTTP authentication apply only to the main request. Each call sends a fresh OPTIONS using the flow’s transport settings, including its TLS client certificate if configured. Any 2xx proceeds. Other statuses and transport failures end the call with OPTIONS diagnostics. |
+| `preflightCors` | HAR import preserves the recorded OPTIONS origin and requested header names here. For example, `{ origin: "https://app.example", requestHeaders: ["content-type"] }`. An empty list omits `Access-Control-Request-Headers`. Remove the option to derive the CORS fields from the main request. |
 | `preflightSuffix` | With preflight enabled, OPTIONS gets its own sample named after the request plus `"_preflight"` by default. Set a custom suffix such as `"_options"`, or set `""` to include OPTIONS time in the main sample. |
 | `report`, `response`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
 

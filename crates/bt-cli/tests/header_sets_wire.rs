@@ -51,7 +51,7 @@ fn fixture(name: &str) -> String {
 }
 
 /// Runs a project, written to `dir/file` with its base URL on the server, once.
-fn run(dir: &Path, file: &str, text: &str, address: &str) {
+fn run(dir: &Path, file: &str, text: &str, address: &str, expected_requests: u64) {
     let path = dir.join(file);
     std::fs::write(&path, text.replace("http://shop.test", address)).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
@@ -64,7 +64,7 @@ fn run(dir: &Path, file: &str, text: &str, address: &str) {
         .quiet(true);
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
     assert_eq!((summary.errors(), summary.script_errors), (0, 0), "{file}");
-    assert_eq!(summary.requests(), 20, "{file}");
+    assert_eq!(summary.requests(), expected_requests, "{file}");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn old_and_new_import_output_send_the_same_headers() {
         ("old.ts", fixture("old.ts")),
     ] {
         server.clear_requests();
-        run(&dir, file, &text, &address);
+        run(&dir, file, &text, &address, 20);
         // Requests that ran in parallel can arrive in any order.
         let mut requests = take_seen(&server);
         requests.sort();
@@ -153,4 +153,65 @@ fn old_shim(text: &str) -> bool {
     text.contains(
         "for (const key of [\"thinkMax\",\"thinkMin\"]) { if (!Object.hasOwn(vu.state, key))",
     )
+}
+
+#[test]
+fn folded_preflights_replay_recorded_cors_fields_on_the_wire() {
+    use serde_json::json;
+    let (address, server) = server();
+    let mut entries = Vec::new();
+    for (i, requested) in [Some("content-type"), None].into_iter().enumerate() {
+        let url = format!("http://shop.test/resource-{i}");
+        let mut headers = vec![
+            json!({"name":"Origin","value":"https://page.example"}),
+            json!({"name":"Access-Control-Request-Method","value":"PUT"}),
+        ];
+        if let Some(value) = requested {
+            headers.push(json!({"name":"Access-Control-Request-Headers","value":value}));
+        }
+        for (offset, method, headers) in [
+            (0, "OPTIONS", headers),
+            (
+                1,
+                "PUT",
+                vec![
+                    json!({"name":"Cache-Control","value":"no-cache"}),
+                    json!({"name":"Pragma","value":"no-cache"}),
+                    json!({"name":"Priority","value":"u=1"}),
+                    json!({"name":"Content-Type","value":if requested.is_some() {"application/json"} else {"text/plain"}}),
+                ],
+            ),
+        ] {
+            entries.push(json!({
+                "startedDateTime": format!("2026-11-24T12:00:0{}Z", 2*i + offset),
+                "time": 10, "serverIPAddress": "127.0.0.1",
+                "request": {"method":method,"url":url,"headers":headers},
+                "response": {"status":200,"headers":[]},
+            }));
+        }
+    }
+    let har = bt_import::har::from_root(&json!({"log":{"entries":entries}})).unwrap();
+    let converted = bt_import::har::convert(&har, &Default::default());
+    assert_eq!(converted.requests, 2);
+    let script = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
+    run(
+        &TestDir::new("recorded-preflights"),
+        "replay.ts",
+        &script,
+        &address,
+        4,
+    );
+    let requests = server.take_requests();
+    assert_eq!(requests.len(), 4);
+    for (i, [probe, main]) in requests.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(probe.method, "OPTIONS");
+        assert_eq!(probe.header("origin"), Some("https://page.example"));
+        assert_eq!(probe.header("access-control-request-method"), Some("PUT"));
+        assert_eq!(
+            probe.header("access-control-request-headers"),
+            (i == 0).then_some("content-type")
+        );
+        assert_eq!(main.method, "PUT");
+        assert_eq!(main.header("cache-control"), Some("no-cache"));
+    }
 }

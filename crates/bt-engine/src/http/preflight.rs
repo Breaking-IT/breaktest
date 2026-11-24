@@ -6,21 +6,63 @@ use http::header::{
 };
 use std::collections::BTreeSet;
 
-pub(super) fn headers(main: &Prepared, flow_base: &str) -> Vec<(HeaderName, HeaderValue)> {
+pub(crate) struct PreflightCors {
+    origin: Option<HeaderValue>,
+    request_headers: Option<HeaderValue>,
+}
+
+impl PreflightCors {
+    pub(crate) fn parse(value: &serde_json::Value) -> Result<Self, String> {
+        let recorded: bt_plan::model::PreflightCors = serde_json::from_value(value.clone())
+            .map_err(|e| format!("invalid preflightCors: {e}"))?;
+        let origin = recorded
+            .origin
+            .map(|s| HeaderValue::from_str(&s))
+            .transpose()
+            .map_err(|_| "invalid preflightCors.origin".to_owned())?;
+        let names = recorded
+            .request_headers
+            .iter()
+            .map(|s| {
+                HeaderName::from_bytes(s.as_bytes())
+                    .map(|name| name.as_str().to_owned())
+                    .map_err(|_| format!("invalid preflightCors.requestHeaders name: {s:?}"))
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let request_headers = (!names.is_empty()).then(|| {
+            HeaderValue::from_str(&names.into_iter().collect::<Vec<_>>().join(","))
+                .expect("validated header names")
+        });
+        Ok(Self {
+            origin,
+            request_headers,
+        })
+    }
+}
+
+pub(super) fn headers(
+    main: &Prepared,
+    flow_base: &str,
+    cors: Option<&PreflightCors>,
+) -> Vec<(HeaderName, HeaderValue)> {
     let get = |name: &HeaderName| {
         main.headers
             .iter()
             .find(|(key, _)| key == name)
             .map(|(_, v)| v)
     };
-    let origin = get(&ORIGIN).cloned().unwrap_or_else(|| {
-        let origin = get(&REFERER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| Url::parse(v).ok())
-            .or_else(|| Url::parse(flow_base).ok())
-            .map_or_else(|| "null".to_owned(), |u| u.origin().ascii_serialization());
-        HeaderValue::from_str(&origin).expect("serialized URL origin")
-    });
+    let origin = cors
+        .and_then(|c| c.origin.as_ref())
+        .or_else(|| get(&ORIGIN))
+        .cloned()
+        .unwrap_or_else(|| {
+            let origin = get(&REFERER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| Url::parse(v).ok())
+                .or_else(|| Url::parse(flow_base).ok())
+                .map_or_else(|| "null".to_owned(), |u| u.origin().ascii_serialization());
+            HeaderValue::from_str(&origin).expect("serialized URL origin")
+        });
     let mut headers = vec![
         (ORIGIN, origin),
         (
@@ -33,6 +75,13 @@ pub(super) fn headers(main: &Prepared, flow_base: &str) -> Vec<(HeaderName, Head
         if let Some(value) = get(&name) {
             headers.push((name, value.clone()));
         }
+    }
+
+    if let Some(cors) = cors {
+        if let Some(value) = &cors.request_headers {
+            headers.push((ACCESS_CONTROL_REQUEST_HEADERS, value.clone()));
+        }
+        return headers;
     }
 
     let mut unsafe_names = BTreeSet::new();

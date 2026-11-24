@@ -166,6 +166,12 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
 }
 
 pub fn convert(har: &Har, options: &Options) -> Converted {
+    let recorded_options: HashMap<_, _> = har
+        .entries
+        .iter()
+        .filter(|entry| entry.method == "OPTIONS")
+        .map(|entry| (entry.index, entry))
+        .collect();
     let replay = for_replay(har, options);
     let har = replay.as_ref();
     let (kept, mut notes) = kept(har, options);
@@ -420,7 +426,29 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                     .flatten()
                     .map(|&set| &groups[set])
                     .collect();
-                requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, if base.is_empty() { "" } else { &recorded_origin }, &sets, rec.as_deref(), &mut files, &mut notes) }));
+                let mut fields = request(
+                    entry,
+                    counter,
+                    options,
+                    connection,
+                    &correlated,
+                    if base.is_empty() {
+                        ""
+                    } else {
+                        &recorded_origin
+                    },
+                    &sets,
+                    rec.as_deref(),
+                    &mut files,
+                    &mut notes,
+                );
+                if !options.separate_preflights
+                    && let Some(probe) = entry.preflight.and_then(|id| recorded_options.get(&id))
+                {
+                    fields["preflight"] = json!(true);
+                    fields["preflightCors"] = super::preflight::recorded_cors(probe);
+                }
+                requests.push(json!({"request": fields}));
                 recorded.extend(rec.map(|id| (id, entry.index)));
             }
             for entry in &wave {

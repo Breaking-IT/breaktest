@@ -57,6 +57,7 @@ impl<'p> User<'p> {
                     "timeout",
                     "preflight",
                     "preflightSuffix",
+                    "preflightCors",
                     "followRedirects",
                     "version",
                     "keepAlive",
@@ -331,6 +332,12 @@ impl<'p> User<'p> {
             checks: checks.clone().into(),
             timeout: parse_duration(o.get("timeout"))?.or(t.timeout),
             preflight: o.get("preflight").and_then(Value::as_bool).unwrap_or(false),
+            preflight_cors: o
+                .get("preflightCors")
+                .filter(|v| !v.is_null())
+                .map(crate::http::PreflightCors::parse)
+                .transpose()?
+                .map(Into::into),
             preflight_suffix: o
                 .get("preflightSuffix")
                 .and_then(Value::as_str)

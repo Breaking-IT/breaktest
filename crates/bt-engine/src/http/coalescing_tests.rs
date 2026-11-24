@@ -196,7 +196,7 @@ fn h2_preflight_sends_cors_headers_without_content_length() {
         .into_iter()
         .map(|(k, v)| (HeaderName::from_static(k), HeaderValue::from_static(v)))
         .collect();
-        let mut probe = main.preflight("https://other.test");
+        let mut probe = main.preflight("https://other.test", None);
         let response = client
             .send(&mut probe, BodyMode::Keep, false)
             .await

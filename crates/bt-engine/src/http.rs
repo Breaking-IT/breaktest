@@ -33,6 +33,7 @@ mod h2_client;
 mod ntlm_auth;
 mod pool;
 mod preflight;
+pub(crate) use preflight::PreflightCors;
 mod request;
 mod tls;
 pub(crate) use content_encoding::BODY_LIMIT;
@@ -298,12 +299,12 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    pub(crate) fn preflight(&self, flow_base: &str) -> Self {
+    pub(crate) fn preflight(&self, flow_base: &str, cors: Option<&PreflightCors>) -> Self {
         Self {
             is_preflight: true,
             method: Method::OPTIONS,
             url: self.url.clone(),
-            headers: preflight::headers(self, flow_base),
+            headers: preflight::headers(self, flow_base, cors),
             body: Bytes::new(),
             credentials: None,
             header_names: None,

@@ -11,6 +11,9 @@ pub struct Request {
     /// Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight_suffix: Option<String>,
+    /// Recorded CORS fields for the OPTIONS request. Omit to derive them from the main request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight_cors: Option<PreflightCors>,
     /// Scoped credentials, overriding the profile's credentials when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Vec<Auth>>,
@@ -91,6 +94,16 @@ pub struct Request {
     /// `api-csrf`. It never changes what is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreflightCors {
+    /// Recorded Origin, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Header names advertised by OPTIONS. An empty list omits Access-Control-Request-Headers.
+    pub request_headers: Vec<String>,
 }
 
 impl Request {

@@ -11,6 +11,25 @@ fn header<'a>(entry: &'a Entry, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
+/// Only the probe can distinguish author-supplied headers from browser additions such
+/// as DevTools' Cache-Control. An absent requested-header list is meaningful too.
+pub(super) fn recorded_cors(probe: &Entry) -> Value {
+    let names: Vec<_> = probe
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("access-control-request-headers"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(super::literal)
+        .collect();
+    let mut cors = serde_json::json!({"requestHeaders": names});
+    if let Some(origin) = header(probe, "origin") {
+        cors["origin"] = super::literal(origin);
+    }
+    cors
+}
+
 fn sent_http(entry: &Entry) -> bool {
     !entry.streaming
         && entry.sse.is_none()
