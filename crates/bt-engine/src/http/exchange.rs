@@ -597,7 +597,7 @@ impl Client {
                 .as_ref()
                 .map_or(0, |r| Arc::as_ptr(r) as usize),
         };
-        let headers = self.headers(request, &origin, false, true)?;
+        let headers = self.multiplexed_headers(request, &origin)?;
         let sent =
             (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len())
                 as u64

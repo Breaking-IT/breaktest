@@ -3,17 +3,13 @@
 use super::*;
 
 impl Client {
-    pub(super) fn build_h2(
+    /// HTTP/2 and HTTP/3 do not carry HTTP/1 connection-specific fields.
+    pub(super) fn multiplexed_headers(
         &self,
         request: &Prepared,
         origin: &Origin,
-    ) -> Result<(Request<Bytes>, u64), String> {
+    ) -> Result<HeaderMap, String> {
         let mut headers = self.headers(request, origin, false, true)?;
-        let sent = (request.method.as_str().len()
-            + request.url[url::Position::BeforePath..url::Position::AfterQuery].len()
-            + 12) as u64
-            + request.body.len() as u64
-            + header_bytes(&headers);
         for name in [
             "keep-alive",
             "proxy-connection",
@@ -35,6 +31,20 @@ impl Client {
                 headers.remove(name.trim());
             }
         }
+        Ok(headers)
+    }
+
+    pub(super) fn build_h2(
+        &self,
+        request: &Prepared,
+        origin: &Origin,
+    ) -> Result<(Request<Bytes>, u64), String> {
+        let mut headers = self.multiplexed_headers(request, origin)?;
+        let sent = (request.method.as_str().len()
+            + request.url[url::Position::BeforePath..url::Position::AfterQuery].len()
+            + 12) as u64
+            + request.body.len() as u64
+            + header_bytes(&headers);
         if !request.body.is_empty()
             || !matches!(
                 request.method,
