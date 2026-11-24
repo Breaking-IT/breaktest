@@ -82,7 +82,10 @@ impl<'p> User<'p> {
                 return Ok((shape, discard));
             }
             let remember = keep && changing.iter().flatten().all(small);
-            if !remember {
+            let large_json = kept.keys.iter().zip(&changing).any(|(key, value)| {
+                key == "json" && value.as_ref().is_some_and(|json| !small(json))
+            });
+            if !remember && !large_json {
                 // Not kept for later calls: bind a request of the site's pool that no call
                 // in flight holds, instead of copying the whole request every call.
                 if let Some(next) =
@@ -122,7 +125,14 @@ impl<'p> User<'p> {
             }
             return Ok((next, discard));
         };
-        let shape = Rc::new(self.flow_shape(flow, method, path, &o)?);
+        // Cache the JSON body kind, but keep this invocation's value on its own shape.
+        let mut o = o;
+        let json = if keys.iter().any(|key| key == "json") {
+            o.get_mut("json").map(Value::take)
+        } else {
+            None
+        };
+        let mut shape = Rc::new(self.flow_shape(flow, method, path, &o)?);
         let discard = discards(&o);
         // Only options that made a valid request are kept: an error is reported on every call.
         SITE_OPTIONS.with(|c| {
@@ -135,6 +145,9 @@ impl<'p> User<'p> {
             )
         });
         SiteShape::keep(key, method, path, &shape, discard);
+        if let Some(json) = json {
+            Rc::make_mut(&mut shape).request.body = Body::Json(json);
+        }
         Ok((shape, discard))
     }
     /// A request of the site's pool bound to this call; None when the pool is full and every
@@ -245,8 +258,8 @@ impl<'p> User<'p> {
                     .find(|(header, _)| header.as_str().eq_ignore_ascii_case(name))
                 {
                     Some((_, kept)) => match value {
-                        Value::String(text) => set_literal(kept, text),
-                        other => set_literal(kept, &scalar(other)),
+                        Value::String(text) => kept.set_literal(text),
+                        other => kept.set_literal(&scalar(other)),
                     },
                     None => return Ok(false),
                 }
@@ -281,9 +294,9 @@ fn small(value: &Value) -> bool {
         Value::String(text) => text.len() <= 256,
         Value::Object(fields) => {
             fields.len() <= 16
-                && fields
-                    .values()
-                    .all(|v| !v.is_object() && !v.is_array() && small(v))
+                && fields.iter().all(|(name, v)| {
+                    name.len() <= 256 && !v.is_object() && !v.is_array() && small(v)
+                })
         }
         Value::Array(_) => false,
         _ => true,

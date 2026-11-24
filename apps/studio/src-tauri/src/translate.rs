@@ -260,10 +260,10 @@ such as `{ headers: { \"x-signature\": vu.vars.signature } }`; `headers`, `query
             .into(),
         Kind::PostProcessor => "`after` (required): the BODY of an `after(response, sample) { … }` hook that Studio adds to the request shown above (or appends to its existing hook). \
 It runs once the response arrived, synchronously: no `await`, no requests, no `vu.sleep`, no promises (see the contract below). It reads the response with `response.status`, `response.header(name)`, `response.text()`, `response.json()`, `response.extracted`, and sets `vu.vars.x`. \
-`requestOptions` (optional): options to add to that request, such as `{ response: \"keep\" }` (REQUIRED when the hook reads the body with `text()` or `json()`), or `extract`. `statements` must be empty."
+`requestOptions` (optional): options to add to that request, such as `extract`. Hooks can read the response body by default. `statements` must be empty."
             .into(),
         Kind::Assertion => "`after` and/or `requestOptions`: the check on the request shown above. Prefer a declarative `check` in `requestOptions` (`{ check: { status: 200 } }`, `{ check: { contains: \"ok\" } }`, see `Assert` in native.d.ts) when it says exactly what the script checked; \
-otherwise `after`: the BODY of an `after(response, sample) { … }` hook that calls `sample.fail(message)` when the check fails (synchronous, no `await`, no requests; add `{ response: \"keep\" }` to `requestOptions` when it reads the body). \
+otherwise `after`: the BODY of an `after(response, sample) { … }` hook that calls `sample.fail(message)` when the check fails (synchronous, no `await`, no requests). \
 `sample.fail` only adds a failure: a script that made a failed request pass cannot be translated (say so in a REVIEW comment). `statements` must be empty."
             .into(),
     }
@@ -330,7 +330,7 @@ The {language} source:\n```{language}\n{source}\n```\n\n\
 # Reply format\n\
 Reply with exactly one JSON object and nothing else (no prose, no code fence):\n\
 {{\"statements\": \"…\", \"after\": \"…\", \"requestOptions\": \"…\", \"notes\": \"…\"}}\n\
-Every value is a string; leave a part that is not used as \"\". `requestOptions` is an object literal in TypeScript, such as \"{{ response: \\\"keep\\\" }}\". `notes` is one or two sentences for the person who reviews it (what differs from JMeter), or \"\".\n\n\
+Every value is a string; leave a part that is not used as \"\". `requestOptions` is an object literal in TypeScript, such as \"{{ check: {{ status: 200 }} }}\". `notes` is one or two sentences for the person who reviews it (what differs from JMeter), or \"\".\n\n\
 # The `breaktest` API (index.d.ts)\n```ts\n{API}\n```\n\n\
 # Native option types (native.d.ts, `breaktest/native`)\n```ts\n{NATIVE}\n```\n\n\
 # Execution contract (excerpt)\n{contract}\n",
@@ -771,7 +771,9 @@ mod tests {
             "{\"statements\": \"…\", \"after\": \"…\", \"requestOptions\": \"…\", \"notes\": \"…\"}"
         ));
         // The declarations and the contract's after hook, response and vu.vars sections.
-        assert!(p.contains("after?: (response: Response<E>, sample: SampleContext) => undefined;"));
+        assert!(
+            p.contains("after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;")
+        );
         assert!(p.contains("readonly vars: Vars;") && p.contains("export type Assert = "));
         assert!(
             p.contains("## After hook and writer boundary")
@@ -824,8 +826,8 @@ mod tests {
         );
         let fenced = format!("```json\n{reply}\n```");
         assert_eq!(validate(Kind::Sampler, &fenced).unwrap(), parsed);
-        let post = validate(Kind::PostProcessor, r#"{"after": "vu.vars.token = response.header(\"x-token\") ?? \"\";", "requestOptions": "{ response: \"keep\" }"}"#).unwrap();
-        assert_eq!(post.request_options, "{ response: \"keep\" }");
+        let post = validate(Kind::PostProcessor, r#"{"after": "vu.vars.token = response.header(\"x-token\") ?? \"\";", "requestOptions": "{ check: { status: 200 } }"}"#).unwrap();
+        assert_eq!(post.request_options, "{ check: { status: 200 } }");
         let check = validate(
             Kind::Assertion,
             r#"{"requestOptions": "{ check: { status: 200 } }", "notes": null}"#,

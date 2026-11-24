@@ -181,9 +181,8 @@ impl Emitter<'_> {
 }
 
 /// What a request passes on as written: its options that have no form of their own in the
-/// call, in the order imports have always printed them, and `response: "keep"` with `keep`
-/// (an `after` hook reads the body).
-fn passed_through(r: &Request, keep: bool) -> Result<Map<String, Value>, String> {
+/// call, in the order imports have always printed them, omitting retention overrides when an imported hook needs the body.
+fn passed_through(r: &Request, has_after: bool) -> Result<Map<String, Value>, String> {
     let Value::Object(mut map) = data_of(r)? else {
         return Err("Invalid request".into());
     };
@@ -198,8 +197,8 @@ fn passed_through(r: &Request, keep: bool) -> Result<Map<String, Value>, String>
     ] {
         map.remove(key);
     }
-    if keep {
-        map.insert("response".into(), Value::String("keep".into()));
+    if has_after {
+        map.remove("response");
     }
     map.remove("method");
     if map.remove("url").is_none() {

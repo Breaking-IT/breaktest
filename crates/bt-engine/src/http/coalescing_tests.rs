@@ -1,4 +1,5 @@
 use super::*;
+use http_body_util::BodyExt;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioExecutor;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -53,12 +54,24 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                     async move {
                         let host = request.uri().host().unwrap().to_owned();
                         let method = request.method().to_string();
+                        let echo = request.uri().path() == "/echo";
+                        let large_header = request.headers().get("x-large").cloned();
                         let body = request.into_body().collect().await.unwrap().to_bytes();
-                        log.lock().unwrap().push((id, host.clone(), method, body));
+                        log.lock()
+                            .unwrap()
+                            .push((id, host.clone(), method, body.clone()));
                         let reject = (reject_shared && host != sni)
                             || (reject_dedicated && host == "b.test");
-                        let mut response =
-                            hyper::Response::new(Full::new(Bytes::from_static(b"ok")));
+                        let mut response = hyper::Response::new(Full::new(if echo {
+                            body
+                        } else {
+                            Bytes::from_static(b"ok")
+                        }));
+                        if let Some(value) = large_header {
+                            response
+                                .headers_mut()
+                                .insert("x-echo-size", value.as_bytes().len().into());
+                        }
                         if reject {
                             *response.status_mut() = http::StatusCode::MISDIRECTED_REQUEST;
                         }
@@ -66,6 +79,7 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                     }
                 });
                 let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .max_header_list_size(64 * 1024)
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
             });
@@ -434,8 +448,7 @@ fn timing_phases_exclude_client_overhead_from_response_time() {
         Duration::from_millis(416),
         &HeaderMap::new(),
         0,
-        &Bytes::new(),
-        true,
+        Some(0),
     );
     stats.finish_sample(Duration::from_millis(668));
     assert_eq!(stats.ttfb_ms, 416.0); // cumulative TTFB remains available
@@ -447,4 +460,77 @@ fn timing_phases_exclude_client_overhead_from_response_time() {
         stats.total_ms
     );
     assert_eq!(stats.total_ms, 646.0);
+}
+
+#[test]
+fn h2_authority_reuse_requires_the_same_host_and_complete_chain() {
+    let net = Net::default();
+    let chain = [CertificateDer::from(vec![1]), CertificateDer::from(vec![2])];
+    let first = net.h2_authority("a.test", &chain);
+    assert!(Arc::ptr_eq(&first, &net.h2_authority("a.test", &chain)));
+    let rotated = net.h2_authority("a.test", &chain[..1]);
+    assert!(!Arc::ptr_eq(&first, &rotated));
+    assert_eq!(first.certificates, chain);
+    let other = net.h2_authority("b.test", &chain[..1]);
+    assert!(!Arc::ptr_eq(&rotated, &other));
+    drop(other);
+    assert!(net.last_h2_authority.borrow().upgrade().is_none());
+}
+
+#[test]
+fn multiplexed_large_bodies_release_flow_control_for_the_next_request() {
+    run(async {
+        let server = server(&["a.test"], false, false).await;
+        let client = client(&server, false);
+        let mut a = request(&server, "a.test");
+        a.method = Method::POST;
+        a.url.set_path("/echo");
+        a.body = Bytes::from(vec![7; 3 * 1024 * 1024]);
+        let mut b = request(&server, "a.test");
+        b.method = Method::POST;
+        b.url.set_path("/echo");
+        b.body = Bytes::from(vec![8; 3 * 1024 * 1024]);
+        let (first, second) = tokio::join!(
+            client.send(&mut a, BodyMode::Keep, false),
+            client.send(&mut b, BodyMode::Keep, false)
+        );
+        assert_eq!(first.unwrap().body, a.body);
+        assert_eq!(second.unwrap().body, b.body);
+        assert_eq!(
+            client
+                .send(&mut a, BodyMode::Keep, false)
+                .await
+                .unwrap()
+                .body,
+            a.body
+        );
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn h2_write_buffer_grows_across_continuation_frames() {
+    run(async {
+        let server = server(&["a.test"], false, false).await;
+        let client = client(&server, false);
+        let mut req = request(&server, "a.test");
+        // Even with HPACK Huffman coding this value exceeds one 16 KiB frame.
+        let value = vec![b'Z'; 32 * 1024];
+        req.headers.push((
+            HeaderName::from_static("x-large"),
+            HeaderValue::from_bytes(&value).unwrap(),
+        ));
+        let response = client.send(&mut req, BodyMode::Keep, false).await.unwrap();
+        assert_eq!(response.headers["x-echo-size"], "32768");
+        req.headers.clear();
+        assert_eq!(
+            client
+                .send(&mut req, BodyMode::Keep, false)
+                .await
+                .unwrap()
+                .body,
+            "ok"
+        );
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    });
 }

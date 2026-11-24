@@ -84,6 +84,13 @@ pub(super) fn recover_index(root: &Path) -> Result<()> {
     fs::remove_file(journal).map_err(|e| e.to_string())
 }
 
+/// Publish metadata and make its index update replayable. Caller holds the catalog lock.
+pub(super) fn publish_record(root: &Path, id: &str, row: &Value) -> Result<()> {
+    ids_to_repair(root, &[id.to_owned()])?;
+    atomic_json(&root.join(id).join("run.json"), row)?;
+    recover_index(root)
+}
+
 pub(super) fn record(root: &Path, id: &str) -> Result<Value> {
     let row = stored_record(root, id)?;
     if row["status"] == "unfinalized" {
@@ -115,7 +122,7 @@ pub(super) fn interrupted_writer(dir: &Path) -> Result<Option<File>> {
     }
 }
 
-fn stored_record(root: &Path, id: &str) -> Result<Value> {
+pub(super) fn stored_record(root: &Path, id: &str) -> Result<Value> {
     if !valid_id(id) {
         return Err("Invalid run ID".into());
     }
@@ -158,9 +165,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             }
             row["name"] = json!(name.trim());
             row["description"] = json!(description);
-            ids_to_repair(root, std::slice::from_ref(&id))?;
-            atomic_json(&root.join(&id).join("run.json"), &row)?;
-            recover_index(root)?;
+            publish_record(root, &id, &row)?;
         }
         Edit::Delete { ids } => {
             if ids.is_empty() {
@@ -339,6 +344,17 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
 const REPLACING: &str = ".bt-replacement.json";
 const PUBLICATION_LOCK: &str = ".bt-publication.lock";
 
+/// Share an existing editor's lock without creating files or replaying a journal.
+pub(super) fn existing_publication_lock(root: &Path) -> Result<Option<File>> {
+    let file = match File::open(root.join(PUBLICATION_LOCK)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    file.lock_shared().map_err(|e| e.to_string())?;
+    Ok(Some(file))
+}
+
 pub(super) fn read_publication(root: &Path) -> Result<Option<File>> {
     if !root.is_dir() {
         return Ok(None);
@@ -416,6 +432,28 @@ fn recover_replacement(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_one_record_leaves_pending_edits_and_other_runs_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for id in ["wanted", "other"] {
+            fs::create_dir(root.join(id)).unwrap();
+            atomic_json(
+                &root.join(id).join("run.json"),
+                &json!({"id":id,"status":"finished"}),
+            )
+            .unwrap();
+        }
+        ids_to_repair(root, &["other".into()]).unwrap();
+        atomic_json(&root.join(REPLACING), &json!("other")).unwrap();
+        assert_eq!(super::super::record(root, "wanted").unwrap().id(), "wanted");
+        assert!(root.join(PENDING).is_file());
+        assert!(root.join(REPLACING).is_file());
+        assert!(!root.join("index.json").exists());
+        assert!(!root.join(PUBLICATION_LOCK).exists());
+        assert!(!root.join(".index.lock").exists());
+    }
 
     #[test]
     fn portable_publication_recovers_interrupted_moves() {

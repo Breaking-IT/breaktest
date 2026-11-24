@@ -3,6 +3,62 @@
 use super::*;
 use bt_sink::Users;
 
+use std::collections::BTreeMap;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+struct ProcessSampler {
+    system: System,
+    pids: Vec<Pid>,
+    previous: BTreeMap<Pid, (Instant, u64)>,
+}
+
+impl ProcessSampler {
+    fn new() -> Option<Self> {
+        let mut pids = vec![Pid::from_u32(std::process::id())];
+        if let Some(pid) = std::env::var("BT_CONTROLLER_PID")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            pids.push(Pid::from_u32(pid));
+        }
+        let mut sampler = Self {
+            system: System::new().ok()?,
+            pids,
+            previous: BTreeMap::new(),
+        };
+        sampler.sample(|_, _, _| {});
+        Some(sampler)
+    }
+
+    fn sample(&mut self, mut emit: impl FnMut(&'static str, f64, &'static str)) {
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&self.pids),
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .without_tasks(),
+        );
+        let now = Instant::now();
+        for (&pid, (cpu, memory)) in self.pids.iter().zip([
+            ("generator_cpu_percent", "generator_rss_bytes"),
+            ("controller_cpu_percent", "controller_rss_bytes"),
+        ]) {
+            let Some(process) = self.system.process(pid) else {
+                continue;
+            };
+            emit(memory, process.memory() as f64, "bytes");
+            let total = process.accumulated_cpu_time();
+            if let Some((at, last)) = self.previous.insert(pid, (now, total)) {
+                let seconds = now.duration_since(at).as_secs_f64();
+                if seconds > 0.0 && total >= last {
+                    emit(cpu, (total - last) as f64 / (10.0 * seconds), "%");
+                }
+            }
+        }
+    }
+}
+
 /// What the reporter thread reads and how it reports.
 pub(super) struct Reporter {
     pub(super) progress: Arc<Progress>,
@@ -10,7 +66,6 @@ pub(super) struct Reporter {
     pub(super) users_to: Option<Arc<Vec<(Role, Box<dyn RunSink>)>>>,
     pub(super) live_receiver: std::sync::mpsc::Receiver<LiveWindow>,
     pub(super) signals: std::sync::mpsc::Receiver<Report>,
-    pub(super) print: bool,
     pub(super) events: bool,
     pub(super) final_tick: bool,
     pub(super) range_details: bool,
@@ -26,7 +81,6 @@ impl Reporter {
             users_to,
             live_receiver,
             signals,
-            print,
             events,
             final_tick,
             range_details,
@@ -34,8 +88,8 @@ impl Reporter {
             run_started,
         } = self;
         std::thread::spawn(move || {
-            let mut last = 0;
-            let mut ticks = 0u64;
+            let mut last = crate::metrics::RequestTotals::default();
+            let mut last_report = run_started;
             let send_users = |users: Users| {
                 if let Some(sinks) = &users_to {
                     for (_, sink) in sinks.iter() {
@@ -75,11 +129,31 @@ impl Reporter {
             };
             // The same accumulated histograms serve live percentiles and the final summary.
             let mut cumulative = SeriesEntries::new();
+            let mut sampler = (users_to.is_some() || final_tick)
+                .then(ProcessSampler::new)
+                .flatten();
+            let mut sample_resources = || {
+                let mut values = BTreeMap::new();
+                let at = std::time::SystemTime::now();
+                if let Some(sampler) = &mut sampler {
+                    sampler.sample(|name, value, unit| {
+                        values.insert(name, value);
+                        if let Some(sinks) = &users_to {
+                            for (_, sink) in sinks.iter() {
+                                sink.resource(at, name, value, unit);
+                            }
+                        }
+                    });
+                }
+                values
+            };
             let mut report_tick = |finished: bool, first_request: bool| {
                 // Join what every worker saw in the last second.
                 let mut joined: std::collections::HashMap<SeriesKey, Window> = Default::default();
                 let mut interval = SeriesEntries::new();
                 let mut errors = Vec::new();
+                let mut error_types = BTreeMap::<String, u64>::new();
+                let (mut sent, mut received) = (0u64, 0u64);
                 while let Ok((window, failures, entries)) = live_receiver.try_recv() {
                     merge_series(
                         if range_details {
@@ -92,6 +166,11 @@ impl Reporter {
                     errors.extend(failures);
                     for (key, value) in window {
                         let entry = joined.entry(key).or_default();
+                        sent += value.sent;
+                        received += value.received;
+                        for (label, n) in value.error_types {
+                            *error_types.entry(label).or_default() += n;
+                        }
                         entry.points.extend(value.points);
                         entry.min_us = if entry.count == 0 {
                             value.min_us
@@ -112,6 +191,10 @@ impl Reporter {
                 merge_series(&mut cumulative, interval);
                 let users = progress.users.load(Ordering::Relaxed);
                 if first_request && joined.is_empty() {
+                    return;
+                }
+                let resources = sample_resources();
+                if !events {
                     return;
                 }
                 errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
@@ -150,6 +233,10 @@ impl Reporter {
                         "metricsPrecision": precision,
                         "finished": finished,
                         "recentErrors": errors,
+                        "resources": resources,
+                        "errorTypes": error_types,
+                        "sentBytes": sent,
+                        "receivedBytes": received,
                         "seconds": run_started.elapsed().as_secs_f64(),
                         "users": users,
                         "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
@@ -159,12 +246,19 @@ impl Reporter {
                     })
                 );
             };
-            let period = Duration::from_millis(200);
-            let mut next_tick = Instant::now() + period;
-            let mut next_ui =
-                (events && !range_details).then(|| Instant::now() + Duration::from_secs(1));
+            let text_period = Duration::from_secs(5);
+            let mut next_text = progress
+                .text_workers
+                .as_ref()
+                .map(|_| run_started + text_period);
+            let mut next_users = Instant::now() + Duration::from_secs(1);
+            let mut next_ui = ((events || users_to.is_some()) && !range_details)
+                .then(|| Instant::now() + Duration::from_secs(1));
             loop {
-                let wake = next_ui.map_or(next_tick, |ui| ui.min(next_tick));
+                let wake = next_ui
+                    .into_iter()
+                    .chain(next_text)
+                    .fold(next_users, Instant::min);
                 match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                     Ok(Report::FirstUser { instant, at }) => {
                         send_users(Users {
@@ -204,31 +298,58 @@ impl Reporter {
                     report_tick(false, false);
                     next_ui = Some(now + Duration::from_secs(1));
                 }
-                if now < next_tick {
-                    continue;
-                }
-                next_tick = now + period;
-                ticks += 1;
-                if ticks.is_multiple_of(5) {
+                if now >= next_users {
                     report_users(&progress);
+                    next_users = now + Duration::from_secs(1);
                 }
-                if print && ticks.is_multiple_of(25) {
-                    let requests = progress.requests.load(Ordering::Relaxed);
-                    let seconds = run_started.elapsed().as_secs();
+                if next_text.is_some_and(|deadline| now >= deadline)
+                    && let Some(workers) = &progress.text_workers
+                {
+                    let mut total = crate::metrics::RequestTotals::default();
+                    for worker in workers.lock().unwrap().iter() {
+                        let worker = worker.lock().unwrap();
+                        total.count += worker.count;
+                        total.elapsed += worker.elapsed;
+                        total.errors += worker.errors;
+                    }
+                    let count = total.count - last.count;
+                    let rps = count as f64 / (now - last_report).as_secs_f64();
+                    let avg = if count == 0 {
+                        "—".to_owned()
+                    } else {
+                        format!(
+                            "{:.1}",
+                            (total.elapsed - last.elapsed).as_secs_f64() * 1000.0 / count as f64
+                        )
+                    };
+                    let errors = total.errors - last.errors;
+                    let percent = 100.0 * total.errors as f64 / total.count.max(1) as f64;
+                    let seconds = (now - run_started).as_secs();
+                    let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
+                    if last_report == run_started {
+                        crate::run_log::stderr(format_args!(
+                            "{:<19}  {:>7}  {:>7}  {:>11}  {:>10}  {:>10}  Total errors (%)",
+                            "Timestamp (local)",
+                            "Elapsed",
+                            "Users",
+                            "Avg RT (ms)",
+                            "Cur RPS",
+                            "Cur errors"
+                        ));
+                    }
                     crate::run_log::stderr(format_args!(
-                        "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
-                        seconds / 60,
-                        seconds % 60,
+                        "{}  {elapsed:>7}  {:>7}  {avg:>11}  {rps:>10.1}  {errors:>10}  {} ({percent:.2}%)",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
                         progress.users.load(Ordering::Relaxed),
-                        requests,
-                        (requests - last) as f64 / 5.0,
-                        progress.errors.load(Ordering::Relaxed)
+                        total.errors
                     ));
-                    last = requests;
+                    last = total;
+                    last_report = now;
+                    next_text = Some(now + text_period);
                 }
             }
             // Flush the workers' partial interval, including runs shorter than one second.
-            if final_tick {
+            if final_tick || users_to.is_some() {
                 report_tick(true, false);
             }
             // One last count, so the store sees the users end.

@@ -36,6 +36,10 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
             .body(Full::new(Bytes::from(events)))
             .unwrap();
     }
+    if path == "/large" {
+        // One byte over the 16 MiB body limit.
+        return Response::new(Full::new(Bytes::from(vec![b'x'; 16 * 1024 * 1024 + 1])));
+    }
     let mut response = Response::builder();
     let body: &'static [u8] = match path {
         "/xml" => b"<shop><item id=\"1\" kind=\"book\"><name>Dune</name><price>9.50</price></item><item id=\"2\"><name>Emma</name><price>4</price></item></shop>",
@@ -408,7 +412,7 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
             if(a.extracted.id !== '42') throw new Error('bad id');
             await vu.post('/done', {json:{id:a.extracted.id},check:{status:200}});
         });
-        await vu.get('/missing', {response:'keepOnError', check:{status:404}});
+        await vu.get('/missing', {check:{status:404}});
     "#;
     let data = js(code);
     let project = ts_flow("continue", code);
@@ -421,14 +425,14 @@ fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
     assert_eq!(entries(&from_data), entries(&from_project));
 }
 #[test]
-fn after_fails_original_sample_and_body_is_explicit() {
+fn after_reads_the_body_by_default_and_respects_explicit_discard() {
     let f = js(r#"
-        await vu.get('/json',{name:'manual',response:'keep',after(r,s){
+        await vu.get('/json',{name:'manual',after(r,s){
             if(r.json().order.id!==42) throw new Error('bad body');
             if(r.json()!==r.json()) throw new Error('body not cached');
             s.fail('manual failure');
         }});
-        await vu.get('/json',{name:'unretained',after(r,s){r.text();}});
+        await vu.get('/json',{name:'unretained',response:'discard',after(r,s){r.text();}});
         await vu.get('/done');
     "#);
     let s = run(&f);
@@ -507,7 +511,7 @@ fn state_setup_teardown_and_expired_response_handles() {
                 let expired=false;try{vu.state.previous.text();}catch(e){expired=String(e).includes('ResponseExpired');}
                 if(!expired) throw new Error('previous response survived its iteration');
             }
-            vu.state.previous=await vu.get('/json',{response:'keep'});
+            vu.state.previous=await vu.get('/json');
             vu.state.previous.json();
             vu.state.count++;
         }
@@ -741,7 +745,7 @@ fn transaction_owns_unawaited_sleep_descendants() {
 #[test]
 fn unreachable_handles_are_reclaimed_during_one_long_invocation() {
     let f = js(r#"
-        const live=await vu.get('/json',{response:'keep',name:'live-response'});
+        const live=await vu.get('/json',{name:'live-response'});
         const cached=live.json(), extracted=live.extracted;
         for(let i=0;i<66000;i++) await vu.get('/done',{name:'ignored-response'});
         if(live.status!==200||live.json()!==cached||cached.order.id!==42)throw new Error('live response was collected');
@@ -759,9 +763,9 @@ fn unreachable_handles_are_reclaimed_during_one_long_invocation() {
 #[test]
 fn unreachable_cached_bodies_are_reclaimed_within_one_invocation() {
     let f = js(r#"
-        const live=await vu.get('/json',{response:'keep',name:'retained'}), cached=live.json();
+        const live=await vu.get('/json',{name:'retained'}), cached=live.json();
         for(let i=0;i<66000;i++) {
-            const r=await vu.get('/json',{response:'keep',name:'cached-then-discarded'});
+            const r=await vu.get('/json',{name:'cached-then-discarded'});
             if(r.json().order.id!==42||!r.text().includes('order'))throw new Error('body changed');
         }
         if(live.json()!==cached)throw new Error('live cache was reclaimed');
@@ -776,7 +780,7 @@ fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
     let code = r#""use flow";
         const handles=new Map();
         async function main(vu){
-            const own=await vu.get('/json',{response:'keep'}), cached=own.json();
+            const own=await vu.get('/json'), cached=own.json();
             handles.set(vu.id,own);
             await vu.sleep('10ms');
             for(const [id,other] of handles){if(id!==vu.id){
@@ -903,7 +907,8 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
             const factory=globalThis.__flowResponse;let wrappers=0;
             globalThis.__flowResponse=(...args)=>{{wrappers++;return factory(...args);}};
             try{{
-                await vu.get('/done');
+                vu.get('/done');
+                await (vu.get('/done'));
                 const used=await vu.get('/json');
                 if(used.header('x-trace')!=='abc')throw new Error('used metadata missing');
                 await vu.get('/json',{{after(r,s){{if(r.status!==200)s.fail('status');}}}});
@@ -923,7 +928,7 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
     let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
-    assert_eq!(s.requests(), 6);
+    assert_eq!(s.requests(), 7);
     assert_eq!(s.errors(), 1, "{:?}", reasons(&s));
     assert_eq!(s.script_errors, 0);
 }
@@ -962,7 +967,7 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
     let f = js(r#"
         for(let n=0;n<3;n++) {
             const text=String(n).repeat(16384);
-            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},response:'keep',check:{status:200}});
+            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},check:{status:200}});
             if(r.json().n!==n||r.json().text!==text)throw new Error('cached request body is stale');
         }
     "#);
@@ -990,7 +995,7 @@ fn call_sites_send_each_calls_own_values() {
         const common={{Accept:'text/plain'}};
         export const main=flow({{onError:'continue'}},async vu=>{{
             for(let n=0;n<4;n++){{
-                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},response:'keep',check:{{status:200}}}});
+                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},check:{{status:200}}}});
                 if(r.json().n!==n)throw new Error('stale body '+n);
             }}
             for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
@@ -1428,6 +1433,68 @@ fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
     out
 }
 
+#[test]
+fn observed_http_result_exposes_both_bodies_by_default() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        const r = await vu.post('/echo', {json:{id:42}, headers:{'x-client':'probe'}});
+        if (r.json().id !== 42 || !r.bytes().length) throw Error('response body');
+        const q = r.request;
+        if (q.method !== 'POST' || !q.url.endsWith('/echo') || q.header('X-Client') !== 'probe') throw Error('request metadata');
+        if (JSON.parse(q.text()).id !== 42 || q.bytes().length !== r.bytes().length) throw Error('request body');
+        const [a] = await vu.parallel([vu.get('/json')]);
+        if (a.json().order.id !== 42) throw Error('parallel response body');
+    "#,
+    );
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn default_retention_leaves_an_oversized_body_unavailable_without_failing() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        const r = await vu.get('/large', {name: 'large'});
+        if (r.status !== 200 || r.size <= 16 * 1024 * 1024) throw Error('metadata');
+        let message = '';
+        try { r.text(); } catch (e) { message = String(e); }
+        if (!message.includes('retention limit')) throw Error('expected unavailable body: ' + message);
+        let hooked = '';
+        await vu.get('/large', {name: 'hooked', after(response) {
+            try { response.bytes(); } catch (e) { hooked = String(e); }
+        }});
+        if (!hooked.includes('retention limit')) throw Error('after hook: ' + hooked);
+    "#,
+    );
+    assert_clean(&run(&f));
+    let program = Arc::new(bt_engine::compile(&f.loaded).unwrap());
+    let studio = Options::new()
+        .test("test")
+        .workers(1)
+        .events(true)
+        .run_details(true);
+    assert_clean(&bt_engine::run(program.clone(), &studio).unwrap());
+    assert_clean(&bt_engine::run(program, &studio.validate(true)).unwrap());
+}
+
+#[test]
+fn discarded_parallel_results_preserve_extraction_and_after_hooks() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        let status;
+        await vu.parallel([
+            vu.post('/echo', {json: {id: 'saved'}, extract: {id: {jsonpath: '$.id'}}}),
+            vu.get('/json', {after(response) { status = response.status; }}),
+        ]);
+        if (vu.vars.id !== 'saved' || status !== 200) throw new Error('lost branch side effects');
+    "#,
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 2);
+}
+
 /// Requests written directly in the array run under the block's concurrency: two at a time,
 /// in two rounds, results in the order written. The loader wrote them as callbacks.
 #[test]
@@ -1805,7 +1872,7 @@ fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
 #[test]
 fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
     let f = js(r#"
-        const upload = body => vu.post('/echo',{body,response:'keep'});
+        const upload = body => vu.post('/echo',{body});
         const data = new Uint8Array([12,0,255,4,13]);
         const view = data.subarray(1,4);
         const first = upload(view);
@@ -1820,7 +1887,7 @@ fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
         if(!failed) throw Error("consumed body available");
         if ((await upload(new Uint8Array(0))).bytes().length !== 0) throw Error("empty upload");
         if ((await upload("plain")).text()!=="plain") throw Error("mixed body site");
-        const json = await vu.post('/echo',{json:{v:new Uint8Array([3])},body:data,response:'keep'});
+        const json = await vu.post('/echo',{json:{v:new Uint8Array([3])},body:data});
         if(json.json().v[0]!==3 || Array.isArray(json.json().v)) throw Error("nested JSON or precedence");
     "#);
     let s = run(&f);

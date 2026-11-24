@@ -463,6 +463,7 @@ export default flow({}, async (user) => {
   const other = {get(path: string) {return Promise.resolve(path);}, parallel(a: unknown[]) {return a;}};
   const alias = user;
   await user.parallel([user.get('/a'), () => user.get('/b'), alias.post('/c', {json: {}}), user.request('HEAD', '/d', {id: 'd'}), other.get('/e'), user.sleep('1s')]);
+  const used = await user.parallel([user.get('/used')]);
   const computed = [user.get('/f')];
   await user.parallel(computed);
   await user.parallel([...computed, [user.get('/g')][0]], {concurrency: 1});
@@ -481,7 +482,7 @@ export default flow({}, async (user) => {
     ] {
         assert!(code.contains(wrapped), "{wrapped}: {code}");
     }
-    assert_eq!(code.matches("() =>").count(), 5, "{code}");
+    assert_eq!(code.matches("() =>").count(), 6, "{code}");
     for kept in [
         "() => user.get(\"/b\"",
         "other.get(\"/e\")",
@@ -493,6 +494,28 @@ export default flow({}, async (user) => {
         "user.parallel([user.parallel([() => user.get(\"/j\"",
     ] {
         assert!(code.contains(kept), "{kept}: {code}");
+    }
+    // Mark only direct branches whose enclosing await discards the results.
+    for (call, discard) in [
+        ("user.get('/a')", true),
+        ("alias.post('/c', {json: {}})", true),
+        ("user.get('/used')", false),
+        ("user.get('/b')", false),
+        ("user.get('/h')", false),
+    ] {
+        let start = source.find(call).unwrap();
+        let end = start + call.len();
+        let site = format!("\"breaktest.config.ts\",\"{start}\",\"{end}\",");
+        let compact = code.split_whitespace().collect::<String>();
+        let (_, site_args) = compact.split_once(&site).unwrap();
+        assert!(
+            site_args
+                .split_once(']')
+                .unwrap()
+                .1
+                .starts_with(&format!(",{discard},")),
+            "{call}: {site_args}"
+        );
     }
     // The site of a wrapped request still names its place in the file as written.
     let start = source.find("user.get('/a')").unwrap();

@@ -9,7 +9,7 @@ use bt_plan::model::AuthMechanism;
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::client::conn::{http1, http2};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -29,6 +29,7 @@ mod cookies;
 mod dns;
 mod event_stream;
 mod exchange;
+mod h2_client;
 mod ntlm_auth;
 mod pool;
 mod request;
@@ -171,15 +172,14 @@ impl ResponseStats {
         latency: Duration,
         headers: &HeaderMap,
         encoded: u64,
-        body: &Bytes,
-        complete: bool,
+        decoded_bytes: Option<u64>,
     ) {
         self.total_ms = elapsed.as_secs_f64() * 1000.0;
         self.ttfb_ms = latency.as_secs_f64() * 1000.0;
         self.finish_wait();
         self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
         self.encoded_bytes = encoded;
-        self.decoded_bytes = complete.then_some(body.len() as u64);
+        self.decoded_bytes = decoded_bytes;
         let encodings = headers
             .get_all(CONTENT_ENCODING)
             .iter()
@@ -193,7 +193,7 @@ impl ResponseStats {
 enum Transport {
     H3(H3Sender),
     Lean(Box<LeanConn>),
-    H2(http2::SendRequest<Full<Bytes>>),
+    H2(h2_client::H2Client),
 }
 
 #[derive(Default)]
@@ -211,6 +211,8 @@ struct Pool {
 #[derive(Default)]
 pub struct Net {
     dns: DnsCache,
+    /// Reuse identical certificate chains across user connections on this worker.
+    last_h2_authority: RefCell<std::sync::Weak<H2Authority>>,
     /// Whether an HTTPS server chose HTTP/2 the first time it was asked.
     http2: RefCell<HashMap<Origin, bool>>,
     /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
@@ -297,7 +299,13 @@ pub struct Prepared {
 pub enum BodyMode {
     Discard,
     Keep,
+    /// Keep the decoded body for a script that may read it. A body over [`BODY_LIMIT`] or
+    /// one that cannot be decoded is dropped instead of failing the request.
+    Retain,
     OnError,
+    /// Keep the displayed error-body prefix for metadata checks. Content-coded bodies
+    /// still use the full decoder so damaged streams report the same errors.
+    ErrorPreview,
     /// The DB writer may need the start of the response once the verdict is known. Only the
     /// first [`DIAGNOSTIC_LIMIT`] wire bytes are kept and nothing is decoded: a request that
     /// passes drops them, one that fails decodes them with [`diagnostic_text`].
@@ -310,32 +318,87 @@ pub const DIAGNOSTIC_LIMIT: usize = 64 * 1024;
 
 impl BodyMode {
     pub fn keeps(self, status: u16) -> bool {
-        matches!(self, Self::Keep | Self::Diagnostics)
-            || matches!(self, Self::OnError) && status >= 400
+        matches!(
+            self,
+            Self::Keep | Self::Retain | Self::Diagnostics | Self::ErrorPreview
+        ) || matches!(self, Self::OnError) && status >= 400
     }
 
     /// Most wire bytes of the body to keep.
-    pub fn limit(self) -> usize {
+    pub fn limit(self, headers: &HeaderMap) -> usize {
         if matches!(self, Self::Diagnostics) {
             DIAGNOSTIC_LIMIT
+        } else if matches!(self, Self::ErrorPreview) && !headers.contains_key(CONTENT_ENCODING) {
+            // One lookahead byte lets the text formatter distinguish a truncated
+            // multibyte character from a malformed end of input.
+            DIAGNOSTIC_LIMIT + 1
         } else {
             BODY_LIMIT
         }
     }
 
-    /// The decoded body and, for [`BodyMode::Diagnostics`], the undecoded start of it.
+    fn decoded_bytes(
+        self,
+        headers: &HeaderMap,
+        encoded: u64,
+        body: &Bytes,
+        complete: bool,
+    ) -> Option<u64> {
+        if matches!(self, Self::ErrorPreview) && !headers.contains_key(CONTENT_ENCODING) {
+            // The full uncompressed length is known even when keeping just its prefix.
+            (encoded <= BODY_LIMIT as u64).then_some(encoded)
+        } else {
+            complete.then_some(body.len() as u64)
+        }
+    }
+
+    /// The decoded body, for [`BodyMode::Diagnostics`] the undecoded start of it, and for
+    /// [`BodyMode::Retain`] why a body was dropped.
     fn body(
         self,
         status: u16,
         headers: &HeaderMap,
         bytes: Bytes,
-    ) -> Result<(Bytes, Bytes), String> {
+        encoded: u64,
+    ) -> Result<KeptBody, String> {
+        let body = |body, diagnostic| KeptBody {
+            body,
+            diagnostic,
+            unavailable: None,
+        };
         match self {
-            _ if !self.keeps(status) => Ok((Bytes::new(), Bytes::new())),
-            Self::Diagnostics => Ok((Bytes::new(), bytes)),
-            _ => Ok((decode(headers, bytes)?, Bytes::new())),
+            _ if !self.keeps(status) => Ok(body(Bytes::new(), Bytes::new())),
+            Self::Diagnostics => Ok(body(Bytes::new(), bytes)),
+            Self::Keep | Self::Retain if encoded > BODY_LIMIT as u64 => Ok(KeptBody {
+                // Native analysis may inspect the prefix; a script must never receive it as a full body.
+                body: if matches!(self, Self::Keep) {
+                    decode(headers, bytes)?
+                } else {
+                    Bytes::new()
+                },
+                diagnostic: Bytes::new(),
+                unavailable: Some(format!(
+                    "response body exceeds the {} MiB retention limit",
+                    BODY_LIMIT / (1024 * 1024)
+                )),
+            }),
+            Self::Retain => Ok(match decode(headers, bytes) {
+                Ok(decoded) => body(decoded, Bytes::new()),
+                Err(reason) => KeptBody {
+                    unavailable: Some(reason),
+                    ..body(Bytes::new(), Bytes::new())
+                },
+            }),
+            _ => Ok(body(decode(headers, bytes)?, Bytes::new())),
         }
     }
+}
+
+/// A response body as [`BodyMode::body`] gives it.
+struct KeptBody {
+    body: Bytes,
+    diagnostic: Bytes,
+    unavailable: Option<String>,
 }
 
 pub struct Response {
@@ -348,6 +411,8 @@ pub struct Response {
     pub body: Bytes,
     /// [`BodyMode::Diagnostics`] only: the undecoded start of the body.
     pub diagnostic: Bytes,
+    /// Why the script cannot read the complete body.
+    pub body_unavailable: Option<String>,
     /// Time to the first byte of the response, connect time included.
     pub latency: Duration,
     /// Set when this request opened a connection.
@@ -424,15 +489,50 @@ impl Client {
     }
 }
 
-fn describe(error: &hyper::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(inner) = source {
-        text = format!("{text}: {inner}");
-        source = inner.source();
-    }
-    text
-}
-
 #[cfg(test)]
 mod coalescing_tests;
+
+#[cfg(test)]
+mod retain_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn retained_script_bodies_drop_what_does_not_fit_instead_of_failing() {
+        let plain = HeaderMap::new();
+        let mode = BodyMode::Retain;
+        assert_eq!(mode.limit(&plain), BODY_LIMIT);
+        let small = mode
+            .body(200, &plain, Bytes::from_static(b"ok"), 2)
+            .unwrap();
+        assert_eq!((small.body.as_ref(), small.unavailable), (&b"ok"[..], None));
+
+        let over = mode
+            .body(
+                200,
+                &plain,
+                Bytes::from(vec![b'x'; BODY_LIMIT]),
+                BODY_LIMIT as u64 + 1,
+            )
+            .unwrap();
+        assert!(over.body.is_empty());
+        assert!(over.unavailable.unwrap().contains("retention limit"));
+
+        let mut gzip = HeaderMap::new();
+        gzip.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&vec![b'x'; BODY_LIMIT + 1]).unwrap();
+        let large = Bytes::from(encoder.finish().unwrap());
+        let decoded = mode
+            .body(200, &gzip, large.clone(), large.len() as u64)
+            .unwrap();
+        assert!(decoded.body.is_empty());
+        assert!(decoded.unavailable.unwrap().contains("body limit"));
+        // Native body checks still report decoding errors.
+        assert!(
+            BodyMode::Keep
+                .body(200, &gzip, large.clone(), large.len() as u64)
+                .is_err()
+        );
+    }
+}

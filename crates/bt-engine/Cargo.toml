@@ -8,6 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 bt-plan.workspace = true
@@ -16,6 +17,7 @@ bytes.workspace = true
 encoding_rs.workspace = true
 fastrand.workspace = true
 flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
+h2 = "0.4"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -54,7 +56,7 @@ html-escape = "0.2"
 sha1 = "0.10"
 csv.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(any(target_vendor = "apple", windows))'.dependencies]

@@ -14,6 +14,8 @@ impl Drop for Embedded {
 
 #[derive(Default)]
 pub struct RequestTiming {
+    pub sent: i64,
+    pub received: i64,
     pub count: i64,
     pub errors: i64,
     /// Sum and denominator of the non-null response times (milliseconds).
@@ -255,23 +257,25 @@ impl Embedded {
             let mut seconds = BTreeMap::<(i64, u32), RequestTiming>::new();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Enterprise aggregate_state: bucket, group_id, count, errors,
-                // rt_sum, rt_n, min, max. scan_numeric preserves nullable cells.
+                // rt_sum, rt_n, received, sent, min, max. scan_numeric preserves nullable cells.
                 files.scan_numeric(
                     "aggregate_state",
                     left,
                     right,
-                    &[0, 1, 2, 3, 5, 6, 15, 16],
+                    &[0, 1, 2, 3, 5, 6, 11, 13, 15, 16],
                     |v| {
                         let key = (v[0].unwrap(), v[1].unwrap() as u32);
                         let s = seconds.entry(key).or_default();
+                        s.sent += v[7].unwrap_or(0);
+                        s.received += v[6].unwrap_or(0);
                         s.count += v[2].unwrap();
                         s.errors += v[3].unwrap();
                         s.sum += v[4].unwrap();
                         s.observed += v[5].unwrap();
-                        if let Some(x) = v[6] {
+                        if let Some(x) = v[8] {
                             s.min = Some(s.min.map_or(x, |old| old.min(x)));
                         }
-                        if let Some(x) = v[7] {
+                        if let Some(x) = v[9] {
                             s.max = Some(s.max.map_or(x, |old| old.max(x)));
                         }
                     },
@@ -288,13 +292,13 @@ impl Embedded {
         Ok(true)
     }
 
-    /// Scan just timestamps, series IDs and response times for a zoom window.
+    /// Visit completion times, outcomes, response durations and byte counts for a zoom window.
     pub fn visit_raw_timings(
         &self,
         id: &str,
         start: i64,
         end: i64,
-        mut visit: impl FnMut(i64, &str, Option<&str>, bool, Option<i64>),
+        mut visit: impl FnMut(i64, &str, Option<&str>, bool, Option<i64>, i64, i64),
     ) -> Result<()> {
         crate::engine::memory::admit("/query")?;
         let run = self.0.load(id)?;
@@ -316,9 +320,17 @@ impl Embedded {
                     )
                 })
                 .collect();
-            engine.scan_numeric("requests_raw", start, end, &[0, 1, 6], |r| {
+            engine.scan_numeric("requests_raw", start, end, &[0, 1, 2, 3, 6], |r| {
                 let (name, parent, failed) = &labels[r[1].unwrap() as usize];
-                visit(r[0].unwrap(), name, parent.as_deref(), *failed, r[2]);
+                visit(
+                    r[0].unwrap(),
+                    name,
+                    parent.as_deref(),
+                    *failed,
+                    r[4],
+                    r[2].unwrap_or(0),
+                    r[3].unwrap_or(0),
+                );
             });
         }))
         .map_err(|_| "503 invalid raw timing data".into())

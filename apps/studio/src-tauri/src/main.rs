@@ -11,6 +11,8 @@
 mod agents;
 mod bridge;
 mod engine;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_limit;
 mod har_project;
 mod menu;
 mod record;
@@ -498,6 +500,8 @@ struct Running(Mutex<Option<ActiveEngine>>);
 struct ActiveEngine {
     child: Child,
     validate: bool,
+    /// The process has ended; Studio may still be recovering its results.
+    exited: bool,
 }
 
 /// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
@@ -541,6 +545,7 @@ fn start(
         command.env("BT_STUDIO_PROXY", proxy);
     }
     command
+        .env("BT_CONTROLLER_PID", std::process::id().to_string())
         .env("BT_STUDIO_INFO_LOG", "1")
         .env("BT_STUDIO_RUN_DETAILS", "1");
     command
@@ -594,7 +599,11 @@ fn start(
         "bt-event",
         serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}),
     );
-    *slot = Some(ActiveEngine { child, validate });
+    *slot = Some(ActiveEngine {
+        child,
+        validate,
+        exited: false,
+    });
 
     let logs = app.clone();
     let log_thread = std::thread::spawn(move || {
@@ -604,21 +613,45 @@ fn start(
     });
     let events = app;
     std::thread::spawn(move || {
+        let mut created_run = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+                match event["type"].as_str() {
+                    Some("runCreated") => created_run = event["id"].as_str().map(str::to_owned),
+                    Some("savedRun") => created_run = None,
+                    _ => (),
+                }
                 let _ = events.emit("bt-event", event);
             }
         }
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
         let state = events.state::<Running>();
-        let code = state
-            .0
-            .lock()
-            .unwrap()
-            .take()
-            .and_then(|mut active| active.child.wait().ok())
-            .and_then(|status| status.code());
+        let code = state.0.lock().unwrap().as_mut().and_then(|active| {
+            let status = active.child.wait().ok();
+            // Control commands must not write to the ended process while results recover.
+            active.exited = true;
+            active.child.stdin = None;
+            status?.code()
+        });
+        if let Some(id) = created_run {
+            let _ = events.emit("bt-log", "Engine exited; finalizing its saved results…");
+            match bt_results::recover(&bt_results::directory(Path::new(&path)), &id) {
+                Ok(run) => {
+                    let _ = events.emit(
+                        "bt-event",
+                        serde_json::json!({"type":"savedRun","id":id,"startMs":run.started_ms()}),
+                    );
+                }
+                Err(error) => {
+                    let _ =
+                        events.emit("bt-log", format!("Cannot finalize local results: {error}"));
+                }
+            }
+        }
+        // Keep the slot occupied until recovery has published this run's results.
+        let mut slot = state.0.lock().unwrap();
+        *slot = None;
         let _ = events.emit("bt-exit", code);
     });
     Ok(())
@@ -671,11 +704,13 @@ fn result_size(path: &Path) -> Option<u64> {
 async fn result_history(
     path: String,
     sizes: Option<bool>,
+    record: Option<bool>,
     log_offset: Option<u64>,
     id: Option<String>,
     series: Option<bt_results::Series>,
     range: Option<[f64; 2]>,
     chart_width: Option<f64>,
+    errors: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
@@ -685,6 +720,7 @@ async fn result_history(
             )?)?));
         }
         let text = match (id, series, range, chart_width) {
+            (Some(id), ..) if record == Some(true) => json(&bt_results::recover(&root, &id)?)?,
             (None, ..) if sizes == Some(true) => {
                 let mut rows = Vec::new();
                 for record in bt_results::list(&root)? {
@@ -701,6 +737,9 @@ async fn result_history(
             }
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?
+            }
+            (Some(id), None, Some(range), None) if errors == Some(true) => {
+                json(&bt_results::window_errors(&root, &id, range)?)?
             }
             (Some(id), None, Some(range), None) => {
                 json(&bt_results::window_statistics(&root, &id, range)?)?
@@ -769,6 +808,17 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
 }
 
 #[tauri::command]
+fn error_range(running: State<Running>, range: Option<[i64; 2]>) -> Result<(), String> {
+    if let Some(engine) = running.0.lock().unwrap().as_mut()
+        && let Some(stdin) = &mut engine.child.stdin
+    {
+        writeln!(stdin, "{}", serde_json::json!({"errorRange":range}))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn scatter(
     running: State<Running>,
     series: Option<(String, String, Option<String>)>,
@@ -784,6 +834,10 @@ fn scatter(
 #[tauri::command]
 fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
+        if active.exited {
+            // Nothing is left to stop; the slot frees once its results are published.
+            return Ok(());
+        }
         let child = &mut active.child;
         if force == Some(true) {
             return child
@@ -818,6 +872,10 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
 }
 
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Err(error) = file_limit::raise() {
+        eprintln!("Warning: cannot raise Studio's open-file limit: {error}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
@@ -872,6 +930,7 @@ fn main() {
             start,
             stop,
             result_history,
+            error_range,
             result_library,
             transfer_result,
             edit_result,

@@ -1,5 +1,6 @@
 //! TLS settings shared by all users, and the identity check for a shared HTTP/2 connection.
 
+use super::Net;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use std::sync::Arc;
 
@@ -134,6 +135,28 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
 pub(super) struct H2Authority {
     pub(super) host: Box<str>,
     pub(super) certificates: Vec<CertificateDer<'static>>,
+}
+
+impl Net {
+    pub(super) fn h2_authority(
+        &self,
+        host: &str,
+        certificates: &[CertificateDer<'static>],
+    ) -> Arc<H2Authority> {
+        let mut last = self.last_h2_authority.borrow_mut();
+        if let Some(authority) = last.upgrade()
+            && authority.host.as_ref() == host
+            && authority.certificates == certificates
+        {
+            return authority;
+        }
+        let authority = Arc::new(H2Authority {
+            host: host.into(),
+            certificates: certificates.to_vec(),
+        });
+        *last = Arc::downgrade(&authority);
+        authority
+    }
 }
 
 impl H2Authority {

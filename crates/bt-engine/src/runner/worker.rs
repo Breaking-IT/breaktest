@@ -363,7 +363,9 @@ impl Worker {
             while outcome.is_ok() && can_continue(done) {
                 let began = tokio::time::Instant::now();
                 outcome = match deadline {
-                    Some(d) => until_deadline(&user, d, self.iteration(&user, steps)).await,
+                    Some(d) => {
+                        until_deadline(&user, d, std::pin::pin!(self.iteration(&user, steps))).await
+                    }
                     None => self.iteration(&user, steps).await,
                 };
                 done += 1;
@@ -380,7 +382,7 @@ impl Worker {
                     next_user_at = Some(next);
                     break;
                 }
-                if pacing.is_some() && !user.drive(self.wait_until(next)).await {
+                if pacing.is_some() && !user.drive(std::pin::pin!(self.wait_until(next))).await {
                     break;
                 }
                 if !can_continue(done) {
@@ -480,7 +482,7 @@ impl Worker {
                 let result = match (setup, deadline) {
                     // At the end of the test, a user stops where it is.
                     (Ok(()), Some(deadline)) => {
-                        until_deadline(&user, deadline, user.iteration(steps)).await
+                        until_deadline(&user, deadline, std::pin::pin!(user.iteration(steps))).await
                     }
                     (Ok(()), None) => user.iteration(steps).await,
                     (failed, _) => failed,
@@ -505,12 +507,12 @@ impl Worker {
 /// Runs `iteration` until the test's hard stop. At the deadline the user stops where it is:
 /// [`User::ending`] is set before the iteration is dropped, so a request it has in flight is
 /// counted as interrupted rather than failed. Once per iteration, not per request.
+/// Borrow the pinned iteration so the deadline future stays small for every live user.
 async fn until_deadline<'p>(
     user: &User<'p>,
     deadline: tokio::time::Instant,
-    iteration: impl std::future::Future<Output = Result<(), Abort>>,
+    mut iteration: std::pin::Pin<&mut impl std::future::Future<Output = Result<(), Abort>>>,
 ) -> Result<(), Abort> {
-    tokio::pin!(iteration);
     tokio::select! {
         biased;
         result = &mut iteration => result,

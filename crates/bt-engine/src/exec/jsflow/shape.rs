@@ -134,7 +134,7 @@ impl<'p> User<'p> {
                         .keys()
                         .any(|key| name.as_str().eq_ignore_ascii_case(key))
                     {
-                        *value = Tpl::literal("");
+                        *value = HeaderTemplate::literal("");
                     }
                 }
             }
@@ -161,7 +161,7 @@ impl<'p> User<'p> {
                     .iter_mut()
                     .find(|(n, _)| n.as_str().eq_ignore_ascii_case(k))
                 {
-                    *value = Tpl::literal(&scalar(v));
+                    *value = HeaderTemplate::literal(&scalar(v));
                 }
             }
         }
@@ -188,7 +188,7 @@ impl<'p> User<'p> {
             for (k, v) in h {
                 let name = http::HeaderName::from_bytes(k.as_bytes()).map_err(|e| e.to_string())?;
                 headers.retain(|(n, _)| n != name);
-                headers.push((name, Tpl::literal(&scalar(v))));
+                headers.push((name, HeaderTemplate::literal(&scalar(v))));
             }
         }
         let body = flow_body(o, &mut headers, &self.program.script_dir)?;
@@ -232,13 +232,10 @@ impl<'p> User<'p> {
             extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
         let last_slot = self.program.vars.len() + flow.slots.lock().unwrap().len();
         let response = match o.get("response").and_then(Value::as_str) {
-            Some("keep") => Some(bt_plan::model::ResponsePolicy::Keep),
-            Some("keepOnError") => Some(bt_plan::model::ResponsePolicy::KeepOnError),
             Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
-            // No option: as in a plan, the body is never kept for the flow's code, but a
-            // validation run still shows it.
+            // The caller decides the default from whether the script receives a handle.
             None => None,
-            Some(_) => return Err("response must be keep, keepOnError or discard".into()),
+            Some(_) => return Err("HTTP response must be omitted or set to discard".into()),
         };
         let report = match o.get("report") {
             Some(v) => serde_json::from_value(v.clone())
@@ -396,13 +393,16 @@ pub(super) struct Shape {
 thread_local! {static FLOW_SHAPES:RefCell<std::collections::HashMap<(u64,String,Value),Shape>>=RefCell::default();}
 fn flow_body(
     o: &Value,
-    headers: &mut Vec<(http::HeaderName, Tpl)>,
+    headers: &mut Vec<(http::HeaderName, HeaderTemplate)>,
     dir: &std::path::Path,
 ) -> Result<Body, String> {
     let native = o.get("body");
     if let Some(json) = o.get("json").or_else(|| native.and_then(|v| v.get("json"))) {
         if !headers.iter().any(|(h, _)| h == http::header::CONTENT_TYPE) {
-            headers.push((http::header::CONTENT_TYPE, Tpl::literal("application/json")));
+            headers.push((
+                http::header::CONTENT_TYPE,
+                HeaderTemplate::literal("application/json"),
+            ));
         }
         return Ok(Body::Json(json.clone()));
     }
@@ -413,7 +413,7 @@ fn flow_body(
         if !headers.iter().any(|(h, _)| h == http::header::CONTENT_TYPE) {
             headers.push((
                 http::header::CONTENT_TYPE,
-                Tpl::literal("application/x-www-form-urlencoded"),
+                HeaderTemplate::literal("application/x-www-form-urlencoded"),
             ));
         }
         return Ok(Body::Form(

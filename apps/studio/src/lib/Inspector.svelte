@@ -427,7 +427,9 @@
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
         <div class="tab-panel recorded" role="tabpanel" id={`request-panel-${tabId(requestTab)}`} aria-labelledby={`request-tab-${tabId(requestTab)}`}>
-          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · id <code>{rec}</code>. Read-only.</p>
+          {#if requestTab === "Recorded request"}
+            <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · id <code>{rec}</code>. Read-only.</p>
+          {/if}
           <RecordedMessage recorded={recorded.read} side={requestTab === "Recorded request" ? "request" : "response"} actions={responseActions} />
         </div>
       {/if}

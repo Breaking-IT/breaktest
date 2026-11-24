@@ -5,8 +5,8 @@
   import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, niceStep, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {title,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    title:string; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
+  let {title,stacked=false,bucketEnd,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    title:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
@@ -90,14 +90,14 @@
   const peak = (s: Series) => s.values.reduce<number | null>((m,v) => v === null ? m : Math.max(m ?? v, v), null);
   const legendByName = $derived(legendSeries ? new Map(legendSeries.map(s => [s.name, s])) : null);
   const rows = $derived(series.map((s,i) => ({
-    ...s, color: s.color ?? (s.unit==="errors" ? "#e35f61" : colors[i % colors.length]), last: s.values.at(-1),
+    ...s, color: s.color ?? (!stacked && s.unit==="errors" ? "#e35f61" : colors[i % colors.length]), last: s.values.at(-1),
     peak: peak(s),
   })));
   const legend = $derived(rows.map(row => {
     const s = legendByName ? legendByName.get(row.name) : row;
     const sum = s?.values.reduce<number>((total, v) => total + (v ?? 0), 0) ?? 0;
     return { ...row, min: s?.min,
-      mean: s && (s.avg !== undefined ? s.avg : sum / Math.max(1, s.values.length)),
+      mean: s && (s.avg !== undefined ? s.avg : s.values.some(v => v != null) ? sum / s.values.filter(v => v != null).length : null),
       max: s && (s.max !== undefined ? s.max : s === row ? row.peak : peak(s)),
       total: row.unit === "errors" ? sum : null,
     };
@@ -118,6 +118,19 @@
     ...(showMax ? ["max" as const] : []), ...(showTotal ? ["total" as const] : []),
   ]);
   const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
+  const stack = $derived.by(() => {
+    const offsets = new Map<string,number[]>(), totals:number[] = [];
+    let max = 0;
+    if (stacked) for (const row of rows.filter(r => visible(group(r)))) {
+      offsets.set(row.name, row.values.map((value,i) => {
+        const base = totals[i] ?? 0;
+        totals[i] = base + (value ?? 0);
+        max = Math.max(max, totals[i]);
+        return base;
+      }));
+    }
+    return {offsets,max};
+  });
   const unitLabel = (unit:Unit) => unit === "samples/s" ? "RPS" : unit;
   const metric = (value:number|null|undefined, unit:Unit) => formatChartMetric(value, unit, timingDecimals);
   const scales = new Map<Unit, ChartScale>();
@@ -125,7 +138,7 @@
     let scale = scales.get(unit);
     if (!scale) { scale = new ChartScale(); scales.set(unit,scale); }
     const measured = rows.filter(r => r.unit === unit && r.peak !== null);
-    const max = measured.reduce((m,r) => visible(group(r)) ? Math.max(m,r.peak ?? 0) : m, 0);
+    const max = stacked ? stack.max : measured.reduce((m,r) => visible(group(r)) ? Math.max(m,r.peak ?? 0) : m, 0);
     const minStep = unit === "ms" ? 10 ** -timingDecimals : unit === "RPS" ? 0.1 : unit === "VU" || unit === "errors" ? 1 : 0;
     const step = Math.max(minStep, niceStep(max/4));
     const labels = [0,1,2,3,4].map(i => labelWidth(metric(i*step,unit)));
@@ -160,7 +173,16 @@
     const sampleTime = (i:number) => i === times.length-1 ? lastTime : times[i];
     let lo=0,hi=times.length-1;
     while(lo<hi){const mid=(lo+hi)>>1;if(sampleTime(mid)<at)lo=mid+1;else hi=mid;}
-    const bucketIndex=lo && at-sampleTime(lo-1)<sampleTime(lo)-at ? lo-1 : lo;
+    if (stacked) {
+      let left=0, right=starts.length;
+      while (left<right) {
+        const mid=(left+right)>>1;
+        if (starts[mid]<=at) left=mid+1; else right=mid;
+      }
+      if (!left || at > (bucketEnd ?? reportedEnd)) return null;
+      lo=left-1;
+    }
+    const bucketIndex=!stacked && lo && at-sampleTime(lo-1)<sampleTime(lo)-at ? lo-1 : lo;
     const ranked=rows.filter(r=>visible(group(r))).flatMap(r=>{
       let i=bucketIndex;
       if(r.times?.length) {
@@ -169,15 +191,15 @@
         while(left<right) {const mid=(left+right)>>1;if(r.times[mid]<at)left=mid+1;else right=mid;}
         i=left && !(r.comparison && r.unit==="errors") && at-r.times[left-1]<r.times[left]-at ? left-1 : left;
       }
-      const time=r.times?.[i] ?? times[i];
+      const time=stacked ? starts[i] : r.times?.[i] ?? times[i];
       const value=r.values[i];
-      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, comparison:r.comparison, distance:Math.abs(untrack(() => y(value,r.unit))-py)}];
+      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, comparison:r.comparison, distance:Math.abs(untrack(() => y(stacked ? (stack.offsets.get(r.name)?.[i] ?? 0)+value/2 : value,r.unit))-py)}];
     }).sort((a,b)=>b.value-a.value);
     if(!ranked.length) return null;
     const closest=ranked.reduce((a,b)=>a.distance<=b.distance?a:b);
     const shown=ranked.slice(0,10);
     if(!shown.includes(closest)) shown.push(closest);
-    return {shown,closest,at:closest.comparison ? at : closest.time,last:!closest.comparison && closest.time===times.at(-1)};
+    return {shown,closest,at:closest.comparison ? at : closest.time,last:!stacked && !closest.comparison && closest.time===times.at(-1)};
   });
   let tipWidth=$state(0),tipHeight=$state(0);
   function showTip(el: HTMLElement) {
@@ -223,7 +245,7 @@
 <svelte:window onkeydown={shortcut} />
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
-  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
+  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs{comparisonDigits ? "" : " and result tables"}">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
   {#if times.length && rows.length}
     <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
       {#each axes as {unit, scale},i}
@@ -256,9 +278,9 @@
             {/each}
           {:else if row.unit==="errors"}
             {#each row.values as value,i}
-              {@const to=measuredX(starts[i+1] ?? reportedEnd)}
+              {@const to=measuredX(starts[i+1] ?? bucketEnd ?? reportedEnd)}
               {@const from=measuredX(starts[i])}
-              {#if value!=null && value>0 && i < times.length-1}<rect x={from+0.5} y="0" width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
+              {#if value!=null && value>0 && (stacked || i < times.length-1)}<rect x={from+0.5} y={stack.offsets.get(row.name)?.[i] ?? 0} width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
           <path d={isolatedPoints(row)} fill="none" stroke={row.color} stroke-width="2.8" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
@@ -273,10 +295,10 @@
         {@const prior = row.values.at(-2)}
         {@const before = times.at(-2)}
         {@const cx = x(endpoint.current.time)}
-        {#if visible(group(row)) && !row.times && last != null}
+        {#if !stacked && visible(group(row)) && !row.times && last != null}
           {#if row.unit === "errors"}
             {@const from = x(starts.at(-1) ?? 0)}
-            {#if row.last && row.last > 0}<rect x={from+.5} y={y(row.last,row.unit)} width={Math.max(.6,x(reportedEnd)-from-1)} height={bottom-y(row.last,row.unit)} fill={row.color}/>{/if}
+            {#if row.last && row.last > 0}<rect x={from+.5} y={y(row.last,row.unit)} width={Math.max(.6,x(bucketEnd ?? reportedEnd)-from-1)} height={bottom-y(row.last,row.unit)} fill={row.color}/>{/if}
           {:else}
             {#if before != null && prior != null}
               <line x1={x(before)} y1={y(prior,row.unit)} x2={cx} y2={y(last,row.unit)} style:stroke={row.color} stroke-width="1.6"/>
@@ -325,7 +347,7 @@
       {/each}
     </tbody></table></div>
     {/if}
-  {:else}<div class="empty-plot"><span class="dim">{loading ? "Loading chart…" : running ? "Waiting for samples…" : "No samples"}</span></div>{/if}
+  {:else}<div class="empty-plot"><span class="dim">{loading ? "Loading chart…" : stacked ? "No errors in this period" : running ? "Waiting for samples…" : "No samples"}</span></div>{/if}
 {/snippet}
 <figure bind:this={card} ondblclick={doubleClick}>
   {#if !expanded}{@render chart()}{/if}

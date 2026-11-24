@@ -66,21 +66,11 @@ impl Client {
                 h2_authority: None,
             });
         }
-        let h2_authority = Some(Arc::new(H2Authority {
-            host: origin.host.clone(),
-            certificates: tls
-                .get_ref()
-                .1
-                .peer_certificates()
-                .unwrap_or_default()
-                .to_vec(),
-        }));
-        let (sender, connection) = http2::handshake(LocalExec, TokioIo::new(tls))
-            .await
-            .map_err(|e| describe(&e))?;
-        tokio::task::spawn_local(async move {
-            let _ = connection.await;
-        });
+        let h2_authority = Some(self.net.h2_authority(
+            &origin.host,
+            tls.get_ref().1.peer_certificates().unwrap_or_default(),
+        ));
+        let sender = h2_client::H2Client::handshake(tls).await?;
         Ok(Conn {
             transport: Transport::H2(sender),
             info,
@@ -274,10 +264,21 @@ impl Client {
                     }
                     return Ok((tcp, started));
                 }
-                Err(e) => last = format!("cannot connect to {host}:{port} ({address}): {e}"),
+                Err(e) => {
+                    last = format!("cannot connect to {host}:{port} ({address}): {e}");
+                    // Opening another socket or resolving the host again cannot free descriptors.
+                    #[cfg(unix)]
+                    if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+                        return Err(last);
+                    }
+                }
             }
         }
-        self.dns(settings).names.borrow_mut().remove(&key);
+        // Another connection may have populated this entry while ours was pending.
+        let mut names = self.dns(settings).names.borrow_mut();
+        if cached.is_some() && names.get(&key).copied() == cached {
+            names.remove(&key);
+        }
         Err(last)
     }
 }

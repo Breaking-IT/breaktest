@@ -13,6 +13,7 @@
     api:Backend; plan:string; runs:[RunRecord, RunRecord]; onSwap:()=>void; onBack:()=>void;
   } = $props();
 
+  let showResources = $state(false);
   let retry = $state(0);
   const cache = new Map<string, Promise<RunDetail>>();
   function detail(id: string) {
@@ -187,6 +188,15 @@
   {@const sidesDigits = details.map((run,i) => timingDigits(run.summary.metricsPrecision ?? runs[i].metricsPrecision ?? run.ticks.at(-1)?.metricsPrecision ?? "milliseconds"))}
   {@const timingDecimals = Math.max(...sidesDigits)}
   {@const pairs = pairedRows(details)}
+  {#snippet chartGrid(charts: ReturnType<typeof comparisonGraphs>["charts"])}
+    <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
+      {#each charts as {title, series} (title)}
+        <LiveChart {title} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
+          startMs={0} absolute={false} {timingDecimals} comparisonDigits={sidesDigits} {anyZoom} zoom={zooms[title] ?? sharedZoom}
+          onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} />
+      {/each}
+    </div>
+  {/snippet}
   {@render summary(sidesDigits)}
   {#if graphs.charts.length}
     <div class="chart-controls">
@@ -197,13 +207,7 @@
           ...granularities.filter(step=>step>=graphs.nativeWidth).map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
       {#if anyZoom}<button onclick={()=>zoomAll(null)}>Reset zoom</button>{/if}
     </div>
-    <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
-      {#each graphs.charts as {title, series} (title)}
-        <LiveChart {title} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
-          startMs={0} absolute={false} {timingDecimals} comparisonDigits={sidesDigits} {anyZoom} zoom={zooms[title] ?? sharedZoom}
-          onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} />
-      {/each}
-    </div>
+    {@render chartGrid(graphs.charts)}
   {:else}<p>No chart data is available for these runs.</p>{/if}
   {@const visible = [...pairs.transactions.flatMap(pair => [pair,...(expanded.includes(pair.row.name) ? pairs.children.get(pair.row.name) ?? [] : [])]),...pairs.standalone]}
   {#if visible.length}
@@ -236,6 +240,16 @@
         {/each}</tr>
     {/each}</tbody></table></div>
   {/if}
+  <details class="resource-comparison" bind:open={showResources}>
+    <summary>Compare CPU and memory</summary>
+    {#if showResources}
+      {#if graphs.resourceCharts.length}
+        {@render chartGrid(graphs.resourceCharts)}
+      {:else}
+        <p class="dim">Neither run recorded CPU or memory usage.</p>
+      {/if}
+    {/if}
+  </details>
 {:catch error}
   {@render summary(recordDigits)}
   <p class="bad" role="alert">Could not load the comparison charts. {error instanceof Error ? error.message : String(error)}</p>
@@ -264,6 +278,8 @@
 </dialog>
 
 <style>
+  .resource-comparison {margin-top:18px;border-top:1px solid var(--line)}
+  .resource-comparison summary {padding:12px 0;cursor:pointer;font-weight:600}
   header,.chart-controls {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
   header {margin-bottom:14px}
   h1 {font-size:1.45rem;margin:.4em 0}

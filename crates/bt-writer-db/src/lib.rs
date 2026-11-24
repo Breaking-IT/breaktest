@@ -326,6 +326,11 @@ impl Rows {
                 let mut digits = [0u8; 5];
                 let code = if row.kind == Kind::Custom && row.status == 0 {
                     "CUSTOM"
+                } else if row.status == 0 && !row.ok {
+                    match bt_sink::transport_error_code(row.error.unwrap_or_default()) {
+                        code @ ("Read timeout" | "Connection timeout") => code,
+                        _ => "error",
+                    }
                 } else if row.status == 0 {
                     "error"
                 } else {
@@ -398,6 +403,12 @@ fn uuid_v7(pg_us: i64) -> [u8; 16] {
 }
 
 pub enum Message {
+    Resource {
+        at: SystemTime,
+        name: &'static str,
+        value: f64,
+        unit: &'static str,
+    },
     /// Rows of one worker. `last` marks the worker's final hand-over.
     Rows {
         worker: usize,
@@ -857,7 +868,7 @@ impl Message {
                         + chunk.transactions.capacity()
                         + chunk.errors.capacity()
                 }
-                Message::Users { .. } => 0,
+                Message::Users { .. } | Message::Resource { .. } => 0,
             }
     }
 }
@@ -1035,6 +1046,14 @@ impl RunSink for Started {
             sender: self.writer.sender(),
         })
     }
+    fn resource(&self, at: SystemTime, name: &'static str, value: f64, unit: &'static str) {
+        let _ = self.writer.sender.send(Message::Resource {
+            at,
+            name,
+            value,
+            unit,
+        });
+    }
     fn users(&self, users: Users) {
         let _ = self.writer.sender.send(Message::Users {
             at: users.at,
@@ -1121,6 +1140,7 @@ fn pump(
     let mut transactions = Vec::new();
     let mut errors = Vec::new();
     let mut users = Vec::new();
+    let mut runtime = Vec::new();
     let mut last_runtime_sample = None;
     // Per worker: the time before which it will send nothing more; `None` until it reported.
     let mut promised: Vec<Option<i64>> = vec![None; workers];
@@ -1151,6 +1171,15 @@ fn pump(
                 errors.extend_from_slice(&chunk.errors);
                 promised[worker] = Some(chunk.before_us);
                 finished[worker] |= last;
+            }
+            Ok(Message::Resource {
+                at,
+                name,
+                value,
+                unit,
+            }) => {
+                let time = lanes[0].precision.time(at).max(lanes[0].watermark);
+                runtime_row(&mut runtime, &lanes[0].config, time, name, value, unit);
             }
             Ok(Message::Users {
                 at,
@@ -1202,7 +1231,6 @@ fn pump(
             running.into_iter().min().flatten()
         };
         let watermark = handover.filter(|_| drained || !backdated_samples);
-        let mut runtime = Vec::new();
         if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
             let time = lanes[0]
                 .precision
@@ -1212,7 +1240,7 @@ fn pump(
             last_runtime_sample = Some(Instant::now());
         }
         let parts = vec![
-            ("runtime_metrics", runtime),
+            ("runtime_metrics", std::mem::take(&mut runtime)),
             ("requests_raw", std::mem::take(&mut requests)),
             ("requests_error", std::mem::take(&mut errors)),
             ("transactions", std::mem::take(&mut transactions)),
@@ -1274,18 +1302,22 @@ fn runtime_metrics(rows: &mut Vec<u8>, config: &Config, time: i64) {
         ("process_cpu_seconds", cpu, "s"),
         ("process_peak_rss_bytes", peak_bytes, "bytes"),
     ] {
-        rows.extend_from_slice(&9i16.to_be_bytes());
-        int64(rows, time);
-        text(rows, config.run_id.as_bytes());
-        text(rows, config.location.as_bytes());
-        text(rows, config.node_name.as_bytes());
-        text(rows, b"breaktest-rs");
-        text(rows, name.as_bytes());
-        rows.extend_from_slice(&8i32.to_be_bytes());
-        rows.extend_from_slice(&value.to_be_bytes());
-        text(rows, unit.as_bytes());
-        text(rows, b"bt-writer-db");
+        runtime_row(rows, config, time, name, value, unit);
     }
+}
+
+fn runtime_row(rows: &mut Vec<u8>, config: &Config, time: i64, name: &str, value: f64, unit: &str) {
+    rows.extend_from_slice(&9i16.to_be_bytes());
+    int64(rows, time);
+    text(rows, config.run_id.as_bytes());
+    text(rows, config.location.as_bytes());
+    text(rows, config.node_name.as_bytes());
+    text(rows, b"breaktest-rs");
+    text(rows, name.as_bytes());
+    rows.extend_from_slice(&8i32.to_be_bytes());
+    rows.extend_from_slice(&value.to_be_bytes());
+    text(rows, unit.as_bytes());
+    text(rows, b"bt-writer-db");
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

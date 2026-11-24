@@ -444,7 +444,7 @@ fn validation_shows_response_bodies_unless_the_request_discards_them() {
     let base = &f.base;
     f.write(
         "breaktest.config.ts",
-        &format!("import {{flow}} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n    await vu.get('{base}/plain', {{ id: 'plain' }});\n    await vu.get('{base}/extracts', {{ id: 'extracts', extract: {{ p: {{ jsonpath: '$.products[0].id' }} }} }});\n    await vu.get('{base}/keep', {{ id: 'keep', response: 'keep' }});\n    await vu.get('{base}/discard', {{ id: 'discard', response: 'discard' }});\n}});\n"),
+        &format!("import {{flow}} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n    await vu.get('{base}/plain', {{ id: 'plain' }});\n    await vu.get('{base}/extracts', {{ id: 'extracts', extract: {{ p: {{ jsonpath: '$.products[0].id' }} }} }});\n    await vu.get('{base}/keep', {{ id: 'keep' }});\n    await vu.get('{base}/discard', {{ id: 'discard', response: 'discard' }});\n}});\n"),
     );
     let output = f.bt(&["validate", ".", "--events"]);
     assert!(

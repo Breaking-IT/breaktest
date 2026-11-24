@@ -678,7 +678,6 @@
       "type": "string",
       "enum": [
         "discard",
-        "keep",
         "keepOnError"
       ]
     },
@@ -1165,7 +1164,7 @@
               "type": "null"
             }
           ],
-          "description": "Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation."
+          "description": "Response body retention override: discard or keepOnError. By default, scripts that use the response can read its body."
         },
         "report": {
           "anyOf": [

@@ -1,7 +1,7 @@
 import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 
-export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors";
+export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors" | "KiB/s" | "%" | "MiB";
 export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
@@ -31,7 +31,17 @@ function include(stat: Count, row: Tick["rows"][number]) {
   stat.min = Math.min(stat.min, row.minMs ?? NaN);
   stat.max = Math.max(stat.max, row.maxMs);
 }
-type Bucket = Count & { vuOnly:boolean; errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
+type IntervalMetrics = Pick<Tick, "sentBytes"|"receivedBytes"|"resources"|"errorTypes">;
+function addMetrics(target:IntervalMetrics, tick:IntervalMetrics) {
+  if (tick.sentBytes != null) target.sentBytes = (target.sentBytes ?? 0) + tick.sentBytes;
+  if (tick.receivedBytes != null) target.receivedBytes = (target.receivedBytes ?? 0) + tick.receivedBytes;
+  if (tick.resources) Object.assign(target.resources ??= {}, tick.resources);
+  for (const [name, count] of Object.entries(tick.errorTypes ?? {})) {
+    const types = target.errorTypes ??= {};
+    types[name] = (types[name] ?? 0) + count;
+  }
+}
+type Bucket = Count & IntervalMetrics & { vuOnly:boolean; errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
 
 export function niceStep(value: number) {
   if (value <= 0) return 1;
@@ -120,6 +130,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     }
     previous = b.end = tick.seconds;
     b.users = tick.users;
+    addMetrics(b, tick);
     for (const row of tick.rows) {
       if (row.kind !== "request" && row.kind !== "transaction" && row.kind !== "custom") continue;
       const group = row.kind === "request" ? "requests" : row.kind === "custom" ? "custom" : "transactions";
@@ -170,6 +181,33 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
   const overviewRate = { ...rates(), color: "#41ae86" };
   const latency=times();
+  const network = (["sentBytes", "receivedBytes"] as const).map((key): Series => {
+    let bytes = 0, seconds = 0;
+    const values = buckets.map(b => {
+      const count = b[key], duration = b.end-b.start;
+      if (count == null || duration <= 0) return null;
+      bytes += count;
+      seconds += duration;
+      return count / 1024 / duration;
+    });
+    return {name: key === "sentBytes" ? "Sent" : "Received", unit: "KiB/s", values, avg: seconds ? bytes/1024/seconds : null};
+  });
+  const gauges = (metric: string, unit: Unit, divisor: number): Series[] =>
+    (["controller","generator"] as const).flatMap(role => {
+      const key = role+"_"+metric;
+      const values = buckets.map(b => b.resources?.[key] == null ? null : b.resources[key]/divisor);
+      return values.some(v => v != null) ? [{name: role === "controller" ? "BreakTest Studio" : "Load generator", unit, values}] : [];
+    });
+  const categories = new Set<string>();
+  for (const b of buckets) {
+    const types = b.errorTypes ??= {};
+    const classified = Object.values(types).reduce((sum,n) => sum+n, 0);
+    if (b.errors > classified) types["Unclassified"] = b.errors-classified;
+    for (const name of Object.keys(types)) categories.add(name);
+  }
+  const errorSeries = [...categories].sort().map((name): Series => ({
+    name, unit: "errors", values: buckets.map(b => b.errorTypes?.[name] ?? 0),
+  }));
   return { width, autoWidth, end, averageMs:latency.avg, starts: buckets.map(b => b.start),
     times: buckets.map((b,i) => i === 0 ? b.start : b.end), charts: [
     { key: "request-overview", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
@@ -182,6 +220,10 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
       { key: "custom-duration", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
       { key: "custom-rate", title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
     ] : []),
+    { key: "network", title: "Network throughput", series: network },
+    { key: "cpu", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
+    { key: "memory", title: "Resident memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
+    { key: "error-types", title: "Errors by type", series: errorSeries },
   ] };
 }
 
@@ -199,10 +241,11 @@ export function compactLiveTicks(ticks: Tick[]): Tick[] {
     const index = Math.floor(tick.seconds / width);
     if (index !== bucket) {
       rows = new Map();
-      older.push({...tick,startup:false,rows:[]});
+      older.push({...tick, sentBytes:undefined, receivedBytes:undefined, resources:undefined, errorTypes:undefined, startup:false, rows:[]});
       bucket = index;
     }
     const merged = older[older.length - 1];
+    addMetrics(merged, tick);
     Object.assign(merged, {seconds:tick.seconds,users:tick.users,requests:tick.requests,errors:tick.errors,droppedArrivals:tick.droppedArrivals});
     for (const row of tick.rows) {
       const key = JSON.stringify([row.kind,row.name,row.parent]);

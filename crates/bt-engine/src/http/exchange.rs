@@ -165,6 +165,7 @@ impl Client {
         let remaining = request
             .response_timeout
             .saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
+        let mut connecting = true;
         tokio::time::timeout(remaining, async {
             let mut prior = Duration::ZERO;
             // A kept-alive connection can have been closed by the server; retry once on a new one.
@@ -172,6 +173,7 @@ impl Client {
             let mut force_dedicated = false;
             loop {
                 attempt += 1;
+                connecting = true;
                 let connect_timeout = request.connect_timeout.unwrap_or(self.connect_timeout);
                 let (mut conn, connect) = if let Some(result) = self
                     .advertised_h3(&origin, settings, connect_timeout.min(remaining / 2))
@@ -204,6 +206,7 @@ impl Client {
                         }
                     }
                 };
+                connecting = false;
                 if let Some(peer) = conn.info.destination {
                     attempted_peer(peer);
                 }
@@ -307,12 +310,14 @@ impl Client {
                                 // The bare 401 may close its socket. Only Types 1, 2 and 3
                                 // are tied to the same physical connection.
                                 if lean.closed {
+                                    connecting = true;
                                     let fresh = tokio::time::timeout(
                                         connect_timeout,
                                         self.connect(&origin, settings),
                                     )
                                     .await
                                     .map_err(|_| "NTLM reconnect timed out")??;
+                                    connecting = false;
                                     let Transport::Lean(socket) = fresh.transport else {
                                         unreachable!("NTLM requires HTTP/1.1")
                                     };
@@ -339,16 +344,28 @@ impl Client {
                             let want_body = mode.keeps(reply.status);
                             let encoded = reply.body_bytes;
                             let complete = want_body && encoded == reply.body.len() as u64;
-                            let (body, diagnostic) =
-                                mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
+                            let KeptBody {
+                                body,
+                                diagnostic,
+                                unavailable: body_unavailable,
+                            } = mode.body(
+                                reply.status,
+                                &reply.headers,
+                                Bytes::from(reply.body),
+                                encoded,
+                            )?;
                             if self.capture.get() {
                                 stats.finish(
                                     received_in,
                                     latency,
                                     &reply.headers,
                                     encoded,
-                                    &body,
-                                    complete,
+                                    mode.decoded_bytes(
+                                        &reply.headers,
+                                        encoded,
+                                        &body,
+                                        complete && body_unavailable.is_none(),
+                                    ),
                                 );
                             }
                             self.note_alt_svc(&origin, &reply.headers);
@@ -370,6 +387,7 @@ impl Client {
                                 headers,
                                 body,
                                 diagnostic,
+                                body_unavailable,
                                 latency,
                                 connect,
                                 sent,
@@ -389,11 +407,7 @@ impl Client {
                         Err(Failure::Error(message)) => return Err(message),
                     }
                 }
-                let (built, sent) = self.build(
-                    request,
-                    &origin,
-                    matches!(&conn.transport, Transport::H2(_)),
-                )?;
+                let (built, sent) = self.build_h2(request, &origin)?;
                 let sent_headers = if self.capture.get() {
                     built.headers().clone()
                 } else {
@@ -408,7 +422,7 @@ impl Client {
                     Transport::Lean(_) | Transport::H3(_) => {
                         unreachable!("handled above")
                     }
-                    Transport::H2(sender) => sender.send_request(built).await,
+                    Transport::H2(sender) => sender.send(built).await,
                 };
                 let response = match result {
                     Ok(response) => response,
@@ -416,7 +430,7 @@ impl Client {
                         prior += begin.elapsed();
                         continue;
                     }
-                    Err(e) => return Err(describe(&e)),
+                    Err(e) => return Err(e),
                 };
                 if response.status() == http::StatusCode::MISDIRECTED_REQUEST
                     && conn
@@ -444,72 +458,80 @@ impl Client {
                 let (parts, mut body) = response.into_parts();
                 let mut received: u64 = 20 + header_bytes(&parts.headers);
                 let want_body = mode.keeps(parts.status.as_u16());
+                let limit = mode.limit(&parts.headers);
                 let mut kept = BytesMut::new();
                 let mut encoded = 0u64;
-                while let Some(frame) = body.frame().await {
-                    let frame = frame.map_err(|e| describe(&e))?;
-                    last_received = Instant::now();
-                    if let Some(data) = frame.data_ref() {
+                // A successful CONNECT hands the connection to the caller. The HTTP
+                // sampler records the head and closes the tunnel without consuming it.
+                if request.method != Method::CONNECT || parts.status != http::StatusCode::OK {
+                    while let Some(data) = body.data().await {
+                        let data = match data {
+                            Ok(data) => data,
+                            Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => break,
+                            Err(error) => return Err(error.to_string()),
+                        };
+                        last_received = Instant::now();
                         received += data.len() as u64;
                         encoded += data.len() as u64;
-                        if want_body && kept.len() < mode.limit() {
-                            kept.extend_from_slice(
-                                &data[..data.len().min(mode.limit() - kept.len())],
-                            );
+                        if want_body && kept.len() < limit {
+                            kept.extend_from_slice(&data[..data.len().min(limit - kept.len())]);
                         }
+                        body.flow_control()
+                            .release_capacity(data.len())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    match body.trailers().await {
+                        Ok(Some(_)) => last_received = Instant::now(),
+                        Ok(None) => {}
+                        Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => {}
+                        Err(error) => return Err(error.to_string()),
                     }
                 }
                 if self.use_cookies {
                     self.store_cookies(&origin, request.url.path(), &parts.headers);
                 }
                 self.note_alt_svc(&origin, &parts.headers);
-                let http2 = matches!(&conn.transport, Transport::H2(_));
                 self.checkin(origin, conn, reused);
                 let received_in = last_received.saturating_duration_since(begin);
                 let complete = want_body && encoded == kept.len() as u64;
-                let (body, diagnostic) =
-                    mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+                let KeptBody {
+                    body,
+                    diagnostic,
+                    unavailable: body_unavailable,
+                } = mode.body(
+                    parts.status.as_u16(),
+                    &parts.headers,
+                    kept.freeze(),
+                    encoded,
+                )?;
                 if self.capture.get() {
                     stats.finish(
                         received_in,
                         latency,
                         &parts.headers,
                         encoded,
-                        &body,
-                        complete,
+                        mode.decoded_bytes(
+                            &parts.headers,
+                            encoded,
+                            &body,
+                            complete && body_unavailable.is_none(),
+                        ),
                     );
                 }
                 let wire = self.capture.get().then(|| {
                     let status = parts.status.as_u16().to_string();
-                    if http2 {
-                        Wire {
-                            protocol: "HTTP/2",
-                            request: fields(
-                                &[
-                                    (":method", request.method.as_str()),
-                                    (":scheme", request.url.scheme()),
-                                    (":authority", request.url.authority()),
-                                    (":path", &request.url[url::Position::BeforePath..]),
-                                ],
-                                &sent_headers,
-                            ),
-                            response: fields(&[(":status", &status)], &parts.headers),
-                        }
-                    } else {
-                        Wire {
-                            protocol: "HTTP/1.1",
-                            request: format!(
-                                "{} {} HTTP/1.1\n{}",
-                                request.method,
-                                &request.url[url::Position::BeforePath..],
-                                fields(&[], &sent_headers)
-                            ),
-                            response: format!(
-                                "HTTP/1.1 {}\n{}",
-                                parts.status,
-                                fields(&[], &parts.headers)
-                            ),
-                        }
+                    Wire {
+                        protocol: "HTTP/2",
+                        request: fields(
+                            &[
+                                (":method", request.method.as_str()),
+                                (":scheme", request.url.scheme()),
+                                (":authority", request.url.authority()),
+                                (":path", &request.url[url::Position::BeforePath..]),
+                            ],
+                            &sent_headers,
+                        ),
+                        response: fields(&[(":status", &status)], &parts.headers),
                     }
                 });
                 return Ok(Response {
@@ -519,11 +541,12 @@ impl Client {
                     headers: parts.headers,
                     body,
                     diagnostic,
+                    body_unavailable,
                     latency,
                     connect,
                     sent,
                     received,
-                    http2,
+                    http2: true,
                     http3: false,
                     wire,
                 });
@@ -531,6 +554,12 @@ impl Client {
         })
         .await
         .unwrap_or_else(|_| {
+            if connecting {
+                return Err(format!(
+                    "connection timed out before a response from {}",
+                    request.url.origin().ascii_serialization()
+                ));
+            }
             Err(format!(
                 "no complete response within {}",
                 crate::metrics::human(request.response_timeout)
@@ -600,6 +629,7 @@ impl Client {
         let (parts, ()) = response.into_parts();
         let mut received: u64 = 20 + header_bytes(&parts.headers);
         let want_body = mode.keeps(parts.status.as_u16());
+        let limit = mode.limit(&parts.headers);
         let mut kept = BytesMut::new();
         let mut encoded = 0u64;
         while let Some(mut chunk) = stream
@@ -612,23 +642,36 @@ impl Client {
             while chunk.has_remaining() {
                 let piece = chunk.chunk();
                 let length = piece.len();
-                if want_body && kept.len() < mode.limit() {
-                    kept.extend_from_slice(&piece[..piece.len().min(mode.limit() - kept.len())]);
+                if want_body && kept.len() < limit {
+                    kept.extend_from_slice(&piece[..piece.len().min(limit - kept.len())]);
                 }
                 chunk.advance(length);
             }
         }
         let received_in = begin.elapsed();
         let complete = want_body && encoded == kept.len() as u64;
-        let (body, diagnostic) = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
+        let KeptBody {
+            body,
+            diagnostic,
+            unavailable: body_unavailable,
+        } = mode.body(
+            parts.status.as_u16(),
+            &parts.headers,
+            kept.freeze(),
+            encoded,
+        )?;
         if self.capture.get() {
             stats.finish(
                 received_in,
                 latency,
                 &parts.headers,
                 encoded,
-                &body,
-                complete,
+                mode.decoded_bytes(
+                    &parts.headers,
+                    encoded,
+                    &body,
+                    complete && body_unavailable.is_none(),
+                ),
             );
         }
         let wire = self.capture.get().then(|| {
@@ -654,6 +697,7 @@ impl Client {
             headers: parts.headers,
             body,
             diagnostic,
+            body_unavailable,
             latency,
             connect: None,
             sent,
