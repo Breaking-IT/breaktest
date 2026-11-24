@@ -1216,3 +1216,97 @@ fn unmarked_sse_events_join_the_transaction_they_arrived_during() {
         "{search}"
     );
 }
+
+#[test]
+fn pairs_har_preflights_and_keeps_the_main_recording() {
+    let url = "https://api.example.com/save?draft=1";
+    let probe =
+        json!({"request": {"headers":[{"name":"Access-Control-Request-Method","value":"POST"}]}});
+    let har = har::from_root(&json!({"log":{"entries":[
+        entry("2026-11-10T10:00:00.000Z", 10.0, "OPTIONS", url, 204, probe.clone()),
+        entry("2026-11-10T10:00:00.011Z", 20.0, "PUT", url, 200, json!({})),
+        entry("2026-11-10T10:00:00.012Z", 20.0, "POST", url, 201, json!({})),
+        // An ordinary OPTIONS, a failed preflight and a different query all remain explicit.
+        entry("2026-11-10T10:00:03.000Z", 1.0, "OPTIONS", url, 200, json!({})),
+        entry("2026-11-10T10:00:03.002Z", 1.0, "OPTIONS", url, 403, probe.clone()),
+        entry("2026-11-10T10:00:03.004Z", 1.0, "OPTIONS", "https://api.example.com/save?draft=2", 204, probe),
+        entry("2026-11-10T10:00:03.010Z", 5.0, "POST", url, 201, json!({}))
+    ]}})).unwrap();
+    assert_eq!(har::analyze(&har).requests, 7);
+    let converted = har::convert(
+        &har,
+        &Options {
+            record_ids: true,
+            ..Default::default()
+        },
+    );
+    let separate = har::convert(
+        &har,
+        &serde_json::from_value(json!({"separatePreflights": true})).unwrap(),
+    );
+    assert_eq!(separate.requests, 7);
+    assert_eq!(separate.recorded.len(), 7);
+    assert!(
+        requests(&separate.plan)
+            .iter()
+            .all(|r| !r.contains_key("preflight"))
+    );
+    assert!(
+        separate
+            .plan
+            .to_string()
+            .to_lowercase()
+            .contains("access-control-request-method")
+    );
+    assert_eq!(converted.requests, 6);
+    let requests = requests(&converted.plan);
+    let paired: Vec<_> = requests
+        .iter()
+        .filter(|r| r.get("preflight") == Some(&json!(true)))
+        .collect();
+    assert_eq!(paired.len(), 1);
+    assert_eq!(paired[0]["method"], "POST");
+    assert!(
+        converted
+            .recorded
+            .contains(&(paired[0]["id"].as_str().unwrap().into(), 2))
+    );
+    assert_eq!(
+        requests.iter().filter(|r| r["method"] == "OPTIONS").count(),
+        3
+    );
+    let emitted = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
+    assert!(emitted.contains("preflight: true"), "{emitted}");
+}
+
+#[test]
+fn ambiguous_overlapping_requests_require_a_browser_link() {
+    let url = "https://api.example.com/items";
+    let mut recording = json!({"log":{"entries":[
+        entry("2026-11-10T10:00:00.000Z", 100.0, "PUT", url, 200, json!({"_requestId":"one"})),
+        entry("2026-11-10T10:00:00.001Z", 150.0, "PUT", url, 200, json!({})),
+        entry("2026-11-10T10:00:00.005Z", 10.0, "OPTIONS", url, 204, json!({"_resourceType":"preflight"}))
+    ]}});
+    let import = |raw: &Value| {
+        har::convert(
+            &har::from_root(raw).unwrap(),
+            &Options {
+                record_ids: true,
+                ..Default::default()
+            },
+        )
+    };
+    let unresolved = import(&recording);
+    assert_eq!(unresolved.requests, 3);
+    assert!(
+        requests(&unresolved.plan)
+            .iter()
+            .all(|r| !r.contains_key("preflight"))
+    );
+    recording["log"]["entries"][2]["_initiator"] = json!({"type":"preflight","requestId":"one"});
+    let linked = import(&recording);
+    assert_eq!(linked.requests, 2);
+    let requests = requests(&linked.plan);
+    assert_eq!(requests[0]["preflight"], true);
+    assert!(!requests[1].contains_key("preflight"));
+}

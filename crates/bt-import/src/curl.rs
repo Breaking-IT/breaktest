@@ -955,6 +955,7 @@ fn entry(
     let start = index as f64 * 1000.0;
     Entry {
         index,
+        preflight: None,
         start_ms: start,
         end_ms: start + 1.0,
         method,

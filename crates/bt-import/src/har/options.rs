@@ -191,6 +191,8 @@ pub struct Options {
     /// Keep the browser's `Sec-*` request headers; when off they are dropped (`Sec-WebSocket-*` always stays).
     #[serde(alias = "includeSecFetch")]
     pub include_sec_headers: bool,
+    /// Replay matched OPTIONS exchanges as individual recorded requests.
+    pub separate_preflights: bool,
     /// Give every request a readable `id` that names its recorded request and response.
     pub record_ids: bool,
     /// Request ids already in use where the import goes (the project or plan it is added to,
@@ -213,6 +215,7 @@ impl Default for Options {
             uploads: Uploads::SaveFiles,
             correlation: Default::default(),
             include_sec_headers: true,
+            separate_preflights: false,
             record_ids: true,
             used_ids: Default::default(),
         }

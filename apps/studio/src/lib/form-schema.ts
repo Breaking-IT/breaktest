@@ -62,6 +62,7 @@ const documentedDefaults: Record<string, unknown> = {
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
   'http.maxConnectionsPerHost': 6,
   'request.report': 'always',
+  'request.preflight': false, 'request.preflightSuffix': '_preflight',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {

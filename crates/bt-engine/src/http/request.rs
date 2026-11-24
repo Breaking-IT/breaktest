@@ -28,7 +28,7 @@ impl Client {
         if !request.body.is_empty()
             || !matches!(
                 request.method,
-                Method::GET | Method::HEAD | Method::DELETE | Method::CONNECT
+                Method::GET | Method::HEAD | Method::DELETE | Method::CONNECT | Method::OPTIONS
             )
         {
             headers
@@ -196,7 +196,8 @@ impl Client {
                 );
             }
         }
-        if self.use_cookies
+        if !request.is_preflight
+            && self.use_cookies
             && !headers.contains_key(COOKIE)
             && let Some(cookies) = self.cookie_header(origin, request.url.path())
         {

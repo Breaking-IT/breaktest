@@ -240,6 +240,9 @@ as it is. Options:
 | `extract` | values taken from the response, see below |
 | `check` | one check or a list, see below |
 | `after` | a synchronous function `(response, sample) => {...}` |
+| `preflight: true` | Send a bodyless OPTIONS to the same URL and query first, with `Origin`, `Access-Control-Request-Method`, and the names of applicable headers in `Access-Control-Request-Headers`. Origin comes from the request’s Origin header, then its Referer, then the flow base URL, with `null` as the fallback. Cookies and HTTP authentication apply only to the main request. Each call sends a fresh OPTIONS using the flow’s transport settings, including its TLS client certificate if configured. Any 2xx proceeds. Other statuses and transport failures end the call with OPTIONS diagnostics. |
+| `preflightCors` | HAR import preserves the recorded OPTIONS origin and requested header names here. For example, `{ origin: "https://app.example", requestHeaders: ["content-type"] }`. An empty list omits `Access-Control-Request-Headers`. Remove the option to derive the CORS fields from the main request. |
+| `preflightSuffix` | With preflight enabled, OPTIONS gets its own sample named after the request plus `"_preflight"` by default. Set a custom suffix such as `"_options"`, or set `""` to include OPTIONS time in the main sample. |
 | `report`, `timeout`, `followRedirects`, `encoding`, `version`, ... | as in the declarations |
 
 HTTP/1.1 reuses connections by default. To close the connection after a request, set
@@ -621,6 +624,10 @@ any module; a helper that takes the `VU` (typed with `type VU` from `breaktest`)
 transaction, like `login` above.
 
 ## Recordings
+
+HAR import folds a successful browser preflight into its matching HTTP request as
+`preflight: true`. The generated request keeps the main exchange’s recording ID.
+Choose **Keep as separate OPTIONS requests** in the HAR wizard or pass `--separate-preflights` to `bt import-har` to keep each recorded preflight and its headers. Failed, unmatched, and ambiguous OPTIONS exchanges stay explicit in both modes.
 
 `bt import-har`, `bt record` and Studio's import give each request an `id` and keep the request as the browser sent it and the
 response it got in `recorded/<id>.json`. Studio and the agent tools use these to compare a

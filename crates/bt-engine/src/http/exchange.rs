@@ -257,7 +257,7 @@ impl Client {
                     {
                         Ok(mut response) => {
                             self.note_alt_svc(&origin, &response.headers);
-                            if self.use_cookies {
+                            if !request.is_preflight && self.use_cookies {
                                 self.store_cookies(&origin, request.url.path(), &response.headers);
                             }
                             response.connect = connect;
@@ -347,7 +347,7 @@ impl Client {
                                     .await?;
                             }
                             let received_in = reply.last_byte.saturating_duration_since(begin);
-                            if self.use_cookies {
+                            if !request.is_preflight && self.use_cookies {
                                 self.store_cookies(&origin, request.url.path(), &reply.headers);
                             }
                             let latency = reply.first_byte.saturating_duration_since(begin);
@@ -497,7 +497,7 @@ impl Client {
                         Err(error) => return Err(error.to_string()),
                     }
                 }
-                if self.use_cookies {
+                if !request.is_preflight && self.use_cookies {
                     self.store_cookies(&origin, request.url.path(), &parts.headers);
                 }
                 self.note_alt_svc(&origin, &parts.headers);

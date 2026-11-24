@@ -4,8 +4,8 @@ use super::headers::header_sets;
 use super::request::request;
 use super::streams::stream_events;
 use super::{
-    Connection, Converted, Delay, Entry, Har, Options, duration_text, kept, literal, literals,
-    split_url, without_sec_headers,
+    Connection, Converted, Delay, Entry, Har, Options, duration_text, for_replay, kept, literal,
+    literals, split_url,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -142,7 +142,14 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
             .sources_of(entry)
             .iter()
             .any(|source| current.iter().any(|e| e.index == *source));
-        if !current.is_empty() && (entry.start_ms > boundary || follows_redirect || needs_earlier) {
+        if !current.is_empty()
+            && (entry.start_ms > boundary
+                || follows_redirect
+                || needs_earlier
+                || entry
+                    .preflight
+                    .is_some_and(|p| current.iter().any(|e| e.index == p)))
+        {
             groups.push(std::mem::take(&mut current));
             boundary = f64::INFINITY;
         }
@@ -159,14 +166,21 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
 }
 
 pub fn convert(har: &Har, options: &Options) -> Converted {
-    let stripped;
-    let har = if options.include_sec_headers {
-        har
-    } else {
-        stripped = without_sec_headers(har);
-        &stripped
-    };
+    let recorded_options: HashMap<_, _> = har
+        .entries
+        .iter()
+        .filter(|entry| entry.method == "OPTIONS")
+        .map(|entry| (entry.index, entry))
+        .collect();
+    let replay = for_replay(har, options);
+    let har = replay.as_ref();
     let (kept, mut notes) = kept(har, options);
+    let paired = kept.iter().filter(|e| e.preflight.is_some()).count();
+    if paired > 0 && !options.separate_preflights {
+        notes.push(format!(
+            "Enabled preflight on {paired} matching HTTP request(s)."
+        ));
+    }
     let connection = &har.connection;
     let mut correlated = Correlated {
         position: kept.iter().enumerate().map(|(p, e)| (e.index, p)).collect(),
@@ -412,7 +426,29 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                     .flatten()
                     .map(|&set| &groups[set])
                     .collect();
-                requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, if base.is_empty() { "" } else { &recorded_origin }, &sets, rec.as_deref(), &mut files, &mut notes) }));
+                let mut fields = request(
+                    entry,
+                    counter,
+                    options,
+                    connection,
+                    &correlated,
+                    if base.is_empty() {
+                        ""
+                    } else {
+                        &recorded_origin
+                    },
+                    &sets,
+                    rec.as_deref(),
+                    &mut files,
+                    &mut notes,
+                );
+                if !options.separate_preflights
+                    && let Some(probe) = entry.preflight.and_then(|id| recorded_options.get(&id))
+                {
+                    fields["preflight"] = json!(true);
+                    fields["preflightCors"] = super::preflight::recorded_cors(probe);
+                }
+                requests.push(json!({"request": fields}));
                 recorded.extend(rec.map(|id| (id, entry.index)));
             }
             for entry in &wave {

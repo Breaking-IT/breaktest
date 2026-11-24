@@ -244,6 +244,7 @@ fn keep_on_error_buffers_only_error_status_when_no_analysis_needs_the_body() {
                 (&bad.url, BodyMode::Discard, ""),
             ] {
                 let mut request = Prepared {
+                    is_preflight: false,
                     method: http::Method::GET,
                     url: url.parse().unwrap(),
                     headers: vec![],
@@ -367,6 +368,7 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
         );
         client.capture.set(true);
         let mut request = Prepared {
+            is_preflight: false,
             method: http::Method::GET,
             url: url.parse().unwrap(),
             headers: vec![],
@@ -571,6 +573,7 @@ fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
             );
             client.capture.set(true);
             let mut request = Prepared {
+                is_preflight: false,
                 method: http::Method::POST,
                 url: url.parse().unwrap(),
                 headers: vec![],

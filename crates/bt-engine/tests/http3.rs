@@ -222,6 +222,7 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
         );
         client.capture.set(true);
         let request = || Prepared {
+            is_preflight: false,
             method: http::Method::GET,
             url: format!("https://127.0.0.1:{tcp}/").parse().unwrap(),
             headers: vec![(
@@ -354,6 +355,7 @@ fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
             );
             client.capture.set(true);
             let mut request = Prepared {
+                is_preflight: false,
                 method: http::Method::GET,
                 url: format!("https://127.0.0.1:{port}/").parse().unwrap(),
                 headers: Vec::new(),

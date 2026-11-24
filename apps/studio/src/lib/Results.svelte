@@ -453,7 +453,7 @@
                 <tr title={`Sending the request and waiting for the first response byte (complete headers for HTTP/2 and HTTP/3), excluding connection setup and setup gaps. Cumulative TTFB: ${ms(stats.ttfbMs)}`}><th scope="row">Send / wait</th><td>{ms(stats.waitMs ?? Math.max(0, stats.ttfbMs - (stats.dnsMs ?? 0) - (stats.connectionMs ?? 0) - (stats.sslMs ?? 0) - (stats.gapMs ?? 0)))}</td></tr>
                 <tr><th scope="row">Receive</th><td>{ms(stats.receiveMs)}</td></tr>
                 <tr title="Time between the measured setup phases and starting request transmission; included in response time"><th scope="row">Setup gaps</th><td>{ms(stats.gapMs ?? 0)}</td></tr>
-                {#if stats.priorMs}<tr title="Network time spent on earlier redirect, authentication or retry exchanges"><th scope="row">Earlier exchanges</th><td>{ms(stats.priorMs)}</td></tr>{/if}
+                {#if stats.priorMs}<tr title="Network time spent on earlier preflight, redirect, authentication or retry exchanges"><th scope="row">Earlier exchanges</th><td>{ms(stats.priorMs)}</td></tr>{/if}
                 <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
                 <tr title="Includes request preparation, before scripts, resolver initialization, pool lookup and response decoding. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
                 <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</td></tr>

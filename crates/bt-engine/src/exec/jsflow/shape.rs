@@ -15,6 +15,7 @@ impl<'p> User<'p> {
             "response",
             "report",
             "encoding",
+            "preflightSuffix",
             "sourceAddress",
             "version",
         ] {
@@ -31,7 +32,7 @@ impl<'p> User<'p> {
                 return Err(format!("request {key} must be an object"));
             }
         }
-        for key in ["followRedirects", "keepAlive"] {
+        for key in ["followRedirects", "keepAlive", "preflight"] {
             if let Some(value) = o.get(key)
                 && !value.is_boolean()
             {
@@ -54,6 +55,9 @@ impl<'p> User<'p> {
                     "__source",
                     "__discard",
                     "timeout",
+                    "preflight",
+                    "preflightSuffix",
+                    "preflightCors",
                     "followRedirects",
                     "version",
                     "keepAlive",
@@ -326,6 +330,17 @@ impl<'p> User<'p> {
             extract: extract.clone().into(),
             checks: checks.clone().into(),
             timeout: parse_duration(o.get("timeout"))?.or(t.timeout),
+            preflight: o.get("preflight").and_then(Value::as_bool).unwrap_or(false),
+            preflight_cors: o
+                .get("preflightCors")
+                .filter(|v| !v.is_null())
+                .map(crate::http::PreflightCors::parse)
+                .transpose()?
+                .map(Into::into),
+            preflight_suffix: o
+                .get("preflightSuffix")
+                .and_then(Value::as_str)
+                .map(Into::into),
             follow_redirects: o
                 .get("followRedirects")
                 .and_then(Value::as_bool)

@@ -246,6 +246,9 @@ pub struct ImportHar {
     /// Omit Sec-* request headers (Sec-WebSocket-* handshake headers stay).
     #[arg(long, alias = "no-sec-fetch")]
     no_sec_headers: bool,
+    /// Keep matched OPTIONS preflights as separate recorded requests.
+    #[arg(long)]
+    separate_preflights: bool,
     /// Uploaded files: save them in the project (files/<flow>/), only refer to them, or keep the recorded body.
     #[arg(long, value_enum, default_value_t = UploadMode::Save)]
     uploads: UploadMode,
@@ -287,6 +290,7 @@ impl ImportHar {
             idle,
             pause,
             no_sec_headers,
+            separate_preflights,
             uploads,
             correlations,
             no_correlate,
@@ -340,6 +344,7 @@ impl ImportHar {
             add_index,
             idle_seconds: idle,
             include_sec_headers: !no_sec_headers,
+            separate_preflights,
             delay,
             think_variables,
             uploads: match uploads {

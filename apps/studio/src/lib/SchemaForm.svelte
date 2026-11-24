@@ -21,6 +21,7 @@
   const inheritedScalar = $derived(inherited !== undefined && inherited !== null && typeof inherited !== 'object');
   const fallback = $derived(inheritedScalar ? inherited : formDefault(path, active));
   const defaultLabel = $derived(fallback == null ? '' : `${fallback} (default)`);
+  const suffixField = $derived(path.at(-2) === "request" && path.at(-1) === "preflightSuffix");
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
   const array = $derived(types.includes('array'));
@@ -63,7 +64,7 @@
     <Dropdown unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={v=>v === '' ? act(()=>editFormValue(data,path,undefined,true)) : change(v)}
       options={[{value:'',label:required ? 'Choose…' : defaultLabel || 'Default'}, ...choices.map(choice=>({value:String(choice),label:String(choice)}))]}/>
   {:else}
-    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={defaultLabel} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(data,path,undefined,true)) : change(e.currentTarget.value)}/>
+    <input aria-label={label || 'Value'} value={String(plain ?? (suffixField ? fallback : '') ?? '')} placeholder={suffixField ? 'Combined timing' : defaultLabel} onchange={e=>e.currentTarget.value === '' && !suffixField && !required && plain !== undefined ? act(()=>editFormValue(data,path,undefined,true)) : change(e.currentTarget.value)}/>
   {/if}
 {/snippet}
 {#if bare}

@@ -265,6 +265,12 @@ declare module "breaktest/native" {
         "inline"?: string | null
     };
     export type Request = {
+        /** Send a bodyless OPTIONS request to the same URL first. A 2xx response permits the main request. */
+        "preflight"?: boolean | null;
+        /** Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample. */
+        "preflightSuffix"?: string | null;
+        /** Recorded CORS fields for the OPTIONS request. Omit to derive them from the main request. */
+        "preflightCors"?: (PreflightCors) | (null);
         /** Scoped credentials, overriding the profile's credentials when present. */
         "auth"?: ReadonlyArray<Auth> | null;
         /** Scoped fixed host addresses, merged over the profile's. */
@@ -319,6 +325,12 @@ declare module "breaktest/native" {
         "version"?: (HttpVersion) | (null);
         /** Stable identity of this request, unique in the project, optional: it links the request to its recording (`recorded/<id>.json`) and lets tools find it, for example `api-csrf`. It never changes what is sent. */
         "id"?: string | null
+    };
+    export type PreflightCors = {
+        /** Recorded Origin, when available. */
+        "origin"?: string | null;
+        /** Header names advertised by OPTIONS. An empty list omits Access-Control-Request-Headers. */
+        "requestHeaders": ReadonlyArray<string>
     };
     export type ReportPolicy = "always" | "onError" | "never";
     export type Body = (string) | (StructuredBody);

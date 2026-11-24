@@ -105,7 +105,7 @@ export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
 /** Profile variables for the think time: `min` and `max` with random and gaussian, `fixed` with fixed. They hold durations such as `5s`. */
 export type ThinkVariables = { min: string; max: string; fixed: string };
-export type HarOptions = { recordedOrigin?: string; baseUrl?: string; name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecHeaders?: boolean; recordIds?: boolean };
+export type HarOptions = { recordedOrigin?: string; baseUrl?: string; name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecHeaders?: boolean; separatePreflights?: boolean; recordIds?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
 export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };

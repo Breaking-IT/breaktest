@@ -54,6 +54,26 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                     async move {
                         let host = request.uri().host().unwrap().to_owned();
                         let method = request.method().to_string();
+                        if request.uri().path() == "/verify-preflight" {
+                            let headers = request.headers();
+                            assert_eq!(request.method(), "OPTIONS");
+                            assert_eq!(headers["origin"], "https://page.test");
+                            assert_eq!(headers["access-control-request-method"], "PUT");
+                            assert_eq!(
+                                headers["access-control-request-headers"],
+                                "authorization,content-type,x-trace"
+                            );
+                            assert_eq!(headers["accept"], "*/*");
+                            for omitted in [
+                                "content-length",
+                                "cookie",
+                                "authorization",
+                                "content-type",
+                                "x-trace",
+                            ] {
+                                assert!(!headers.contains_key(omitted), "{omitted}");
+                            }
+                        }
                         let echo = request.uri().path() == "/echo";
                         let large_header = request.headers().get("x-large").cloned();
                         let body = request.into_body().collect().await.unwrap().to_bytes();
@@ -132,6 +152,7 @@ fn client(server: &Server, insecure: bool) -> Client {
 
 fn request(server: &Server, host: &str) -> Prepared {
     Prepared {
+        is_preflight: false,
         method: Method::GET,
         url: format!("https://{host}:{}/", server.port).parse().unwrap(),
         headers: vec![],
@@ -153,6 +174,36 @@ fn run(future: impl Future<Output = ()>) {
         .build()
         .unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, future);
+}
+
+#[test]
+fn h2_preflight_sends_cors_headers_without_content_length() {
+    run(async {
+        let server = server(&["a.test"], false, false).await;
+        let client = client(&server, false);
+        let mut main = request(&server, "a.test");
+        main.url.set_path("/verify-preflight");
+        main.method = Method::PUT;
+        main.headers = [
+            ("origin", "https://page.test"),
+            ("authorization", "example"),
+            ("x-trace", "123"),
+            ("content-type", "application/json"),
+            ("cookie", "a=b"),
+            ("sec-fetch-mode", "cors"),
+            ("accept-language", "en-GB"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (HeaderName::from_static(k), HeaderValue::from_static(v)))
+        .collect();
+        let mut probe = main.preflight("https://other.test", None);
+        let response = client
+            .send(&mut probe, BodyMode::Keep, false)
+            .await
+            .unwrap();
+        assert!(response.http2);
+        assert_eq!(response.status, 200);
+    });
 }
 
 #[test]
