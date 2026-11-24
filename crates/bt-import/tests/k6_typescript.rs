@@ -129,7 +129,7 @@ export default function() {
     assert!(result.contains(r#""X-Test": 'yes'"#));
     assert!(result.contains(r#""origin": origin, [custom]: origin"#));
     assert!(result.contains("await vu.parallel("));
-    assert!(result.contains("await vu.get('/b'"));
+    assert!(result.contains("    await vu.parallel([\n      vu.get('/b', { headers: sharedHeaders })\n    ], { concurrency:"));
 }
 
 #[test]

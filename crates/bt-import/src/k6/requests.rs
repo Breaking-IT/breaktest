@@ -285,13 +285,14 @@ fn render(
         return Err(format!("Unexpected arguments to k6 {method}"));
     }
     let body = if body_method { arg(3) } else { None };
-    Ok(native_call(
+    let call = native_call(
         method,
         &url,
         body.as_deref(),
         arg(params_index).as_deref(),
         uses,
-    ))
+    );
+    Ok(format!("await {call}"))
 }
 
 fn native_call(
@@ -340,9 +341,9 @@ fn native_call(
         format!(", {{ {} }}", fields.join(", "))
     };
     if method == "OPTIONS" {
-        format!("await vu.request(\"OPTIONS\", {url}{options})")
+        format!("vu.request(\"OPTIONS\", {url}{options})")
     } else {
-        format!("await vu.{}({url}{options})", method.to_lowercase())
+        format!("vu.{}({url}{options})", method.to_lowercase())
     }
 }
 
@@ -372,6 +373,11 @@ fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<Str
     let [_, Argument::ArrayExpression(batch)] = c.arguments.as_slice() else {
         return None;
     };
+    let line = source[..c.span.start as usize]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("");
+    let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
     let mut branches = Vec::new();
     for entry in &batch.elements {
         let expr = entry.as_expression()?;
@@ -404,10 +410,10 @@ fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<Str
             return None;
         }
         let call = native_call(method, url?, body, params, None);
-        branches.push(format!("  async () => {{ {call}; }}"));
+        branches.push(format!("{indent}  {call}"));
     }
     Some(format!(
-        "await vu.parallel([\n{}\n], {{ concurrency: (typeof options !== 'undefined' && options.batch) || 20 }})",
+        "await vu.parallel([\n{}\n{indent}], {{ concurrency: (typeof options !== 'undefined' && options.batch) || 20 }})",
         branches.join(",\n")
     ))
 }
