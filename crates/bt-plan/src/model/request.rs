@@ -5,6 +5,12 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    /// Send a bodyless OPTIONS request to the same URL first. A 2xx response permits the main request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<bool>,
+    /// Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight_suffix: Option<String>,
     /// Scoped credentials, overriding the profile's credentials when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Vec<Auth>>,

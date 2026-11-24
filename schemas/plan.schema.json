@@ -1138,6 +1138,20 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "preflight": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send a bodyless OPTIONS request to the same URL first. A 2xx response permits the main request."
+        },
+        "preflightSuffix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample."
+        },
         "auth": {
           "type": [
             "array",

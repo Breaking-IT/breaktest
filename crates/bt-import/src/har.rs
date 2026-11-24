@@ -12,6 +12,7 @@ mod headers;
 mod options;
 mod parse;
 mod plan;
+mod preflight;
 mod request;
 mod streams;
 
@@ -48,6 +49,8 @@ pub struct Post {
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub index: usize,
+    /// HAR index of the OPTIONS exchange replayed with this request.
+    pub preflight: Option<usize>,
     pub start_ms: f64,
     pub end_ms: f64,
     pub method: String,
@@ -78,7 +81,7 @@ pub struct Entry {
     pub resource_type: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Har {
     pub entries: Vec<Entry>,
     /// Connection settings that come with the requests (from a curl command; empty for a HAR).
@@ -303,20 +306,51 @@ fn kept<'a>(har: &'a Har, options: &Options) -> (Vec<&'a Entry>, Vec<String>) {
     (kept, notes)
 }
 
-/// The recording without `Sec-*` request headers (any case), except `Sec-WebSocket-*`.
-fn without_sec_headers(har: &Har) -> Har {
-    let entries = har.entries.iter().cloned().map(|mut entry| {
-        // WebSocket handshake headers (`Sec-WebSocket-Protocol` and the like) are protocol, not
-        // browser metadata: dropping them breaks subprotocol negotiation on replay.
-        entry.headers.retain(|(name, _)| {
-            let name = name.to_ascii_lowercase();
-            !name.starts_with("sec-")
-                || (entry.websocket.is_some() && name.starts_with("sec-websocket-"))
-        });
-        entry
-    });
-    Har {
-        entries: entries.collect(),
-        connection: har.connection.clone(),
+/// Use the same replay timeline for correlation previews and conversion. Raw HAR indices
+/// stay intact for the recording store and the import wizard.
+fn for_replay<'a>(har: &'a Har, options: &Options) -> std::borrow::Cow<'a, Har> {
+    let probes: BTreeSet<_> = har.entries.iter().filter_map(|e| e.preflight).collect();
+    if probes.is_empty() && options.include_sec_headers {
+        return std::borrow::Cow::Borrowed(har);
     }
+    let intervals: BTreeMap<_, _> = har
+        .entries
+        .iter()
+        .filter(|e| probes.contains(&e.index))
+        .map(|e| (e.index, (e.start_ms, e.end_ms)))
+        .collect();
+    let mut entries: Vec<_> = har
+        .entries
+        .iter()
+        .filter(|e| options.separate_preflights || !probes.contains(&e.index))
+        .cloned()
+        .collect();
+    for entry in &mut entries {
+        if let Some(interval) = entry.preflight.and_then(|index| intervals.get(&index)) {
+            entry.start_ms = if options.separate_preflights {
+                entry.start_ms.max(interval.1)
+            } else {
+                entry.start_ms.min(interval.0)
+            };
+            entry.end_ms = entry.end_ms.max(interval.1);
+        }
+        if !options.include_sec_headers {
+            entry.headers.retain(|(name, _)| {
+                let name = name.to_ascii_lowercase();
+                !name.starts_with("sec-")
+                    || (entry.websocket.is_some() && name.starts_with("sec-websocket-"))
+            });
+        }
+    }
+    if !probes.is_empty() {
+        entries.sort_by(|a, b| {
+            a.start_ms
+                .total_cmp(&b.start_ms)
+                .then_with(|| a.preflight.is_some().cmp(&b.preflight.is_some()))
+        });
+    }
+    std::borrow::Cow::Owned(Har {
+        entries,
+        connection: har.connection.clone(),
+    })
 }

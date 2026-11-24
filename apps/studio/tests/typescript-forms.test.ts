@@ -45,6 +45,13 @@ test("a request written as data is read as plan fields", () => {
   assert.equal(formModel(source, pick(source, "GET url")), null, "computed address and options are code");
 });
 
+test("preflight suffix edits preserve custom and empty suffixes", () => {
+  const custom = edit(source, "Login page", r => { r.preflight = true; r.preflightSuffix = "_options"; });
+  assert.equal(step(custom, "Login page").fields.preflightSuffix, "_options");
+  const combined = edit(custom, "Login page", r => { r.preflightSuffix = ""; });
+  assert.equal(step(combined, "Login page").fields.preflightSuffix, "");
+});
+
 test("a form edit changes only that option and keeps comments, code and layout", () => {
   const next = edit(source, "Login page", (r) => { r.name = "Open login"; });
   assert.equal(next, source.replace('name: "Login page"', 'name: "Open login"'));

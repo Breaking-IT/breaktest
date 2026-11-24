@@ -141,6 +141,7 @@ pub fn from_root(root: &Value) -> Result<Har, Error> {
             });
         entries.push(Entry {
             index,
+            preflight: None,
             start_ms,
             end_ms: start_ms + duration,
             method: text(&request["method"]).to_ascii_uppercase(),
@@ -235,6 +236,7 @@ pub fn from_root(root: &Value) -> Result<Har, Error> {
             .total_cmp(&b.start_ms)
             .then(a.index.cmp(&b.index))
     });
+    super::preflight::match_entries(&mut entries, list);
     Ok(Har {
         entries,
         connection: Connection::default(),

@@ -270,6 +270,10 @@ declare module "breaktest/native" {
         "inline"?: string | null
     };
     export type Request = {
+        /** Send a bodyless OPTIONS request to the same URL first. A 2xx response permits the main request. */
+        "preflight"?: boolean | null;
+        /** Suffix for the OPTIONS sample name (default `_preflight`). An empty string combines both exchanges in one sample. */
+        "preflightSuffix"?: string | null;
         /** Scoped credentials, overriding the profile's credentials when present. */
         "auth"?: ReadonlyArray<Auth> | null;
         /** Scoped fixed host addresses, merged over the profile's. */

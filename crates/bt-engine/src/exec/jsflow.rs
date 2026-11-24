@@ -493,7 +493,7 @@ impl<'p> User<'p> {
                                 // `which: "all"` extractor always gives a list: its matches (taken, not
                                 // copied, from what `extract` collected), `[default]`, or `[]`. Other
                                 // extractors pay nothing for it.
-                                let mut values:Vec<(String,Extracted)>=if shape.extracted.is_empty(){Vec::new()}else{
+                                let mut values:Vec<(String,Extracted)>=if prepared.is_preflight || shape.extracted.is_empty(){Vec::new()}else{
                                     let vars=self.vars.borrow();
                                     shape.extracted.iter().filter_map(|(n,s,all)|{
                                         let value=if *all {
@@ -515,16 +515,17 @@ impl<'p> User<'p> {
                                 let extracted=values.into_iter().collect();
 
                                 let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body_unavailable.is_none()).then(||response.body.clone()),body_unavailable:response.body_unavailable.clone(),extracted};
-                                match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
+                                let after = after.as_ref().filter(|_| !prepared.is_preflight);
+                                match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
-                                after.as_ref().map(|_|hook_started.elapsed())
+                                after.map(|_|hook_started.elapsed())
                             };
                             {
                                 let mut vars=self.vars.borrow_mut();
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
-                            let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
+                            let request=self.request_with_hook(&shape.request,&flow.base,tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {

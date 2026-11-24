@@ -123,6 +123,15 @@ impl Drop for CanceledFlowRequest<'_, '_> {
     }
 }
 
+/// One HTTP operation, including the final request after any redirects.
+struct Exchange {
+    prepared: Option<Prepared>,
+    outcome: Result<Response, String>,
+    attempted_ip: Option<std::net::IpAddr>,
+    elapsed: Duration,
+    excluded: Duration,
+}
+
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
         let target = self.render(&request.url);
@@ -267,6 +276,7 @@ impl<'p> User<'p> {
             bt_plan::model::HttpVersion::Auto => crate::http::Versions::Auto,
         });
         Ok(Prepared {
+            is_preflight: false,
             header_names: request.header_names.clone(),
             route: request.route.clone(),
             response_timeout: request.timeout.unwrap_or(self.program.response_timeout),
@@ -287,6 +297,7 @@ impl<'p> User<'p> {
     pub(super) async fn request_with_hook(
         &self,
         request: &Request,
+        flow_base: &str,
         tx: Option<&Tx>,
         has_after: bool,
         keep_for_script: bool,
@@ -295,25 +306,20 @@ impl<'p> User<'p> {
         >,
     ) -> Result<(), Abort> {
         let flow_request = hook.is_some();
-        let name = self.render(&request.name);
+        let main_name = self.render(&request.name);
+        let suffix = request.preflight_suffix.as_deref().unwrap_or("_preflight");
+        let preflight_name =
+            (request.preflight && !suffix.is_empty()).then(|| format!("{main_name}{suffix}"));
+        let mut name = preflight_name.as_deref().unwrap_or(&main_name);
         let mut cancellation = CanceledFlowRequest {
             user: self,
             request,
             tx,
-            name: &name,
+            name,
             started: None,
         };
-        if self.verbose && self.recorder.borrow().json {
-            if request.report == bt_plan::model::ReportPolicy::Always {
-                println!(
-                    "{}",
-                    serde_json::json!({"type": "requestStart", "name": name})
-                );
-            }
-            // The Studio shows which variables the request changed.
-            self.inspect_before(request);
-        }
-        let started = Instant::now();
+        self.start_http_sample(request, name);
+        let mut started = Instant::now();
         // A validation run for the Studio keeps every response, to show it.
         let run_details = self.recorder.borrow().studio_details;
         let capture = self.verbose && self.recorder.borrow().json;
@@ -335,52 +341,107 @@ impl<'p> User<'p> {
         } else {
             crate::http::BodyMode::Discard
         };
-        let mut attempted_ip = None;
-        let mut failed_elapsed = Duration::ZERO;
-        let outcome = match self.prepare(request) {
-            Ok(mut prepared) => {
-                // Extracting from or checking the request head needs it as sent.
-                let wire = request.needs_wire && !self.client.capture.get();
-                if wire {
-                    self.client.capture.set(true);
+        let mut prior_bytes = (0, 0);
+        let mut exchange = 'send: {
+            let main = match self.prepare(request) {
+                Ok(main) => main,
+                Err(message) => {
+                    break 'send Exchange {
+                        prepared: None,
+                        outcome: Err(message),
+                        attempted_ip: None,
+                        elapsed: Duration::ZERO,
+                        excluded: Duration::ZERO,
+                    };
                 }
-                let sending = Instant::now();
-                if flow_request {
-                    cancellation.started = Some(sending);
+            };
+            let sending = Instant::now();
+            cancellation.started = flow_request.then_some(sending);
+            let capture_peer = capture || run_details;
+            let mut prior = None;
+            if request.preflight {
+                let body_mode = match mode {
+                    crate::http::BodyMode::OnError => crate::http::BodyMode::ErrorPreview,
+                    other => other,
+                };
+                let mut probe = self
+                    .send_http(
+                        main.preflight(flow_base),
+                        body_mode,
+                        false,
+                        false,
+                        capture_peer,
+                    )
+                    .await;
+                let Ok(response) = &mut probe.outcome else {
+                    break 'send probe;
+                };
+                if !(200..300).contains(&response.status) {
+                    break 'send probe;
                 }
-                let send = self
-                    .client
-                    .send(&mut prepared, mode, request.follow_redirects);
-                let (result, destination, resolver_setup) =
-                    crate::http::measure_network_operation(capture || run_details, send).await;
-                attempted_ip = destination;
-                failed_elapsed = sending
-                    .elapsed()
-                    .saturating_sub(prepared.queued.get() + resolver_setup);
-                if wire {
-                    self.client.capture.set(false);
+                if preflight_name.is_some() {
+                    if let Some(stats) = &mut response.stats {
+                        stats.finish_sample(started.elapsed().saturating_sub(probe.excluded));
+                    }
+                    self.record_http(request, name, tx, flow_request, &probe, None, (0, 0));
+                    name = &main_name;
+                    self.start_http_sample(request, name);
+                    started = Instant::now();
+                    cancellation.name = name;
+                    cancellation.started = flow_request.then_some(started);
+                } else {
+                    prior_bytes = (response.sent, response.received);
+                    prior = Some((probe.excluded, response.connect));
                 }
-                (result, Some(prepared))
             }
-            Err(message) => (Err(message), None),
+            let mut main = self
+                .send_http(
+                    main,
+                    mode,
+                    request.follow_redirects,
+                    request.needs_wire,
+                    capture_peer,
+                )
+                .await;
+            if let Some((excluded, connect)) = prior {
+                main.excluded += excluded;
+                let total = sending.elapsed().saturating_sub(main.excluded);
+                if let Ok(response) = &mut main.outcome {
+                    let prior_duration = total.saturating_sub(response.elapsed);
+                    response.elapsed = total;
+                    response.latency += prior_duration;
+                    response.connect = connect.or(response.connect);
+                    if let Some(stats) = &mut response.stats {
+                        stats.started = Some(sending);
+                        stats.prior_ms += prior_duration.as_secs_f64() * 1000.0;
+                        stats.ttfb_ms = response.latency.as_secs_f64() * 1000.0;
+                        stats.total_ms = total.as_secs_f64() * 1000.0;
+                    }
+                }
+                main.elapsed = total;
+            }
+            main
         };
-        let (outcome, prepared) = outcome;
-        let wall_elapsed = started
-            .elapsed()
-            .saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
-        let elapsed = outcome.as_ref().map_or(failed_elapsed, |r| r.elapsed);
-        let (ok, error, mut response) = match outcome {
-            Ok(mut response) => {
+        let elapsed = exchange.elapsed;
+        let prepared = exchange.prepared.as_ref();
+        let wall_elapsed = started.elapsed().saturating_sub(exchange.excluded);
+        let error = match &mut exchange.outcome {
+            Ok(response) => {
                 if let Some(stats) = response.stats.as_mut() {
                     stats.finish_sample(wall_elapsed);
                 }
-                let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
+                let mut problems = if prepared.is_some_and(|p| p.is_preflight) {
+                    vec![format!(
+                        "OPTIONS preflight returned HTTP {}",
+                        response.status
+                    )]
+                } else {
+                    self.evaluate(request, response, elapsed, prepared)
+                };
                 if let Some(hook) = hook.as_mut() {
                     let duration = hook(
-                        &response,
-                        prepared
-                            .as_ref()
-                            .expect("successful send has a prepared request"),
+                        response,
+                        prepared.expect("successful send has a prepared request"),
                         &mut problems,
                     );
                     if let Some(duration) = duration {
@@ -394,145 +455,201 @@ impl<'p> User<'p> {
                         stats.after_duration_ms = Some(duration.as_secs_f64() * 1000.0);
                     }
                 }
-                (
-                    problems.is_empty(),
-                    if problems.is_empty() {
-                        None
-                    } else {
-                        Some(problems.join("\n       "))
-                    },
-                    Some(response),
-                )
+                (!problems.is_empty()).then(|| problems.join("\n       "))
             }
-            Err(message) => (false, Some(message), None),
+            Err(message) => Some(message.clone()),
         };
+        let ok = error.is_none();
         if ((!run_details || ok)
             && request.response == Some(bt_plan::model::ResponsePolicy::Discard)
             || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)))
-            && let Some(response) = &mut response
+            && let Ok(response) = &mut exchange.outcome
         {
             response.body = Bytes::new();
         }
-        let (sent, received) = response
-            .as_ref()
-            .map(|r| (r.sent, r.received))
-            .unwrap_or((0, 0));
+        self.record_http(
+            request,
+            name,
+            tx,
+            flow_request,
+            &exchange,
+            error.as_deref(),
+            prior_bytes,
+        );
+        cancellation.started = None;
+        if ok { Ok(()) } else { self.error_abort() }
+    }
+
+    async fn send_http(
+        &self,
+        mut prepared: Prepared,
+        mode: crate::http::BodyMode,
+        follow_redirects: bool,
+        needs_wire: bool,
+        capture_peer: bool,
+    ) -> Exchange {
+        let wire = needs_wire && !self.client.capture.get();
+        if wire {
+            self.client.capture.set(true);
+        }
+        let started = Instant::now();
+        let (outcome, attempted_ip, resolver_setup) = crate::http::measure_network_operation(
+            capture_peer,
+            self.client.send(&mut prepared, mode, follow_redirects),
+        )
+        .await;
+        if wire {
+            self.client.capture.set(false);
+        }
+        let excluded = prepared.queued.get() + resolver_setup;
+        let elapsed = outcome.as_ref().map_or_else(
+            |_| started.elapsed().saturating_sub(excluded),
+            |r| r.elapsed,
+        );
+        Exchange {
+            prepared: Some(prepared),
+            outcome,
+            attempted_ip,
+            elapsed,
+            excluded,
+        }
+    }
+
+    fn start_http_sample(&self, request: &Request, name: &str) {
+        if self.verbose && self.recorder.borrow().json {
+            if request.report == bt_plan::model::ReportPolicy::Always {
+                println!(
+                    "{}",
+                    serde_json::json!({"type": "requestStart", "name": name})
+                );
+            }
+            // The Studio shows which variables the request changed.
+            self.inspect_before(request);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_http(
+        &self,
+        request: &Request,
+        name: &str,
+        tx: Option<&Tx>,
+        flow_request: bool,
+        exchange: &Exchange,
+        error: Option<&str>,
+        prior_bytes: (u64, u64),
+    ) {
+        let prepared = exchange.prepared.as_ref();
+        let response = exchange.outcome.as_ref().ok();
+        let elapsed = exchange.elapsed;
+        let ok = error.is_none();
+        let run_details = self.recorder.borrow().studio_details;
+        let db_body = self.recorder.borrow().wants.response_bodies;
+        let (sent, received) = response.map(|r| (r.sent, r.received)).unwrap_or((0, 0));
+        let sent = sent + prior_bytes.0;
+        let received = received + prior_bytes.1;
         // The results store keeps what was sent and received for every failed request.
         let inspect = self.verbose && self.recorder.borrow().json;
         let report = request.report == bt_plan::model::ReportPolicy::Always
             || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
-        let texts =
-            if (!ok && (run_details || self.recorder.borrow().wants.error_details)) || inspect {
-                let content_type = response
-                    .as_ref()
-                    .and_then(|r| r.headers.get(http::header::CONTENT_TYPE))
-                    .and_then(|v| v.to_str().ok());
-                let image = response
-                    .as_ref()
-                    .filter(|r| inspect && !r.body.is_empty())
-                    .and_then(|r| image_type(&r.body, content_type));
-                // A validation run for the Studio: the variables as this request left them.
-                if inspect && report {
-                    self.inspect_after(request, prepared.as_ref(), response.as_ref(), image);
-                }
-                let url = prepared
-                    .as_ref()
-                    .map(|p| p.url.to_string())
-                    .unwrap_or_default();
-                // What really went over the wire when the client kept it; otherwise put together
-                // from what was prepared.
-                let wire = response.as_ref().and_then(|r| r.wire.as_ref());
-                let sent_headers = match wire {
-                    Some(wire) => wire.request.clone(),
-                    None => prepared
-                        .as_ref()
-                        .map(|p| self.client.describe_request(p))
-                        .unwrap_or_default(),
-                };
-                let mut received_headers = wire.map(|w| w.response.clone()).unwrap_or_default();
-                if wire.is_none()
-                    && let Some(r) = response.as_ref()
-                {
-                    received_headers = format!("{} {}\n", protocol_of(r), r.status);
-                    for (header, value) in &r.headers {
-                        received_headers
-                            .push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
-                    }
-                }
-                let (body, sent_body) = if inspect {
-                    // Validation shows the complete body in its own character set.
-                    let charset = content_type.and_then(charset_of);
-                    (
-                        response
-                            .as_ref()
-                            .filter(|r| image.is_none() && !r.body.is_empty())
-                            .map(|r| {
-                                decode_text(
-                                    &r.body,
-                                    charset.unwrap_or(encoding_rs::UTF_8),
-                                    r.body.len(),
-                                )
-                            }),
-                        prepared
-                            .as_ref()
-                            .filter(|p| !p.body.is_empty() && !is_binary(&p.body, request.encoding))
-                            .map(|p| {
-                                decode_text(
-                                    &p.body,
-                                    request.encoding.unwrap_or(encoding_rs::UTF_8),
-                                    p.body.len(),
-                                )
-                            }),
-                    )
-                } else {
-                    // The body was kept (undecoded, for the DB) for a possible failure; decode its start now.
-                    let body = response
-                        .as_ref()
-                        .filter(|_| db_body || run_details)
-                        .and_then(|r| {
-                            let content_type = r
-                                .headers
-                                .get(http::header::CONTENT_TYPE)
-                                .and_then(|v| v.to_str().ok())
-                                .unwrap_or("");
-                            let text = if r.diagnostic.is_empty() {
-                                r.body.clone()
-                            } else {
-                                crate::http::diagnostic_text(
-                                    &r.headers,
-                                    &r.diagnostic,
-                                    ERROR_BODY_LIMIT,
-                                )
-                            };
-                            (!text.is_empty()).then(|| diagnostic_body(&text, content_type))
-                        });
-                    let sent_body = prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| {
-                        let content_type = p
-                            .headers
-                            .iter()
-                            .find(|(name, _)| name == http::header::CONTENT_TYPE)
-                            .and_then(|(_, v)| v.to_str().ok())
-                            .unwrap_or("");
-                        diagnostic_body(&p.body, content_type)
-                    });
-                    (body, sent_body)
-                };
-                let protocol = wire
-                    .map(|w| w.protocol)
-                    .or_else(|| response.as_ref().map(protocol_of))
-                    .unwrap_or("");
-                Some((
-                    url,
-                    sent_headers,
-                    received_headers,
-                    body,
-                    sent_body,
-                    protocol,
-                ))
-            } else {
-                None
+        let texts = if (!ok && (run_details || self.recorder.borrow().wants.error_details))
+            || inspect
+        {
+            let content_type = response
+                .and_then(|r| r.headers.get(http::header::CONTENT_TYPE))
+                .and_then(|v| v.to_str().ok());
+            let image = response
+                .filter(|r| inspect && !r.body.is_empty())
+                .and_then(|r| image_type(&r.body, content_type));
+            // A validation run for the Studio: the variables as this request left them.
+            if inspect && report {
+                self.inspect_after(request, prepared, response, image);
+            }
+            let url = prepared.map(|p| p.url.to_string()).unwrap_or_default();
+            // What really went over the wire when the client kept it; otherwise put together
+            // from what was prepared.
+            let wire = response.and_then(|r| r.wire.as_ref());
+            let sent_headers = match wire {
+                Some(wire) => wire.request.clone(),
+                None => prepared
+                    .map(|p| self.client.describe_request(p))
+                    .unwrap_or_default(),
             };
-        let message = error.as_deref().unwrap_or("");
+            let mut received_headers = wire.map(|w| w.response.clone()).unwrap_or_default();
+            if wire.is_none()
+                && let Some(r) = response
+            {
+                received_headers = format!("{} {}\n", protocol_of(r), r.status);
+                for (header, value) in &r.headers {
+                    received_headers
+                        .push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
+                }
+            }
+            let (body, sent_body) = if inspect {
+                // Validation shows the complete body in its own character set.
+                let charset = content_type.and_then(charset_of);
+                (
+                    response
+                        .filter(|r| image.is_none() && !r.body.is_empty())
+                        .map(|r| {
+                            decode_text(
+                                &r.body,
+                                charset.unwrap_or(encoding_rs::UTF_8),
+                                r.body.len(),
+                            )
+                        }),
+                    prepared
+                        .filter(|p| !p.body.is_empty() && !is_binary(&p.body, request.encoding))
+                        .map(|p| {
+                            decode_text(
+                                &p.body,
+                                request.encoding.unwrap_or(encoding_rs::UTF_8),
+                                p.body.len(),
+                            )
+                        }),
+                )
+            } else {
+                // The body was kept (undecoded, for the DB) for a possible failure; decode its start now.
+                let body = response.filter(|_| db_body || run_details).and_then(|r| {
+                    let content_type = r
+                        .headers
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let text = if r.diagnostic.is_empty() {
+                        r.body.clone()
+                    } else {
+                        crate::http::diagnostic_text(&r.headers, &r.diagnostic, ERROR_BODY_LIMIT)
+                    };
+                    (!text.is_empty()).then(|| diagnostic_body(&text, content_type))
+                });
+                let sent_body = prepared.filter(|p| !p.body.is_empty()).map(|p| {
+                    let content_type = p
+                        .headers
+                        .iter()
+                        .find(|(name, _)| name == http::header::CONTENT_TYPE)
+                        .and_then(|(_, v)| v.to_str().ok())
+                        .unwrap_or("");
+                    diagnostic_body(&p.body, content_type)
+                });
+                (body, sent_body)
+            };
+            let protocol = wire
+                .map(|w| w.protocol)
+                .or_else(|| response.map(protocol_of))
+                .unwrap_or("");
+            Some((
+                url,
+                sent_headers,
+                received_headers,
+                body,
+                sent_body,
+                protocol,
+            ))
+        } else {
+            None
+        };
+        let message = error.unwrap_or("");
         let detail = texts.as_ref().map(
             |(url, sent_headers, received_headers, body, sent_body, protocol)| {
                 bt_sink::ErrorDetail {
@@ -551,19 +668,19 @@ impl<'p> User<'p> {
             self.recorder.borrow_mut().record(&Sample {
                 recording_id: request.id.as_deref(),
                 flow: self.validation_flow,
-                attempted_ip,
-                response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
+                attempted_ip: exchange.attempted_ip,
+                response_stats: response.and_then(|r| r.stats.as_ref()),
                 source_path: Some(&request.source_path),
                 detail: detail.as_ref(),
                 ok,
                 elapsed,
-                latency: response.as_ref().map(|r| r.latency).unwrap_or(elapsed),
-                connect: response.as_ref().and_then(|r| r.connect),
+                latency: response.map(|r| r.latency).unwrap_or(elapsed),
+                connect: response.and_then(|r| r.connect),
                 sent,
                 received,
-                status: response.as_ref().map(|r| r.status).unwrap_or(0),
-                error: error.as_deref(),
-                ..Sample::new(Kind::Request, &name).in_transaction(tx)
+                status: response.map(|r| r.status).unwrap_or(0),
+                error,
+                ..Sample::new(Kind::Request, name).in_transaction(tx)
             });
         }
         if let Some(tx) = tx.filter(|_| report || flow_request) {
@@ -573,11 +690,6 @@ impl<'p> User<'p> {
                 tx.failed.set(true);
             }
         }
-        cancellation.started = None;
-        if ok {
-            return Ok(());
-        }
-        self.error_abort()
     }
 }
 

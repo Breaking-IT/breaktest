@@ -39,6 +39,7 @@
     { key: "Microsoft Edge Add-ons", name: "Edge", icon: edgeIcon },
     { key: "Firefox Add-ons", name: "Firefox", icon: firefoxIcon },
   ] as const;
+  let separatePreflights = $state(false);
   let includeSecHeaders = $state(true);
   let recordIds = $state(true);
 
@@ -111,6 +112,7 @@
       recordedOrigin: baseUrl?.trim() ? recordedOrigin : undefined,
       baseUrl: baseUrl?.trim(),
       includeSecHeaders,
+      separatePreflights,
       recordIds,
     };
   }
@@ -483,6 +485,12 @@
         {/if}
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
+        <label class="row"><span>Preflight requests</span>
+          <select bind:value={separatePreflights}>
+            <option value={false}>Attach to originating request</option>
+            <option value={true}>Keep as separate OPTIONS requests</option>
+          </select>
+        </label>
         <label class="check" title="Keep request headers beginning with Sec-, such as Sec-Fetch-Mode and Sec-CH-UA. Sec-WebSocket-* handshake headers are always kept."><input type="checkbox" bind:checked={includeSecHeaders} /> Include Sec-* headers</label>
         <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>
         {#if !analysis.explicitTransactions}<label class="row">

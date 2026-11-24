@@ -234,6 +234,8 @@ as it is. Options:
 | `extract` | values taken from the response, see below |
 | `check` | one check or a list, see below |
 | `after` | a synchronous function `(response, sample) => {...}` |
+| `preflight: true` | Send a bodyless OPTIONS to the same URL and query first, with `Origin`, `Access-Control-Request-Method`, and the names of applicable headers in `Access-Control-Request-Headers`. Origin comes from the request’s Origin header, then its Referer, then the flow base URL, with `null` as the fallback. Cookies and server credentials apply only to the main request. Any 2xx proceeds. Other statuses and transport failures end the call with OPTIONS diagnostics. |
+| `preflightSuffix` | With preflight enabled, OPTIONS gets its own sample named after the request plus `"_preflight"` by default. Set a custom suffix such as `"_options"`, or set `""` to include OPTIONS time in the main sample. |
 | `report`, `response`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
 
 The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
@@ -612,6 +614,10 @@ any module; a helper that takes the `VU` (typed with `type VU` from `breaktest`)
 transaction, like `login` above.
 
 ## Recordings
+
+HAR import folds a successful browser preflight into its matching HTTP request as
+`preflight: true`. The generated request keeps the main exchange’s recording ID.
+Choose **Keep as separate OPTIONS requests** in the HAR wizard or pass `--separate-preflights` to `bt import-har` to keep each recorded preflight and its headers. Failed, unmatched, and ambiguous OPTIONS exchanges stay explicit in both modes.
 
 `bt import-har`, `bt record` and Studio's import give each request an `id` and keep the request as the browser sent it and the
 response it got in `recorded/<id>.json`. Studio and the agent tools use these to compare a

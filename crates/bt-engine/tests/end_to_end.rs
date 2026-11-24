@@ -679,3 +679,126 @@ fn profile_templates_call_functions() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn preflight_sends_cors_headers_and_times_both_modes() {
+    use bt_test_support::{HttpServer, Response};
+    let server = HttpServer::start(|r| match r.method.as_str() {
+        "GET" => Response::ok("seed").header("Set-Cookie", "session=yes; Path=/"),
+        "OPTIONS" => {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            Response::ok("")
+                .status(204)
+                .header("Set-Cookie", "session=no; Path=/")
+        }
+        _ => Response::ok("saved").status(201),
+    });
+    let flow = common::flow(
+        r#"
+        await vu.get('/seed');
+        for (const mode of ['combined', 'separate']) {
+            const opts = {name: mode, preflight: true, body: 'payload', query: {q: 'a b'},
+                headers: {'X-App': 'yes'}, check: {status: 201}};
+            if (mode === 'combined') opts.preflightSuffix = '';
+            const response = await vu.post('/save', opts);
+            if (response.request.method !== 'POST' || response.text() !== 'saved') throw Error('wrong response');
+        }
+    "#,
+    );
+    let mut plan = single(&server.base_url(), flow, once(1));
+    plan["profiles"]["local"]["http"]["auth"] =
+        json!([{"url":server.base_url(),"username":"user","password":"pass"}]);
+    let summary = run("preflight", &plan, options());
+    assert_eq!(summary.errors(), 0, "{summary}");
+    assert_eq!(summary.script_errors, 0, "{summary}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 5);
+    for pair in requests[1..].chunks_exact(2) {
+        let (probe, main) = (&pair[0], &pair[1]);
+        assert_eq!(probe.method, "OPTIONS");
+        assert_eq!(probe.target, "/save?q=a+b");
+        assert_eq!(probe.target, main.target);
+        assert!(probe.body.is_empty());
+        assert_eq!(probe.header("origin"), Some(server.base_url().as_str()));
+        assert_eq!(probe.header("access-control-request-method"), Some("POST"));
+        assert_eq!(
+            probe.header("access-control-request-headers"),
+            Some("x-app")
+        );
+        for header in ["cookie", "authorization", "x-app", "content-length"] {
+            assert_eq!(probe.header(header), None);
+        }
+        assert_eq!(main.method, "POST");
+        assert_eq!(main.body_text(), "payload");
+        assert_eq!(main.header("x-app"), Some("yes"));
+        assert_eq!(main.header("cookie"), Some("session=yes"));
+        assert!(main.header("authorization").is_some());
+    }
+    for name in ["combined", "separate", "separate_preflight"] {
+        assert_eq!(count(&summary, Kind::Request, name), (1, 0));
+    }
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "combined_preflight".into()))
+    );
+    let stats = |name: &str| &summary.entries[&(Kind::Request, name.to_owned())];
+    assert!(stats("combined").mean_ms() >= 79.0);
+    assert!(stats("separate_preflight").mean_ms() >= 79.0);
+    assert_eq!(
+        stats("combined").received,
+        stats("separate").received + stats("separate_preflight").received
+    );
+}
+
+#[test]
+fn preflight_errors_show_the_exchange_that_failed() {
+    use bt_test_support::{HttpServer, Response};
+    let server = HttpServer::start(|r| match (r.target.as_str(), r.method.as_str()) {
+        ("/blocked", _) => Response::ok("denied")
+            .status(302)
+            .header("Location", "/elsewhere"),
+        (_, "OPTIONS") => Response::ok("").status(204),
+        _ => Response::ok("main failed").status(500),
+    });
+    let flow = common::flow_on_error(
+        "continue",
+        r#"
+        for (const mode of ['combined', 'separate']) {
+            for (const path of ['/blocked', '/failed']) {
+                const response = await vu.post(path, {name: mode + path, preflight: true,
+                    preflightSuffix: mode === 'combined' ? '' : '_options', followRedirects: true, body: 'sent'});
+                const blocked = path === '/blocked';
+                if (response.ok || response.status !== (blocked ? 302 : 500) ||
+                    response.text() !== (blocked ? 'denied' : 'main failed') ||
+                    response.request.method !== (blocked ? 'OPTIONS' : 'POST') ||
+                    response.request.text() !== (blocked ? '' : 'sent')) throw Error('wrong failed exchange');
+            }
+        }
+    "#,
+    );
+    let summary = run(
+        "preflight-errors",
+        &single(&server.base_url(), flow, once(1)),
+        options().events(true).validate(true),
+    );
+    assert_eq!(summary.script_errors, 0, "{summary}");
+    assert_eq!(server.requests().len(), 6);
+    for name in [
+        "combined/blocked",
+        "separate/blocked_options",
+        "combined/failed",
+        "separate/failed",
+    ] {
+        assert_eq!(count(&summary, Kind::Request, name), (1, 1));
+    }
+    assert_eq!(
+        count(&summary, Kind::Request, "separate/failed_options"),
+        (1, 0)
+    );
+    assert!(
+        !summary
+            .entries
+            .contains_key(&(Kind::Request, "separate/blocked".into()))
+    );
+}

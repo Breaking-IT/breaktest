@@ -61,6 +61,7 @@ const documentedDefaults: Record<string, unknown> = {
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
   'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
+  'request.preflight': false, 'request.preflightSuffix': '_preflight',
   'request.response': 'Analysis and validation only', 'request.report': 'always',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */

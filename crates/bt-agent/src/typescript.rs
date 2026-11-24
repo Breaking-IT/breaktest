@@ -119,6 +119,10 @@ starts from the profile's `http.baseUrl`, a full URL is sent as is. Options: `na
 `contains`, `notContains`, `regex`, `jsonpath` + `equals`, `header`, `maxDuration`, `maxSize`, `not`),
 `after(response, sample)` (sync code: `response.status`, `.text()`, `.json()`, `.header(n)`,
 `.extracted`, `sample.fail(msg)`), `report`, `timeout`, `followRedirects`.
+For a recorded OPTIONS preflight paired with an HTTP call, prefer `preflight: true` on that
+call and emit it once. The engine sends OPTIONS first and proceeds on a 2xx. Its sample name
+defaults to the request name plus `_preflight`. Set `preflightSuffix` to customize it, or
+use `""` for one combined timing. Keep independent or unmatched OPTIONS calls explicit.
 The returned response has `status`, `ok`, `extracted`, `header()`, `text()`, `json()`.
 
 ## Variables: `vu.vars`

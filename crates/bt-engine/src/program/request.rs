@@ -21,6 +21,8 @@ pub struct Request {
     pub extract: Arc<[Extractor]>,
     pub checks: Arc<[Check]>,
     pub timeout: Option<Duration>,
+    pub preflight: bool,
+    pub preflight_suffix: Option<Box<str>>,
     pub follow_redirects: bool,
     /// Whether anything reads the response body. When nothing does, it is discarded as it
     /// arrives and never decompressed.
@@ -177,6 +179,8 @@ impl Compiler<'_> {
             extract: Vec::new().into(),
             checks: Vec::new().into(),
             timeout: flow_timeout,
+            preflight: false,
+            preflight_suffix: None,
             follow_redirects: settings.http.follow_redirects.unwrap_or(false),
             needs_body: false,
             needs_wire: false,

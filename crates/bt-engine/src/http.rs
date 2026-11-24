@@ -32,6 +32,7 @@ mod exchange;
 mod h2_client;
 mod ntlm_auth;
 mod pool;
+mod preflight;
 mod request;
 mod tls;
 pub(crate) use content_encoding::BODY_LIMIT;
@@ -276,6 +277,7 @@ fn attempted_peer(address: SocketAddr) {
 }
 
 pub struct Prepared {
+    pub is_preflight: bool,
     pub header_names: Option<Arc<HashMap<HeaderName, String>>>,
     pub route: Option<Arc<HttpSettings>>,
     pub response_timeout: Duration,
@@ -293,6 +295,26 @@ pub struct Prepared {
     pub version: Option<Versions>,
     /// Credentials for the server, when the plan has some for this URL.
     pub credentials: Option<Credentials>,
+}
+
+impl Prepared {
+    pub(crate) fn preflight(&self, flow_base: &str) -> Self {
+        Self {
+            is_preflight: true,
+            method: Method::OPTIONS,
+            url: self.url.clone(),
+            headers: preflight::headers(self, flow_base),
+            body: Bytes::new(),
+            credentials: None,
+            header_names: None,
+            queued: Default::default(),
+            route: self.route.clone(),
+            response_timeout: self.response_timeout,
+            keep_alive: self.keep_alive,
+            connect_timeout: self.connect_timeout,
+            version: self.version,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

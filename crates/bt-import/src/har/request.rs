@@ -124,6 +124,9 @@ pub(super) fn request(
     };
     let address = correlated.text(entry, &recorded, Raw);
     let mut out = Map::new();
+    if entry.preflight.is_some() && !options.separate_preflights {
+        out.insert("preflight".into(), json!(true));
+    }
     // A request is named after its path; a name is written only when it says more, or when
     // the address holds a variable: unnamed, such a request would get a result name per value.
     if name != path || address != recorded {

@@ -1,7 +1,6 @@
 //! What the requests send and the responses hand out, for correlation.
 use super::{
-    Connection, Entry, Har, Options, escape, exportable_in, is_form, kept, split_url,
-    without_sec_headers,
+    Connection, Entry, Har, Options, escape, exportable_in, for_replay, is_form, kept, split_url,
 };
 use crate::Error;
 use std::collections::HashMap;
@@ -74,13 +73,8 @@ pub(super) fn exchanges(
 
 /// The correlations proposed for a recording with these options (hosts decide what is kept).
 pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, Error> {
-    let stripped;
-    let har = if options.include_sec_headers {
-        har
-    } else {
-        stripped = without_sec_headers(har);
-        &stripped
-    };
+    let replay = for_replay(har, options);
+    let har = replay.as_ref();
     let rules = crate::correlate::load_rules(&options.correlation.rule_files)?;
     let (kept, _) = kept(har, options);
     Ok(crate::correlate::propose(
