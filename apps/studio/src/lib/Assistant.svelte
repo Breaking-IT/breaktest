@@ -13,6 +13,29 @@
   let agent=$state(untrack(() => defaultAgent));
   let appliedDefault=untrack(() => defaultAgent);
   let agents=$state<string[]>([]), draft=$state(''), error=$state(''), sending=$state(false), fresh=$state(false);
+  let screenshot=$state<File|null>(null);
+  let previewUrl=$state('');
+  $effect(()=>{
+    const url=screenshot ? URL.createObjectURL(screenshot) : '';
+    previewUrl=url;
+    return ()=>{if(url)URL.revokeObjectURL(url);};
+  });
+  function paste(event:ClipboardEvent){
+    const file=Array.from(event.clipboardData?.files ?? []).find(file=>file.type.startsWith('image/'));
+    if(!file)return;
+    event.preventDefault();
+    if(!['image/png','image/jpeg','image/webp'].includes(file.type)){error='Paste a PNG, JPEG or WebP screenshot.';return;}
+    if(file.size>16*1024*1024){error='Screenshot exceeds 16 MiB.';return;}
+    screenshot=file;error='';
+  }
+  function imageData(file:File):Promise<string>{
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+  }
   let discovering=$state(true);
   let chat=$state<ChatState>(emptyChat('',''));
   let transcript:HTMLDivElement;
@@ -23,13 +46,13 @@
   $effect(()=>{
     const preferred=defaultAgent;
     // A preference change can wait for a turn or a draft in the current chat.
-    if(preferred===appliedDefault || chat.running || sending || draft.trim())return;
+    if(preferred===appliedDefault || chat.running || sending || screenshot || draft.trim())return;
     appliedDefault=preferred;
     agent=agents.length && !agents.includes(preferred) ? agents[0] : preferred;
   });
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
-    chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';loading=!preview;
+    chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';screenshot=null;loading=!preview;
     if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation && !chat.turns.length)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
@@ -43,7 +66,7 @@
   export async function translateImport(project:string, chosen:string, message:string) {
     if(path!==project)return;
     if(sending||chat.running){error='Wait for the current chat turn to finish, then retry Translate all.';return;}
-    if(agent!==chosen && draft.trim()){error='Send or clear your draft before switching the chat agent for translation.';return;}
+    if(agent!==chosen && (draft.trim() || screenshot)){error='Send or clear your draft before switching the chat agent for translation.';return;}
     agent=chosen;
     await tick();
     const round=generation;
@@ -54,14 +77,17 @@
     await send(message, true);
   }
   async function send(message=draft, preserveDraft=false){
-    if(!message.trim()||loading||sending||chat.running||preview)return;
+    const attachment=preserveDraft ? null : screenshot;
+    if((!message.trim() && !attachment)||loading||sending||chat.running||preview)return;
     const currentPath=path,currentAgent=agent,round=generation;
     sending=true;error='';follow=true;
     try{
       await sync();
       if(round!==generation)return;
-      const state=await invoke<ChatState>('agent_send',{path:currentPath,agent:currentAgent,prompt:message,newChat:fresh});
-      if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;if(!preserveDraft)draft='';fresh=false;}
+      const image=attachment ? await imageData(attachment) : null;
+      if(round!==generation)return;
+      const state=await invoke<ChatState>('agent_send',{path:currentPath,agent:currentAgent,prompt:message,newChat:fresh,image});
+      if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;if(!preserveDraft){draft='';screenshot=null;}fresh=false;}
     }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
   }
   async function stop(){try{await invoke('agent_stop',{path,agent});}catch(e){error=String(e);}}
@@ -70,7 +96,7 @@
     const round=++generation; sending=true; loading=false; error='';
     try {
       const value=preview?emptyChat(path,agent):await invoke<ChatState>('agent_new_chat',{path,agent});
-      if(round===generation){chat=value;fresh=false;draft='';}
+      if(round===generation){chat=value;fresh=false;draft='';screenshot=null;}
     }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
   }
 </script>
@@ -86,7 +112,7 @@
       </div>
     {/if}
     {#each chat.turns as turn (turn.id)}
-      <article class="user"><span class="who">You</span><div>{turn.prompt}</div></article>
+      <article class="user"><span class="who">You</span><div>{turn.prompt}</div>{#if turn.screenshot}<small class="hint">Screenshot attached</small>{/if}</article>
       <article class="assistant"><span class="who">{label(agent)} · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>
         {#if turn.activity.length}<details class="activity" open={turn.status==="running"}><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
         {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{/if}
@@ -106,11 +132,13 @@
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
   <form onsubmit={e=>{e.preventDefault();void send();}}>
-    <textarea aria-label="Message" placeholder="Message about this plan…" rows="3" bind:value={draft} disabled={preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
-    <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||!draft.trim()||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
+    {#if previewUrl}<div class="attachment"><img src={previewUrl} alt="Pasted screenshot"/><button type="button" disabled={sending} onclick={()=>screenshot=null}>Remove screenshot</button></div>{/if}
+    <textarea onpaste={paste} aria-label="Message" placeholder="Message about this plan or paste a screenshot…" rows="3" bind:value={draft} disabled={sending||preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
+    <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||(!draft.trim()&&!screenshot)||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
   </form>
 </section>
 <style>
+.attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
 .agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection :global(.dropdown){font-size:12px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:7px}article{margin-bottom:20px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.6}.user{padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}.assistant{padding:0 3px}.reply{white-space:normal}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.activity{font-size:11px;color:var(--dim);margin:8px 0;white-space:normal}.activity summary{cursor:pointer}.activity div{padding:3px 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
 .working-bubble{display:flex;align-items:center;gap:9px;width:fit-content;margin-top:12px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--raised);color:var(--dim);font-size:12px;white-space:normal}.working-dots{display:flex;gap:4px}.working-dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:working-pulse 1.2s infinite}.working-dots i:nth-child(2){animation-delay:.2s}.working-dots i:nth-child(3){animation-delay:.4s}@keyframes working-pulse{0%,80%,100%{opacity:.3}40%{opacity:1}}@media(prefers-reduced-motion:reduce){.working-dots i{animation:none}}
 </style>

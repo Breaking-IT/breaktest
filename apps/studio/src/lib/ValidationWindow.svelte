@@ -44,11 +44,8 @@
   };
 
   // Appearance follows the Studio window's choice, also when it changes there.
-  function theme() {
-    const chosen = localStorage.getItem("bt-theme");
-    if (chosen === "light" || chosen === "dark") document.documentElement.dataset.theme = chosen;
-    else delete document.documentElement.dataset.theme;
-  }
+  import { savedTheme, applyTheme } from "./themes";
+  function theme() { applyTheme(savedTheme()); }
   theme();
 
   onMount(() => {

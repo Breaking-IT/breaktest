@@ -137,7 +137,7 @@ work; it does not launch local chat CLIs.
 Open **Engine log** in the validation window or Run view to follow engine messages and
 `logs.info`, `logs.warn`, and `logs.error` output. The Info, Warning, and Error filters switch independently. Each view retains
 the latest 500 lines for its run. Load results also show **Dropped arrivals**, the number of
-scheduled iterations skipped because an open workload reached `maxUsers`. JSON ticks and the
+scheduled iterations skipped because the test or open flow entry reached its `maxUsers` limit. JSON ticks and the
 final summary report this cumulative count as `droppedArrivals`.
 
 Studio shows the engine's path and PID during a run. **Stop** cancels active validation requests and skips the remaining

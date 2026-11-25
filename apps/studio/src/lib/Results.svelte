@@ -2,6 +2,7 @@
   import LocalFind from "./LocalFind.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
+  import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
   import ChartClock from "./ChartClock.svelte";
@@ -17,7 +18,7 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { formatChartMetric,runSeries,zoomWidth,granularities,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { formatChartMetric,runSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -26,6 +27,7 @@
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
 
+  const chartCursor = createChartCursor();
   let {
     onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
     pending,
@@ -47,7 +49,7 @@
     initialPick = -1,
     onRequestEdit,
     details,
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -156,7 +158,7 @@
   });
   const table = $derived.by(():MetricRow[] => {
     if (sharedZoom && resultId && windowRows) return windowRows;
-    if (!sharedZoom && summary?.rows.length && summary.rows.every(row => row.parent !== undefined)) {
+    if (!sharedZoom && summary?.rows.length && summary.rows.every(row => row.parent !== undefined && row.minMs != null)) {
       return summary.rows.map(row => ({ ...row, parent: row.parent ?? null }));
     }
 
@@ -169,6 +171,7 @@
         entry.count += row.count;
         entry.errors += row.errors;
         entry.time += row.avgMs * row.count;
+        if (row.count) entry.minMs = Math.min(entry.minMs ?? Infinity, row.minMs ?? NaN);
         entry.maxMs = Math.max(entry.maxMs, row.maxMs);
         entry.p50Ms = row.p50Ms ?? entry.p50Ms;
         entry.p95Ms = row.p95Ms ?? entry.p95Ms;
@@ -187,10 +190,13 @@
     }));
     if (sharedZoom || !summary?.rows.length) return live;
     return summary.rows.flatMap<MetricRow>(row => {
-      if (row.parent !== undefined) return [{...row, parent: row.parent}];
+      if (row.parent !== undefined) {
+        const tickRow = totals.get(JSON.stringify([row.parent,row.kind,row.name]));
+        return [{...row, minMs: row.minMs ?? (tickRow?.count === row.count ? tickRow.minMs : undefined), parent: row.parent}];
+      }
       // Older engines report one summary per name, so only use it when the name is unambiguous.
       const parts = live.filter(t=>t.kind===row.kind && t.name===row.name);
-      return parts.length > 1 ? parts : [{...row,parent:parts[0]?.parent ?? null}];
+      return parts.length > 1 ? parts : [{...row,minMs:row.minMs ?? (parts[0]?.count === row.count ? parts[0].minMs : undefined),parent:parts[0]?.parent ?? null}];
     });
   });
   let expanded = $state<string[]>([]);
@@ -263,7 +269,11 @@
 
   const latestValues = $derived(latestRequestValues(ticks));
   const historyInterval = $derived(history?.intervalSeconds ?? 1);
-  const intervals = $derived(granularities.filter(s=>s>=historyInterval));
+  const overviewEnd = $derived(ticks.at(-1)?.seconds ?? 0);
+  const autoWidth = $derived(autoChartInterval(ticks));
+  const overviewWidth = $derived(granularity || autoWidth);
+  const overviewRange = $derived<TimeRange | null>(history && overviewEnd > 0 && overviewWidth < historyInterval ? [0,overviewEnd] : null);
+  const intervals = $derived(chartIntervals(overviewEnd,historyInterval));
   const clockStart = $derived(running && !last?.finished && !summary ? liveClockStart : undefined);
   let elapsed = $state(0);
   $effect.pre(() => {
@@ -293,23 +303,25 @@
     const timer = setInterval(update,250);
     return () => clearInterval(timer);
   });
-  const graphs = $derived(runSeries(ticks,granularity,precision,0,historyInterval));
+  const graphs = $derived(runSeries(ticks,Math.max(overviewWidth,historyInterval),precision,0,historyInterval,
+    {alreadyBucketed:!!history && overviewWidth <= historyInterval, measuredIntervals:!!history}));
   type WindowChart = Awaited<ReturnType<Backend["historicalChart"]>>;
   let chartWindows = $state.raw<Record<string,WindowChart>>({});
   let chartError = $state("");
   const requests = new Map<string,Promise<WindowChart>>();
-  const windowWidth = (range:TimeRange) => granularity || zoomWidth(range,!history?.rawCleared);
-  const rangeKey = (range:TimeRange) => JSON.stringify([plan,resultId,resultOffset,range,windowWidth(range)]);
+  const windowWidth = (range:TimeRange) => range === overviewRange ? overviewWidth : granularity || zoomWidth(range,!history?.rawCleared);
+  const rangeKey = (range:TimeRange,width:number) => JSON.stringify([plan,resultId,resultOffset,range,width]);
   $effect(()=>{
     const backend=api, path=plan, id=resultId, offset=resultOffset;
     const ranges=Object.entries(zooms).filter(([key])=>!key.startsWith("[")).map(([,range])=>range);
     if(sharedZoom) ranges.push(sharedZoom);
+    if(overviewRange && !sharedZoom) ranges.push(overviewRange);
     const active=new Set<string>();
     chartError="";
     for(const range of ranges) {
       const width=windowWidth(range);
       if(!backend || !path || !id || width>=historyInterval) continue;
-      const key=rangeKey(range);
+      const key=rangeKey(range,width);
       active.add(key);
       if(requests.has(key)) continue;
       const pending=backend.historicalChart(path,id,storedRange(range),width).then(data=>{
@@ -328,8 +340,8 @@
         chartWindows=Object.fromEntries(Object.entries(chartWindows).filter(([key])=>active.has(key)));
     });
   });
-  function graphsInRange(range: TimeRange) {
-    const data=chartWindows[rangeKey(range)];
+  function graphsInRange(range: TimeRange, width = windowWidth(range)) {
+    const data=chartWindows[rangeKey(range,width)];
     if(data) {
       const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true});
       const titles:Record<string,string>={request:"Response time per request",transaction:"Duration per transaction",custom:"Custom sample response time"};
@@ -339,11 +351,11 @@
       }
       return view;
     }
+    if (range === overviewRange) return graphs;
     const selected = selectTicks(ticks, range);
-    const width=granularity || Math.max(historyInterval,zoomWidth(range,false));
-    return runSeries(selected.ticks,width,precision,selected.start,historyInterval);
+    return runSeries(selected.ticks,Math.max(historyInterval,width),precision,selected.start,historyInterval);
   }
-  const sharedGraphs = $derived(sharedZoom ? graphsInRange(sharedZoom) : null);
+  const sharedGraphs = $derived(sharedZoom ? graphsInRange(sharedZoom) : overviewRange ? graphsInRange(overviewRange,overviewWidth) : null);
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -388,12 +400,12 @@
     {@render historyHeading?.()}
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
-      {#if summary?.thresholds?.length || history?.status === "failed" || (!running && exitCode != null && exitCode !== 0)}<ResultStatus status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds} name={runName} showLabel />{/if}
+      {#if history || (!running && (summary || exitCode != null))}<ResultStatus status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
       {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
       <GraphColumns />
-      <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedGraphs?.width ?? graphs.autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
+      <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
   </div>
@@ -485,13 +497,13 @@
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : (summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? (summary?.requests ?? 0)/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
-        <button class="tile failed-link" title="Show latest errors" onclick={()=>{errorSection?.focus({preventScroll:true});errorSection?.scrollIntoView({block:"start"});}} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
+        <button class="tile failed-link" title="Show latest errors" onclick={()=>{errorSection?.focus({preventScroll:true});errorSection?.scrollIntoView({block:"start"});}} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
         <div class="tile time-tile">
           {#if running && !summary && !last?.finished}
             <progress aria-label="Elapsed workload time" max={liveWorkload?.duration || 1} value={liveWorkload ? workloadElapsed : undefined}></progress>
           {/if}
-          <div class="time-label"><span>{history ? history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
+          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
             {#if liveWorkload}<small>{formatDuration(Math.ceil(liveWorkload.duration-workloadElapsed))} left</small>{/if}
           </div>
           {#if liveWorkload}<b>{formatDuration(Math.floor(workloadElapsed))} / {formatDuration(liveWorkload.duration)}</b>
@@ -506,13 +518,13 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
+          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
         {/each}
       </div>
       <table class="metrics-table">
         {#if sharedZoom}<caption>{resultId ? windowError || (history?.rawCleared && windowRows ? "Requests from overlapping one-second aggregates · Request percentiles unavailable" : windowRows?.length ? "Statistics for the selected time range" : windowRows ? "No raw samples in the selected time range" : "Loading range statistics…") : "Zoomed time range · Includes reporting intervals that overlap the selection"}</caption>{/if}
         <thead>
-          <tr><th>Name</th><th class="num">Passed</th><th class="num failure-count">Failed (%)</th><th class="num">Average (ms)</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">p99 (ms)</th><th class="num">Max (ms)</th></tr>
+          <tr><th>Name</th><th class="num">Passed</th><th scope="col" class="num failure-count">Failed</th><th scope="col" class="failure-percent" aria-label="Failed percentage">(%)</th><th class="num">Average (ms)</th><th class="num">Min (ms)</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">Max (ms)</th></tr>
         </thead>
         <tbody>
           {#each tableRows as row (JSON.stringify([row.kind,row.name,row.parent]))}
@@ -523,11 +535,12 @@
                 <button class="metric-name" disabled={!running && !history && !savedRun} title="Show individual response times">{row.name}</button>
               </td>
               <td class="num">{(row.count - row.errors).toLocaleString()}</td>
-              <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()} ({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
+              <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
+              <td class="failure-percent" class:bad={row.errors > 0}>({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
               <td class="num">{metricValue(row.avgMs)}</td>
+              <td class="num">{metricValue(row.minMs ?? NaN)}</td>
               <td class="num">{metricValue(row.p50Ms)}</td>
               <td class="num">{metricValue(row.p95Ms)}</td>
-              <td class="num">{metricValue(row.p99Ms)}</td>
               <td class="num">{metricValue(row.maxMs)}</td>
             </tr>
           {/each}
@@ -717,7 +730,8 @@
   .metric-row{cursor:pointer}.metric-name{background:transparent;border:none;color:inherit;padding:0;font:inherit;text-align:left}.metric-row:hover{background:var(--select)}
   .metrics-table td { padding-block: 3px; }
   .metrics-table caption { color: var(--dim); text-align: left; padding: 4px 8px; }
-  .failure-count { white-space: nowrap; }
+  .failure-count { padding-inline-end: 0; }
+  .failure-percent { padding-inline-start: 0.4em; text-align: left; white-space: nowrap; }
   .metrics-table .metric-toggle { padding: 0 5px; margin-right: 3px; }
   .tile b {
     text-align:right;

@@ -92,10 +92,10 @@ export type TickRow = {
 };
 export type MetricsPrecision = "milliseconds" | "microseconds";
 export type ErrorHistory = {type:"errorHistory";range:[number,number];errors?:RunError[];message?:string};
-export type Tick = {
+export type Tick = { logicalCpus?:number|null;
   sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
-export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
+export type Summary = { logicalCpus?:number|null; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
@@ -580,7 +580,7 @@ function previewBackend(): Transport {
       clearInterval(timer);
       stopStream?.();
       if (validate && STREAM > 0) {
-        stopStream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stopTest", thinkTime: _thinkTime });
+        stopStream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime });
         return;
       }
       if (validate) {
@@ -612,12 +612,12 @@ function previewBackend(): Transport {
           const errors = i === 2 && Math.random() < 0.3 ? 1 : 0;
           totals[i].count += count;
           totals[i].errors += errors;
-          return { kind: "request", name, count, errors, avgMs: 8 + i * 6 + Math.random() * 6, maxMs: 40 + Math.random() * 60 };
+          return { kind: "request", name, count, errors, avgMs: 8 + i * 6 + Math.random() * 6, minMs: 4 + i, maxMs: 40 + Math.random() * 60 };
         });
         onEvent({ type: "tick", seconds: second, users: Math.min(20, second * 2), requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows });
         if (second >= 30) {
           clearInterval(timer);
-          onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });
+          onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, minMs: 4 + i, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });
           onExit(0);
         }
       }, 1000);

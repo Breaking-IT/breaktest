@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { compactLiveTicks, formatChartMetric, rangePercentiles, runSeries, selectTicks, timingDigits } from "../src/lib/live-chart.ts";
+import { chartIntervals, compactLiveTicks, formatChartMetric, rangePercentiles, runSeries, selectTicks, throughputInBits, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -9,9 +9,10 @@ const tick = (seconds:number, count:number, avgMs:number):Tick => ({
 });
 test("RPS uses elapsed time and latency gaps differ from zero throughput", () => {
   const { times, charts } = runSeries([tick(2,4,100), tick(3,0,0)]);
+  assert.deepEqual(charts.slice(0,2).map(chart=>chart.key),["load-overview","request-overview"]);
   assert.deepEqual(times,[0,3]);
-  assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[100,null]]);
-  assert.deepEqual(charts[1].series[0].values,[4,4]);
+  assert.deepEqual(charts[1].series.map(s=>s.values),[[2,0],[100,null]]);
+  assert.deepEqual(charts[0].series[0].values,[4,4]);
   assert.deepEqual(charts[2].series[0].values,[100,null]);
   assert.deepEqual(charts[3].series[0].values,[2,0]);
 });
@@ -21,7 +22,7 @@ test("a long run preserves its full range and weights latency by request count",
   assert.equal(times.length,600);
   assert.equal(times.at(-1),1200);
   assert.equal(end,1200);
-  assert.equal(charts[0].series[1].values[0],80);
+  assert.equal(charts[1].series[1].values[0],80);
 });
 test("partial startup reports fill the zero-second bucket once and later series keep their actual start", () => {
   const first = tick(0.08, 1, 12), full = tick(1.02, 3, 4), later = tick(2.02, 1, 30);
@@ -38,20 +39,20 @@ test("the first VU starts the axis without adding a throughput or latency point"
   const first = {...tick(0,0,0), startup:true, users:1, rows:[]};
   const waiting = runSeries([first]);
   assert.deepEqual(waiting.times,[0]);
-  assert.deepEqual(waiting.charts[0].times,[]);
-  assert.deepEqual(waiting.charts[1].series[0].values,[1]);
+  assert.deepEqual(waiting.charts[1].times,[]);
+  assert.deepEqual(waiting.charts[0].series[0].values,[1]);
   const reports = [first,tick(1,4,5),tick(2,10,16)];
   const {times,charts} = runSeries(reports);
   assert.deepEqual(times,[0,1,2]);
-  assert.deepEqual(charts[0].series.map(s=>s.values),[[null,4,10],[null,5,16]]);
+  assert.deepEqual(charts[1].series.map(s=>s.values),[[null,4,10],[null,5,16]]);
   assert.deepEqual(charts[3].series[0].values,[null,4,10]);
-  assert.equal(charts[0].series[1].avg,(20+160)/14);
+  assert.equal(charts[1].series[1].avg,(20+160)/14);
 });
 test("transactions have their own throughput and weighted duration even with the same request name", () => {
   const first=tick(2,4,10);
   first.rows.push({kind:"transaction",name:"Cart",count:2,avgMs:75,maxMs:90,errors:0});
   const {charts}=runSeries([first,tick(3,0,0)]);
-  assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[10,null]]);
+  assert.deepEqual(charts[1].series.map(s=>s.values),[[2,0],[10,null]]);
   assert.deepEqual(charts[4].series,[{name:"Cart",unit:"ms",avg:75,min:null,max:90,values:[75,null]}]);
   assert.deepEqual(charts[5].series,[{name:"Cart",unit:"TPS",avg:2/3,values:[1,0]}]);
 });
@@ -61,18 +62,19 @@ test("a short final flush joins the preceding interval without a throughput spik
   const graph=runSeries([a,b],1);
   assert.deepEqual(graph.times,[0]);
   assert.equal(graph.end,1.01);
-  assert.deepEqual(graph.charts[0].series[0].values,[100/1.01]);
-  assert.deepEqual(graph.charts[0].series[1].values,[60]);
-  assert.deepEqual(graph.charts[1].series[1].values,[5]);
+  assert.deepEqual(graph.charts[1].series[0].values,[100/1.01]);
+  assert.deepEqual(graph.charts[1].series[1].values,[60]);
+  assert.deepEqual(graph.charts[0].series[1].values,[5]);
 });
-test("auto budgets points across many series and a manual interval overrides it",()=>{
-  const ticks=Array.from({length:180},(_,i)=>tick(i+1,1,5));
+test("a 915-second run uses five-second buckets across many series and accepts manual intervals",()=>{
+  const ticks=Array.from({length:915},(_,i)=>tick(i+1,1,5));
   for(const t of ticks)t.rows=Array.from({length:80},(_,i)=>({...t.rows[0],name:String(i)}));
   assert.equal(runSeries(ticks).width,5);
+  assert.deepEqual(chartIntervals(915,5).slice(0,4),[1,2,3,5]);
   const manual = runSeries(ticks,60);
   assert.equal(manual.width,60);
   assert.equal(manual.autoWidth,5);
-  assert.equal(manual.times.length,3);
+  assert.equal(manual.times.length,16);
 });
 
 test("elapsed and wall clock axes use readable intervals across minute boundaries",async()=>{
@@ -126,7 +128,7 @@ test("zoom uses overlapping reporting intervals and recalculates weighted chart 
   assert.equal(selectTicks(samples, [11.1, 11.9]).ticks.length, 1);
   const selected = selectTicks(samples, [10, 11.9]);
   assert.deepEqual(selected, { start: 10, ticks: samples.slice(1, 3) });
-  const chart = runSeries(selected.ticks, 1, "milliseconds", selected.start).charts[0];
+  const chart = runSeries(selected.ticks, 1, "milliseconds", selected.start).charts[1];
   assert.deepEqual(chart.series.map(s => s.avg), [5, 84]);
   assert.equal(selectTicks(samples, [14, 15]).ticks.length, 0);
 });
@@ -141,15 +143,15 @@ test("a run shorter than a second plots the final partial interval once", () => 
   const first = {...tick(0,0,0), startup:true, users:1, rows:[]};
   const graph = runSeries([first,{...tick(0.3,2,15), finished:true}]);
   assert.deepEqual(graph.times,[0,0.3]);
-  assert.deepEqual(graph.charts[0].series[1].values,[null,15]);
-  assert.equal(graph.charts[0].series[1].avg,15);
+  assert.deepEqual(graph.charts[1].series[1].values,[null,15]);
+  assert.equal(graph.charts[1].series[1].avg,15);
 });
 
 test("custom timings have their own series even with the same request name", () => {
   const first = tick(1, 1, 10);
   first.rows.push({kind:"custom", name:"Cart", count:2, avgMs:42, maxMs:50, errors:0});
   const {charts} = runSeries([first]);
-  assert.deepEqual(charts[0].series.map(s => s.values), [[1], [10]]);
+  assert.deepEqual(charts[1].series.map(s => s.values), [[1], [10]]);
   assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
   assert.deepEqual(charts.find(c => c.title === "Custom samples per second")?.series,
     [{name:"Cart", unit:"samples/s", avg:2, values:[2]}]);
@@ -232,6 +234,16 @@ test("resource gauges, transferred bytes and failure counts survive changing cha
     assert.deepEqual(values("memory")?.[0].at(-1),725);
     assert.deepEqual(values("error-types")?.map(row => row.reduce<number>((a,n)=>a+(n ?? 0),0)),[1450,725]);
   }
+});
+
+test("throughput unit switch scales measured rates and the duration-weighted average", () => {
+  const ticks = [{...tick(1,1,1), sentBytes:1024}, tick(2,1,1), {...tick(4,1,1), sentBytes:8192}];
+  const sent = runSeries(ticks,1).charts.find(c => c.key === "network")!.series[0];
+  const bits = throughputInBits(sent);
+  assert.equal(bits.unit, "Kibit/s");
+  assert.deepEqual(bits.values, [8,null,32]);
+  assert.equal(bits.avg, 24);
+  assert.deepEqual(sent.values, [1,null,4]);
 });
 
 test("resource comparisons preserve process, side, units and missing measurements", () => {

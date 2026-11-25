@@ -762,7 +762,7 @@ test('validation continues on error and runs without think time unless chosen ot
   storeOptions(store, { onError: 'stop', thinkTime: true });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
   assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true });
-  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false }), 'stopTest');
+  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false }), 'stop');
   assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false }), 'continue');
 });
 
@@ -784,17 +784,24 @@ test('the detached window is titled after the plan', () => {
 
 // ---- The preview's validation ------------------------------------------------------------
 
-test('the preview validation has transactions, a failure in some, and stops at the first on request', () => {
+test('the preview validation has transactions, a failure in some, and can stop each flow at its first failure', () => {
   const all = validationEvents({ requests: 1000, stopOnError: false, thinkTime: false });
   const requests = all.filter((e): e is Sample => e.type === 'sample' && e.kind === 'request');
   assert.equal(requests.length, 1000);
   assert.ok(requests.some((r) => !r.ok));
   const groups = waterfalls(all.flatMap((e) => e.type === 'sample' ? [e] : e.type === 'flow' ? [{ flow: e.name }] : []));
   assert.ok(groups.some(autoCollapsed) && groups.some((g) => finished(g) && !autoCollapsed(g)) && groups.some((g) => !finished(g)));
-  const stopped = validationEvents({ requests: 1000, stopOnError: true, thinkTime: false }).filter((e): e is Sample => e.type === 'sample' && e.kind === 'request');
-  assert.equal(stopped.filter((r) => !r.ok).length, 1);
-  assert.equal(stopped.at(-1)!.ok, false);
-  assert.ok(stopped.length < 100);
+  const stopped = validationEvents({ requests: 1000, stopOnError: true, thinkTime: false });
+  const outcomes: boolean[][] = [];
+  for (const event of stopped) {
+    if (event.type === 'flow') outcomes.push([]);
+    if (event.type === 'sample' && event.kind === 'request') outcomes.at(-1)!.push(event.ok);
+  }
+  assert.equal(outcomes.length, 2);
+  for (const flow of outcomes) {
+    assert.ok(flow.slice(0, -1).every(ok => ok));
+    assert.equal(flow.at(-1), false);
+  }
 });
 
 // ---- Edits of the plan asked for in the detached window ----------------------------------

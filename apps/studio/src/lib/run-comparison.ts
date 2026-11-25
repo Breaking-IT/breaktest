@@ -21,7 +21,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
 export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval = 0) {
   const nativeWidth = Math.max(...runs.map(run => run.intervalSeconds));
   const chartsFor = (run: RunDetail, width: number) =>
-    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {measuredIntervals:true});
+    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {alreadyBucketed:width === run.intervalSeconds, measuredIntervals:true});
   const defaults = runs.map(run => chartsFor(run, 0));
   const autoWidth = Math.max(...defaults.map(graph => graph.width));
   const width = Math.max(interval || autoWidth, nativeWidth);
@@ -32,8 +32,8 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
   const axis = graphs.reduce((a, b) => a.end >= b.end && a.times.length ? a : b);
   const pairCharts = (order: typeof chartOrder) => order.flatMap(({key, unit, title}) => {
     const panels = graphs.map(graph => graph.charts.find(chart => chart.key === key));
-    const heading = title ?? panels.find(panel => panel !== undefined)?.title;
-    if (!heading) return [];
+    const panel = panels.find(panel => panel !== undefined);
+    if (!panel) return [];
     const byName = panels.map((panel, index) => new Map(
       (graphs[index].times.length ? panel?.series ?? [] : [])
         .filter(series => unit === undefined || series.unit === unit)
@@ -52,7 +52,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
         comparison: {group:name, side: side === 0 ? 0 : 1, starts},
       }];
     }));
-    return [{title: heading, series}];
+    return [{key, title: title ?? panel.title, legendLabel: panel.legendLabel, series}];
   });
   return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
 }

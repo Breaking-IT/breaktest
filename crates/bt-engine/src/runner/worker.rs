@@ -2,6 +2,7 @@
 //! setup and teardown flows.
 
 use super::*;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Why a virtual-user task ended without finishing.
 fn user_failure(error: tokio::task::JoinError) -> String {
@@ -28,33 +29,60 @@ async fn wait_for_arrival(
     }
 }
 
-/// Owns a slot from admission until the arrival finishes, unwinds or is cancelled.
+pub(super) fn user_limit(max: u32) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(max as usize))
+}
+
+pub(super) struct UserLimits {
+    pub(super) flow: Option<Arc<Semaphore>>,
+    pub(super) test: Option<Arc<Semaphore>>,
+}
+
+type Permits = [Option<OwnedSemaphorePermit>; 2];
+
+impl UserLimits {
+    fn try_acquire(&self) -> Option<Permits> {
+        let take = |limit: &Option<Arc<Semaphore>>| {
+            limit
+                .as_ref()
+                .map(|s| s.clone().try_acquire_owned())
+                .transpose()
+                .ok()
+        };
+        Some([take(&self.flow)?, take(&self.test)?])
+    }
+
+    async fn acquire(&self) -> Permits {
+        async fn take(limit: &Option<Arc<Semaphore>>) -> Option<OwnedSemaphorePermit> {
+            Some(
+                limit
+                    .as_ref()?
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("user limits stay open"),
+            )
+        }
+        // A user waiting for its flow must leave test capacity available to other flows.
+        [take(&self.flow).await, take(&self.test).await]
+    }
+}
+
+/// Counts an admitted arrival until its task finishes, unwinds or is cancelled.
 struct ArrivalSlot {
-    alive: Arc<[AtomicU32]>,
-    index: usize,
+    _permits: Permits,
     progress: Arc<Progress>,
 }
 
 impl ArrivalSlot {
-    fn reserve(
-        alive: &Arc<[AtomicU32]>,
-        index: usize,
-        max: u32,
-        progress: Arc<Progress>,
-    ) -> Option<Self> {
-        if alive[index]
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < max).then(|| n + 1)
-            })
-            .is_err()
-        {
+    fn reserve(limits: &UserLimits, progress: Arc<Progress>) -> Option<Self> {
+        let Some(permits) = limits.try_acquire() else {
             progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
             return None;
-        }
+        };
         progress.start_user();
         Some(Self {
-            alive: alive.clone(),
-            index,
+            _permits: permits,
             progress,
         })
     }
@@ -64,7 +92,6 @@ impl Drop for ArrivalSlot {
     fn drop(&mut self) {
         self.progress.users.fetch_sub(1, Ordering::Relaxed);
         self.progress.users_finished.fetch_add(1, Ordering::Relaxed);
-        self.alive[self.index].fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -85,8 +112,7 @@ pub(super) struct Worker {
     pub(super) users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
     pub(super) gates: Option<Arc<[Gate]>>,
-    /// Per workload: its users alive on all workers together, counted for open workloads.
-    pub(super) alive: Arc<[AtomicU32]>,
+    pub(super) limits: Arc<[UserLimits]>,
     /// The first virtual user that failed (panicked) on this worker.
     pub(super) failure: RefCell<Option<String>>,
 }
@@ -313,15 +339,10 @@ impl Worker {
         };
         // The test's duration is the hard stop; a stage that removes this user, or the user's
         // own duration, ends it after its iteration.
-        let own_end = user_duration.map(|d| base + after + d);
-        let until = match (until.map(|u| base + u), own_end) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        let (deadline, until, iterations, pacing) = if self.validate {
+        let (deadline, stage_end, iterations, pacing) = if self.validate {
             (None, None, Some(1), None)
         } else {
-            (self.deadline(), until, iterations, pacing)
+            (self.deadline(), until.map(|u| base + u), iterations, pacing)
         };
         if deadline.is_some_and(|d| base + after >= d) {
             return;
@@ -339,6 +360,31 @@ impl Worker {
         if !self.wait_until(base + after).await {
             return;
         }
+        let limits = &self.limits[index];
+        let permits = if let Some(end) = deadline
+            && (limits.flow.is_some() || limits.test.is_some())
+        {
+            let expires = stage_end.map_or(end, |u| end.min(u));
+            tokio::select! {
+                biased;
+                _ = self.wait_until(expires) => return,
+                permits = limits.acquire() => Some(permits),
+            }
+        } else {
+            None
+        };
+        let admitted = if permits.is_some() {
+            tokio::time::Instant::now()
+        } else {
+            base + after
+        };
+        let own_end = user_duration
+            .filter(|_| !self.validate)
+            .map(|d| admitted + d);
+        let until = match (stage_end, own_end) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let progress = self.recorder.borrow().progress.clone();
         let flow = &self.program.flows[&workload.flow];
         let mut done = 0u64;
@@ -416,15 +462,9 @@ impl Worker {
     /// Open model: users arrive at a rate, each runs the flow once.
     pub(super) async fn arrivals(self: &Rc<Self>, index: usize, share: u32) {
         let workload = self.workload(index);
-        let Shape::Open {
-            rate,
-            random,
-            max_users,
-        } = &workload.shape
-        else {
+        let Shape::Open { rate, random } = &workload.shape else {
             return;
         };
-        let max_users = *max_users;
         let Some(base) = self.start_of(index).await else {
             return;
         };
@@ -464,8 +504,7 @@ impl Worker {
             }
             due += gap(&mut rng);
             let progress = self.recorder.borrow().progress.clone();
-            // `maxUsers` holds for the workload as a whole, whatever worker a user runs on.
-            let Some(slot) = ArrivalSlot::reserve(&self.alive, index, max_users, progress) else {
+            let Some(slot) = ArrivalSlot::reserve(&self.limits[index], progress) else {
                 continue;
             };
             let worker = self.clone();
@@ -545,9 +584,12 @@ mod failure_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_arrival_panic_is_observed_before_the_next_arrival_and_releases_its_slot() {
-        let alive: Arc<[AtomicU32]> = Arc::new([AtomicU32::new(0)]);
+        let limits = UserLimits {
+            test: Some(user_limit(1)),
+            flow: Some(user_limit(1)),
+        };
         let progress = Arc::new(Progress::default());
-        let slot = ArrivalSlot::reserve(&alive, 0, 1, progress.clone()).unwrap();
+        let slot = ArrivalSlot::reserve(&limits, progress.clone()).unwrap();
         let mut running = tokio::task::JoinSet::new();
         running.spawn(async move {
             let _slot = slot;
@@ -556,7 +598,7 @@ mod failure_tests {
         tokio::task::yield_now().await;
         let result = wait_for_arrival(&mut running, std::future::ready(true)).await;
         assert!(result.unwrap_err().is_panic());
-        assert_eq!(alive[0].load(Ordering::Relaxed), 0);
+        assert!(limits.try_acquire().is_some());
         assert_eq!(progress.users.load(Ordering::Relaxed), 0);
         assert_eq!(progress.users_finished.load(Ordering::Relaxed), 1);
     }

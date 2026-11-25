@@ -614,6 +614,7 @@ version = "0.0.0"
 name = "bt-studio"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bt-agent",
  "bt-check",
  "bt-codegen",

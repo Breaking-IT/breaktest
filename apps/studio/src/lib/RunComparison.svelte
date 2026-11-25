@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
   import LiveChart from "./LiveChart.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { formatDuration } from "./load-model";
-  import { formatChartMetric, granularities, intervalLabel, timingDigits } from "./live-chart";
+  import { formatChartMetric, autoChartInterval, chartIntervals, intervalLabel, timingDigits } from "./live-chart";
   import { comparisonGraphs, comparisonSides } from "./run-comparison";
   import type { Backend, RunDetail, RunRecord, SummaryRow } from "./backend";
   import type { TimeRange } from "./chart-time";
 
+  const chartCursor = createChartCursor();
   let {api, plan, runs, onSwap, onBack}: {
     api:Backend; plan:string; runs:[RunRecord, RunRecord]; onSwap:()=>void; onBack:()=>void;
   } = $props();
@@ -37,6 +39,25 @@
   });
 
   let interval = $state(0);
+  const chartData = $derived.by(() => {
+    const requested = interval;
+    const ids = runs.map(run => run.id);
+    const project = plan;
+    return data.then(async details => {
+      const seconds = Math.max(...details.map(run => run.ticks.at(-1)?.seconds ?? 0));
+      const auto = Math.max(...details.map(run => autoChartInterval(run.ticks)));
+      const width = requested || auto;
+      const options = chartIntervals(seconds, Math.max(...details.map(run => run.intervalSeconds)));
+      const refine = async (run:RunDetail, id:string) => {
+        const end = run.ticks.at(-1)?.seconds ?? 0;
+        if (!end || width >= run.intervalSeconds) return run;
+        const chart = await api.historicalChart(project,id,[0,end],width);
+        return {...run, ticks:chart.ticks, intervalSeconds:chart.width};
+      };
+      const refined = await Promise.all([refine(details[0],ids[0]),refine(details[1],ids[1])] as const);
+      return {details, graphs:comparisonGraphs(refined,width), options, auto};
+    });
+  });
   let zooms = $state<Record<string, TimeRange>>({});
   let sharedZoom = $state<TimeRange | null>(null);
   const anyZoom = $derived(sharedZoom !== null || Object.keys(zooms).length > 0);
@@ -164,7 +185,7 @@
             <span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
             <strong class="run-name">{run.name}</strong>
             <span class="dim meta">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""}</span>
-            <ResultStatus status={run.status} rules={run.thresholds} name={run.name} />
+            <ResultStatus scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} />
             {#if run.description}<span class="description">{run.description}</span>{/if}
           </th>
         {/each}
@@ -180,18 +201,17 @@
 </div>
 {/snippet}
 
-{#await data}
+{#await chartData}
   {@render summary(recordDigits)}
   <p role="status">Loading comparison charts…</p>
-{:then details}
-  {@const graphs = comparisonGraphs(details, interval)}
+{:then {details, graphs, options, auto}}
   {@const sidesDigits = details.map((run,i) => timingDigits(run.summary.metricsPrecision ?? runs[i].metricsPrecision ?? run.ticks.at(-1)?.metricsPrecision ?? "milliseconds"))}
   {@const timingDecimals = Math.max(...sidesDigits)}
   {@const pairs = pairedRows(details)}
   {#snippet chartGrid(charts: ReturnType<typeof comparisonGraphs>["charts"])}
     <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
-      {#each charts as {title, series} (title)}
-        <LiveChart {title} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
+      {#each charts as {key, title, legendLabel, series} (title)}
+        <LiveChart cpuCounts={key === "cpu" ? details.map(run => run.summary.logicalCpus) : undefined} {chartCursor} {title} {legendLabel} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
           startMs={0} absolute={false} {timingDecimals} comparisonDigits={sidesDigits} {anyZoom} zoom={zooms[title] ?? sharedZoom}
           onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} />
       {/each}
@@ -203,8 +223,8 @@
       <h2>Charts <span class="dim">· Elapsed time</span></h2>
       <GraphColumns />
       <label>Granularity <Dropdown aria-label="Comparison granularity" value={String(interval)} onchange={v=>interval=Number(v)}
-        options={[{value:"0",label:`Auto (${intervalLabel(graphs.autoWidth)})`},
-          ...granularities.filter(step=>step>=graphs.nativeWidth).map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
+        options={[{value:"0",label:`Auto (${intervalLabel(auto)})`},
+          ...options.map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
       {#if anyZoom}<button onclick={()=>zoomAll(null)}>Reset zoom</button>{/if}
     </div>
     {@render chartGrid(graphs.charts)}

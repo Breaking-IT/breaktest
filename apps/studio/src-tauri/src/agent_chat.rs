@@ -630,6 +630,37 @@ pub fn agent_new_chat(state: State<Bridge>, path: String, agent: String) -> Resu
     inner.chats.insert(id, chat);
     Ok(view)
 }
+fn screenshot_file(folder: &Path, encoded: &str) -> Result<tempfile::NamedTempFile, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if encoded.len() > LIMIT.div_ceil(3) * 4 {
+        return Err("Screenshot exceeds 16 MiB".into());
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Invalid screenshot data")?;
+    if bytes.len() > LIMIT {
+        return Err("Screenshot exceeds 16 MiB".into());
+    }
+    let suffix = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ".png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        ".jpg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        ".webp"
+    } else {
+        return Err("Expected a PNG, JPEG or WebP screenshot".into());
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix("screenshot-")
+        .suffix(suffix)
+        .tempfile_in(folder)
+        .map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 #[tauri::command]
 pub fn agent_stop(state: State<Bridge>, path: String, agent: String) -> Result<(), String> {
     if let Some(chat) = state.0.lock().unwrap().chats.get_mut(&key(&path, &agent)) {
@@ -645,8 +676,9 @@ pub fn agent_send(
     agent: String,
     prompt: String,
     new_chat: bool,
+    image: Option<String>,
 ) -> Result<Value, String> {
-    if prompt.trim().is_empty() || prompt.len() > 32768 {
+    if (prompt.trim().is_empty() && image.is_none()) || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
     }
     if !bt_plan::typescript::is_typescript(Path::new(&path)) {
@@ -689,7 +721,7 @@ pub fn agent_send(
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
     // Copilot accepts a caller-selected UUID for both new and resumed sessions.
     let resume = resume.or_else(|| (agent == "copilot").then(|| uuid::Uuid::new_v4().to_string()));
-    let args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
+    let mut args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
     let context = folder.join(format!("context-{}.json", uuid::Uuid::new_v4()));
     private_file(
         &context,
@@ -702,11 +734,25 @@ pub fn agent_send(
         .map_err(|e| e.to_string())?
         .as_bytes(),
     )?;
-    let instruction = format!(
+    let mut instruction = format!(
         "{}\nCurrent validation selection: {}.",
         instruction(&agent, &prompt, &path, root, &context, &engine),
         inner.snapshot["validationTarget"]
     );
+    let screenshot = image
+        .as_deref()
+        .map(|data| screenshot_file(&folder, data))
+        .transpose()?;
+    if let Some(file) = &screenshot {
+        let filename = file.path().to_string_lossy();
+        match agent.as_str() {
+            "codex" => args.extend(["--image".into(), filename.into_owned()]),
+            "opencode" => args.extend(["--file".into(), filename.into_owned()]),
+            _ => instruction.push_str(&format!(
+                "\nOpen the user's attached screenshot with your image or file reader: {filename}."
+            )),
+        }
+    }
     let mut command = turn_command(&executable, &agent, &engine, root, args, instruction);
     command
         .stdin(Stdio::null())
@@ -743,7 +789,7 @@ pub fn agent_send(
             chat.undo.remove(id);
         }
     }
-    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"text":"","activity":[],"error":null,"status":"running"}));
+    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running"}));
     chat.checkpoint(true);
     if let Some(error) = chat.storage_error.clone() {
         chat.stop();
@@ -833,6 +879,7 @@ pub fn agent_send(
         };
         let _ = stdout_thread.join();
         let diagnostic = stderr_thread.join().unwrap_or_default();
+        drop(screenshot);
         let _ = fs::remove_file(context);
         let edits = baseline.finish();
         let mut inner = shared.0.lock().unwrap();
@@ -934,6 +981,20 @@ fn instruction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_screenshot_keeps_original_bytes_for_the_turn() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let folder = tempfile::tempdir().unwrap();
+        let png = include_bytes!("../icons/32x32.png");
+        let file = screenshot_file(folder.path(), &STANDARD.encode(png)).unwrap();
+        let path = file.path().to_owned();
+        assert_eq!(path.extension().unwrap(), "png");
+        assert_eq!(fs::read(&path).unwrap(), png);
+        drop(file);
+        assert!(!path.exists());
+        assert!(screenshot_file(folder.path(), &STANDARD.encode(b"plain text")).is_err());
+    }
+
     fn chat() -> Chat {
         let mut c = Chat::default();
         c.turns

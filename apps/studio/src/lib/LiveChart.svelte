@@ -1,15 +1,27 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { untrack } from "svelte";
   import { prefersReducedMotion, Tween } from "svelte/motion";
+  import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { formatChartMetric, niceStep, type Series, type Unit } from "./live-chart";
+  import { formatChartMetric, niceStep, throughputInBits, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {title,stacked=false,bucketEnd,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    title:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
+  let {chartCursor,title,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
+  let totalCpu = $state(false);
+  const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
+  let bitsPerSecond = $state(false);
+  const isThroughput = $derived(rawSeries.some(s => s.unit === "KiB/s"));
+  const showBits = $derived(isThroughput && bitsPerSecond);
+  const legendSeries = $derived(showBits ? rawLegendSeries?.map(throughputInBits) : rawLegendSeries);
+  const series = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
+    const count = cpuCounts![s.comparison?.side ?? 0]!;
+    return {...s, values: s.values.map(value => value === null ? null : value / count)};
+  }) : showBits ? rawSeries.map(throughputInBits) : rawSeries);
   const clip=$props.id();
   function doubleClick(event:MouseEvent){
     if((event.target as Element).closest("button,table,label,select"))return;
@@ -117,6 +129,26 @@
     ...(showMin ? ["min" as const] : []), ...(showAvg ? ["mean" as const] : []),
     ...(showMax ? ["max" as const] : []), ...(showTotal ? ["total" as const] : []),
   ]);
+  const statNames = {min:"Min", mean:"Avg", max:"Max", total:"Total"};
+  type SortKey = "name" | keyof typeof statNames;
+  let sort = $state<{key:SortKey; side:number; ascending:boolean}>({key:"name", side:0, ascending:true});
+  function sortBy(key:SortKey, side:number) {
+    const same = sort.key === key && sort.side === side;
+    sort = {key, side, ascending:same ? !sort.ascending : key === "name"};
+  }
+  type LegendRow = typeof legend[number];
+  function compare(aName:string, bName:string, a?:LegendRow, b?:LegendRow) {
+    const names = aName.localeCompare(bName);
+    const {key, ascending} = sort;
+    if (key === "name") return ascending ? names : -names;
+    const value = (row?:LegendRow) => row && (row.unit !== "errors" || key === "total") ? row[key] : null;
+    const left = value(a), right = value(b);
+    if (left == null || !Number.isFinite(left)) return right == null || !Number.isFinite(right) ? names : 1;
+    if (right == null || !Number.isFinite(right)) return -1;
+    return (ascending ? left - right : right - left) || names;
+  }
+  const sortedRows = $derived(pairs.size ? [] : [...legend].sort((a,b) => compare(a.name,b.name,a,b)));
+  const sortedPairs = $derived([...pairs].sort(([a,left],[b,right]) => compare(a,b,left[sort.side],right[sort.side])));
   const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
   const stack = $derived.by(() => {
     const offsets = new Map<string,number[]>(), totals:number[] = [];
@@ -201,6 +233,19 @@
     if(!shown.includes(closest)) shown.push(closest);
     return {shown,closest,at:closest.comparison ? at : closest.time,last:!stacked && !closest.comparison && closest.time===times.at(-1)};
   });
+  const localCursor = $derived.by(() => {
+    if (!pointer || !times.length || !rows.length || right <= left || bottom <= top) return null;
+    const time = hovered ? (hovered.last ? endpoint.current.time : hovered.at)
+      : range[0] + (pointer.x-left) / (right-left) * (range[1]-range[0]);
+    return {time, heightFraction: Math.max(0, Math.min(1, (bottom-pointer.y)/(bottom-top)))};
+  });
+  $effect(() => {
+    const position = localCursor;
+    if (!$sharedCrosshair || !position) return;
+    chartCursor.set(position);
+    return () => chartCursor.update(current => current === position ? null : current);
+  });
+  const cursor = $derived(localCursor ?? ($sharedCrosshair ? $chartCursor : null));
   let tipWidth=$state(0),tipHeight=$state(0);
   function showTip(el: HTMLElement) {
     const svg = el.parentElement?.querySelector("svg");
@@ -243,9 +288,32 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
+{#snippet axisValue(label:string, center:number, baseline:number)}
+  {@const boxWidth = labelWidth(label) + 8}
+  {@const boxX = Math.max(0,Math.min(width-boxWidth,center-boxWidth/2))}
+  <rect x={boxX} y={baseline-12} width={boxWidth} height="17" rx="3"/>
+  <text x={boxX+boxWidth/2} y={baseline} text-anchor="middle">{label}</text>
+{/snippet}
+{#snippet sortHeader(key:SortKey, label:string, side = 0, sideLabel = "")}
+  {@const active = sort.key === key && sort.side === side}
+  <th scope="col" aria-sort={active ? sort.ascending ? "ascending" : "descending" : undefined}>
+    <button class="sort-header" onclick={()=>sortBy(key,side)}>{label}{#if active}<span aria-hidden="true">{sort.ascending ? " ↑" : " ↓"}</span>{/if}{#if sideLabel}<br/>{sideLabel}{/if}</button>
+  </th>
+{/snippet}
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
-  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs{comparisonDigits ? "" : " and result tables"}">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
+  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>
+    {#if isThroughput}
+      <Dropdown aria-label="Network throughput unit" value={bitsPerSecond ? "bits" : "bytes"}
+        onchange={value => bitsPerSecond = value === "bits"}
+        options={[{value:"bytes", label:"Bytes/sec"}, {value:"bits", label:"Bits/sec"}]} />
+    {/if}
+    {#if cpuCounts}
+      <label title={canNormalize ? "Cumulative uses 100% per logical CPU. Total uses 100% for all logical CPUs combined." : "CPU count unavailable for this run"}>
+        <input type="checkbox" checked={totalCpu && canNormalize} disabled={!canNormalize} onchange={event => totalCpu = event.currentTarget.checked}/> % of total CPUs
+      </label>
+    {/if}
+    {#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs{comparisonDigits ? "" : " and result tables"}">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
   {#if times.length && rows.length}
     <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
       {#each axes as {unit, scale},i}
@@ -307,10 +375,21 @@
           {/if}
         {/if}
       {/each}
-      {#if hovered}
-        {@const cx = x(hovered.last ? endpoint.current.time : hovered.at)}
-        <line x1={cx} x2={cx} y1={top} y2={bottom} stroke-dasharray="3 3"/>{/if}
       </g>
+      {#if cursor && cursor.time >= range[0] && cursor.time <= range[1]}
+        {@const cx = x(cursor.time)}
+        {@const cy = bottom - cursor.heightFraction*(bottom-top)}
+        <g class="crosshair" pointer-events="none" aria-hidden="true">
+          <line x1={cx} x2={cx} y1={top} y2={bottom}/>
+          <line x1={left} x2={right} y1={cy} y2={cy}/>
+          {#each axes as {unit,scale},i}
+            {@const label = metric(cursor.heightFraction*4*scale.current.step,unit)}
+            {@const half = (labelWidth(label)+8)/2}
+            {@render axisValue(label,i ? right+half+1 : left-half-1,cy+4)}
+          {/each}
+          {@render axisValue(timeLabel(cursor.time,startMs,absolute,range[1]-range[0]<4),cx,bottom+17)}
+        </g>
+      {/if}
     </svg>
     {#if hovered && pointer}<aside popover="manual" use:showTip bind:offsetWidth={tipWidth} bind:offsetHeight={tipHeight}
       style:left={Math.max(4,Math.min(pointer.cx+12,innerWidth-tipWidth-6))+"px"}
@@ -319,10 +398,10 @@
       {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {unitLabel(item.unit)}</span></div>{/each}
     </aside>{/if}</div>
     {#if pairs.size}
-    <div class="legend"><table><thead><tr><th>Series</th>
-      {#each stats as stat}{#each ["A","B"] as side}<th>{({min:"Min",mean:"Avg",max:"Max",total:"Total"})[stat]} ({unitLabel(units[0])})<br/>{side}</th>{/each}{/each}
+    <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}
+      {#each stats as stat}{#each ["A","B"] as label,side}{@render sortHeader(stat,statNames[stat]+" ("+unitLabel(units[0])+")",side,label)}{/each}{/each}
     </tr></thead><tbody>
-      {#each pairs as [name,pair] (name)}
+      {#each sortedPairs as [name,pair] (name)}
         <tr class:muted={!visible(name)}><td><button class="series" aria-pressed={visible(name)}
           title="Click to isolate. Shift-click to toggle. Double-click to show all."
           onclick={e=>select(name,e.shiftKey)} ondblclick={()=>selected=null}>
@@ -332,8 +411,8 @@
       {/each}
     </tbody></table></div>
     {:else}
-    <div class="legend"><table><thead><tr><th>Series</th>{#if showMin}<th>Min{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showAvg}<th>Avg{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showMax}<th>Max{units.length===1 ? " ("+unitLabel(units[0])+")" : ""}</th>{/if}{#if showTotal}<th>Total</th>{/if}</tr></thead><tbody>
-      {#each legend as row (row.name)}
+    <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}{#each stats as stat}{@render sortHeader(stat,statNames[stat]+(stat !== "total" && units.length===1 ? " ("+unitLabel(units[0])+")" : ""))}{/each}</tr></thead><tbody>
+      {#each sortedRows as row (row.name)}
         <!-- svelte-ignore a11y_click_events_have_key_events (the series button handles keyboard activation) -->
         <tr ondblclick={()=>selected=null} class:muted={!visible(group(row))} onclick={e=>select(row.name,e.shiftKey)}>
           <td><button class="series" aria-pressed={visible(group(row))} title={row.name+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
@@ -356,6 +435,9 @@
   <dialog aria-label={title} use:openLarge oncancel={closeLarge}><figure ondblclick={doubleClick}>{@render chart()}</figure></dialog>
 {/if}
 <style>
+  .crosshair line{stroke:var(--accent);stroke-dasharray:4 3}
+  .crosshair rect{fill:var(--panel)}
+  .crosshair text{fill:var(--text)}
   .plot{position:relative;aspect-ratio:580/184;min-height:126px}
   .empty-plot{padding:8px 0 2px;font-size:12px}
   figure:has(.empty-plot){align-self:start}
@@ -368,6 +450,7 @@
   dialog::backdrop{background:#0008}
   dialog .plot{aspect-ratio:auto;height:min(65vh, 550px)}
   dialog .legend{max-height:24vh}
+  .sort-header{width:100%;padding:0;min-height:0;border:0;background:transparent;color:inherit;font:inherit;text-align:inherit;cursor:pointer}
   tr.muted{opacity:.5}
   tbody tr{cursor:pointer;user-select:none}
 

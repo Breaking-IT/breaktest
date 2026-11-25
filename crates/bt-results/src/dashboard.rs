@@ -198,7 +198,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
                 r["parent"].as_str().map(str::to_owned),
             );
             summary_rows.push(json!({"kind":if is_tx{"transaction"}else{kind(&key)},"name":key.0,"parent":key.1,"count":r["count"],"errors":r["errors"],
-                "avgMs":r["avg"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
+                "avgMs":r["avg"],"minMs":r["min"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
         }
     }
     let errors = latest_errors(
@@ -209,6 +209,11 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     )?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    let hardware = db.admin(
+        &format!("/runs/{id}/query"),
+        &json!({"table":"generator_hardware"}),
+    )?;
+    dashboard["summary"]["logicalCpus"] = hardware["statistics"]["totals"]["total_cpu"].clone();
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
     if compact {
@@ -397,7 +402,7 @@ fn window_stats(
         let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
         result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],
             "avgMs":(n>0).then(||sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
-            "maxMs":bins.last().map(|b|b.0),"perSecond":row["count"].as_f64().unwrap_or(0.)/((end-start) as f64/SECOND as f64),"reasons":{}}));
+            "minMs":bins.first().map(|b|b.0),"maxMs":bins.last().map(|b|b.0),"perSecond":row["count"].as_f64().unwrap_or(0.)/((end-start) as f64/SECOND as f64),"reasons":{}}));
     }
     Ok(json!(result))
 }

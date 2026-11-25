@@ -56,12 +56,18 @@
     const seconds = (best[0] - startMs) / 1000;
     return {seconds, us:best[1], time:timeLabel(seconds,startMs,absolute), ms:formatChartMetric(best[1]/1000,"ms",timingDecimals), ok:best[2] !== false};
   });
+  // Build the marker paths on the tick range so advancing the live clock only scales the layer.
+  const dotRange = $derived<TimeRange>(zoom ?? [0, axisEnd]);
+  const dotSpan = $derived(dotRange[1] - dotRange[0]);
   const dots=$derived.by(()=>{
     const paths={ok:"",error:""};
     for(const [at,us,ok] of points){
       const seconds=(at-startMs)/1000;
       if(zoom && (seconds<zoom[0] || seconds>zoom[1]))continue;
-      paths[ok===false?"error":"ok"]+="M"+seconds.toFixed(3)+" "+us+"h0";
+      if(us < yRange[0] || us > yRange[1]) continue;
+      const cx = 640 * (seconds - dotRange[0]) / dotSpan;
+      // Give each marker a filled area, including a series with just one sample.
+      paths[ok===false?"error":"ok"] += `M${(cx-1.5).toFixed(2)} ${y(us).toFixed(2)}a1.5 1.5 0 0 1 3 0a1.5 1.5 0 0 1 -3 0z`;
     }
     return paths;
   });
@@ -83,9 +89,9 @@
       {/each}
       </g>
       <g clip-path={"url(#"+clip+")"}>
-        <g transform={`translate(${x(0)},${y(0)}) scale(${640/(range[1]-range[0])},${-pixelsPerUs})`}>
-          <path d={dots.ok} fill="none" stroke="#41ae86" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
-          <path d={dots.error} fill="none" stroke="#e35f61" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+        <g transform={`translate(65,0) scale(${dotSpan/(range[1]-range[0])},1)`}>
+          <path d={dots.ok} fill="#41ae86"/>
+          <path d={dots.error} fill="#e35f61"/>
         </g>
       </g>
       {#each ticks as tick}{#if tick.seconds <= range[1]}<line x1={x(tick.seconds)} x2={x(tick.seconds)} y1="252" y2="257"/><text x={x(tick.seconds)} y="279" text-anchor="middle">{tick.label}</text>{/if}{/each}
