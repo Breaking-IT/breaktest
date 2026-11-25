@@ -173,6 +173,8 @@ test("a missing finer history keeps the comparison available at the shared nativ
   assert.equal(fine.intervalSeconds, 1);
   assert.equal(comparisonGraphs([fine,fallback],1).width, 5);
   assert.equal(comparisonGraphs([fine,fine],1).width, 1);
+  const partial = savedRun([tick(0.5,1,10), tick(1.5,2,20)]);
+  assert.deepEqual(comparisonGraphs([partial,partial],1).charts.find(chart => chart.title === "Requests per second")?.series[0].values, [2,2]);
 });
 
 test("comparison pairs matching names by elapsed time and preserves one-sided metrics", () => {

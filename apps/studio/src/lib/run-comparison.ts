@@ -1,5 +1,5 @@
 import type { RunDetail, Tick } from "./backend.ts";
-import { runSeries, type Series, type Unit } from "./live-chart.ts";
+import { autoChartInterval, runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
 const colors = [
@@ -33,11 +33,10 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
   const nativeWidth = Math.max(...runs.map(run => run.intervalSeconds));
   const chartsFor = (run: RunDetail, width: number) =>
     runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {alreadyBucketed:width === run.intervalSeconds, measuredIntervals:true});
-  const defaults = runs.map(run => chartsFor(run, 0));
-  const autoWidth = Math.max(...defaults.map(graph => graph.width));
+  const autoWidth = Math.max(nativeWidth, ...runs.map(run => autoChartInterval(run.ticks)));
   const width = Math.max(interval || autoWidth, nativeWidth);
-  const graphs = runs.map((run, index) => {
-    const graph = defaults[index].width === width ? defaults[index] : chartsFor(run, width);
+  const graphs = runs.map(run => {
+    const graph = chartsFor(run, width);
     return {...graph, ends: graph.starts.length ? [...graph.starts.slice(1), graph.end] : []};
   });
   const axis = graphs.reduce((a, b) => a.end >= b.end && a.times.length ? a : b);
