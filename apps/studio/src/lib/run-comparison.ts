@@ -1,4 +1,4 @@
-import type { RunDetail } from "./backend.ts";
+import type { RunDetail, Tick } from "./backend.ts";
 import { runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
@@ -17,6 +17,17 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"request-duration"}, {key:"request-rate"},
   {key:"custom-duration"}, {key:"custom-rate"},
 ];
+
+export async function refineComparisonRun(run:RunDetail, width:number, query:(end:number)=>Promise<{ticks:Tick[];width:number}>) {
+  const end = run.ticks.at(-1)?.seconds ?? 0;
+  if (!end || width >= run.intervalSeconds) return run;
+  try {
+    const chart = await query(end);
+    return {...run, ticks:chart.ticks, intervalSeconds:chart.width};
+  } catch {
+    return run;
+  }
+}
 
 export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval = 0) {
   const nativeWidth = Math.max(...runs.map(run => run.intervalSeconds));

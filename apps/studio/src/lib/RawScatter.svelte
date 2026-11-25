@@ -58,16 +58,16 @@
   });
   // Build the marker paths on the tick range so advancing the live clock only scales the layer.
   const dotRange = $derived<TimeRange>(zoom ?? [0, axisEnd]);
-  const dotSpan = $derived(dotRange[1] - dotRange[0]);
+  const dotSpan = $derived(Math.max(0.025, dotRange[1] - dotRange[0]));
   const dots=$derived.by(()=>{
     const paths={ok:"",error:""};
     for(const [at,us,ok] of points){
       const seconds=(at-startMs)/1000;
       if(zoom && (seconds<zoom[0] || seconds>zoom[1]))continue;
-      if(us < yRange[0] || us > yRange[1]) continue;
+      if(yZoom && (us < yZoom[0] || us > yZoom[1])) continue;
       const cx = 640 * (seconds - dotRange[0]) / dotSpan;
-      // Give each marker a filled area, including a series with just one sample.
-      paths[ok===false?"error":"ok"] += `M${(cx-1.5).toFixed(2)} ${y(us).toFixed(2)}a1.5 1.5 0 0 1 3 0a1.5 1.5 0 0 1 -3 0z`;
+      // A nonzero segment with round caps stays visible in WebKit even for a single sample.
+      paths[ok===false?"error":"ok"] += `M${cx.toFixed(3)} ${us-(yZoom?.[0] ?? 0)}h0.01`;
     }
     return paths;
   });
@@ -89,9 +89,9 @@
       {/each}
       </g>
       <g clip-path={"url(#"+clip+")"}>
-        <g transform={`translate(65,0) scale(${dotSpan/(range[1]-range[0])},1)`}>
-          <path d={dots.ok} fill="#41ae86"/>
-          <path d={dots.error} fill="#e35f61"/>
+        <g transform={`translate(65,252) scale(${dotSpan/(range[1]-range[0])},${-pixelsPerUs})`}>
+          <path d={dots.ok} stroke="#41ae86" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <path d={dots.error} stroke="#e35f61" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
         </g>
       </g>
       {#each ticks as tick}{#if tick.seconds <= range[1]}<line x1={x(tick.seconds)} x2={x(tick.seconds)} y1="252" y2="257"/><text x={x(tick.seconds)} y="279" text-anchor="middle">{tick.label}</text>{/if}{/each}

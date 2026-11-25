@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
 import { chartIntervals, compactLiveTicks, formatChartMetric, rangePercentiles, runSeries, selectTicks, throughputInBits, timingDigits } from "../src/lib/live-chart.ts";
-import { comparisonGraphs } from "../src/lib/run-comparison.ts";
+import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
   rows:[{kind:"request", name:"Cart", count, avgMs, maxMs:avgMs, errors:0}],
@@ -160,6 +160,19 @@ test("custom timings have their own series even with the same request name", () 
 const savedRun = (ticks: Tick[], intervalSeconds = 1, startMs = 0): RunDetail => ({
   ticks, intervalSeconds, startMs, runErrors:[], finalStatistics:{requests:[],transactions:[]},
   summary:{type:"summary", seconds:ticks.at(-1)?.seconds ?? 0, requests:0, errors:0, rows:[], startupMs:null},
+});
+
+test("a missing finer history keeps the comparison available at the shared native interval", async () => {
+  const saved = savedRun([tick(5, 10, 20)], 5);
+  const fine = await refineComparisonRun(saved, 1, async end => {
+    assert.equal(end, 5);
+    return {ticks:[tick(1,4,10), tick(5,6,30)], width:1};
+  });
+  const fallback = await refineComparisonRun(saved, 1, async () => { throw new Error("Missing history"); });
+  assert.equal(fallback, saved);
+  assert.equal(fine.intervalSeconds, 1);
+  assert.equal(comparisonGraphs([fine,fallback],1).width, 5);
+  assert.equal(comparisonGraphs([fine,fine],1).width, 1);
 });
 
 test("comparison pairs matching names by elapsed time and preserves one-sided metrics", () => {

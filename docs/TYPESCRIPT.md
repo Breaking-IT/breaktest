@@ -127,7 +127,7 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
 - open (arrivals): `model: "open", stages: [{ rate: "6/min", ramp: "10m" }], arrivals: "random",
   maxUsers: 20`;
 - optional `maxUsers` on the test caps concurrent users across all entries. Each entry can also
-  set its own `maxUsers`. Closed users wait for capacity within their scheduled window. Open
+  set its own `maxUsers`. Closed users wait for capacity within their scheduled window. If the window ends first, the user never starts. Open
   arrivals are dropped and counted when either limit is full. Omit either limit for no cap at that scope;
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.

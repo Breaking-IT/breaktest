@@ -209,11 +209,12 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     )?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
-    let hardware = db.admin(
+    if let Ok(hardware) = db.admin(
         &format!("/runs/{id}/query"),
         &json!({"table":"generator_hardware"}),
-    )?;
-    dashboard["summary"]["logicalCpus"] = hardware["statistics"]["totals"]["total_cpu"].clone();
+    ) {
+        dashboard["summary"]["logicalCpus"] = hardware["statistics"]["totals"]["total_cpu"].clone();
+    }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
     if compact {

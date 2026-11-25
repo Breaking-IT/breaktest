@@ -6,7 +6,7 @@
   import ResultStatus from "./ResultStatus.svelte";
   import { formatDuration } from "./load-model";
   import { formatChartMetric, autoChartInterval, chartIntervals, intervalLabel, timingDigits } from "./live-chart";
-  import { comparisonGraphs, comparisonSides } from "./run-comparison";
+  import { comparisonGraphs, comparisonSides, refineComparisonRun } from "./run-comparison";
   import type { Backend, RunDetail, RunRecord, SummaryRow } from "./backend";
   import type { TimeRange } from "./chart-time";
 
@@ -39,24 +39,21 @@
   });
 
   let interval = $state(0);
-  const chartData = $derived.by(() => {
-    const requested = interval;
-    const ids = runs.map(run => run.id);
-    const project = plan;
-    return data.then(async details => {
-      const seconds = Math.max(...details.map(run => run.ticks.at(-1)?.seconds ?? 0));
-      const auto = Math.max(...details.map(run => autoChartInterval(run.ticks)));
-      const width = requested || auto;
-      const options = chartIntervals(seconds, Math.max(...details.map(run => run.intervalSeconds)));
-      const refine = async (run:RunDetail, id:string) => {
-        const end = run.ticks.at(-1)?.seconds ?? 0;
-        if (!end || width >= run.intervalSeconds) return run;
-        const chart = await api.historicalChart(project,id,[0,end],width);
-        return {...run, ticks:chart.ticks, intervalSeconds:chart.width};
-      };
-      const refined = await Promise.all([refine(details[0],ids[0]),refine(details[1],ids[1])] as const);
-      return {details, graphs:comparisonGraphs(refined,width), options, auto};
-    });
+  type DetailPair = [RunDetail, RunDetail];
+  let refinement = $state.raw<{source:DetailPair; width:number; runs:DetailPair} | null>(null);
+  const autoWidth = (details:DetailPair) => Math.max(...details.map(run => autoChartInterval(run.ticks)));
+  $effect(() => {
+    const requested = interval, project = plan, ids = runs.map(run => run.id);
+    let current = true;
+    data.then(async details => {
+      const width = requested || autoWidth(details);
+      if (!current || details.every(run => width >= run.intervalSeconds)) return;
+      const refine = (index:0|1) => refineComparisonRun(details[index],width,
+        end => api.historicalChart(project,ids[index],[0,end],width));
+      const pair = await Promise.all([refine(0), refine(1)] as const);
+      if (current) refinement = {source:details, width, runs:pair};
+    }, () => {}); // The detail load error is displayed by the await block.
+    return () => { current = false; };
   });
   let zooms = $state<Record<string, TimeRange>>({});
   let sharedZoom = $state<TimeRange | null>(null);
@@ -201,10 +198,15 @@
 </div>
 {/snippet}
 
-{#await chartData}
+{#await data}
   {@render summary(recordDigits)}
   <p role="status">Loading comparison charts…</p>
-{:then {details, graphs, options, auto}}
+{:then details}
+  {@const auto = autoWidth(details)}
+  {@const width = interval || auto}
+  {@const refined = refinement?.source === details && refinement.width === width ? refinement.runs : null}
+  {@const graphs = comparisonGraphs(refined ?? details,width)}
+  {@const options = chartIntervals(Math.max(...details.map(run=>run.ticks.at(-1)?.seconds ?? 0)),Math.max(...details.map(run=>run.intervalSeconds)))}
   {@const sidesDigits = details.map((run,i) => timingDigits(run.summary.metricsPrecision ?? runs[i].metricsPrecision ?? run.ticks.at(-1)?.metricsPrecision ?? "milliseconds"))}
   {@const timingDecimals = Math.max(...sidesDigits)}
   {@const pairs = pairedRows(details)}
@@ -225,6 +227,7 @@
       <label>Granularity <Dropdown aria-label="Comparison granularity" value={String(interval)} onchange={v=>interval=Number(v)}
         options={[{value:"0",label:`Auto (${intervalLabel(auto)})`},
           ...options.map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
+      {#if refined && graphs.width > width}<span class="dim">Showing available {intervalLabel(graphs.width)} data</span>{/if}
       {#if anyZoom}<button onclick={()=>zoomAll(null)}>Reset zoom</button>{/if}
     </div>
     {@render chartGrid(graphs.charts)}
