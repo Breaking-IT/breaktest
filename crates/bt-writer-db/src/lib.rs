@@ -87,6 +87,13 @@ impl TimestampPrecision {
         }
     }
 
+    fn elapsed_ms(self, elapsed: Duration) -> i32 {
+        match self {
+            Self::Milliseconds => bt_sink::rounded_millis(elapsed).min(i32::MAX as u128) as i32,
+            Self::Microseconds => millis(elapsed),
+        }
+    }
+
     fn time(self, at: SystemTime) -> i64 {
         match self {
             Self::Milliseconds => {
@@ -236,7 +243,7 @@ impl Rows {
             None => null(out),
         }
         int32(out, millis(row.latency));
-        int32(out, millis(row.elapsed));
+        int32(out, self.precision.elapsed_ms(row.elapsed));
 
         let Some(error) = error.filter(|_| self.error_details) else {
             return;
@@ -256,7 +263,7 @@ impl Rows {
         }
         text(out, row.name.as_bytes());
         text(out, row.code.as_bytes());
-        int32(out, millis(row.elapsed));
+        int32(out, self.precision.elapsed_ms(row.elapsed));
         match row.connect {
             Some(connect) => int32(out, millis(connect)),
             None => null(out),
@@ -308,7 +315,7 @@ impl Rows {
         boolean(out, ok);
         int32(out, sent.min(i32::MAX as u64) as i32);
         int32(out, received.min(i32::MAX as u64) as i32);
-        int32(out, millis(elapsed));
+        int32(out, self.precision.elapsed_ms(elapsed));
     }
 
     /// Encodes one result of the engine.
@@ -1469,7 +1476,7 @@ mod tests {
         }
         assert_eq!(i32::from_be_bytes(fields[9].try_into().unwrap()), 31);
         assert_eq!(i32::from_be_bytes(fields[10].try_into().unwrap()), 42);
-        assert_eq!(i32::from_be_bytes(fields[11].try_into().unwrap()), 1234);
+        assert_eq!(i32::from_be_bytes(fields[11].try_into().unwrap()), 1235);
     }
 
     #[test]

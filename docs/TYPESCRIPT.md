@@ -498,7 +498,7 @@ Samples appear under **Custom samples** in the CLI summary and as `custom` rows 
 BreakTest DB writes a sampler row to `requests_raw` with the supplied status, or `CUSTOM` by default. Its
 `transaction_name` is the innermost active transaction, or null outside a transaction.
 These rows contribute to the database’s sampler totals. The CLI counts them separately.
-At millisecond precision, 12.5 ms becomes 12 ms. At microsecond precision, summaries
+At millisecond precision, elapsed time rounds to the nearest millisecond, so 12.5 ms becomes 13 ms. At microsecond precision, summaries
 and CSV retain 12,500 µs. The database response-time column stores whole milliseconds
 in both modes. DB timestamps must fall within the run.
 For scripts referencing `sample`, the writer streams rows during the run and marks

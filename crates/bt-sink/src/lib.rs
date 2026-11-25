@@ -79,6 +79,12 @@ pub fn transport_error_code(message: &str) -> &'static str {
     "Transport error"
 }
 
+/// Elapsed response time in whole milliseconds, with half milliseconds rounded up.
+pub fn rounded_millis(elapsed: Duration) -> u128 {
+    u128::from(elapsed.as_secs()) * 1000
+        + u128::from((elapsed.subsec_nanos() + 500_000) / 1_000_000)
+}
+
 /// The unit a run measures and stores times in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Precision {

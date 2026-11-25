@@ -315,7 +315,7 @@ fn custom_fractional_milliseconds_follow_run_precision() {
     use bt_plan::model::MetricsPrecision::{Microseconds, Milliseconds};
     let mut f = js(r#"vu.sample("decode", 12.5);"#);
     for (precision, expected_ms, csv_value) in
-        [(Milliseconds, 12.0, "12"), (Microseconds, 12.5, "12500")]
+        [(Milliseconds, 13.0, "13"), (Microseconds, 12.5, "12500")]
     {
         f.loaded
             .plan
