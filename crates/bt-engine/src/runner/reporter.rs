@@ -132,6 +132,7 @@ impl Reporter {
             let mut sampler = (users_to.is_some() || final_tick)
                 .then(ProcessSampler::new)
                 .flatten();
+            let logical_cpus = std::thread::available_parallelism().ok().map(usize::from);
             let mut sample_resources = || {
                 let mut values = BTreeMap::new();
                 let at = std::time::SystemTime::now();
@@ -234,6 +235,7 @@ impl Reporter {
                         "finished": finished,
                         "recentErrors": errors,
                         "resources": resources,
+                        "logicalCpus": logical_cpus,
                         "errorTypes": error_types,
                         "sentBytes": sent,
                         "receivedBytes": received,

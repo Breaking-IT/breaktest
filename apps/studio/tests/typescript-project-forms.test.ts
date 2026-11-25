@@ -92,6 +92,17 @@ test("a test is read as the plan form expects it, with the flow as its name", ()
   assert.deepEqual(item.setup, ["${login}"], "other flow references are shown as code");
 });
 
+test("test and flow user caps round-trip independently through the test editor", () => {
+  const capped = edit(source, "test", "smoke", t => { t.maxUsers = 6; t.flows[1].maxUsers = 4; });
+  const { item } = data(capped, "test", "smoke");
+  assert.equal(item.maxUsers, 6);
+  assert.equal(item.flows[1].maxUsers, 4);
+  const cleared = edit(capped, "test", "smoke", t => { delete t.maxUsers; });
+  const saved = data(cleared, "test", "smoke").item;
+  assert.equal(saved.maxUsers, undefined);
+  assert.equal(saved.flows[1].maxUsers, 4);
+});
+
 test("a test form edit changes only what changed; a flow stays an identifier", () => {
   assert.equal(edit(source, "test", "smoke", (t) => { t.duration = "5m"; }), source.replace('duration: "1m"', 'duration: "5m"'));
   assert.equal(edit(source, "test", "smoke", (t) => { t.flows[1].stages[0].users = 20; }), source.replace("users: 10", "users: 20"));

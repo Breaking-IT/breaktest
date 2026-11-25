@@ -198,7 +198,7 @@
   {#if comparison}
     <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={showAllRuns} />
   {:else if selected}
-    {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
+    {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus scriptErrors={selected.scriptErrors} error={selected.error} status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
     {#if selected.recovered && data}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
     {#if selected.error}<p class="bad">Run ended with error — {selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError} <button onclick={()=>retry++}>Retry</button></p>{/if}
@@ -206,7 +206,7 @@
       {#key selected.id}
         <div class="dashboard" aria-busy={!data}>
           <Results {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
-            history={{id:selected.id,rawCleared:selected.rawCleared,peakVus:selected.maxVus,status:selected.status,intervalSeconds:data?.intervalSeconds ?? 1,seconds:selected.seconds,loading:!data}}
+            history={{id:selected.id,scriptErrors:selected.scriptErrors,error:selected.error,thresholds:selected.thresholds,rawCleared:selected.rawCleared,peakVus:selected.maxVus,status:selected.status,intervalSeconds:data?.intervalSeconds ?? 1,seconds:selected.seconds,loading:!data}}
             {rawPoints} {scatterMessage} runStartMs={data?.startMs ?? selected.startedMs} ticks={data?.ticks ?? []} summary={data?.summary ?? null}
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>
             {#snippet historyHeading()}{#if selected}{@render heading(selected)}{/if}{/snippet}
@@ -244,7 +244,7 @@
         <tbody>{#each filtered as run (run.id)}<tr class:baseline={comparing && testA?.id === run.id}>
           <td>{#if comparing}{#if testA?.id === run.id}<strong>A</strong>{/if}{:else}<input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/>{/if}</td>
           <th>{#if comparing}<button class="name pick" aria-label={`Select ${run.name} as Test ${testA ? "B" : "A"}`} disabled={!comparable(run) || run.id === testA?.id} onclick={()=>chooseForComparison(run)}>{run.name}</button>{:else}<button class="name" onclick={()=>openRun(run)}>{run.name}</button>{/if}{#if run.description}<small>{run.description}</small>{/if}</th>
-          <td><ResultStatus status={run.status} rules={run.thresholds} name={run.name} /></td>
+          <td><ResultStatus scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} /></td>
           <td>{date(run.startedMs)}</td><td>{runTime(run)}</td><td>{number(run.maxVus)}</td><td>{number(run.totals?.requests.count)}</td><td>{number(run.totals?.requests.errors)}</td><td>{formatChartMetric(run.totals?.requests.avg,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td><td>{formatChartMetric(run.totals?.requests.p95,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td>
           {#if !comparing}<td><button aria-label={"Edit "+run.name} disabled={!editable(run)} onclick={()=>edit([run],run.status==="interrupted")}>{run.status==="interrupted" ? "Delete interrupted run…" : "Edit…"}</button></td>{/if}
         </tr>{/each}</tbody></table></div>

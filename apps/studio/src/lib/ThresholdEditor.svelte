@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { getContext } from "svelte";
   import type { OutlineNode } from "./backend";
   import ThresholdGrid from "./ThresholdGrid.svelte";
@@ -46,32 +47,26 @@
   {#each rules as source, i}
     {@const rule = comparisonOf(source)}
     <div class="rule">
-      <select aria-label="Sample type" value={rule.scope} onchange={e => patch(i, {scope: e.currentTarget.value as Rule["scope"], name: undefined, transaction: undefined})}>
-        <option value="request">Requests</option><option value="transaction">Transactions</option>
-      </select>
+      <Dropdown aria-label="Sample type" value={rule.scope} onchange={value => patch(i, {scope:value as Rule["scope"], name:undefined, transaction:undefined})}
+        options={[{value:"request", label:"Requests"}, {value:"transaction", label:"Transactions"}]} />
       {#if rule.transaction}<span>{rule.transaction} ›</span>{/if}
-      <select aria-label="Threshold target" value={customIndex === i ? "custom" : rule.name != null ? "name:" + rule.name : rule.aggregation ?? "combined"} onchange={e => {
-        const target = e.currentTarget.value;
-        customIndex = target === "custom" ? i : -1;
-        if (target !== "custom") patch(i, {transaction: undefined, name: target.startsWith("name:") ? target.slice(5) : undefined, aggregation: target === "individual" ? "individual" : undefined});
-      }}>
-        <option value="combined">All Combined</option><option value="individual">All Individual</option>
-        {#each [...new Set([...(names[rule.scope] ?? []), ...(rule.name ? [rule.name] : [])])].sort() as name}
-          <option value={"name:" + name}>{name}</option>
-        {/each}
-        <option value="custom">Enter a name…</option>
-      </select>
+      <Dropdown aria-label="Threshold target" value={customIndex === i ? "custom" : rule.name != null ? "name:" + rule.name : rule.aggregation ?? "combined"}
+        options={[{value:"combined", label:"All Combined"}, {value:"individual", label:"All Individual"},
+          ...[...new Set([...(names[rule.scope] ?? []), ...(rule.name ? [rule.name] : [])])].sort().map(name => ({value:"name:" + name, label:name})),
+          {value:"custom", label:"Enter a name…"}]}
+        onchange={target => {
+          customIndex = target === "custom" ? i : -1;
+          if (target !== "custom") patch(i, {transaction: undefined, name: target.startsWith("name:") ? target.slice(5) : undefined, aggregation: target === "individual" ? "individual" : undefined});
+        }} />
       {#if customIndex === i}
         <input aria-label="Exact sample name" placeholder="Exact sample name" value={rule.name ?? ""} onchange={e => {
           if (e.currentTarget.value.trim()) { patch(i, {name: e.currentTarget.value, aggregation: undefined}); customIndex = -1; }
         }} />
       {/if}
-      <select aria-label="Metric" value={rule.metric} onchange={e => patch(i, {metric: e.currentTarget.value as Metric, condition: e.currentTarget.value === "peakRpm" ? ">=" : rule.metric === "peakRpm" ? "<=" : rule.condition})}>
-        {#each metrics as m}<option value={m}>{metricLabels[m]}</option>{/each}
-      </select>
-      <select aria-label="Condition" value={rule.condition ?? "<="} onchange={e => patch(i, {condition: e.currentTarget.value as Rule["condition"]})}>
-        {#each conditions as op}<option value={op}>{op}</option>{/each}
-      </select>
+      <Dropdown aria-label="Metric" value={rule.metric} options={metrics.map(value => ({value, label:metricLabels[value]}))}
+        onchange={value => patch(i, {metric:value as Metric, condition:value === "peakRpm" ? ">=" : rule.metric === "peakRpm" ? "<=" : rule.condition})} />
+      <Dropdown aria-label="Condition" value={rule.condition ?? "<="} options={conditions.map(value => ({value, label:value}))}
+        onchange={value => patch(i, {condition:value as Rule["condition"]})} />
       <input aria-label="Limit" type="number" step="any" min="0" max={rule.metric === "errorPct" ? 100 : undefined} required value={rule.limit}
         onchange={e => { if (e.currentTarget.reportValidity()) patch(i, {limit: e.currentTarget.valueAsNumber}); }} />
       <button aria-label="Remove threshold" onclick={() => change(rules.filter((_, n) => i !== n))}>Remove</button>

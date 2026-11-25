@@ -1,8 +1,17 @@
 import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 
-export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors" | "KiB/s" | "%" | "MiB";
+export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "VU" | "errors" | "KiB/s" | "Kibit/s" | "%" | "MiB";
 export type Series = { times?:number[]; name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
+export function throughputInBits(series: Series): Series {
+  return {
+    ...series, unit: "Kibit/s",
+    values: series.values.map(value => value === null ? null : value * 8),
+    avg: series.avg == null ? series.avg : series.avg * 8,
+    min: series.min == null ? series.min : series.min * 8,
+    max: series.max == null ? series.max : series.max * 8,
+  };
+}
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
 const rateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -54,6 +63,24 @@ export function timeStep(end: number) {
 }
 
 export const granularities = [1,2,3,5,10,20,30,60,120,300,600];
+// Allow up to 600 points for sparse charts and retain at least 240 buckets of detail
+// before rounding to a menu interval for runs with many series.
+export function autoChartInterval(ticks: Tick[], start = 0) {
+  const seconds = (ticks.at(-1)?.seconds ?? start) - start;
+  const names = new Set<string>();
+  for (const tick of ticks) {
+    for (const row of tick.rows) names.add(row.kind+"\0"+row.name);
+    if (names.size >= 15) break;
+  }
+  const target = Math.max(240, Math.min(600, 3600 / Math.max(1,names.size)));
+  return granularities.find(step => seconds <= step * target) ?? Math.ceil(seconds / target);
+}
+
+// Stored chart queries allow up to 4100 intervals. Coarser dashboard ticks are
+// already available locally even when the complete run exceeds that query limit.
+export function chartIntervals(seconds: number, overviewWidth: number) {
+  return granularities.filter(step => step >= overviewWidth || seconds <= step * 4100);
+}
 // Enterprise targets 500 visible points. Deep windows read raw timings and
 // keep the Enterprise 100 ms rate buckets alongside observed latency times.
 export function zoomWidth([from,to]:TimeRange,raw:boolean) {
@@ -109,11 +136,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   {alreadyBucketed = false, measuredIntervals = alreadyBucketed}: {alreadyBucketed?:boolean; measuredIntervals?:boolean} = {}) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
-  const metricNames = new Set<string>();
-  for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
-  const metrics=metricNames.size;
-  const target = Math.min(600,Math.max(30,Math.floor(3600 / Math.max(1,metrics))));
-  const autoWidth = Math.max(minimumWidth, granularities.find(s=>(end-start)/s<=target) ?? granularities.at(-1)!);
+  const autoWidth = Math.max(minimumWidth, autoChartInterval(ticks,start));
   const width = granularity || autoWidth;
   const buckets: Bucket[] = [];
   const names = {requests:new Set<string>(), transactions:new Set<string>(), custom:new Set<string>()};
@@ -210,20 +233,20 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   }));
   return { width, autoWidth, end, averageMs:latency.avg, starts: buckets.map(b => b.start),
     times: buckets.map((b,i) => i === 0 ? b.start : b.end), charts: [
-    { key: "request-overview", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
-    { key: "load-overview", title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
-    { key: "request-duration", title: "Response time per request", series: requests.map(n=>times(n)) },
-    { key: "request-rate", title: "RPS per request", series: requests.map(n=>rates(n)) },
-    { key: "transaction-duration", title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
-    { key: "transaction-rate", title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
+    { key: "load-overview", legendLabel: "Metric", title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
+    { key: "request-overview", legendLabel: "Metric", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
+    { key: "request-duration", legendLabel: "Request", title: "Response time per request", series: requests.map(n=>times(n)) },
+    { key: "request-rate", legendLabel: "Request", title: "RPS per request", series: requests.map(n=>rates(n)) },
+    { key: "transaction-duration", legendLabel: "Transaction", title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
+    { key: "transaction-rate", legendLabel: "Transaction", title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
     ...(custom.length ? [
-      { key: "custom-duration", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
-      { key: "custom-rate", title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
+      { key: "custom-duration", legendLabel: "Sample", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
+      { key: "custom-rate", legendLabel: "Sample", title: "Custom samples per second", series: custom.map(n => rates(n, "custom")) },
     ] : []),
-    { key: "network", title: "Network throughput", series: network },
-    { key: "cpu", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
-    { key: "memory", title: "Resident memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
-    { key: "error-types", title: "Errors by type", series: errorSeries },
+    { key: "network", legendLabel: "Direction", title: "Network throughput", series: network },
+    { key: "cpu", legendLabel: "Process", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
+    { key: "memory", legendLabel: "Process", title: "Resident memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
+    { key: "error-types", legendLabel: "Error", title: "Errors by type", series: errorSeries },
   ] };
 }
 

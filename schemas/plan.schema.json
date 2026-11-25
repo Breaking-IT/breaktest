@@ -77,6 +77,15 @@
           "description": "The hard stop of the run: users still busy then stop where they are. The run ends\nearlier when every user has finished.",
           "$ref": "#/$defs/Duration"
         },
+        "maxUsers": {
+          "description": "Maximum concurrent users across all flow entries during the load run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "profile": {
           "description": "Profile every flow of this test runs with. Defaults to the default profile.",
           "type": [
@@ -313,7 +322,7 @@
           ]
         },
         "maxUsers": {
-          "description": "Open model: most users alive at once, at least 1; arrivals beyond it are dropped and\ncounted.",
+          "description": "Maximum concurrent users for this flow entry. Closed users wait for capacity.\nOpen arrivals without capacity are dropped and counted.",
           "type": [
             "integer",
             "null"

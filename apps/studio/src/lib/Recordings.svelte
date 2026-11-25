@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   // The store of recordings against the plan: recordings nothing uses, ids that are shared
   // by copies, and ids without a recording.
   import type { Backend } from "./backend";
@@ -84,10 +85,8 @@
 
         {#if status.stored.length}
           <section>
-            <label>Browse recording <select bind:value={selected}>
-              <option value="">Select an exchange</option>
-              {#each status.stored as [id]}<option value={id}>{status.labels?.[id] ?? id} · {id}</option>{/each}
-            </select></label>
+            <label>Browse recording <Dropdown aria-label="Browse recording" bind:value={selected}
+              options={[{value:"", label:"Select an exchange"}, ...status.stored.map(([id]) => ({value:id, label:(status?.labels?.[id] ?? id) + " · " + id}))]} /></label>
             {#if recording}
               <p class="dim small">{recording.source} · {recording.startedAt}</p>
               <div class="heading"><button aria-pressed={side === "request"} onclick={() => side = "request"}>Request</button><button aria-pressed={side === "response"} onclick={() => side = "response"}>Response</button></div>

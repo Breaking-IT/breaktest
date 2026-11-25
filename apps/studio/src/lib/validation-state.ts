@@ -604,8 +604,8 @@ export function isCommand(value: unknown): value is WireCommand {
 }
 
 /** The policy `bt validate --on-error` takes. */
-export function onErrorPolicy(options: ValidationOptions): "stopTest" | "continue" {
-  return options.onError === "stop" ? "stopTest" : "continue";
+export function onErrorPolicy(options: ValidationOptions): ValidationOptions["onError"] {
+  return options.onError;
 }
 
 // ---- Kept between sessions --------------------------------------------------------------

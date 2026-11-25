@@ -1,5 +1,5 @@
-import type { RunDetail } from "./backend.ts";
-import { runSeries, type Series, type Unit } from "./live-chart.ts";
+import type { RunDetail, Tick } from "./backend.ts";
+import { autoChartInterval, runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
 const colors = [
@@ -18,22 +18,32 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"custom-duration"}, {key:"custom-rate"},
 ];
 
+export async function refineComparisonRun(run:RunDetail, width:number, query:(end:number)=>Promise<{ticks:Tick[];width:number}>) {
+  const end = run.ticks.at(-1)?.seconds ?? 0;
+  if (!end || width >= run.intervalSeconds) return run;
+  try {
+    const chart = await query(end);
+    return {...run, ticks:chart.ticks, intervalSeconds:chart.width};
+  } catch {
+    return run;
+  }
+}
+
 export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval = 0) {
   const nativeWidth = Math.max(...runs.map(run => run.intervalSeconds));
   const chartsFor = (run: RunDetail, width: number) =>
-    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {measuredIntervals:true});
-  const defaults = runs.map(run => chartsFor(run, 0));
-  const autoWidth = Math.max(...defaults.map(graph => graph.width));
+    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {alreadyBucketed:width === run.intervalSeconds, measuredIntervals:true});
+  const autoWidth = Math.max(nativeWidth, ...runs.map(run => autoChartInterval(run.ticks)));
   const width = Math.max(interval || autoWidth, nativeWidth);
-  const graphs = runs.map((run, index) => {
-    const graph = defaults[index].width === width ? defaults[index] : chartsFor(run, width);
+  const graphs = runs.map(run => {
+    const graph = chartsFor(run, width);
     return {...graph, ends: graph.starts.length ? [...graph.starts.slice(1), graph.end] : []};
   });
   const axis = graphs.reduce((a, b) => a.end >= b.end && a.times.length ? a : b);
   const pairCharts = (order: typeof chartOrder) => order.flatMap(({key, unit, title}) => {
     const panels = graphs.map(graph => graph.charts.find(chart => chart.key === key));
-    const heading = title ?? panels.find(panel => panel !== undefined)?.title;
-    if (!heading) return [];
+    const panel = panels.find(panel => panel !== undefined);
+    if (!panel) return [];
     const byName = panels.map((panel, index) => new Map(
       (graphs[index].times.length ? panel?.series ?? [] : [])
         .filter(series => unit === undefined || series.unit === unit)
@@ -52,7 +62,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
         comparison: {group:name, side: side === 0 ? 0 : 1, starts},
       }];
     }));
-    return [{title: heading, series}];
+    return [{key, title: title ?? panel.title, legendLabel: panel.legendLabel, series}];
   });
   return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
 }

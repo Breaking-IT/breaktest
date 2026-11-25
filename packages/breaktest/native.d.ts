@@ -29,6 +29,8 @@ declare module "breaktest/native" {
         "thresholds"?: ReadonlyArray<Threshold>;
         /** The hard stop of the run: users still busy then stop where they are. The run ends earlier when every user has finished. */
         "duration": Duration;
+        /** Maximum concurrent users across all flow entries during the load run. */
+        "maxUsers"?: number | null;
         /** Profile every flow of this test runs with. Defaults to the default profile. */
         "profile"?: string | null;
         /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
@@ -78,7 +80,7 @@ declare module "breaktest/native" {
         "pacing"?: (Pacing) | (null);
         /** Open model: `even` spacing (default) or `random` arrivals. */
         "arrivals"?: (Arrivals) | (null);
-        /** Open model: most users alive at once, at least 1; arrivals beyond it are dropped and counted. */
+        /** Maximum concurrent users for this flow entry. Closed users wait for capacity. Open arrivals without capacity are dropped and counted. */
         "maxUsers"?: number | null;
         /** Start every iteration as a new user: no cookies, connections or TLS sessions kept. */
         "newUserEachIteration"?: boolean | null

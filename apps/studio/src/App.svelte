@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isFindShortcut, openLocalFind } from "./lib/local-find";
+  import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -637,13 +638,13 @@
   });
 
   // Appearance: follow the system, or a choice kept between sessions.
-  type Theme = "system" | "light" | "dark";
-  let theme = $state<Theme>((localStorage.getItem("bt-theme") as Theme) ?? "system");
+  import { themes, savedTheme, applyTheme, type Theme } from "./lib/themes";
+  let theme = $state<Theme>(savedTheme());
   $effect(() => {
-    if (theme === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = theme;
+    applyTheme(theme);
     localStorage.setItem("bt-theme", theme);
   });
+  let shareChartCursor = $state(true);
   let settingsOpen = $state(false);
   let directory = $state("");
   let proxy = $state("");
@@ -661,6 +662,7 @@
   async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
     recorderSettingsReady = false; recorderSettingsError = "";
+    shareChartCursor = $sharedCrosshair;
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
     try {
       const settings = await loadRecorderSettings();
@@ -687,6 +689,7 @@
     localStorage.setItem("bt-proxy", proxy.trim());
     defaultAgent = agentPreference;
     localStorage.setItem("bt-default-agent", defaultAgent);
+    setSharedCrosshair(shareChartCursor);
     theme = appearance; settingsOpen = false;
   }
   let runHistory = $state<ReturnType<typeof RunHistory>>();
@@ -742,10 +745,13 @@
       const model = formModel(source,node);
       if (!model || model.notes.length) return;
       const peaks = plannedPeaks(getIn(model.data, model.path));
-      plannedLoad = peaks.map(({model,peak}) => model === "closed"
-        ? `${Math.ceil(peak).toLocaleString()} max VUs`
+      const labels = peaks.map(({model,peak}) => model === "closed"
+        ? `${Math.ceil(peak).toLocaleString()} peak scheduled VUs`
         : `${peak.toLocaleString(undefined,{maximumSignificantDigits:4})} max new VUs/s`
-      ).join(" · ");
+      );
+      const limit = getIn(model.data, [...model.path, "maxUsers"]);
+      if (typeof limit === "number") labels.push(`${limit.toLocaleString()} VU test limit`);
+      plannedLoad = labels.join(" · ");
     }).catch(() => {});
     return () => {current = false;};
   });
@@ -1477,7 +1483,7 @@
     "import-har": () => (importing = "import"), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
-    "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
+    ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
     shortcuts: () => (help = true), license: showLicense,
@@ -2344,9 +2350,7 @@
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
     { id: "license", title: "License", hint: "the beta licence of BreakTest", run: showLicense },
-    { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
-    { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
-    { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
+    ...themes.map(({value, label}) => ({id:"theme-" + value, title:"Appearance: " + (value === "system" ? "Follow the system" : label), run:() => theme = value})),
     ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => { changeTest(id); openRun(); } })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
@@ -2630,7 +2634,8 @@
     <h2>Studio settings</h2>
     <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
     <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
-    <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[{value:"system",label:"System"},{value:"light",label:"Light"},{value:"dark",label:"Dark"}]} /></label>
+    <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
+    <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
     <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
     <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
@@ -2983,6 +2988,8 @@
   .preferences { width:min(440px,90vw); padding:20px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px }
   .preferences label { display:grid; gap:5px; margin:12px 0 6px }
   .preferences input,.preferences :global(.dropdown) { width:100%; box-sizing:border-box; padding:7px }
+  .preferences .crosshair-option { display:flex; align-items:center; gap:8px }
+  .preferences .crosshair-option input { width:auto }
   .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
   .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
   .preferences::backdrop { background:#0006 }

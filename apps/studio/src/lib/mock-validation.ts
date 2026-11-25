@@ -7,7 +7,7 @@ import type { EngineEvent, Sample } from "./backend.ts";
 export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime: boolean };
 
 /** The events of a validation of about `requests` requests, in order. Every seventh
- * transaction has a failing request; with `stopOnError` the first failure ends the list. */
+ * transaction has a failing request; with `stopOnError` the first failure ends that flow. */
 export function validationEvents(options: StreamOptions): EngineEvent[] {
   const events: EngineEvent[] = [{ type: "phase", message: "Connecting…" }];
   const flows = ["Browse", "Checkout"];
@@ -29,13 +29,14 @@ export function validationEvents(options: StreamOptions): EngineEvent[] {
     clock += ms + (options.thinkTime ? 250 : 1);
     return sample;
   };
-  const done = () => made >= options.requests || (options.stopOnError && errors > 0);
-  for (let flow = 0; !done(); flow++) {
-    events.push({ type: "flow", name: flows[flow % flows.length] });
+  const share = Math.ceil(options.requests / flows.length);
+  flowLoop: for (const [index, name] of flows.entries()) {
+    const count = Math.min(share, options.requests - index * share);
+    if (count <= 0) break;
+    events.push({ type: "flow", name });
     // Each flow: a share of the requests in transactions, then two requests outside any.
-    const share = Math.ceil(options.requests / flows.length);
-    const until = Math.min(options.requests, made + share);
-    while (made < until - 2 && !done()) {
+    const until = made + count;
+    while (made < until - 2) {
       transaction++;
       const group = { id: `tx-${transaction}`, name: `Step ${transaction}`, start: clock };
       const size = Math.min(2 + (transaction % 4), until - 2 - made);
@@ -48,8 +49,9 @@ export function validationEvents(options: StreamOptions): EngineEvent[] {
         if (!passes) { ok = false; errors++; if (options.stopOnError) break; }
       }
       events.push({ type: "sample", kind: "transaction", name: group.name, ok, status: 0, ms: clock - group.start, startMs: group.start, startEpochMs: epoch + group.start, sent: 0, received: 0, transaction: null, transactionId: group.id, error: ok ? null : "a request failed", url: null, requestHeaders: null, responseHeaders: null, responseBody: null });
+      if (!ok && options.stopOnError) continue flowLoop;
     }
-    for (let i = 0; i < 2 && !done(); i++) {
+    while (made < until) {
       const name = `Request ${made + 1}`;
       events.push({ type: "requestStart", name });
       events.push(request(name, true, null));

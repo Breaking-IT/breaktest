@@ -56,12 +56,18 @@
     const seconds = (best[0] - startMs) / 1000;
     return {seconds, us:best[1], time:timeLabel(seconds,startMs,absolute), ms:formatChartMetric(best[1]/1000,"ms",timingDecimals), ok:best[2] !== false};
   });
+  // Build the marker paths on the tick range so advancing the live clock only scales the layer.
+  const dotRange = $derived<TimeRange>(zoom ?? [0, axisEnd]);
+  const dotSpan = $derived(Math.max(0.025, dotRange[1] - dotRange[0]));
   const dots=$derived.by(()=>{
     const paths={ok:"",error:""};
     for(const [at,us,ok] of points){
       const seconds=(at-startMs)/1000;
       if(zoom && (seconds<zoom[0] || seconds>zoom[1]))continue;
-      paths[ok===false?"error":"ok"]+="M"+seconds.toFixed(3)+" "+us+"h0";
+      if(yZoom && (us < yZoom[0] || us > yZoom[1])) continue;
+      const cx = 640 * (seconds - dotRange[0]) / dotSpan;
+      // A nonzero segment with round caps stays visible in WebKit even for a single sample.
+      paths[ok===false?"error":"ok"] += `M${cx.toFixed(3)} ${us-(yZoom?.[0] ?? 0)}h0.01`;
     }
     return paths;
   });
@@ -83,9 +89,9 @@
       {/each}
       </g>
       <g clip-path={"url(#"+clip+")"}>
-        <g transform={`translate(${x(0)},${y(0)}) scale(${640/(range[1]-range[0])},${-pixelsPerUs})`}>
-          <path d={dots.ok} fill="none" stroke="#41ae86" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
-          <path d={dots.error} fill="none" stroke="#e35f61" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+        <g transform={`translate(65,252) scale(${dotSpan/(range[1]-range[0])},${-pixelsPerUs})`}>
+          <path d={dots.ok} stroke="#41ae86" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <path d={dots.error} stroke="#e35f61" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
         </g>
       </g>
       {#each ticks as tick}{#if tick.seconds <= range[1]}<line x1={x(tick.seconds)} x2={x(tick.seconds)} y1="252" y2="257"/><text x={x(tick.seconds)} y="279" text-anchor="middle">{tick.label}</text>{/if}{/each}

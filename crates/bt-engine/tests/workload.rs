@@ -468,6 +468,47 @@ fn max_users_holds_for_the_workload_whatever_the_number_of_workers() {
 }
 
 #[test]
+fn open_arrivals_share_test_capacity_with_closed_users() {
+    let slow =
+        common::flow("await vu.sleep('600ms'); await vu.get('/api/home', {name: 'Closed'});");
+    let arrive =
+        common::flow("await vu.sleep('500ms'); await vu.get('/api/home', {name: 'Open'});");
+    let summary = run(
+        "mixed-capacity",
+        &[("slow", slow), ("arrive", arrive)],
+        json!({
+            "duration": "5s", "maxUsers": 2, "flows": [
+                {"flow": "slow", "loops": 1},
+                {"flow": "arrive", "model": "open", "stages": [
+                    {"rate": 0, "hold": "100ms"}, {"rate": 100, "hold": "250ms"}, {"rate": 0}
+                ]}
+            ]
+        }),
+    );
+    assert_eq!(summary.max_users, 2);
+    assert_eq!(requests(&summary, "Closed"), 1);
+    assert_eq!(requests(&summary, "Open"), 1);
+    assert!(summary.dropped_arrivals > 0);
+}
+
+#[test]
+fn closed_users_wait_for_test_and_flow_capacity_across_workers() {
+    let flow = common::flow("await vu.sleep('50ms'); await vu.get('/api/home', {name: 'Visit'});");
+    for (test_max, flow_max, expected_peak) in [(3, 2, 3), (8, 1, 2)] {
+        let entry = |flow| json!({"flow": flow, "loops": 1, "stages": [{"users": 4}], "maxUsers": flow_max});
+        let plan = plan(
+            &[("a", flow.clone()), ("b", flow.clone())],
+            json!({"load": {"duration": "20s", "maxUsers": test_max, "flows": [entry("a"), entry("b")]}}),
+        );
+        let program = compile("closed-capacity", &plan);
+        let summary = bt_engine::run(Arc::new(program), &options().workers(4)).unwrap();
+        assert_eq!(requests(&summary, "Visit"), 8);
+        assert_eq!(summary.max_users, expected_peak);
+        assert_eq!(summary.dropped_arrivals, 0);
+    }
+}
+
+#[test]
 fn pacing_is_not_waited_after_the_last_iteration() {
     // Two iterations start one second apart; after the second the user is done at once.
     let summary = run(

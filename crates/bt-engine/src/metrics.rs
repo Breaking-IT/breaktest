@@ -224,6 +224,7 @@ impl Stats {
             "count": self.count,
             "errors": self.errors,
             "avgMs": self.mean_ms(),
+            "minMs": self.min_ms(),
             "p50Ms": self.percentile_ms(0.50),
             "p95Ms": self.percentile_ms(0.95),
             "p99Ms": self.percentile_ms(0.99),
@@ -1242,6 +1243,7 @@ mod timing_tests {
             row["avgMs"].as_f64().unwrap(),
             live_sum as f64 / 4.0 / 1000.0
         );
+        assert_eq!(row["minMs"].as_f64(), Some(0.0));
         assert!(row["p95Ms"].as_f64().unwrap() < 188.0);
     }
 }

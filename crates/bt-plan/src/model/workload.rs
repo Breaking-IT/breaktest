@@ -12,6 +12,10 @@ pub struct LoadTest {
     /// The hard stop of the run: users still busy then stop where they are. The run ends
     /// earlier when every user has finished.
     pub duration: Dur,
+    /// Maximum concurrent users across all flow entries during the load run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_users: Option<u32>,
     /// Profile every flow of this test runs with. Defaults to the default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -170,8 +174,8 @@ pub struct Workload {
     /// Open model: `even` spacing (default) or `random` arrivals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrivals: Option<Arrivals>,
-    /// Open model: most users alive at once, at least 1; arrivals beyond it are dropped and
-    /// counted.
+    /// Maximum concurrent users for this flow entry. Closed users wait for capacity.
+    /// Open arrivals without capacity are dropped and counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub max_users: Option<u32>,

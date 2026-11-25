@@ -646,6 +646,8 @@ declare module "breaktest" {
         tests: Readonly<Record<string, {
             /** Time to run the workload. */
             duration: Duration;
+            /** Maximum concurrent users across all flow entries. */
+            maxUsers?: number;
             /** Select a named environment for this run. */
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */

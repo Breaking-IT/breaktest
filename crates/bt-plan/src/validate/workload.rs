@@ -59,6 +59,14 @@ impl Checker<'_> {
                     );
                 }
             }
+            if test.max_users == Some(0) {
+                self.error(
+                    0,
+                    &at(&here, &["maxUsers"]),
+                    "out-of-range",
+                    "`maxUsers` must be at least 1",
+                );
+            }
             if test.duration.0.is_zero() {
                 self.error(
                     0,
@@ -165,6 +173,14 @@ impl Checker<'_> {
         if !test_duration.is_zero() && w.stages.len() > 1 && before_last >= test_duration {
             self.warning(0, &stages, "stages-beyond-duration", format!("the stages before the last take {}, and the test stops after {}; the last stage is never reached", crate::duration::format(before_last), crate::duration::format(test_duration)));
         }
+        if w.max_users == Some(0) {
+            self.error(
+                0,
+                &at(here, &["maxUsers"]),
+                "out-of-range",
+                "`maxUsers` must be at least 1",
+            );
+        }
         if w.is_open() {
             for (key, set) in [
                 ("loops", w.loops.is_some()),
@@ -174,9 +190,6 @@ impl Checker<'_> {
                 if set {
                     self.error(0, &at(here, &[key]), "workload", format!("`{key}` belongs to the closed model: an open flow's users each run the flow once; remove it, or remove `model: open`"));
                 }
-            }
-            if w.max_users == Some(0) {
-                self.error(0, &at(here, &["maxUsers"]), "out-of-range", "`maxUsers` must be at least 1: with 0 every arrival is dropped; leave it out for no limit");
             }
             if w.stages.is_empty() {
                 self.error(0, here, "stages", "an open flow needs `stages`, for example `stages: [{ rate: 2, ramp: \"5m\" }]` for two new users a second");
@@ -240,20 +253,13 @@ impl Checker<'_> {
                 );
             }
         } else {
-            for (key, set) in [
-                ("arrivals", w.arrivals.is_some()),
-                ("maxUsers", w.max_users.is_some()),
-            ] {
-                if set {
-                    self.error(
-                        0,
-                        &at(here, &[key]),
-                        "workload",
-                        format!(
-                            "`{key}` belongs to the open model; remove it or set `model: open`"
-                        ),
-                    );
-                }
+            if w.arrivals.is_some() {
+                self.error(
+                    0,
+                    &at(here, &["arrivals"]),
+                    "workload",
+                    "`arrivals` belongs to the open model; remove it or set `model: open`",
+                );
             }
             if w.loops == Some(0) {
                 self.error(

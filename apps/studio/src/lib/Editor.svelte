@@ -269,7 +269,8 @@
 </div>
 
 <style>
-  .code-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  /* Keep CodeMirror’s sticky panels inside the editor’s stacking context. */
+  .code-editor { isolation: isolate; height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .editor { container-type:inline-size; }
   .editor :global(.cm-panel.cm-search) {
     display:grid; align-items:center; justify-content:start;
