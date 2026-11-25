@@ -164,7 +164,7 @@ test('switching the model asks first only when set values would go', () => {
   assert.deepEqual(modelSwitchLoses({ flow: 'a', duration: '5m' }, 'open'), ['duration']);
   assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', stages: [{ rate: 1 }] }, 'closed'), []);
   assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'even', stages: [{ rate: 1 }] }, 'closed'), []);
-  assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'random', maxUsers: 5, stages: [{ rate: 2 }] }, 'closed'), ['arrivals', 'maxUsers', 'stages']);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'random', maxUsers: 5, stages: [{ rate: 2 }] }, 'closed'), ['arrivals', 'stages']);
   // Already that model: nothing goes.
   assert.deepEqual(modelSwitchLoses({ flow: 'a', loops: 3 }, 'closed'), []);
 });

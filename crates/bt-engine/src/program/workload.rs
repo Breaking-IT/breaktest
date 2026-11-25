@@ -4,6 +4,7 @@
 use super::*;
 
 pub struct LoadTest {
+    pub max_users: Option<u32>,
     /// The hard stop, counted from the start of the load (after the test's setup flows).
     pub duration: Duration,
     /// The profile the test names.
@@ -19,6 +20,7 @@ pub struct LoadTest {
 
 /// One flow of a test with its load.
 pub struct Workload {
+    pub max_users: Option<u32>,
     pub name: String,
     pub flow: String,
     pub shape: Shape,
@@ -58,7 +60,6 @@ pub enum Shape {
     Open {
         rate: RateSchedule,
         random: bool,
-        max_users: u32,
     },
 }
 
@@ -390,7 +391,6 @@ impl Compiler<'_> {
             Shape::Open {
                 rate: RateSchedule::stages(&w.stages, test_duration),
                 random: w.arrivals == Some(m::Arrivals::Random),
-                max_users: w.max_users.unwrap_or(u32::MAX),
             }
         } else {
             Shape::Closed {
@@ -407,6 +407,7 @@ impl Compiler<'_> {
             .and_then(|f| f.name.clone())
             .unwrap_or_else(|| w.flow.clone());
         Workload {
+            max_users: w.max_users,
             name: w.name.clone().unwrap_or(flow_name),
             flow: w.flow.clone(),
             shape,

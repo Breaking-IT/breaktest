@@ -1,5 +1,5 @@
 //! Conversational adapters for installed coding-agent CLIs.
-use super::{Bridge, private_dir, private_file};
+use super::{Bridge, private_dir};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -630,6 +630,48 @@ pub fn agent_new_chat(state: State<Bridge>, path: String, agent: String) -> Resu
     inner.chats.insert(id, chat);
     Ok(view)
 }
+fn attach_screenshot(agent: &str, file: &Path, args: &mut Vec<String>, instruction: &mut String) {
+    let filename = file.to_string_lossy();
+    match agent {
+        "codex" => args.extend(["--image".into(), filename.into_owned()]),
+        "opencode" => args.extend(["--file".into(), filename.into_owned()]),
+        _ => instruction.push_str(&format!(
+            "\nOpen the user's attached screenshot with your image or file reader: {filename}."
+        )),
+    }
+}
+
+fn screenshot_file(folder: &Path, encoded: &str) -> Result<tempfile::NamedTempFile, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if encoded.len() > LIMIT.div_ceil(3) * 4 {
+        return Err("Screenshot exceeds 16 MiB".into());
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Invalid screenshot data")?;
+    if bytes.len() > LIMIT {
+        return Err("Screenshot exceeds 16 MiB".into());
+    }
+    let suffix = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ".png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        ".jpg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        ".webp"
+    } else {
+        return Err("Expected a PNG, JPEG or WebP screenshot".into());
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix("screenshot-")
+        .suffix(suffix)
+        .tempfile_in(folder)
+        .map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 #[tauri::command]
 pub fn agent_stop(state: State<Bridge>, path: String, agent: String) -> Result<(), String> {
     if let Some(chat) = state.0.lock().unwrap().chats.get_mut(&key(&path, &agent)) {
@@ -645,8 +687,9 @@ pub fn agent_send(
     agent: String,
     prompt: String,
     new_chat: bool,
+    image: Option<String>,
 ) -> Result<Value, String> {
-    if prompt.trim().is_empty() || prompt.len() > 32768 {
+    if (prompt.trim().is_empty() && image.is_none()) || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
     }
     if !bt_plan::typescript::is_typescript(Path::new(&path)) {
@@ -658,6 +701,16 @@ pub fn agent_send(
     let executable = crate::agents::find(&agent)
         .and_then(|a| a.executable())
         .ok_or("The selected CLI was not found on PATH")?;
+    let root = Path::new(&path).parent().ok_or("Plan folder unavailable")?;
+    let folder = root.join(".bt");
+    if state.0.lock().unwrap().snapshot["path"] != path {
+        return Err("The open plan changed; send again from its chat".into());
+    }
+    private_dir(&folder)?;
+    let screenshot = image
+        .as_deref()
+        .map(|data| screenshot_file(&folder, data))
+        .transpose()?;
     let mut inner = state.0.lock().unwrap();
     if inner.snapshot["path"] != path {
         return Err("The open plan changed; send again from its chat".into());
@@ -682,31 +735,34 @@ pub fn agent_send(
     {
         return Err("The CLI did not return a session ID. Start a new chat to retry.".into());
     }
-    let root = Path::new(&path).parent().ok_or("Plan folder unavailable")?;
-    let folder = root.join(".bt");
-    private_dir(&folder)?;
     let engine = resolve_program(&super::super::engine())
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
     // Copilot accepts a caller-selected UUID for both new and resumed sessions.
     let resume = resume.or_else(|| (agent == "copilot").then(|| uuid::Uuid::new_v4().to_string()));
-    let args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
-    let context = folder.join(format!("context-{}.json", uuid::Uuid::new_v4()));
-    private_file(
-        &context,
-        serde_json::to_string(&json!({
+    let mut args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
+    let context = tempfile::Builder::new()
+        .prefix("context-")
+        .suffix(".json")
+        .tempfile_in(&folder)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_writer(
+        context.as_file(),
+        &json!({
             "file": inner.snapshot["file"], "selected": inner.snapshot["selected"]["label"],
             "diagnostics": inner.snapshot["checked"]["diagnostics"],
             "lastValidation": inner.snapshot["validation"]["summary"],
             "validationTarget": inner.snapshot["validationTarget"]
-        }))
-        .map_err(|e| e.to_string())?
-        .as_bytes(),
-    )?;
-    let instruction = format!(
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut instruction = format!(
         "{}\nCurrent validation selection: {}.",
-        instruction(&agent, &prompt, &path, root, &context, &engine),
+        instruction(&agent, &prompt, &path, root, context.path(), &engine),
         inner.snapshot["validationTarget"]
     );
+    if let Some(file) = &screenshot {
+        attach_screenshot(&agent, file.path(), &mut args, &mut instruction);
+    }
     let mut command = turn_command(&executable, &agent, &engine, root, args, instruction);
     command
         .stdin(Stdio::null())
@@ -720,10 +776,7 @@ pub fn agent_send(
     let baseline =
         edits::Snapshot::capture(root).map_err(|e| format!("Cannot back up project edits: {e}"))?;
     let started_ms = chrono::Utc::now().timestamp_millis();
-    let mut child = command.spawn().map_err(|e| {
-        let _ = fs::remove_file(&context);
-        e.to_string()
-    })?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let child = Arc::new(Mutex::new(child));
@@ -743,13 +796,12 @@ pub fn agent_send(
             chat.undo.remove(id);
         }
     }
-    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"text":"","activity":[],"error":null,"status":"running"}));
+    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running"}));
     chat.checkpoint(true);
     if let Some(error) = chat.storage_error.clone() {
         chat.stop();
         let _ = child.lock().unwrap().wait();
         chat.child = None;
-        let _ = fs::remove_file(&context);
         return Err(error);
     }
     let initial = chat.view();
@@ -833,7 +885,8 @@ pub fn agent_send(
         };
         let _ = stdout_thread.join();
         let diagnostic = stderr_thread.join().unwrap_or_default();
-        let _ = fs::remove_file(context);
+        drop(screenshot);
+        drop(context);
         let edits = baseline.finish();
         let mut inner = shared.0.lock().unwrap();
         if let Some(chat) = inner.chats.get_mut(&id) {
@@ -934,6 +987,46 @@ fn instruction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screenshot_flags_follow_the_session_and_precede_the_prompt() {
+        let root = Path::new("/project");
+        for (agent, flag) in [("codex", "--image"), ("opencode", "--file")] {
+            for session in [None, Some("session-id")] {
+                let engine = Path::new("/opt/bt");
+                let mut args = arguments(
+                    agent,
+                    engine,
+                    root,
+                    &root.join("breaktest.config.ts"),
+                    session,
+                )
+                .unwrap();
+                let mut prompt = "inspect".to_string();
+                attach_screenshot(agent, Path::new("/shot.png"), &mut args, &mut prompt);
+                let command = turn_command(engine, agent, engine, root, args, prompt);
+                let argv: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+                assert!(argv.ends_with(&[flag, "/shot.png", "--", "inspect"]));
+                if session.is_some() {
+                    assert_eq!(argv[argv.len() - 5], "session-id");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pasted_screenshot_keeps_original_bytes_for_the_turn() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let folder = tempfile::tempdir().unwrap();
+        let png = include_bytes!("../icons/32x32.png");
+        let file = screenshot_file(folder.path(), &STANDARD.encode(png)).unwrap();
+        let path = file.path().to_owned();
+        assert_eq!(path.extension().unwrap(), "png");
+        assert_eq!(fs::read(&path).unwrap(), png);
+        drop(file);
+        assert!(!path.exists());
+        assert!(screenshot_file(folder.path(), &STANDARD.encode(b"plain text")).is_err());
+    }
+
     fn chat() -> Chat {
         let mut c = Chat::default();
         c.turns

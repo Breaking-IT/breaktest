@@ -72,7 +72,7 @@ export function stagesOf(entry: any): { stages: any[]; written: boolean } {
 }
 
 const closedOnly = ["newUserEachIteration", "loops", "duration", "pacing"];
-const openOnly = ["arrivals", "maxUsers"];
+const openOnly = ["arrivals"];
 
 /** Switches a flow entry between the closed and the open model. Closed is the default and is
  * not written. Settings of the other model go, and the stages start again from a first stage

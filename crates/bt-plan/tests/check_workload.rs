@@ -271,6 +271,7 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
   "tests": {
     "load": {
       "duration": "10m",
+      "maxUsers": 0,
       "flows": [
         {
           "flow": "main",
@@ -317,7 +318,8 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
         },
         {
           "flow": "main",
-          "name": "limit"
+          "name": "limit",
+          "maxUsers": 0
         },
         {
           "flow": "main",
@@ -346,6 +348,8 @@ fn max_users_of_zero_and_rates_that_are_not_finite_are_errors() {
         errors,
         [
             ("out-of-range", "tests.load.flows[0].maxUsers"),
+            ("out-of-range", "tests.load.flows[4].maxUsers"),
+            ("out-of-range", "tests.load.maxUsers"),
             ("rate", "tests.load.flows[1].stages[0].rate"),
             ("rate", "tests.load.flows[2].stages[0].rampTo"),
             ("rate", "tests.load.flows[3].stages[0].rate"),

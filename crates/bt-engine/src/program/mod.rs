@@ -352,6 +352,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         tests.insert(
             id.clone(),
             LoadTest {
+                max_users: test.max_users,
                 thresholds: test.thresholds.clone(),
                 duration: test.duration.0,
                 profile: test.profile.clone(),

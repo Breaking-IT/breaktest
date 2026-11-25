@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   // Import a HAR recording: with a project open it becomes a new flow of that project (never a
   // new project); with none, a new project. Choose the file, the hosts, and how to shape it. Or
   // paste curl commands ("Copy as cURL"), which become a new project in one step.
@@ -501,11 +502,9 @@
         {#if origins.length}
           <div class="base-origin" class:custom={baseSelection === "custom"}>
             <label for="import-base-url">Base URL</label>
-            <select id="import-base-url" value={baseSelection} onchange={(event) => selectBase(event.currentTarget.value)}>
-              {#each origins as [host, origin] (origin)}<option value={origin} disabled={!hosts[host]}>{origin}</option>{/each}
-              <option value="custom">Custom URL…</option>
-              <option value="">Unset (use recorded URLs)</option>
-            </select>
+            <Dropdown id="import-base-url" aria-label="Base URL" value={baseSelection} onchange={selectBase}
+              options={[...origins.map(([host, origin]) => ({value:origin, label:origin, disabled:!hosts[host]})),
+                {value:"custom", label:"Custom URL…"}, {value:"", label:"Unset (use recorded URLs)"}]} />
             {#if baseSelection === "custom"}
               <input type="url" aria-label="Custom base URL" aria-invalid={!!baseProblem} spellcheck="false" bind:value={customBase} />
             {/if}
@@ -515,10 +514,9 @@
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
         <label class="row"><span>Preflight requests</span>
-          <select bind:value={separatePreflights}>
-            <option value={false}>Attach to originating request</option>
-            <option value={true}>Keep as separate OPTIONS requests</option>
-          </select>
+          <Dropdown aria-label="Preflight requests" value={separatePreflights ? "separate" : "attach"}
+            onchange={value => separatePreflights = value === "separate"}
+            options={[{value:"attach", label:"Attach to originating request"}, {value:"separate", label:"Keep as separate OPTIONS requests"}]} />
         </label>
         <label class="check" title="Keep request headers beginning with Sec-, such as Sec-Fetch-Mode and Sec-CH-UA. Sec-WebSocket-* handshake headers are always kept."><input type="checkbox" bind:checked={includeSecHeaders} /> Include Sec-* headers</label>
         <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>

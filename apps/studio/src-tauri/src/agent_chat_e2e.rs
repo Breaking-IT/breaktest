@@ -8,6 +8,7 @@
 //! BT_E2E_AGENTS=codex,claude cargo test -p bt-studio real_agents -- --ignored --nocapture
 //! ```
 use super::*;
+use crate::bridge::private_file;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};

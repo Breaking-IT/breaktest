@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { onMount } from "svelte";
   import { scriptSampleNames, comparisonOf, metricLabels, suggestedLimit, suggestionSamples, writeRule, type Metric, type RecentRun, type Rule, type SourceRule } from "./thresholds";
 
@@ -79,10 +80,9 @@
       <button type="button" aria-label="Close threshold grid" onclick={close}>×</button>
     </header>
     <div class="controls">
-      <label>Reference run <select value={reference ? runKey(reference) : ""} onchange={e => selectedRun = e.currentTarget.value} disabled={!runs.length}>
-        {#if !runs.length}<option value="">{loading ? "Loading runs…" : "No saved run with samples"}</option>{/if}
-        {#each runs as run}<option value={runKey(run)}>{run.name ?? test} · {new Date(run.at).toLocaleString()}{run.stopped ? " · Stopped" : ""}</option>{/each}
-      </select></label>
+      <label>Reference run <Dropdown aria-label="Reference run" value={reference ? runKey(reference) : ""} onchange={value => selectedRun = value} disabled={!runs.length}
+        placeholder={loading ? "Loading runs…" : "No saved run with samples"}
+        options={runs.map(run => ({value:runKey(run), label:(run.name ?? test) + " · " + new Date(run.at).toLocaleString() + (run.stopped ? " · Stopped" : "")}))} /></label>
       <label>Headroom (%) <input type="number" min="0" max="100" step="any" required bind:value={margin} /></label>
       <button type="button" disabled={loading} onclick={retry}>Refresh runs</button>
     </div>

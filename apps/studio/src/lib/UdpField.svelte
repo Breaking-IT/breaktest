@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import LocalFind from "./LocalFind.svelte";
   import type { Mode, UdpField } from "./udp-form";
   let { field, change, horizontal = false }: { field: UdpField; change: (mode: Mode, value?: string) => void; horizontal?: boolean } = $props();
@@ -15,9 +16,10 @@
 
 {#snippet actions()}
   {#if field.type === "data"}
-    <select class="format" aria-label={field.label + " format"} value={mode} onchange={e => choose(e.currentTarget.value as Mode)}>
-      <option value="text">{field.matchFormats ? "Contains text" : "Text"}</option>{#if field.matchFormats}<option value="exact">Exact text</option><option value="regex">Regular expression</option>{/if}<option value="hex">Hex bytes</option><option value="expression">TypeScript</option>
-    </select>
+    <Dropdown class="format" aria-label={field.label + " format"} value={mode} onchange={value => choose(value as Mode)}
+      options={[{value:"text", label:field.matchFormats ? "Contains text" : "Text"},
+        ...(field.matchFormats ? [{value:"exact", label:"Exact text"}, {value:"regex", label:"Regular expression"}] : []),
+        {value:"hex", label:"Hex bytes"}, {value:"expression", label:"TypeScript"}]} />
   {:else if field.type !== "code"}
     <button type="button" class="fx" class:active={mode === "expression"} aria-pressed={mode === "expression"} aria-label={'TypeScript expression for ' + field.label}
       title="Use a TypeScript expression" onclick={() => choose(mode === "expression" ? literal : "expression")}>ƒx</button>
@@ -34,20 +36,15 @@
   </div>
   <div class="value">
     {#if mode === "boolean"}
-      <select id={'udp-' + field.key} value={input} onchange={e => change(mode, e.currentTarget.value)}>
-        <option value="">{field.inherited ? hint : 'Default (' + hint + ')'}</option>
-        <option value="true">Yes</option><option value="false">No</option>
-      </select>
+      <Dropdown id={'udp-' + field.key} aria-label={field.label} value={input} onchange={value => change(mode, value)}
+        options={[{value:"", label:field.inherited ? hint : 'Default (' + hint + ')'}, {value:"true", label:"Yes"}, {value:"false", label:"No"}]} />
     {:else if field.key === "existingSessionAction" && mode !== "expression"}
-      <select id="udp-existingSessionAction" value={input} onchange={e => change(mode, e.currentTarget.value)}>
-        <option value="">{field.inherited ? hint : "Default (Reconnect)"}</option>
-        <option value="reconnect">Reconnect</option><option value="reuse">Reuse open socket</option><option value="fail">Fail if in use</option>
-      </select>
+      <Dropdown id="udp-existingSessionAction" aria-label={field.label} value={input} onchange={value => change(mode, value)}
+        options={[{value:"", label:field.inherited ? hint : "Default (Reconnect)"}, {value:"reconnect", label:"Reconnect"},
+          {value:"reuse", label:"Reuse open socket"}, {value:"fail", label:"Fail if in use"}]} />
     {:else if field.key === "response" && mode !== "expression"}
-      <select id="udp-response" value={input} onchange={e => change(mode, e.currentTarget.value)}>
-        <option value="">{field.inherited ? hint : "Default (Keep)"}</option>
-        <option value="keep">Keep</option><option value="discard">Discard after matching</option>
-      </select>
+      <Dropdown id="udp-response" aria-label={field.label} value={input} onchange={value => change(mode, value)}
+        options={[{value:"", label:field.inherited ? hint : "Default (Keep)"}, {value:"keep", label:"Keep"}, {value:"discard", label:"Discard after matching"}]} />
     {:else if field.type === "data" || mode === "expression" || field.key === "url"}
       <LocalFind editable label={field.label}><textarea data-variable-hints={mode === "hex" ? "off" : undefined} id={'udp-' + field.key} class:code={mode !== "text" || field.key === "url"} class:url={field.key === "url"}
         aria-describedby={field.help ? 'udp-help-' + field.key : undefined} bind:value={input} rows={field.type === "data" || field.key === "url" ? 3 : 1}
@@ -70,13 +67,13 @@
   .horizontal .caption { min-height: 0; margin: 0; padding-top: 7px; }
   .caption { display: flex; gap: 6px; align-items: center; margin-bottom: 5px; min-height: 23px; }
   label { font-size: 12px; flex: 1; }
-  .caption button, .field-actions button, .format { font-size: 11px; padding: 2px 5px; width: auto; color: var(--dim); }
+  .caption button, .field-actions button, .setting :global(.format) { font-size: 11px; padding: 2px 5px; width: auto; color: var(--dim); }
   .field-actions { display: flex; gap: 4px; padding-top: 3px; }
   .field-actions:empty { display: none; }
   .horizontal:has(.field-actions:empty) .value { grid-column: 2 / -1; }
   .fx { font-family: var(--mono); }
   .fx.active { color: var(--text); background: var(--panel); }
-  input, select, textarea { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
+  input, .value :global(.dropdown), textarea { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
   textarea { display: block; resize: vertical; padding: 6px 8px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; font: inherit; }
   textarea.code { font-family: var(--mono); font-size: 12px; }
   textarea.url { field-sizing: content; min-block-size: 4lh; max-block-size: 12lh; overflow-wrap: anywhere; }

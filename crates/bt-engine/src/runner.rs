@@ -11,7 +11,7 @@ use bt_sink::{Handover, Role, RunInfo, RunSink, Sink, Wants, WorkerSink};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod reporter;
@@ -222,6 +222,7 @@ pub fn run_controlled(
     // and must not mutate the plan or silently ignore an explicit test name.
     let validation_test = (options.validate && options.test.is_none()).then(|| {
         Arc::new(LoadTest {
+            max_users: None,
             thresholds: Vec::new(),
             duration: Duration::ZERO,
             profile: None,
@@ -234,6 +235,7 @@ pub fn run_controlled(
                 .keys()
                 .filter(|id| flow.is_none_or(|f| f == id.as_str()))
                 .map(|flow| Workload {
+                    max_users: None,
                     name: flow.clone(),
                     flow: flow.clone(),
                     shape: Shape::Closed {
@@ -358,9 +360,15 @@ pub fn run_controlled(
             }
         }
     }
-    // Users alive per workload, for `maxUsers`: one count shared by the workers, touched when
-    // a user of an open workload starts or ends.
-    let alive: Arc<[AtomicU32]> = test.workloads.iter().map(|_| AtomicU32::new(0)).collect();
+    let test_limit = test.max_users.map(worker::user_limit);
+    let limits: Arc<[worker::UserLimits]> = test
+        .workloads
+        .iter()
+        .map(|w| worker::UserLimits {
+            flow: w.max_users.map(worker::user_limit),
+            test: test_limit.clone(),
+        })
+        .collect();
     let gates: Option<Arc<[Gate]>> = (test.sequence && !options.validate).then(|| {
         tasks_of
             .iter()
@@ -584,7 +592,7 @@ pub fn run_controlled(
             scripts,
             users: next_user.clone(),
             gates: None,
-            alive: alive.clone(),
+            limits: limits.clone(),
             failure: Default::default(),
         };
         let local = tokio::task::LocalSet::new();
@@ -626,11 +634,11 @@ pub fn run_controlled(
                 stop.clone(),
                 test_name.clone(),
             );
-            let (validate, next_user, gates, alive) = (
+            let (validate, next_user, gates, limits) = (
                 options.validate,
                 next_user.clone(),
                 gates.clone(),
-                alive.clone(),
+                limits.clone(),
             );
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
@@ -689,7 +697,7 @@ pub fn run_controlled(
                     scripts,
                     users: next_user,
                     gates,
-                    alive,
+                    limits,
                     failure: Default::default(),
                 });
                 if events {

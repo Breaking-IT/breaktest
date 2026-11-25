@@ -44,9 +44,19 @@
   // Switching the model takes the other model's settings out: ask first when any were set.
   async function switchModel(i: number, model: 'closed' | 'open') {
     const lost = modelSwitchLoses(entries[i], model);
-    const names: Record<string, string> = { loops: 'loops', duration: 'user duration', pacing: 'pacing', stages: 'stages', arrivals: 'arrivals', maxUsers: 'max users' };
+    const names: Record<string, string> = { loops: 'loops', duration: 'user duration', pacing: 'pacing', stages: 'stages', arrivals: 'arrivals' };
     if (lost.length && !(await confirm(`Switch to the ${model} model? This removes the ${lost.map(k => names[k] ?? k).join(', ').replace(/, ([^,]*)$/, ' and $1')} of this flow entry.`))) return;
     act(() => setModel(data, entryPath(i), model), i);
+  }
+  function setMaxUsers(value: string, index?: number) {
+    act(() => {
+      const text = value.trim();
+      if (text && (!/^[1-9]\d*$/.test(text) || Number(text) > 4294967295)) {
+        throw new Error('Enter a whole number between 1 and 4,294,967,295.');
+      }
+      const parent = index === undefined ? path : entryPath(index);
+      return setValue(data, [...parent, 'maxUsers'], text ? Number(text) : '');
+    }, index);
   }
   function moveEntry(i: number, delta: number) {
     act(() => moveIn(data, [...path, 'flows'], i, i + delta));
@@ -82,6 +92,7 @@
         onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(data, [...path, 'duration'], v)); }} />
       <small class="dim">The hard stop of the run; the load is cut here.</small>
     </label>
+    <label><span>Max users</span><input class="short" inputmode="numeric" value={show(test.maxUsers)} placeholder="No limit" title="Maximum concurrent users across all flows" onchange={e => setMaxUsers(e.currentTarget.value)} /></label>
     <label><span>Profile</span>
       <Dropdown unset={test.profile == null} value={show(test.profile)} onchange={v => act(() => setValue(data, [...path, 'profile'], v))} options={[
         { value: '', label: defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)' },
@@ -96,7 +107,7 @@
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-  {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Virtual users" />{/if}
+  {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Scheduled virtual users" />{/if}
   {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
 
   <h4>Flows <span class="dim">({entries.length})</span></h4>
@@ -113,7 +124,7 @@
           {@const series = chart.series[i]}
           {@const points = [...series.points, ...series.tail]}
           <strong>{series.name}</strong>
-          <small class="dim">{series.note ? 'Up to ' : ''}{formatDuration(Math.max(0, (points.at(-1)?.[0] ?? 0) - (points[0]?.[0] ?? 0)))} · {points.reduce((peak, [,v]) => Math.max(peak,v), 0).toLocaleString()} max {model === 'closed' ? 'VUs' : 'VUs/s'}</small>
+          <small class="dim">{series.note ? 'Up to ' : ''}{formatDuration(Math.max(0, (points.at(-1)?.[0] ?? 0) - (points[0]?.[0] ?? 0)))} · {points.reduce((peak, [,v]) => Math.max(peak,v), 0).toLocaleString()} {model === 'closed' ? 'peak scheduled VUs' : 'max VUs/s'}</small>
         {:else}
         <span class="swatch" style:background={COLORS[i % COLORS.length]}></span>
         <Dropdown class="flow" aria-label="Flow" value={show(entry.flow)} onchange={v => act(() => setValue(data, [...at, 'flow'], v), i)} options={[
@@ -182,9 +193,9 @@
           <label><span>Arrivals</span>
             <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(data, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
           </label>
-          <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="no limit" title="Most users alive at once; arrivals beyond it are dropped and counted" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) throw new Error('Max users is a whole number of at least 1.'); return setValue(data, [...at, 'maxUsers'], v ? Number(v) : ''); }, i)} /></label>
         </div>
       {/if}
+      <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setMaxUsers(e.currentTarget.value, i)} /></label>
       {#if entryErrors[i]}<p class="error" role="alert">{entryErrors[i]}</p>{/if}
       {#if model === 'closed'}
         <label><span>New user each iteration</span>
