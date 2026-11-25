@@ -565,7 +565,7 @@ impl Recorder {
         end: std::time::SystemTime,
     ) -> serde_json::Value {
         let ms = match self.precision {
-            MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as f64,
+            MetricsPrecision::Milliseconds => bt_sink::rounded_millis(sample.elapsed) as f64,
             MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
         };
         let measured_start = sample
@@ -645,7 +645,7 @@ impl Recorder {
         event: Option<&str>,
     ) {
         let ticks = match self.precision {
-            MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as u64,
+            MetricsPrecision::Milliseconds => bt_sink::rounded_millis(sample.elapsed) as u64,
             MetricsPrecision::Microseconds => sample.elapsed.as_micros() as u64,
         };
         if let Some(batch) = &mut self.batch {
@@ -1182,7 +1182,7 @@ mod timing_tests {
         let mut second = Recorder::new(Default::default(), false, precision);
         first.window = Some(Default::default());
         second.window = Some(Default::default());
-        let durations = [0, 1001, 2007, 65537];
+        let durations = [0, 186_499, 186_500, 186_866];
         for (index, us) in durations.into_iter().enumerate() {
             let stats = crate::http::ResponseStats {
                 total_ms: us as f64 / 1000.0,
@@ -1204,7 +1204,10 @@ mod timing_tests {
         let scale = micros_per_tick(precision);
         assert_eq!(
             live_sum,
-            durations.iter().map(|us| us / scale * scale).sum::<u64>()
+            match precision {
+                MetricsPrecision::Milliseconds => 560_000,
+                MetricsPrecision::Microseconds => durations.iter().sum(),
+            }
         );
         first.merge(second);
         let elapsed = Duration::from_secs(5);
@@ -1212,7 +1215,7 @@ mod timing_tests {
         let stats = &entries[&key];
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
-        assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
+        assert!(stats.times.value_at_quantile(0.99) * scale < 188_000); // never includes the 1s overhead
         let summary = Summary {
             validation: false,
             max_users: 0,
@@ -1239,7 +1242,7 @@ mod timing_tests {
             row["avgMs"].as_f64().unwrap(),
             live_sum as f64 / 4.0 / 1000.0
         );
-        assert!(row["p95Ms"].as_f64().unwrap() < 66.0);
+        assert!(row["p95Ms"].as_f64().unwrap() < 188.0);
     }
 }
 

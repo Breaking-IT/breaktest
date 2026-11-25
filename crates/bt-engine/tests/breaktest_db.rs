@@ -259,7 +259,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
     assert!(
         custom_rows
             .iter()
-            .all(|row| row[3] == "Visit" && row[8] == "CUSTOM" && row[11] == 12)
+            .all(|row| row[3] == "Visit" && row[8] == "CUSTOM" && row[11] == 13)
     );
     // A failed request is stored with what was sent and received.
     let errors = post(

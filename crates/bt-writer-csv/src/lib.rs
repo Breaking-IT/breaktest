@@ -250,7 +250,11 @@ fn encode_into(
     if row.kind == Kind::Request || (row.kind == Kind::Custom && row.status != 0) {
         let _ = write!(out, "{}", row.status);
     }
-    let _ = write!(out, ",{},{},", us(row.elapsed), us(row.latency));
+    let elapsed = match precision {
+        Precision::Milliseconds => bt_sink::rounded_millis(row.elapsed),
+        Precision::Microseconds => row.elapsed.as_micros(),
+    };
+    let _ = write!(out, ",{elapsed},{},", us(row.latency));
     if let Some(connect) = row.connect {
         let _ = write!(out, "{}", us(connect));
     }
