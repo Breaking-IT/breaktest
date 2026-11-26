@@ -6,7 +6,7 @@ import {typescriptOutline} from '../src/lib/typescript-plan.ts';
 
 // What `bt import-jmx` writes for crates/bt-import/tests/fixtures/untranslated.jmx (a test in
 // bt-import keeps the two the same).
-const IMPORTED = readFileSync(new URL('./fixtures/untranslated.config.ts', import.meta.url), 'utf8');
+const IMPORTED = readFileSync(new URL('./fixtures/untranslated.flow.ts', import.meta.url), 'utf8');
 const SAMPLER = 'scripts/compute_totals-1e85b1be.groovy';
 const PRE = 'scripts/sign-91305e1d.groovy';
 const POST = 'scripts/keep_token-46ba23e7.groovy';

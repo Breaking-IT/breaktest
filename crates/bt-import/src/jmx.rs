@@ -93,6 +93,9 @@ pub struct Source {
     pub recorded: std::collections::HashMap<String, Recorded>,
     pub history: Vec<crate::recorded::Recording>,
     pub recording_warnings: Vec<String>,
+    /// The plan is correlated already (a NeoLoad project): its recordings are kept for the
+    /// requests that have one, without proposing correlations from them or keeping the others.
+    pub correlated: bool,
 }
 
 /// A recorded response.
@@ -296,6 +299,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
             recorded: Default::default(),
             history: Vec::new(),
             recording_warnings: Vec::new(),
+            correlated: false,
         });
     }
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
@@ -335,6 +339,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
         recorded: captures.active,
         history: captures.history,
         recording_warnings: captures.warnings,
+        correlated: false,
     })
 }
 

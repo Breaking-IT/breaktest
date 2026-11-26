@@ -189,11 +189,13 @@ fn archived_exchanges_are_available_offline_after_import() {
     let config_text = std::fs::read_to_string(config).unwrap();
     assert!(config_text.contains("followRedirects: true"));
     assert!(config_text.contains("followRedirects: false"));
-    assert!(
-        !std::fs::read_to_string(module)
-            .unwrap()
-            .contains("followRedirects")
-    );
+    for entry in std::fs::read_dir(module).unwrap() {
+        assert!(
+            !std::fs::read_to_string(entry.unwrap().path())
+                .unwrap()
+                .contains("followRedirects")
+        );
+    }
 
     assert_eq!(bt_import::recorded::stored(&store).len(), 6);
 }

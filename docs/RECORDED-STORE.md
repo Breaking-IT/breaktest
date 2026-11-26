@@ -12,6 +12,14 @@ Samplers with only an exchange ID import matching exchanges from current capture
 module calls receive distinct request IDs. Studio’s **Recordings** dialog lets you inspect
 a stored request or response before running the plan. Orphan cleanup preserves capture history.
 
+A NeoLoad import (`bt import-neoload`, Studio's import) keeps what NeoLoad recorded for each
+request it converts, in `recorded/history/` too: the request from `recorded-requests/req_<uid>.txt`
+(its request line, headers and body; the body from the project when the file has none), the
+status line and headers NeoLoad keeps in the project's configuration, and the body from the
+file `responsePageFileDescription` names in `recorded-responses/`. A request NeoLoad has no
+recording of gets no `id`. NeoLoad projects are correlated by hand already, so no correlation
+is proposed from these recordings.
+
 ## Where
 
 | Project | Store |

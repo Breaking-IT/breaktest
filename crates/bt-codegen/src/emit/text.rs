@@ -134,6 +134,32 @@ impl Emitter<'_> {
             ("time", 1) if literal(0).as_deref() == Some("/1000") => {
                 "String(Math.floor(Date.now() / 1000))".into()
             }
+            // A Java date pattern, which the runtime's `format` takes as it is.
+            ("time", 1) => format!("format(undefined, {})", argument(0)?),
+            ("randomString", 2) => {
+                let length = match number(0) {
+                    Some(n) => n.to_string(),
+                    None => format!("Number({})", argument(0)?),
+                };
+                let chars = argument(1)?;
+                format!(
+                    "Array.from({{ length: {length} }}, () => {chars}.charAt(Math.floor(Math.random() * {chars}.length))).join(\"\")"
+                )
+            }
+            // Character codes, decimal or 0x hex as JMeter's __char takes them.
+            ("char", count) if count > 0 => {
+                let codes = (0..count)
+                    .map(|i| {
+                        let raw = literal(i)?;
+                        let code = match raw.strip_prefix("0x").or(raw.strip_prefix("0X")) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                            None => raw.parse::<u32>().ok()?,
+                        };
+                        char::from_u32(code).map(|_| code.to_string())
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                format!("String.fromCharCode({})", codes.join(", "))
+            }
             ("lower", 1) => format!("String({}).toLowerCase()", argument(0)?),
             ("upper", 1) => format!("String({}).toUpperCase()", argument(0)?),
             ("base64", 1) => format!("btoa({})", argument(0)?),

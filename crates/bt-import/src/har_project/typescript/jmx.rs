@@ -68,8 +68,8 @@ fn keep_within(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Add the JMX's tests and its own profile to an existing manifest, with a separate flow module.
-/// Returns that module and the conversion report.
+/// Add the JMX's tests and its own profile to an existing manifest, each flow a module of its own
+/// in `flows/<import>/`. Returns that folder and the conversion report.
 pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf, Report), Error> {
     let config_path = manifest
         .canonicalize()
@@ -80,7 +80,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let tests = target.tests.as_ref().map_err(Clone::clone)?;
     let profiles = target.profiles.as_ref().map_err(Clone::clone)?;
     // A subsequent import into the same manifest must get a fresh set of recording ids.
-    let mut imported = crate::read_jmx(source, &original)?;
+    let mut imported = crate::read_jmx(source, &original, &crate::neoload::Options::default())?;
     let stem = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -97,7 +97,12 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         })
         .collect();
     let stem = stem.trim_matches('-');
-    let base = format!("jmx-{}", if stem.is_empty() { "import" } else { stem });
+    let kind = if crate::neoload::is_project(source) {
+        "neoload"
+    } else {
+        "jmx"
+    };
+    let base = format!("{kind}-{}", if stem.is_empty() { "import" } else { stem });
     let imported_tests = imported.plan["tests"]
         .as_object()
         .ok_or("the JMX has no runnable test")?;
@@ -111,6 +116,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         })
         .find(|name| {
             !root.join(format!("flows/{name}.ts")).exists()
+                && !root.join(format!("flows/{name}")).exists()
                 && !root.join(format!("imports/{name}")).exists()
                 && !profiles
                     .as_ref()
@@ -181,9 +187,13 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         script.file = relative;
     }
     let hints = crate::hints(&imported);
-    let emitted = bt_codegen::emit_project(&bt_codegen::ir::decode(&imported.plan)?, &hints)?;
+    let emitted = bt_codegen::emit_files(
+        &bt_codegen::ir::decode(&imported.plan)?,
+        &hints,
+        &format!("flows/{namespace}"),
+    )?;
     imported.report.manual = emitted.manual;
-    let generated = Config::read(&emitted.source)?;
+    let generated = Config::read(&emitted.config)?;
     let generated_tests = generated.tests?;
     let generated_profiles = generated
         .profiles?
@@ -191,36 +201,44 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let generated_profile = generated_profiles
         .value(&namespace)
         .ok_or("missing imported profile")?;
-    let module = emitted
-        .source
-        .rsplit_once("\nexport default defineProject(")
-        .ok_or("the import did not generate a project")?
-        .0
-        .replacen("import { defineProject, ", "import { ", 1);
-    let module_path = root.join(format!("flows/{namespace}.ts"));
-    let exports = emitted.flow_names.into_values().collect::<Vec<_>>();
-    if exports.iter().any(|name| target.names.contains(name)) {
+    let folder = root.join(format!("flows/{namespace}"));
+    if emitted
+        .flow_files
+        .keys()
+        .any(|name| target.names.contains(name))
+    {
         return Err("the generated flow names conflict with this project's bindings".into());
     }
     let mut edits = Edits::default();
-    edits.insert(target.add_import(&format!(
-        "import {{ {} }} from \"./flows/{namespace}\";",
-        exports.join(", ")
-    )));
+    let imports = emitted
+        .flow_files
+        .iter()
+        .map(|(export, file)| {
+            format!(
+                "import {{ {export} }} from \"./{}\";",
+                file.trim_end_matches(".ts")
+            )
+        })
+        .collect::<Vec<_>>();
+    edits.insert(target.add_import(&imports.join("\n")));
     edits.insert(append_members(tests, &generated_tests.members));
     add_profile(&target, &mut edits, &namespace, generated_profile)?;
     let updated = edits.apply(&original)?;
 
     let report_path = root.join(format!("imports/{namespace}/import-report.json"));
     let staged_config = root.join(format!(".{namespace}-manifest.tmp"));
-    let mut writes = vec![
-        (module_path.clone(), format!("{module}\n").into_bytes()),
+    let mut writes: Vec<(PathBuf, Vec<u8>)> = emitted
+        .modules
+        .into_iter()
+        .map(|(relative, source)| (root.join(relative), source.into_bytes()))
+        .collect();
+    writes.extend([
         (
             report_path,
             serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?,
         ),
         (staged_config.clone(), updated.as_bytes().to_vec()),
-    ];
+    ]);
     for (relative, bytes) in imported.files {
         let relative = asset_path(&namespace, &relative);
         if !hints.scripts.contains_key(&relative) {
@@ -263,5 +281,5 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
             crate::report::Outcome::Review(error.to_string()),
         );
     }
-    Ok((module_path, imported.report))
+    Ok((folder, imported.report))
 }

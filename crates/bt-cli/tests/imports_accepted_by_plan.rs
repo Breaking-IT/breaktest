@@ -107,7 +107,9 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     let old_main = std::fs::read_to_string(&open).unwrap();
     std::fs::write(&open, old_main.replacen("default: true, ", "", 1)).unwrap();
     let (module, report) = bt_import::import_typescript_into(&source, &open).unwrap();
-    assert_eq!(module, root.join("open/flows/jmx-scripts.ts"));
+    // Each flow a module of its own, in a folder of the import's own.
+    assert_eq!(module, root.join("open/flows/jmx-scripts"));
+    let module = module.join("users.ts");
     let script = report.scripts[0].file.as_str();
     assert!(script.starts_with("scripts/jmx-scripts/"));
     assert!(root.join("open").join(script).is_file());
@@ -121,7 +123,7 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     );
     assert!(root.join("open/data/jmx-scripts/customers.csv").is_file());
     let (second, _) = bt_import::import_typescript_into(&source, &open).unwrap();
-    assert_eq!(second, root.join("open/flows/jmx-scripts-2.ts"));
+    assert_eq!(second, root.join("open/flows/jmx-scripts-2"));
     assert_eq!(accepted(&open), 2);
     let (_, resolved) = bt_check::project(&open, Default::default(), &Default::default());
     let loaded = resolved.expect("merged project runs its TypeScript configuration");

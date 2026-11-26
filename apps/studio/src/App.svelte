@@ -7,11 +7,12 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
-  import { groupNotes, noteTarget } from "./lib/jmx-report";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newSingleFileProject } from "./lib/new-project";
+  import { starterLeftovers } from "./lib/starter-leftovers";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
@@ -54,6 +55,7 @@
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
   import HarWizard from "./lib/HarWizard.svelte";
+  import ImportReport from "./lib/ImportReport.svelte";
   import CorrelationRules from "./lib/CorrelationRules.svelte";
   import ExportPack from "./lib/ExportPack.svelte";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
@@ -565,6 +567,8 @@
   }
   /** What the agent bridge sees: the plan, the file in the editor and its live text, and the
    * unsaved text of the project's other files. */
+  /** This page load, for the bridge: a reload counts `revision` from 0 again. */
+  const bridgeSession = crypto.randomUUID();
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
     // The editor bridge needs response text and image metadata, not the image bytes.
@@ -573,7 +577,7 @@
       const { mimeType, size } = sample.responseImage;
       return { ...sample, responseImage: { mimeType, size } };
     });
-    return { validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -1258,30 +1262,63 @@
           clearTimeout(checkTimer);
           await recheck();
           await refreshFiles();
+          await collapseFlows();
           return;
         }
         await openPath(project);
         // openPath shows its own failures in the status line; here they are the import's.
         if (plan !== project) throw new Error(message || "it could not be read");
+        await collapseFlows();
       },
       show: (state) => (jmxImport = state),
     });
     if (converted) {
+      await offerStarterRemoval();
       jmx = { ...converted, source };
       translations = {};
       jmxOpen = true;
     }
   }
 
-  async function importJmx() {
+  // After an import: the New Project starter's example flow and default profile, while they are
+  // as the starter wrote them, offered for removal (`keep` per item).
+  let starterOffer = $state<{ items: { node: TypeScriptNode; keep: boolean }[]; done: () => void } | null>(null);
+  async function offerStarterRemoval() {
+    if (!plan || !editorProject) return;
+    let found: TypeScriptNode[];
+    try { found = starterLeftovers(await projectSources(), checked.outline); } catch { return; }
+    if (!found.length) return;
+    await new Promise<void>((done) => (starterOffer = { items: found.map((node) => ({ node, keep: false })), done }));
+  }
+  async function answerStarter(remove: boolean) {
+    const offer = starterOffer;
+    if (!offer) return;
+    starterOffer = null;
+    const nodes = remove ? offer.items.filter((item) => !item.keep).map((item) => item.node) : [];
+    try {
+      if (nodes.length) {
+        await queued(async () => removeTargets(nodes, await projectSources()));
+        offerUndo(`Removed the starter's ${nodes.map((n) => (n.kind === "flow" ? `${n.label} flow` : `${n.label} profile`)).join(" and ")}`, "");
+      }
+    } catch (error) { message = errorText(error); }
+    finally { offer.done(); }
+  }
+
+  async function importJmx(neoload = false) {
     let picked: string | null | undefined;
     try {
-      picked = await api?.pickJmx();
+      picked = await (neoload ? api?.pickNeoLoad() : api?.pickJmx());
     } catch (error) {
       jmxImport = { phase: "failed", source: "", error: `The file dialog failed: ${errorText(error)}` };
       return;
     }
     if (picked) await openJmx(picked);
+  }
+
+  /** After an import the explorer shows every flow collapsed: an import can bring many. */
+  async function collapseFlows() {
+    await tick();
+    outlineView?.collapseFlows();
   }
 
   /** Goes to the step a report note is about and closes the report. */
@@ -1331,12 +1368,19 @@
     return (jmx?.report.manual ?? []).flatMap((note, i) => (note.status === "todo" && scriptOfNote(note.reason) && !["running", "done"].includes(translations[i]?.status ?? "") ? [i] : []));
   }
 
+  /** The file of a report entry's marker, as the editor names it: "" for the project file. */
+  function noteFile(note: ManualNote): string | null {
+    if (note.file) return absOf(note.file) === plan ? "" : note.file;
+    return jmx?.module ? fileOf(jmx.module) : "";
+  }
+
   async function translateImportInChat() {
     if (!jmx || !translator || jmx.path !== plan) return;
-    const file = jmx.module ? fileOf(jmx.module) : nameOf(jmx.path);
+    const marked = [...new Set(jmx.report.manual.filter((n) => n.status === "todo" && scriptOfNote(n.reason)).map((n) => n.file).filter((f): f is string => !!f))];
+    const file = marked.length ? marked.join(", ") : jmx.module ? fileOf(jmx.module) : nameOf(jmx.path);
     if (!file) { message = "The imported flow is outside the open project"; return; }
     const project = jmx.path, agent = translator;
-    const prompt = `Translate all remaining JMeter script TODO(bt import) markers in ${JSON.stringify(file)} into working BreakTest TypeScript. Read each original script referenced by a marker and apply its behavior at every marked call site, including repeated uses of the same script. Keep the original script files. Leave any marker you cannot translate accurately and explain what it needs. Check the edited project offline and summarize the changes and remaining markers.`;
+    const prompt = `Translate all remaining JMeter script TODO(bt import) markers in ${marked.length > 1 ? `these files: ${file}` : JSON.stringify(file)} into working BreakTest TypeScript. Read each original script referenced by a marker and apply its behavior at every marked call site, including repeated uses of the same script. Keep the original script files. Leave any marker you cannot translate accurately and explain what it needs. Check the edited project offline and summarize the changes and remaining markers.`;
     jmxOpen = false;
     section = "design";
     assistantOpen = true;
@@ -1353,9 +1397,9 @@
     for (const i of queue) translations[i] = { status: "running", message: `Translating with ${agentName(agent)}…` };
     const one = async (i: number) => {
       const note = report.manual[i], script = scriptOfNote(note.reason)!;
-      const earlier = report.manual.slice(0, i).filter((n, j) => n.status === "todo" && j !== i && scriptOfNote(n.reason) === script).length;
+      const earlier = report.manual.slice(0, i).filter((n, j) => n.status === "todo" && j !== i && scriptOfNote(n.reason) === script && n.file === note.file).length;
       try {
-        const file = jmx?.module ? fileOf(jmx.module) : "";
+        const file = noteFile(note);
         if (file === null) throw new Error("The imported flow is outside the open project");
         const done = await translateMarker(file, script, (markers) => markers[earlier] ?? markers[0], agent);
         note.status = "translated";
@@ -1480,7 +1524,7 @@
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
-    "import-har": () => (importing = "import"), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
+    "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
@@ -2340,8 +2384,9 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, k6, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
-    { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: () => importJmx() },
+    { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files", run: () => (exportOpen = true) }] : []),
@@ -2766,7 +2811,9 @@
       } else {
         await openPath(imported);
       }
+      await collapseFlows();
       notes = importNotes;
+      await offerStarterRemoval();
     }}
   />
 {/if}
@@ -2796,88 +2843,39 @@
 {/if}
 
 {#if jmx && jmxOpen}
+  <ImportReport
+    imported={jmx}
+    {translations}
+    bind:translator
+    {chatAgents}
+    {agents}
+    {agentName}
+    translatable={translatable()}
+    canGo={(note) => !!noteTarget(checked.outline, note.path)}
+    onGo={goToNote}
+    onTranslate={translateEntries}
+    onTranslateAll={translateImportInChat}
+    onClose={() => (jmxOpen = false)}
+  />
+{/if}
+
+{#if starterOffer}
   <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="sheet jmx-report" role="dialog" tabindex="-1" aria-labelledby="jmx-report-title" onclick={(event) => event.stopPropagation()}>
-      <h3 id="jmx-report-title">Opened {jmx.source.split(/[\\/]/).pop()}</h3>
-      <p class="dim">Converted to <code>{jmx.path}</code>. The JMX is not changed; Save writes this plan.</p>
-      <p>{jmx.summary}</p>
-      {#if jmx.report.correlations?.length}
-        <details>
-          <summary><strong>Correlated from the recording</strong> <span class="dim">({jmx.report.correlations.length})</span></summary>
-          <ul>{#each jmx.report.correlations as line (line)}<li class="dim">{line}</li>{/each}</ul>
-        </details>
-      {/if}
-      {#each [["Needs review", jmx.report.review], ["Not converted", jmx.report.unsupported]] as [title, list] (title)}
-        {#if (list as ImportNote[]).length}
-          <h4>{title} ({(list as ImportNote[]).length})</h4>
-          {#each groupNotes(list as ImportNote[]) as group (group.element + group.reason)}
-            <details open={groupNotes(list as ImportNote[]).length <= 3}>
-              <summary><strong>{group.element}</strong> · {group.reason} <span class="dim">({group.notes.length})</span></summary>
-              <ul class="jmx-notes">
-                {#each group.notes as note, i (i)}
-                  {@const target = noteTarget(checked.outline, note.path)}
-                  <li>
-                    {#if target}<button class="link" onclick={() => goToNote(note)} title="Go to this step">{note.path}</button>
-                    {:else}<span class="dim">{note.path}</span>{/if}
-                  </li>
-                {/each}
-              </ul>
-            </details>
-          {/each}
-        {/if}
+    <div class="sheet starter-offer" role="dialog" tabindex="-1" aria-labelledby="starter-offer-title" onclick={(event) => event.stopPropagation()} onkeydown={(event) => { if (event.key === "Escape") void answerStarter(false); }}>
+      <h3 id="starter-offer-title">Remove the starter example?</h3>
+      <p class="dim">The project still has the example New Project created, unchanged. Undo brings it back.</p>
+      {#each starterOffer.items as item (item.node.kind)}
+        <label class="starter-item">
+          <input type="checkbox" checked={!item.keep} onchange={(event) => (item.keep = !event.currentTarget.checked)} />
+          {#if item.node.kind === "flow"}<span><strong>{item.node.label}</strong> flow <span class="dim">— {item.node.file}, and the smoke test that runs it</span></span>
+          {:else}<span><strong>{item.node.label}</strong> profile <span class="dim">— the starter's default profile</span></span>{/if}
+        </label>
       {/each}
-      {#if jmx.report.manual?.length}
-        <h4>In the TypeScript ({jmx.report.manual.length})</h4>
-        <p class="dim">Each is marked where it stands with a <code>TODO(bt import)</code> or <code>REVIEW(bt import)</code> comment; search the project for <code>(bt import)</code>.</p>
-        {@const open = translatable()}
-        {#if chatAgents.length && open.length}
-          <div class="translate-row">
-            {#if chatAgents.length > 1}
-              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={chatAgents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
-            {/if}
-            <button onclick={translateImportInChat} disabled={!translator || Object.values(translations).some(t => t.status === "running")}>Translate all {open.length} script marker{open.length === 1 ? "" : "s"} in chat</button>
-            <span class="dim">Opens Agent Chat with the imported file and starts translating the remaining markers.</span>
-          </div>
-        {/if}
-        {#each [["todo", "To translate"], ["translated", "Translated"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
-          {@const marked = jmx.report.manual.map((note, i) => ({ note, i })).filter(({ note, i }) => note.status === status || (status === "translated" && note.status === "todo" && translations[i]?.status === "done"))}
-          {#if marked.length}
-            <details open={marked.length <= 10 || status === "todo"}>
-              <summary><strong>{title}</strong> <span class="dim">({marked.length})</span></summary>
-              <ul class="jmx-notes">
-                {#each marked as { note, i } (i)}
-                  {@const t = translations[i]}
-                  <li>
-                    <strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span>
-                    {#if note.status === "todo" && agents.includes(translator) && scriptOfNote(note.reason) && t?.status !== "running"}
-                      <button class="link" onclick={() => translateEntries([i])} disabled={!translator}>{t?.status === "failed" ? "Try again" : "Translate"} with {agentName(translator)}</button>
-                    {/if}
-                    {#if t}
-                      <div class="translation" class:bad={t.status === "failed"} role={t.status === "failed" ? "alert" : "status"}>
-                        {#if t.status === "failed"}<pre class="jmx-error">{t.message}</pre>{:else}<span class:dim={t.status === "running"}>{t.message}</span>{#if t.notes}<span class="dim"> {t.notes}</span>{/if}{/if}
-                      </div>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            </details>
-          {/if}
-        {/each}
-      {/if}
-      {#if jmx.report.scripts.length}
-        <h4>Scripts ({jmx.report.scripts.length})</h4>
-        <p class="dim">The original scripts are saved in the project under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated{agents.length ? " (Translate, above, or right-click the step in the explorer)" : ""}.</p>
-        <ul class="jmx-notes jmx-scripts">
-          {#each jmx.report.scripts as script (script.file)}
-            <li>
-              <code>{script.file.replace(/^scripts\//, "")}</code>
-              <span class="dim">{script.language}, {script.lines} line{script.lines === 1 ? "" : "s"}{script.uses > 1 ? `, used ${script.uses}×` : ""}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      <div class="sheet-actions"><button class="primary" onclick={() => (jmxOpen = false)}>OK</button></div>
+      <div class="sheet-actions">
+        <button onclick={() => answerStarter(false)}>Keep</button>
+        <button class="primary" onclick={() => answerStarter(true)} disabled={starterOffer.items.every((item) => item.keep)}>Remove</button>
+      </div>
     </div>
   </div>
 {/if}
@@ -3176,24 +3174,15 @@
   }
 
   .jmx-report { width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow-y: auto; user-select: text; }
-  .jmx-report h4 { margin: 16px 0 6px; font-size: 13px; }
   .jmx-report p { margin: 0 0 8px; }
-  .jmx-report code { overflow-wrap: anywhere; }
   .jmx-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--bad); font-size: 12px; user-select: text; }
-  .jmx-report details { margin: 0 0 6px; }
-  .jmx-report summary { cursor: pointer; font-size: 13px; }
-  .jmx-notes { list-style: none; margin: 4px 0 8px; padding-left: 16px; font-size: 12px; }
-  .jmx-scripts li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 2px 0; }
-  .jmx-notes li { padding: 1px 0; }
-  .translate-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
-  .translate-row .dim { font-size: 11px; flex-basis: 100%; }
-  .translation { margin: 2px 0 6px; }
-  .translation .jmx-error { max-height: 240px; overflow: auto; }
-  .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
-  .jmx-report .link:hover { text-decoration: underline; }
   .license { width: min(720px, calc(100vw - 48px)); }
   .license pre { max-height: calc(100vh - 200px); overflow: auto; margin: 0; white-space: pre-wrap; font-size: 12px; line-height: 1.5; user-select: text; }
   .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .starter-offer { width: min(460px, calc(100vw - 48px)); }
+  .starter-offer p { margin: 0 0 12px; font-size: 12.5px; }
+  .starter-item { display: flex; gap: 8px; align-items: baseline; margin: 0 0 8px; font-size: 13px; }
+  .starter-offer .sheet-actions { gap: 8px; }
 
   dl {
     display: grid;

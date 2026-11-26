@@ -8,8 +8,26 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 `bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
 passes `bt check`.
 
-Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans and k6
-scripts. In an open project, choose **k6 script** and **Import into project** to add the
+Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans, NeoLoad
+projects and k6 scripts. A NeoLoad project (its `.nlp` file, its folder, or a ZIP export)
+converts like a JMeter plan: each User Path becomes a flow, containers transactions, page
+resources parallel requests, shared containers functions the flows call, If/While/Switch
+conditions, loops, forks and multipart uploads their TypeScript counterparts, WebSocket
+channels and messages `vu.wsConnect`, `vu.wsSend` and `vu.wsClose` calls, and generated
+variables (random numbers and strings, UUIDs, dates, counters, lists) values set each
+iteration. A generated value NeoLoad renews at each use or request (as its current-date
+variables do by default) is computed where it is used; dates keep their pattern, epoch
+milliseconds and offsets in milliseconds up to years. JavaScript actions are kept as scripts
+to translate, marked `TODO(bt import)`. A JMX or NeoLoad import writes each flow as a module
+of its own in `flows/` (in `flows/<import>/` when added to an open project), what the flows
+share (header sets, shared transactions, data sources) in `shared.ts` beside them, and the
+tests and profiles in `breaktest.config.ts`. What NeoLoad recorded for a request (the request
+as sent, the response's status, headers and body) becomes that request's recording, as a HAR
+import's do; see [RECORDED-STORE.md](RECORDED-STORE.md).
+The import report lists what has no place in the project, such as TCP custom actions and
+catch containers, and what to check, such as encrypted password variables, which need their
+value set in the profile. A JMX import converts the BreakTest WebSocket samplers (Connect,
+Send/Wait and Close) the same way. In an open project, choose **k6 script** and **Import into project** to add the
 converted flow and its workloads. Direct HTTP calls appear as request steps. The importer
 drops unused response assignments and folds adjacent status and body-contains checks,
 header extractions, and text-only JSON selectors into the request. JavaScript that uses

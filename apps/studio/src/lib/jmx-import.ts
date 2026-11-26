@@ -35,7 +35,7 @@ export async function importJmxFile(source: string, steps: JmxImportSteps): Prom
   try {
     converted = await steps.convert(source);
   } catch (error) {
-    steps.show({ phase: "failed", source, error: errorText(error).trim() || "The JMX could not be converted." });
+    steps.show({ phase: "failed", source, error: errorText(error).trim() || "The file could not be converted." });
     return null;
   }
   try {

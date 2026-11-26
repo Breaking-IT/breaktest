@@ -226,12 +226,12 @@ impl Emitter<'_> {
             line(out, depth, "}");
         } else {
             let shared = self.symbol(&format!("{variable} counter"), "counter");
-            self.declarations.borrow_mut().push(format!("// The count of counter \"{variable}\", shared by the users that run in one JavaScript runtime.\nlet {shared}: number | undefined;\n"));
+            self.declarations.borrow_mut().push(format!("// The count of counter \"{variable}\", shared by the users that run in one JavaScript runtime.\nconst {shared}: {{ value?: number }} = {{}};\n"));
             self.mark(out, depth, Status::Approximated, "counter", &format!("JMeter shares counter \"{variable}\" between all users; here only the users of one engine worker share it, so with more workers values repeat"));
             line(out, depth, "{");
-            line(out, depth + 1, &format!("const last = {shared};"));
+            line(out, depth + 1, &format!("const last = {shared}.value;"));
             line(out, depth + 1, &format!("const value = {next};"));
-            line(out, depth + 1, &format!("{shared} = value;"));
+            line(out, depth + 1, &format!("{shared}.value = value;"));
             line(out, depth + 1, &format!("{target} = {shown};"));
             line(out, depth, "}");
         }

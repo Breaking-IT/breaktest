@@ -33,10 +33,11 @@ fn a_jmx_becomes_a_typescript_project_beside_itself_and_a_second_import_takes_a_
     std::fs::copy(fixture("customers.csv"), dir.join("customers.csv")).unwrap();
     let (config, imported) = bt_import::import_typescript_beside(&classic).unwrap();
     assert_eq!(config, dir.join("classic-plan/breaktest.config.ts"));
-    assert!(
-        std::fs::read_to_string(&config)
-            .unwrap()
-            .contains("TODO(bt import)")
-    );
+    // Each flow a module of its own, the markers in them.
+    let flows: String = std::fs::read_dir(dir.join("classic-plan/flows"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(flows.contains("TODO(bt import)"), "{flows}");
     assert!(!imported.report.manual.is_empty());
 }

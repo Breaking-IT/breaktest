@@ -39,7 +39,9 @@ declare function hmac(algorithm: string, key: string | Uint8Array | ArrayBuffer,
  *  machine's time zone.
  * @example format(new Date(), "yyyy-MM-dd HH:mm:ss.SSS") */
 declare function format(date: Date | number | undefined, pattern: string): string;
-/** Shift the supplied local date or the current time by an ISO duration. */
+/** Shift the supplied local date or the current time by an ISO duration (`P1Y2M`, `P3D`,
+ *  `PT-2H`); years and months move the calendar, a day past a month's end becomes its last day.
+ *  An empty pattern gives Unix milliseconds. */
 declare function timeShift(pattern: string, amount: string, base?: string): string;
 
 /** Parse text written in Java pattern letters (machine's time zone unless the pattern has an

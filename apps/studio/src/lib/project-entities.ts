@@ -314,12 +314,23 @@ export function planFlowDeletion(sources: Sources, node: OutlineNode) {
     inspect(root);
   }
   let next = config;
-  for(const e of edits.sort((a,b)=>b.start-a.start)) next=next.slice(0,e.start)+e.text+next.slice(e.end);
+  for(const e of edits.sort((a,b)=>b.start-a.start)) {
+    next=next.slice(0,e.start)+e.text+next.slice(e.end);
+    if(!e.text) next=withoutBlankLine(next,e.start);
+  }
   const patches = deleteEntity({...sources,"":next},node);
   const manifest = patches.find(p=>p.file==="");
   if(manifest) manifest.before=config;
   else if(next!==config) patches.unshift(valid("",config,next));
   return {patches,removedTests,updatedTests};
+}
+
+/** `text` without the line around `at` when a removal left only white space on it. */
+export function withoutBlankLine(text: string, at: number): string {
+  const from = text.lastIndexOf("\n", at - 1) + 1;
+  const newline = text.indexOf("\n", at);
+  const to = newline < 0 ? text.length : newline + 1;
+  return from > 0 && text.slice(from, to).trim() === "" ? text.slice(0, from) + text.slice(to) : text;
 }
 
 export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
@@ -410,7 +421,7 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
     const rest = source.slice(0, start) + source.slice(end);
     if (token) {
       const i = token.getStart(root) - (pos ? end - start : 0);
-      return [valid(file, source, rest.slice(0, i) + rest.slice(i + 1))];
+      return [valid(file, source, withoutBlankLine(rest.slice(0, i) + rest.slice(i + 1), pos ? start : start - 1))];
     }
   }
   const remaining = source.slice(0, start) + source.slice(end);

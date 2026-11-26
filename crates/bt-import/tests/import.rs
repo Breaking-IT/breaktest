@@ -986,3 +986,37 @@ fn udp_samplers_emit_socket_options_binary_payloads_and_receive_steps() {
         assert!(ts.contains(option), "{option} missing from {ts}");
     }
 }
+
+#[test]
+fn breaktest_websocket_samplers_become_socket_calls() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<HeaderManager testclass="HeaderManager" testname="Headers"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">Origin</stringProp><stringProp name="Header.value">https://shop.test</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<WebSocketConnectSampler testclass="WebSocketConnectSampler" testname="Open"><stringProp name="sessionName">live</stringProp><stringProp name="url">wss://shop.test/live?u=${user}</stringProp><stringProp name="existingSessionAction">Reuse if connected</stringProp><collectionProp name="headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Token</stringProp><stringProp name="Header.value">${token}</stringProp></elementProp></collectionProp></WebSocketConnectSampler><hashTree/>
+<WebSocketSendWaitSampler testclass="WebSocketSendWaitSampler" testname="Hello"><stringProp name="sessionName">live</stringProp><stringProp name="action">Send only</stringProp><stringProp name="payload">hi ${user}</stringProp></WebSocketSendWaitSampler><hashTree/>
+<WebSocketSendWaitSampler testclass="WebSocketSendWaitSampler" testname="Ask"><stringProp name="sessionName">live</stringProp><stringProp name="action">Send and Wait</stringProp><stringProp name="waitMode">Message matching regular expression</stringProp><stringProp name="responsePattern">"ok":true</stringProp><stringProp name="payload">ask</stringProp><intProp name="waitTimeout">5000</intProp></WebSocketSendWaitSampler><hashTree/>
+<WebSocketCloseSampler testclass="WebSocketCloseSampler" testname="Bye"><stringProp name="sessionName">live</stringProp></WebSocketCloseSampler><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "sockets");
+    assert_eq!(imported.report.requests, 4);
+    assert!(
+        imported.report.unsupported.is_empty(),
+        "{:#?}",
+        imported.report.unsupported
+    );
+    let source = common::typescript(&imported.plan);
+    for expected in [
+        "await vu.wsConnect({",
+        r#"socketId: "live","#,
+        "url: `wss://shop.test/live?u=${vu.vars.user}`,",
+        r#"existingSessionAction: "reuse","#,
+        r#"headers: { "Origin": "https://shop.test", "X-Token": vu.vars.token },"#,
+        "payload: `hi ${vu.vars.user}`, waitForResponse: false",
+        r#"match: { regex: "\"ok\":true" },"#,
+        r#"timeout: "5s","#,
+        "await vu.wsClose({",
+    ] {
+        assert!(source.contains(expected), "{expected}\n{source}");
+    }
+}

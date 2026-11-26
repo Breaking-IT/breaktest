@@ -48,14 +48,16 @@ fn texts(request: &mut Map<String, Value>, visit: &mut dyn FnMut(Context, &mut S
     }
 }
 
-/// Applies the correlation rules to `plan` using the recorded responses, and takes the exchange
-/// ids out of the requests again.
+/// Gives the requests with a recording their ids, applies the correlation rules to `plan`
+/// using the recorded responses unless `propose` is false, and takes the exchange ids out of
+/// the requests again.
 pub(super) fn recorded(
     plan: &mut Value,
     recordings: &HashMap<String, Recorded>,
     report: &mut Report,
     recording_links: &mut Vec<(String, usize)>,
     namespace: &str,
+    propose: bool,
 ) {
     let mut requests = Vec::new();
     super::request::requests(plan, &mut requests);
@@ -75,6 +77,9 @@ pub(super) fn recorded(
             request.insert("id".into(), id.clone().into());
             recording_links.push((id, recorded.history_index));
         }
+    }
+    if !propose {
+        return;
     }
     let exchanges: Vec<Exchange> = requests
         .iter_mut()

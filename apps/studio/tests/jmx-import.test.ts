@@ -49,3 +49,13 @@ test('every rejection becomes text a person can read', () => {
   assert.equal(errorText({code: 2}), '{"code":2}');
   assert.equal(errorText(undefined), 'undefined');
 });
+
+test('a failure without text does not name JMX, since a NeoLoad project goes the same way', async () => {
+  const shown: JmxImportState[] = [];
+  await importJmxFile('/plans/shop-neoload.zip', {
+    convert: async () => { throw ' '; },
+    open: async () => {},
+    show: (state) => shown.push(state),
+  });
+  assert.deepEqual(shown[1], {phase: 'failed', source: '/plans/shop-neoload.zip', error: 'The file could not be converted.'});
+});
