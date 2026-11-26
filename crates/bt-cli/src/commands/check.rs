@@ -1,4 +1,5 @@
-//! `bt check`: a project's diagnostics, without running a flow.
+//! `bt check`: a project's diagnostics, without running a flow. `bt check-server` gives
+//! Studio the same check, request after request.
 use super::Format;
 use crate::{parameters, project};
 use bt_plan::Severity;
@@ -50,6 +51,20 @@ impl Check {
             }
         } else {
             status
+        }
+    }
+}
+
+/// Studio's side of the check: it has no V8 of its own, so it keeps this process running
+/// and asks it (`bt_plan::check_server`). Standard output is replies only.
+#[derive(clap::Args)]
+pub struct CheckServer {}
+
+impl CheckServer {
+    pub fn run(self) -> ExitCode {
+        match bt_check::serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => super::failed(error),
         }
     }
 }

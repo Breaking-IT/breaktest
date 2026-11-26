@@ -17,7 +17,7 @@ pub use record::{
     Aggregate, ChartWindow, Dashboard, RunRecord, RunStatus, ScatterPoint, Series,
     SeriesStatistics, Statistics, Totals, WindowStatistics,
 };
-pub use run::Run;
+pub use run::{Outcome, Run};
 use run::{detail, inspect};
 use serde_json::{Value, json};
 use std::{
@@ -190,7 +190,7 @@ pub fn log_page(root: &Path, id: &str, offset: u64) -> Result<Value, Error> {
     if !valid_id(id) || root.join(id).is_symlink() {
         return Err("Invalid run ID".into());
     }
-    let path = root.join(id).join(bt_engine::run_log::FILE);
+    let path = root.join(id).join(bt_sink::RUN_LOG_FILE);
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(json!({"lines":[],"next":null})),
         Ok(meta) if meta.is_file() && meta.len() == 0 => {

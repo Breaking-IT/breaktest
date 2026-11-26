@@ -1,6 +1,7 @@
 //! Plan format: the plan model, loading TypeScript and packed projects, and static checks.
 
 pub mod archive;
+pub mod check_server;
 pub mod diag;
 pub mod duration;
 mod error;

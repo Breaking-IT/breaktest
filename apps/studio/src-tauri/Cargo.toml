@@ -14,8 +14,6 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 tempfile.workspace = true
 chrono.workspace = true
-bt-agent.workspace = true
-bt-check.workspace = true
 bt-codegen.workspace = true
 bt-import.workspace = true
 bt-plan.workspace = true
@@ -31,6 +29,8 @@ uuid = { version = "1", features = ["v4"] }
 libc.workspace = true
 
 [dev-dependencies]
+# The tests of the k6 import resolve a configuration themselves; Studio asks the engine.
+bt-check.workspace = true
 bt-test-support.workspace = true
 
 [lints]

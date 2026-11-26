@@ -9,7 +9,6 @@ license-file.workspace = true
 
 [dependencies]
 bt-sink.workspace = true
-bt-engine.workspace = true
 bt-local-db.workspace = true
 bt-writer-db.workspace = true
 getrandom.workspace = true

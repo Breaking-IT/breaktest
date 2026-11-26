@@ -282,10 +282,24 @@ export function withTypeScript(api: Transport): Backend {
     }
     const result = assemble(snapshot, path, files, diagnostics);
     if (api.configurationCheck) {
-      result.diagnostics = await api.configurationCheck(
-        path,
-        Object.fromEntries(files.map((f) => [f, snapshot.get(f)!.text])),
-      );
+      // The engine evaluates the configuration. Without it (no `bt` beside Studio, or one
+      // that ended) the project stays open with what the interface finds itself.
+      try {
+        result.diagnostics = await api.configurationCheck(
+          path,
+          Object.fromEntries(files.map((f) => [f, snapshot.get(f)!.text])),
+        );
+      } catch (error) {
+        result.diagnostics.push({
+          severity: "error",
+          code: "engine",
+          message: `The engine could not check the configuration: ${error instanceof Error ? error.message : error}`,
+          file: path,
+          line: 0,
+          column: 0,
+          path: "",
+        });
+      }
     }
     return result;
   }

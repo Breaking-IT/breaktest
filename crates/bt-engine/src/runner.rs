@@ -197,7 +197,7 @@ pub fn run_selected(
 }
 
 /// Interactive Studio sends the selected scatter series on the existing control pipe.
-pub type ScatterSeries = (String, String, Option<String>);
+pub use bt_sink::ScatterSeries;
 pub type ScatterSubscription = tokio::sync::watch::Receiver<Option<ScatterSeries>>;
 pub fn scatter_channel() -> (
     tokio::sync::watch::Sender<Option<ScatterSeries>>,

@@ -10,6 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
+/// The run's compressed diagnostic log, in its results folder.
+pub const RUN_LOG_FILE: &str = "run-log.zst";
+
+/// A series of samples: its kind (`request`, `transaction` or `custom`), name and, for a
+/// request or custom sample, the transaction it ran in.
+pub type ScatterSeries = (String, String, Option<String>);
+
 /// What a result measures.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {

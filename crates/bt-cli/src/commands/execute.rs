@@ -681,7 +681,11 @@ fn execute(
         let saved = events.then(
             || serde_json::json!({"type":"savedRun","id":run.id(),"startMs":run.started_ms()}),
         );
-        if let Err(message) = run.finish(&outcome, stop.load(std::sync::atomic::Ordering::Relaxed))
+        let recorded = outcome
+            .as_ref()
+            .map(recorded_outcome)
+            .map_err(ToString::to_string);
+        if let Err(message) = run.finish(&recorded, stop.load(std::sync::atomic::Ordering::Relaxed))
         {
             unfinalized = true;
             // The catalog records an engine failure too; it is reported once, below.
@@ -732,5 +736,38 @@ fn execute(
         ExitCode::FAILURE
     } else {
         status
+    }
+}
+
+/// What a saved run's record keeps of the engine's summary.
+fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
+    use serde_json::json;
+    let mut fields = vec![
+        ("seconds", json!(summary.elapsed.as_secs_f64())),
+        ("metricsPrecision", json!(summary.metrics_precision)),
+        ("maxVus", json!(summary.max_users)),
+        ("scriptErrors", json!(summary.script_errors)),
+    ];
+    if !summary.thresholds.baseline.is_empty() {
+        fields.push(("thresholdBaseline", json!(summary.thresholds.baseline)));
+    }
+    if !summary.thresholds.results.is_empty() {
+        fields.push(("thresholds", json!(summary.thresholds.results)));
+    }
+    if let Some(custom) = summary.custom_series() {
+        fields.push(("customSeries", json!(custom)));
+    }
+    fields.push(("droppedArrivals", json!(summary.dropped_arrivals)));
+    fields.push(("interrupted", json!(summary.interrupted)));
+    bt_results::Outcome {
+        fields,
+        delivered: match &summary.written {
+            None => Err("missing writer outcome".into()),
+            Some(written) => written.as_ref().map(|_| ()).map_err(Clone::clone),
+        },
+        failed: summary.script_errors > 0
+            || summary.failure.is_some()
+            || matches!(summary.csv_written, Some(Err(_))),
+        thresholds_failed: summary.thresholds.results.iter().any(|rule| !rule.passed),
     }
 }

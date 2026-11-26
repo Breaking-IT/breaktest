@@ -321,7 +321,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
     let published = stage.join("published.run");
     fs::create_dir(&published).map_err(|e| e.to_string())?;
     fs::rename(stage.join(&target), published.join("data")).map_err(|e| e.to_string())?;
-    let log_name = bt_engine::run_log::FILE;
+    let log_name = bt_sink::RUN_LOG_FILE;
     let original = root.join(id).join(log_name);
     if fs::symlink_metadata(&original).is_ok_and(|m| m.is_file()) {
         fs::copy(original, published.join(log_name)).map_err(|e| e.to_string())?;
