@@ -16,6 +16,8 @@ use std::{
 use tauri::{AppHandle, Emitter, State};
 
 const MAX: u64 = 8 * 1024 * 1024;
+/// A snapshot holds the unsaved text of every changed file.
+const MAX_REPLY: u64 = 16 * 1024 * 1024;
 #[derive(Default)]
 struct Inner {
     snapshot: Value,
@@ -134,6 +136,77 @@ impl Bridge {
         Ok(())
     }
 }
+/// The state of the Studio that runs with the project of `plan` open, read over its bridge as
+/// the agent's MCP server reads it: a restarted Studio takes over the unsaved text of the
+/// window it replaces. `None` when no Studio published the project.
+pub fn running_snapshot(plan: &Path) -> Result<Option<Value>, String> {
+    let err = |e: std::io::Error| e.to_string();
+    let plan = bt_plan::load::resolve(plan).canonicalize().map_err(err)?;
+    let root = plan.parent().ok_or("Missing project folder")?;
+    let discovery = root.join(".bt/studio.json");
+    if !discovery.exists() {
+        return Ok(None);
+    }
+    // The project's own file, not a link out of its folder.
+    let discovery = discovery.canonicalize().map_err(err)?;
+    if !discovery.starts_with(root) {
+        return Err("Studio discovery is outside the project folder".into());
+    }
+    let meta = fs::metadata(&discovery).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err("Studio discovery must be readable only by its owner".into());
+        }
+    }
+    if meta.len() > MAX {
+        return Err("Studio discovery is too large".into());
+    }
+    let found: Value = serde_json::from_str(&fs::read_to_string(&discovery).map_err(err)?)
+        .map_err(|e| e.to_string())?;
+    let port = found["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port > 0)
+        .ok_or("Invalid Studio port")?;
+    let token = found["token"].as_str().ok_or("Missing Studio token")?;
+    let mut stream = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_secs(2),
+    )
+    .map_err(|e| format!("Studio bridge unavailable ({e})"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .map_err(err)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(8)))
+        .map_err(err)?;
+    writeln!(
+        stream,
+        "{}",
+        json!({"token":token,"method":"snapshot","params":{}})
+    )
+    .map_err(err)?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .take(MAX_REPLY + 1)
+        .read_line(&mut line)
+        .map_err(err)?;
+    if line.len() as u64 > MAX_REPLY {
+        return Err("Studio response too large".into());
+    }
+    let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    if let Some(error) = reply.get("error") {
+        return Err(error.to_string());
+    }
+    let snapshot = &reply["result"];
+    let open = snapshot["path"].as_str().ok_or("Missing Studio plan")?;
+    if Path::new(open).canonicalize().map_err(err)? != plan {
+        return Err("Studio has a different plan open".into());
+    }
+    Ok(Some(snapshot.clone()))
+}
 #[tauri::command]
 pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), String> {
     #[cfg(not(unix))]
@@ -206,6 +279,77 @@ mod tests {
                 "{method}"
             );
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_restarted_studio_reads_the_running_one_over_its_bridge() {
+        let root = bt_test_support::TestDir::new("bridge-snapshot");
+        let plan = root.join(bt_plan::typescript::MANIFEST);
+        fs::write(&plan, "").unwrap();
+        // No Studio published this project.
+        assert_eq!(running_snapshot(&plan), Ok(None));
+
+        // The running Studio's side: its bridge answers as `connection` does.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let path = plan.canonicalize().unwrap();
+        let snapshot = json!({"path":path,"file":path,"text":"unsaved","dirtyFiles":{}});
+        let mut inner = Inner {
+            token: "secret".into(),
+            snapshot: snapshot.clone(),
+            ..Default::default()
+        };
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let response = match request(&mut inner, &serde_json::from_str(&line).unwrap()) {
+                    Ok(result) => json!({"result":result}),
+                    Err(error) => json!({"error":error}),
+                };
+                writeln!(stream, "{response}").unwrap();
+            }
+        });
+        let folder = root.join(".bt");
+        private_dir(&folder).unwrap();
+        let discovery = folder.join("studio.json");
+        let publish = |token: &str| {
+            let _ = fs::remove_file(&discovery);
+            private_file(
+                &discovery,
+                json!({"port":port,"token":token}).to_string().as_bytes(),
+            )
+            .unwrap();
+        };
+        publish("secret");
+        assert_eq!(running_snapshot(&plan), Ok(Some(snapshot.clone())));
+        // The project folder names the same project.
+        assert_eq!(running_snapshot(&root), Ok(Some(snapshot)));
+
+        publish("guessed");
+        assert_eq!(running_snapshot(&plan), Err("\"Unauthorized\"".into()));
+        // Another project's Studio answers at this address.
+        let other = bt_test_support::TestDir::new("bridge-snapshot-other");
+        let elsewhere = other.join(bt_plan::typescript::MANIFEST);
+        fs::write(&elsewhere, "").unwrap();
+        private_dir(&other.join(".bt")).unwrap();
+        private_file(
+            &other.join(".bt/studio.json"),
+            json!({"port":port,"token":"secret"}).to_string().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            running_snapshot(&elsewhere),
+            Err("Studio has a different plan open".into())
+        );
+        // A discovery file others can read is not trusted.
+        use std::os::unix::fs::PermissionsExt;
+        publish("secret");
+        fs::set_permissions(&discovery, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            running_snapshot(&plan),
+            Err("Studio discovery must be readable only by its owner".into())
+        );
     }
     #[cfg(unix)]
     #[test]

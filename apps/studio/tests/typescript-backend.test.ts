@@ -83,3 +83,20 @@ test("optimistic and fresh outlines agree across seeded structural edits",async(
    assert.deepEqual(tree,(await withTypeScript(transport).check(file,{[file]:code})).outline);
  }
 });
+
+test("the engine's diagnostics replace the interface's own; without the engine the project still opens", async () => {
+  const files: Record<string, string> = {
+    "/p/breaktest.config.ts": `import { defineProject } from "breaktest";\nimport { a } from "./flows/absent";\nexport default defineProject({ name: "Shop", tests: {} });\n`,
+  };
+  const readFile = async (path: string) => { if (!(path in files)) throw new Error(`missing ${path}`); return files[path]; };
+  const engine = [{ severity: "error" as const, code: "ts-import", message: "from the engine", file: "/p/breaktest.config.ts", line: 2, column: 1, path: "" }];
+  const asked: [string, Record<string, string>][] = [];
+  const checked = await withTypeScript({ readFile, configurationCheck: async (plan: string, buffers: Record<string, string>) => { asked.push([plan, buffers]); return engine; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  assert.deepEqual(asked, [["/p/breaktest.config.ts", files]]);
+  assert.deepEqual(checked.diagnostics, engine);
+
+  const alone = await withTypeScript({ readFile, configurationCheck: async () => { throw "cannot start the engine (bt): No such file or directory"; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  assert.equal(alone.name, "Shop");
+  assert.deepEqual(alone.diagnostics.map((d) => d.code), ["ts-import", "engine"]);
+  assert.equal(alone.diagnostics[1].message, "The engine could not check the configuration: cannot start the engine (bt): No such file or directory");
+});

@@ -25,6 +25,9 @@ struct Cli {
 enum Command {
     /// Check a project without running it: syntax, imports, references, files, values.
     Check(check::Check),
+    /// Answer Studio's project checks over standard input and output.
+    #[command(hide = true)]
+    CheckServer(check::CheckServer),
     /// Run every flow once (with `--test`, the flows of that test) and show each request.
     Validate(execute::Validate),
     /// Run the test named by `--test` and print the results.
@@ -68,6 +71,7 @@ fn main() -> ExitCode {
     let Cli { format, command } = Cli::parse();
     match command {
         Command::Check(command) => command.run(format),
+        Command::CheckServer(command) => command.run(),
         Command::Validate(command) => command.run(format),
         Command::Run(command) => command.run(format),
         Command::Results(command) => command.run(format),

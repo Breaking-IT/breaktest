@@ -1,15 +1,18 @@
 //! BreakTest Studio: the desktop shell.
 //!
 //! The interface opens and checks a TypeScript project itself, reading its files through the
-//! commands here. Running load is left to the `bt` engine, started as a separate process whose
-//! events are passed on to the window. Engine execution is independent of the UI event loop;
-//! both processes still share the machine’s CPU and memory. Saved runs (history, dashboards,
-//! edits, export and import) are read and changed here, through `bt-results`.
+//! commands here. Evaluating a project's configuration and running load are left to the `bt`
+//! engine: Studio has no V8 of its own. A check asks an engine process that stays running
+//! (`check`); a run is a separate process whose events are passed on to the window. Engine
+//! execution is independent of the UI event loop; both processes still share the machine’s
+//! CPU and memory. Saved runs (history, dashboards, edits, export and import) are read and
+//! changed here, through `bt-results`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
 mod bridge;
+mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_limit;
@@ -31,14 +34,18 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+/// Every diagnostic of the project, static and of its evaluated configuration, as the
+/// engine's check wrote them.
 #[tauri::command]
 async fn configuration_check(
+    checker: State<'_, check::Checker>,
     plan: PathBuf,
     buffers: bt_plan::Buffers,
-) -> Result<Vec<bt_plan::Diagnostic>, String> {
-    tauri::async_runtime::spawn_blocking(move || bt_check::diagnostics(&plan, buffers))
+) -> Result<Box<serde_json::value::RawValue>, String> {
+    let checker = checker.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || checker.diagnostics(&engine(), &plan, buffers))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /// Reads one of a project's files to edit it.
@@ -516,13 +523,7 @@ fn initial_editor() -> Result<Option<serde_json::Value>, String> {
         return Ok(None);
     }
     let path = PathBuf::from(initial_path().ok_or("Missing project to resume")?);
-    let server = bt_agent::Server::new(
-        path.parent().ok_or("Missing project folder")?,
-        engine(),
-        false,
-    )?
-    .for_plan(&path)?;
-    Ok(server.snapshot()?.map(
+    Ok(bridge::running_snapshot(&path)?.map(
         |s| serde_json::json!({"file":s["file"],"text":s["text"],"dirtyFiles":s["dirtyFiles"]}),
     ))
 }
@@ -544,8 +545,8 @@ struct ActiveEngine {
     exited: bool,
 }
 
-/// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
-/// or on the PATH.
+/// Finds the engine: `BT_BIN`, next to this program, in the Cargo target directory it was
+/// built into (`engine::find`), or on the PATH.
 fn engine() -> PathBuf {
     if let Ok(path) = std::env::var("BT_BIN") {
         return PathBuf::from(path);
@@ -556,7 +557,7 @@ fn engine() -> PathBuf {
     {
         return path;
     }
-    PathBuf::from(name)
+    engine::on_path(name).unwrap_or_else(|| PathBuf::from(name))
 }
 
 #[tauri::command]
@@ -923,23 +924,18 @@ fn main() {
         .manage(bridge::Bridge::default())
         .manage(menu::MenuState::default())
         .manage(validation_window::Closing::default())
+        .manage(check::Checker::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             menu::install(app.handle())?;
             validation_window::install(app.handle());
-            // A newly built bt can take over a second to launch on macOS. Pay that cost
-            // while Studio opens, without blocking the UI or loading a project.
-            #[cfg(target_os = "macos")]
-            let _ = tauri::async_runtime::spawn_blocking(|| {
-                let _ = Command::new(engine())
-                    .arg("--version")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            });
+            // The first check of a project asks the engine's check server. Start it while
+            // Studio opens, without blocking the UI: a newly built bt can take over a second
+            // to launch on macOS.
+            let checker = app.state::<check::Checker>().inner().clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || checker.warm(&engine()));
             Ok(())
         })
         .on_page_load(|webview, payload| {

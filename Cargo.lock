@@ -591,7 +591,6 @@ dependencies = [
 name = "bt-results"
 version = "0.0.0"
 dependencies = [
- "bt-engine",
  "bt-local-db",
  "bt-sink",
  "bt-writer-db",
@@ -615,7 +614,6 @@ name = "bt-studio"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "bt-agent",
  "bt-check",
  "bt-codegen",
  "bt-import",

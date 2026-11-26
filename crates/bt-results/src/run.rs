@@ -28,6 +28,20 @@ pub(super) fn key() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(hex::encode(bytes))
 }
+/// How the engine's run ended, as the run's record keeps it. The engine's own summary stays
+/// with `bt run`, so that reading saved runs (Studio) does not build the engine.
+pub struct Outcome {
+    /// What the engine measured, by the record's field (`seconds`, `maxVus`, ...), in the
+    /// record's order.
+    pub fields: Vec<(&'static str, Value)>,
+    /// The samples reached the run's database, or why they did not.
+    pub delivered: std::result::Result<(), String>,
+    /// A script failed, the run itself failed or its CSV was not written.
+    pub failed: bool,
+    /// A threshold did not hold.
+    pub thresholds_failed: bool,
+}
+
 /// A load test's run being saved in a results directory. The engine writes its samples
 /// through the `bt_writer_db::Config` that [`Run::start`] fills in; [`Run::finish`] seals it.
 pub struct Run {
@@ -170,39 +184,18 @@ impl Run {
     /// failure in `outcome` included).
     pub fn finish(
         mut self,
-        outcome: &std::result::Result<bt_engine::Summary, bt_engine::EngineError>,
+        outcome: &std::result::Result<Outcome, String>,
         stopped: bool,
     ) -> Result<(), Error> {
         let id = self.entry["id"].as_str().unwrap().to_owned();
         let end = millis();
         self.entry["endedMs"] = json!(end);
-        let delivery = outcome
-            .as_ref()
-            .map_err(ToString::to_string)
-            .and_then(|summary| {
-                self.entry["seconds"] = json!(summary.elapsed.as_secs_f64());
-                self.entry["metricsPrecision"] = json!(summary.metrics_precision);
-                self.entry["maxVus"] = json!(summary.max_users);
-                self.entry["scriptErrors"] = json!(summary.script_errors);
-                if !summary.thresholds.baseline.is_empty() {
-                    self.entry["thresholdBaseline"] = json!(summary.thresholds.baseline);
-                }
-                if !summary.thresholds.results.is_empty() {
-                    self.entry["thresholds"] = json!(summary.thresholds.results);
-                }
-                if let Some(custom) = summary.custom_series() {
-                    self.entry["customSeries"] = json!(custom);
-                }
-                self.entry["droppedArrivals"] = json!(summary.dropped_arrivals);
-                self.entry["interrupted"] = json!(summary.interrupted);
-                summary
-                    .written
-                    .as_ref()
-                    .ok_or("missing writer outcome")?
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(Clone::clone)
-            });
+        let delivery = outcome.as_ref().map_err(Clone::clone).and_then(|outcome| {
+            for (field, value) in &outcome.fields {
+                self.entry[*field] = value.clone();
+            }
+            outcome.delivered.clone()
+        });
         let result = (|| {
             let hardware = hardware(&self.location);
             let payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err(), "generator_hardware":hardware});
@@ -219,17 +212,13 @@ impl Run {
             }
             self.entry["status"] = json!(if coverage["run_complete"] != true {
                 "incomplete"
-            } else if outcome.as_ref().is_ok_and(|s| {
-                s.script_errors > 0 || s.failure.is_some() || matches!(s.csv_written, Some(Err(_)))
-            }) {
+            } else if outcome.as_ref().is_ok_and(|outcome| outcome.failed) {
                 "failed"
             } else if stopped {
                 "stopped"
-            } else if outcome.as_ref().is_ok_and(|s| s
-                .thresholds
-                .results
-                .iter()
-                .any(|rule| !rule.passed))
+            } else if outcome
+                .as_ref()
+                .is_ok_and(|outcome| outcome.thresholds_failed)
             {
                 "failed"
             } else {

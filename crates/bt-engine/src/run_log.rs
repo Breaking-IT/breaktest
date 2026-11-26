@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
-pub const FILE: &str = "run-log.zst";
+pub const FILE: &str = bt_sink::RUN_LOG_FILE;
 struct Writer {
     encoder: zstd::Encoder<'static, File>,
     error: Option<io::Error>,

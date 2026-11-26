@@ -127,9 +127,10 @@ cd apps/studio && pnpm install && pnpm tauri dev    # the desktop app (needs Nod
 ```
 
 A stand-alone app: `pnpm tauri build --bundles app` (a plain `cargo build` of the Studio
-loads the interface from the dev server and shows a blank window without it). Studio starts
-`bt` as a separate process for Validate and Run, so build that first
-(`cargo build --release -p bt-cli`). In development it uses whichever of `target/release/bt`
+loads the interface from the dev server and shows a blank window without it). Studio has no
+JavaScript engine of its own: it starts `bt` as a separate process for Validate and Run, and
+keeps one `bt` running that evaluates the configuration for its live checks, so build that
+first (`cargo build --release -p bt-cli`). In development it uses whichever of `target/release/bt`
 and `target/debug/bt` was built last (release on a tie); `BT_BIN=/absolute/path/to/bt` chooses
 one. `pnpm dev` alone serves the interface in a browser with stand-in data, for interface
 work; it does not launch local chat CLIs.
@@ -144,7 +145,7 @@ Studio shows the engine's path and PID during a run. **Stop** cancels active val
 steps, flushing completed results; load runs finish active iterations and flush the database writer.
 The toolbar's **On error** selector overrides the flows' `onError` for one execution (CLI:
 `--on-error continue|stop|stopUser|stopTest`). Studio parses TypeScript without executing it;
-execution uses the same `bt` as the command line and CI. Source it cannot show as a form stays
+evaluating the configuration and execution use the same `bt` as the command line and CI. Source it cannot show as a form stays
 in the editor, untouched.
 
 ## Coding agents

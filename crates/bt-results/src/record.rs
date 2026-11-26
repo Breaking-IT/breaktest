@@ -197,7 +197,7 @@ pub struct SeriesStatistics {
 
 /// A series of samples: its kind (`request`, `transaction` or `custom`), name and, for a
 /// request or custom sample, the transaction it ran in.
-pub type Series = bt_engine::ScatterSeries;
+pub type Series = bt_sink::ScatterSeries;
 
 /// One stored sample of a series. On the wire it is `[atMs, durationUs, ok]`, as the live
 /// `scatter` events of a run.

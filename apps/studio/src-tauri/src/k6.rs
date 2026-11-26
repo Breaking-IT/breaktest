@@ -10,7 +10,24 @@ pub struct Imported {
 }
 
 #[tauri::command(async)]
-pub fn k6_import(path: PathBuf, manifest: PathBuf) -> Result<Imported, String> {
+pub fn k6_import(
+    checker: tauri::State<crate::check::Checker>,
+    path: PathBuf,
+    manifest: PathBuf,
+) -> Result<Imported, String> {
+    let engine = crate::engine();
+    import(path, manifest, |plan, buffers| {
+        checker.test_names(&engine, plan, buffers)
+    })
+}
+
+/// `test_names` gives the names of the tests a configuration resolves to
+/// (`bt_check::test_names`); Studio asks the engine for them.
+fn import(
+    path: PathBuf,
+    manifest: PathBuf,
+    test_names: impl Fn(&std::path::Path, bt_plan::Buffers) -> Result<Vec<String>, String>,
+) -> Result<Imported, String> {
     // Imports from different Studio windows can target the same manifest.
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -62,16 +79,8 @@ pub fn k6_import(path: PathBuf, manifest: PathBuf) -> Result<Imported, String> {
         (scratch.path().join("converted.ts"), converted.source.clone()),
         (entry.clone(), "import { defineProject } from 'breaktest';\nimport { k6Workloads } from './converted';\nexport default defineProject({ name: 'Imported k6', tests: k6Workloads });".into()),
     ]);
-    let (checked, resolved) = bt_check::project(&entry, preview, &Default::default());
-    let plan = resolved.and_then(|p| p.plan).ok_or_else(|| {
-        checked
-            .diagnostics
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
-    if plan.tests.is_empty() {
+    let scenarios = test_names(&entry, preview)?;
+    if scenarios.is_empty() {
         return Err("The k6 script defines no scenarios".into());
     }
     let workloads = bt_codegen::identifier(&format!("{export}Workloads"), &taken);
@@ -85,7 +94,7 @@ pub fn k6_import(path: PathBuf, manifest: PathBuf) -> Result<Imported, String> {
         .iter()
         .map(|m| m.key.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    for scenario in plan.tests.keys() {
+    for scenario in &scenarios {
         let base = if scenario == "default" {
             export.clone()
         } else {
@@ -158,7 +167,7 @@ mod tests {
         let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
         let script = dir.path().join("benchmark.js");
         fs::write(&script, "import http from 'k6/http'; export let options={vus:1,iterations:1,batch:100,batchPerHost:100}; const headers={Accept:'text/plain'}; export default function(){http.batch([{method:'GET',url:'/a',params:{headers}},{method:'POST',url:'/b',body:'data'}]);}").unwrap();
-        let imported = k6_import(script, manifest.clone()).unwrap();
+        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
         let code = fs::read_to_string(imported.path).unwrap();
         assert!(code.contains(r#""Accept":'text/plain'"#));
         assert!(code.contains("await vu.parallel("));
@@ -176,7 +185,7 @@ mod tests {
         fs::write(&manifest, "import { defineProject } from 'breaktest';\nexport default defineProject({name:'Open project', tests:{}});").unwrap();
         let path = dir.path().join("load.js");
         fs::write(&path,"import http from 'k6/http'; export const options={scenarios:{browse:{executor:'constant-vus',vus:3,duration:'5m'}}}; export default function(){http.get('https://example.test');}").unwrap();
-        let import = || k6_import(path.clone(), manifest.clone());
+        let import = || import(path.clone(), manifest.clone(), bt_check::test_names);
         let first = import().unwrap();
         let second = import().unwrap();
         assert_ne!(first.path, second.path);

@@ -1,9 +1,12 @@
 //! Project checks shared by `bt check`, the MCP server and Studio: the static diagnostics of
 //! a project's files, then its configuration evaluated (in V8, by `bt-engine`) and resolved to
-//! plan data. Flow bodies never run.
+//! plan data. Flow bodies never run. Studio has no V8 of its own: it asks a `bt check-server`
+//! process it keeps running ([`serve`]).
+use bt_plan::check_server::{Reply, Request};
 use bt_plan::{Buffers, Diagnostic, Loaded, Severity};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::{BufRead, Write},
     path::Path,
 };
 
@@ -69,6 +72,45 @@ pub fn diagnostics(path: &Path, buffers: Buffers) -> Vec<Diagnostic> {
         checked.diagnostics.extend(resolved.diagnostics);
     }
     checked.diagnostics
+}
+
+/// The names of the tests the configuration at `path` resolves to, in its order; else the
+/// diagnostics that say why it does not resolve, one per line.
+pub fn test_names(path: &Path, buffers: Buffers) -> Result<Vec<String>, String> {
+    let (checked, resolved) = project(path, buffers, &BTreeMap::new());
+    match resolved.and_then(|resolved| resolved.plan) {
+        Some(plan) => Ok(plan.tests.keys().cloned().collect()),
+        None => Err(checked
+            .diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// Answers check requests until `input` ends: a [`Request`] per line in, a [`Reply`] per line
+/// out. The modules of one check stay parsed for the next, so a check after an edit reads
+/// only what changed.
+pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Request>(&line) {
+            Err(error) => Reply::error(format!("not a check request: {error}")),
+            Ok(request) if request.tests => match test_names(&request.plan, request.buffers) {
+                Ok(tests) => Reply::tests(tests),
+                Err(error) => Reply::error(error),
+            },
+            Ok(request) => Reply::diagnostics(diagnostics(&request.plan, request.buffers)),
+        };
+        serde_json::to_writer(&mut output, &reply)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    Ok(())
 }
 
 /// A warning for every recording in the project's store that no request names, when which
@@ -193,5 +235,83 @@ export default defineProject({
         loaded.plan = resolved.plan;
         assert_eq!(parameters(&loaded), ["region"]);
         assert_eq!(resolved.required_secrets, ["TOKEN"]);
+    }
+
+    #[test]
+    fn the_server_answers_as_the_check_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = dir.path().join(bt_plan::typescript::MANIFEST);
+        let config = |tests: &str| {
+            format!(
+                "import {{ defineProject, flow }} from 'breaktest';
+export const main = flow({{ name: 'Main' }}, async vu => {{ await vu.get('/'); }});
+export default defineProject({{
+  name: 'Served',
+  profiles: {{ local: {{ default: true, http: {{ baseUrl: 'http://localhost:1' }} }} }},
+  tests: {{ {tests} }},
+}});
+"
+            )
+        };
+        std::fs::write(
+            &plan,
+            config("smoke: { duration: '1s', flows: [{ flow: main }] }"),
+        )
+        .unwrap();
+        // Unsaved text with a problem only the evaluated configuration shows, and one that
+        // does not evaluate at all.
+        let unknown =
+            config("smoke: { duration: '1s', profile: 'elsewhere', flows: [{ flow: main }] }");
+        let throws = format!("{}\nthrow new Error('no');", config(""));
+        let request = |text: Option<&str>, tests: bool| {
+            let buffers = text.map(|text| (plan.clone(), text.to_owned()));
+            serde_json::to_string(&Request {
+                plan: plan.clone(),
+                buffers: buffers.into_iter().collect(),
+                tests,
+            })
+            .unwrap()
+        };
+        let input = [
+            request(None, false),
+            request(Some(&unknown), false),
+            request(Some(&throws), false),
+            request(None, true),
+            request(Some(&throws), true),
+            "{}".into(),
+        ]
+        .join("\n");
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let replies: Vec<&str> = output.lines().collect();
+        assert_eq!(replies.len(), 6, "{output}");
+
+        // A check's reply holds the diagnostics exactly as the check gives them.
+        let direct = |text: Option<&str>| {
+            let buffers = text.map(|text| (plan.clone(), text.to_owned()));
+            let found = diagnostics(&plan, buffers.into_iter().collect());
+            (found.len(), serde_json::to_string(&found).unwrap())
+        };
+        assert_eq!(replies[0], r#"{"diagnostics":[]}"#);
+        for (reply, text) in [(replies[1], &unknown), (replies[2], &throws)] {
+            let (count, json) = direct(Some(text));
+            assert!(count > 0, "{json}");
+            assert_eq!(reply, format!(r#"{{"diagnostics":{json}}}"#));
+        }
+        assert_eq!(replies[3], r#"{"tests":["smoke"]}"#);
+        let failed: Reply<serde_json::Value> = serde_json::from_str(replies[4]).unwrap();
+        assert_eq!(
+            failed.error,
+            Some(test_names(&plan, [(plan.clone(), throws.clone())].into()).unwrap_err())
+        );
+        assert!(
+            failed
+                .error
+                .unwrap()
+                .contains("configuration evaluation failed")
+        );
+        let refused: Reply<serde_json::Value> = serde_json::from_str(replies[5]).unwrap();
+        assert!(refused.error.unwrap().starts_with("not a check request"));
     }
 }
