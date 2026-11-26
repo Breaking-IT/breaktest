@@ -545,8 +545,8 @@ struct ActiveEngine {
     exited: bool,
 }
 
-/// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
-/// or on the PATH.
+/// Finds the engine: `BT_BIN`, next to this program, in the Cargo target directory it was
+/// built into (`engine::find`), or on the PATH.
 fn engine() -> PathBuf {
     if let Ok(path) = std::env::var("BT_BIN") {
         return PathBuf::from(path);
@@ -557,7 +557,7 @@ fn engine() -> PathBuf {
     {
         return path;
     }
-    PathBuf::from(name)
+    engine::on_path(name).unwrap_or_else(|| PathBuf::from(name))
 }
 
 #[tauri::command]

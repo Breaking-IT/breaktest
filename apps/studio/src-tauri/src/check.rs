@@ -10,53 +10,120 @@ use serde_json::value::RawValue;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-#[derive(Clone, Default)]
-pub struct Checker(Arc<Mutex<Option<Server>>>);
+/// How long a check may take before its server counts as stuck. A check of a 9,000-request
+/// project takes about two seconds, and evaluating a configuration stops itself after five.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+pub struct Checker {
+    server: Arc<Mutex<Option<Server>>>,
+    deadline: Duration,
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self {
+            server: Arc::default(),
+            deadline: DEADLINE,
+        }
+    }
+}
 
 struct Server {
     child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// Requests go to a thread of the server's own that writes them and reads the replies,
+    /// so a caller waits for a reply only as long as the deadline, whatever holds the pipes.
+    requests: mpsc::Sender<String>,
+    replies: mpsc::Receiver<std::io::Result<String>>,
     engine: PathBuf,
     /// When the engine was built: a rebuilt engine replaces a server of the old one.
     built: Option<SystemTime>,
+}
+
+/// Why a server gave no reply.
+enum Unanswered {
+    /// Not within the deadline.
+    Late,
+    Failed(String),
 }
 
 fn built(engine: &Path) -> Option<SystemTime> {
     std::fs::metadata(engine).and_then(|m| m.modified()).ok()
 }
 
+fn exchange(
+    input: &mut ChildStdin,
+    output: &mut BufReader<ChildStdout>,
+    request: &str,
+) -> std::io::Result<String> {
+    input.write_all(request.as_bytes())?;
+    input.write_all(b"\n")?;
+    input.flush()?;
+    let mut reply = String::new();
+    if output.read_line(&mut reply)? == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(reply)
+}
+
 impl Server {
     fn start(engine: &Path) -> Result<Self, String> {
         let built = built(engine);
-        let mut child = Command::new(engine)
+        let mut command = Command::new(engine);
+        command
             .arg("check-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Studio has no console of its own: without this, Windows opens one for the
+            // engine, and keeps it open for as long as Studio runs.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .spawn()
             .map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
+        let mut input = child.stdin.take().expect("stdin");
+        let mut output = BufReader::new(child.stdout.take().expect("stdout"));
+        let (requests, waiting) = mpsc::channel::<String>();
+        let (answers, replies) = mpsc::channel();
+        // Ends with the server's pipes, or when the server is dropped. Only a pipe held open
+        // by a process the engine left behind keeps it waiting, and then nothing waits on it.
+        std::thread::spawn(move || {
+            for request in waiting {
+                let reply = exchange(&mut input, &mut output, &request);
+                let failed = reply.is_err();
+                if answers.send(reply).is_err() || failed {
+                    break;
+                }
+            }
+        });
         Ok(Self {
-            input: child.stdin.take().expect("stdin"),
-            output: BufReader::new(child.stdout.take().expect("stdout")),
             child,
+            requests,
+            replies,
             engine: engine.to_owned(),
             built,
         })
     }
 
-    fn ask(&mut self, request: &str) -> std::io::Result<String> {
-        self.input.write_all(request.as_bytes())?;
-        self.input.write_all(b"\n")?;
-        self.input.flush()?;
-        let mut reply = String::new();
-        if self.output.read_line(&mut reply)? == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
+    fn ask(&mut self, request: &str, deadline: Duration) -> Result<String, Unanswered> {
+        let stopped = || Unanswered::Failed("the server stopped".into());
+        self.requests
+            .send(request.to_owned())
+            .map_err(|_| stopped())?;
+        match self.replies.recv_timeout(deadline) {
+            Ok(reply) => reply.map_err(|e| Unanswered::Failed(e.to_string())),
+            Err(RecvTimeoutError::Timeout) => Err(Unanswered::Late),
+            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
         }
-        Ok(reply)
     }
 }
 
@@ -72,7 +139,7 @@ impl Checker {
     /// Starts the server ahead of the first check, so that one does not wait for the engine
     /// to launch.
     pub fn warm(&self, engine: &Path) {
-        let mut server = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = self.server.lock().unwrap_or_else(|e| e.into_inner());
         if server.is_none() {
             *server = Server::start(engine).ok();
         }
@@ -80,10 +147,12 @@ impl Checker {
 
     /// One request at a time, as the server answers them. A server that ended, or whose
     /// engine was rebuilt since, is replaced; a request that ends a server is asked once
-    /// more of a new one.
+    /// more of a new one. A server that does not answer within the deadline is ended, and the
+    /// request fails without asking another (it would wait as long): the next request starts
+    /// a new server.
     fn ask(&self, engine: &Path, request: &Request) -> Result<Reply<Box<RawValue>>, String> {
         let request = serde_json::to_string(request).map_err(|e| e.to_string())?;
-        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.server.lock().unwrap_or_else(|e| e.into_inner());
         let mut stopped = String::new();
         for _ in 0..2 {
             if slot
@@ -96,13 +165,20 @@ impl Checker {
                 Some(server) => server,
                 None => slot.insert(Server::start(engine)?),
             };
-            let reply = server
-                .ask(&request)
-                .map_err(|e| e.to_string())
-                .and_then(|reply| serde_json::from_str(&reply).map_err(|e| e.to_string()));
+            let reply = server.ask(&request, self.deadline).and_then(|reply| {
+                serde_json::from_str(&reply).map_err(|e| Unanswered::Failed(e.to_string()))
+            });
             match reply {
                 Ok(reply) => return Ok(reply),
-                Err(error) => {
+                Err(Unanswered::Late) => {
+                    *slot = None;
+                    return Err(format!(
+                        "the engine's project check did not answer within {:?} ({})",
+                        self.deadline,
+                        engine.display()
+                    ));
+                }
+                Err(Unanswered::Failed(error)) => {
                     *slot = None;
                     stopped = error;
                 }
@@ -181,6 +257,21 @@ mod tests {
         path
     }
 
+    /// An engine running `body` as its check server.
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("bt");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn within(deadline: Duration) -> Checker {
+        Checker {
+            deadline,
+            ..Checker::default()
+        }
+    }
+
     fn starts(dir: &Path) -> usize {
         std::fs::read_to_string(dir.join("starts"))
             .unwrap_or_default()
@@ -243,6 +334,61 @@ mod tests {
             checker.test_names(&path, plan, Buffers::new()).unwrap(),
             ["new"]
         );
+    }
+
+    #[test]
+    fn a_server_that_stops_answering_is_ended_and_the_next_check_starts_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts_file = dir.path().join("starts");
+        // Reads every request and answers none.
+        let engine = script(
+            dir.path(),
+            &format!(
+                "echo started >> '{}'\nwhile read -r line; do :; done",
+                starts_file.display()
+            ),
+        );
+        let checker = within(Duration::from_millis(300));
+        let plan = Path::new("/p/breaktest.config.ts");
+        for started in 1..=2 {
+            let begun = std::time::Instant::now();
+            let error = checker
+                .diagnostics(&engine, plan, Buffers::new())
+                .unwrap_err();
+            assert!(error.contains("did not answer within 300ms"), "{error}");
+            assert!(begun.elapsed() < Duration::from_secs(5));
+            // Not asked again of a new server: that would wait as long once more.
+            assert_eq!(starts(dir.path()), started);
+        }
+    }
+
+    #[test]
+    fn a_request_the_server_never_reads_ends_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        // Never reads its input, which fills up before the request is written.
+        let engine = script(dir.path(), "exec sleep 60");
+        let checker = within(Duration::from_millis(300));
+        let plan = PathBuf::from("/p/breaktest.config.ts");
+        let buffers = Buffers::from([(plan.clone(), "x".repeat(4 * 1024 * 1024))]);
+        let begun = std::time::Instant::now();
+        let error = checker.diagnostics(&engine, &plan, buffers).unwrap_err();
+        assert!(error.contains("did not answer within 300ms"), "{error}");
+        assert!(begun.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_server_whose_leftover_process_holds_the_pipes_still_ends_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        // A wrapper: killing it leaves its child, which keeps the server's output open.
+        let engine = script(dir.path(), "sleep 10 &\nwait");
+        let checker = within(Duration::from_millis(300));
+        let plan = Path::new("/p/breaktest.config.ts");
+        let begun = std::time::Instant::now();
+        let error = checker
+            .diagnostics(&engine, plan, Buffers::new())
+            .unwrap_err();
+        assert!(error.contains("did not answer within 300ms"), "{error}");
+        assert!(begun.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
