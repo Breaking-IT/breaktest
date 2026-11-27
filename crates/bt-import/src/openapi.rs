@@ -813,6 +813,18 @@ impl<'a> Converter<'a> {
         self.afford(&example).then_some(example)
     }
 
+    /// Counts the name of a made-up field against the budget; false, with the sample marked
+    /// as cut short, when it no longer fits.
+    fn keyed(&mut self, name: &str) -> bool {
+        let cost = name.len() / 64;
+        if cost > self.budget {
+            self.cut = true;
+            return false;
+        }
+        self.budget -= cost;
+        true
+    }
+
     /// Counts a value the document supplies against what a request's samples may hold.
     /// False, with the sample marked as cut short, when it no longer fits.
     fn afford(&mut self, value: &Value) -> bool {
@@ -899,6 +911,10 @@ impl<'a> Converter<'a> {
                 value.shift_remove(name);
             } else if fill || value.contains_key(name) {
                 let current = value.get(name).cloned();
+                // A made-up field's name counts for its length, as an example's does.
+                if current.is_none() && !self.keyed(name) {
+                    continue;
+                }
                 let sampled = self.sample(property, current.as_ref(), refs, depth + 1, name)?;
                 value.insert(name.clone(), sampled);
             }
@@ -917,7 +933,7 @@ impl<'a> Converter<'a> {
                 let Some(name) = name.as_str().filter(|name| !value.contains_key(*name)) else {
                     continue;
                 };
-                if schema["properties"].get(name).is_none() {
+                if schema["properties"].get(name).is_none() && self.keyed(name) {
                     let sampled = self.sample(entries, None, refs, depth + 1, name)?;
                     value.insert(name.to_owned(), sampled);
                 }
@@ -1547,7 +1563,7 @@ impl<'a> Converter<'a> {
         todo.append(&mut self.pending);
         if std::mem::take(&mut self.cut) {
             todo.push(format!(
-                "the sample values were cut short: the schema expands too far (more than {BUDGET} values, or {STEPS} schemas to walk through); complete or trim them, and check for fields and files that are missing"
+"the sample values were cut short: the schema or its example is too large for a sample (more than {BUDGET} values or their size in text, or {STEPS} schemas to walk through); complete or trim them, and check for fields and files that are missing"
             ));
         }
         // The document's texts are literal: in plan data `${…}` reads a variable.

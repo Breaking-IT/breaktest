@@ -1659,3 +1659,30 @@ fn a_request_is_bounded_in_all_and_a_schemas_own_fields_come_first() {
         form.todo
     );
 }
+
+#[test]
+fn made_up_field_names_count_for_their_length() {
+    // An example too large to keep, and a schema whose fields have names of thousands of
+    // characters: the sample made instead is bounded as well.
+    let key = "k".repeat(4300);
+    let leaf = json!({"type": "object", "properties": {key: {"type": "boolean"}}});
+    let nested = json!({"type": "array", "minItems": 20, "items": {"type": "array", "minItems": 20, "items":
+        {"type": "array", "minItems": 20, "items": leaf}}});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {
+            "example": "x".repeat(1_280_000),
+            "schema": {"anyOf": [nested, {"type": "string"}]}
+        }}}}),
+        json!({}),
+    ));
+    assert!(
+        op.request.to_string().len() < 4_000_000,
+        "{}",
+        op.request.to_string().len()
+    );
+    assert!(
+        op.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        op.todo
+    );
+}
