@@ -20,6 +20,9 @@ const IGNORED_HEADERS: [&str; 3] = ["accept", "content-type", "authorization"];
 const FORM: &str = "application/x-www-form-urlencoded";
 const MULTIPART: &str = "multipart/form-data";
 const DEPTH: usize = 40;
+/// The values one request's samples may hold together, and the items of a sampled list.
+const BUDGET: usize = 20_000;
+const ITEMS: u64 = 20;
 
 /// One operation as a request function.
 #[derive(Debug, Clone)]
@@ -78,6 +81,8 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         swagger,
         samples: sample::Samples::default(),
         names: BTreeSet::new(),
+        budget: BUDGET,
+        cut: false,
     };
     let mut groups: Vec<Group> = Vec::new();
     for (path, item) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
@@ -123,6 +128,10 @@ struct Converter<'a> {
     samples: sample::Samples,
     /// The function names given out.
     names: BTreeSet<String>,
+    /// How many more values the samples of the current operation may hold, and whether one
+    /// ended there.
+    budget: usize,
+    cut: bool,
 }
 
 /// A scalar as text; anything else as JSON.
@@ -157,6 +166,67 @@ fn encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// The scheme and host of an absolute URL.
+fn origin(url: &str) -> Option<String> {
+    let scheme = url.find("://")?;
+    let end = url[scheme + 3..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |at| scheme + 3 + at);
+    (end > scheme + 3).then(|| url[..end].to_owned())
+}
+
+/// Writes every text value of plan data so it is sent as it is: `$$` is a `$` there.
+fn literal(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('$') => *text = text.replace('$', "$$"),
+        Value::Array(items) => items.iter_mut().for_each(literal),
+        // Names are written as they are; only values are plan text.
+        Value::Object(fields) => fields.values_mut().for_each(literal),
+        _ => {}
+    }
+}
+
+/// A path parameter as its `style` and `explode` write it (RFC 6570): `simple` by default,
+/// `label` (`.a.b`) or `matrix` (`;id=a`). The values are encoded, not what joins them.
+fn path_value(name: &str, value: &Value, parameter: &Value) -> String {
+    let style = parameter["style"].as_str().unwrap_or("simple");
+    let explode = parameter["explode"].as_bool().unwrap_or(false);
+    let item = |value: &Value| encode(&text(value));
+    let key = encode(name);
+    let (prefix, separator) = match style {
+        "label" => (".", if explode { "." } else { "," }),
+        "matrix" => (";", if explode { ";" } else { "," }),
+        _ => ("", ","),
+    };
+    let named = |body: String| match style {
+        "matrix" => format!(";{key}={body}"),
+        _ => format!("{prefix}{body}"),
+    };
+    match value {
+        Value::Array(items) if explode && style == "matrix" => items
+            .iter()
+            .map(|value| format!(";{key}={}", item(value)))
+            .collect(),
+        Value::Array(items) => named(items.iter().map(item).collect::<Vec<_>>().join(separator)),
+        Value::Object(fields) if explode => format!(
+            "{prefix}{}",
+            fields
+                .iter()
+                .map(|(field, value)| format!("{}={}", encode(field), item(value)))
+                .collect::<Vec<_>>()
+                .join(separator)
+        ),
+        Value::Object(fields) => named(
+            fields
+                .iter()
+                .flat_map(|(field, value)| [encode(field), item(value)])
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        other => named(item(other)),
+    }
 }
 
 fn media_type(content_type: &str) -> String {
@@ -229,12 +299,16 @@ impl<'a> Converter<'a> {
             let scheme = self.document["schemes"][0].as_str().unwrap_or("https");
             return Some(format!("{scheme}://{host}"));
         }
-        let url = self.server_url(&self.document["servers"]);
-        let scheme = url.find("://")?;
-        let end = url[scheme + 3..]
-            .find('/')
-            .map_or(url.len(), |slash| scheme + 3 + slash);
-        Some(url[..end].to_owned())
+        origin(&self.server_url(&self.document["servers"]))
+    }
+
+    /// The servers that hold for an operation: its own, its path's, or the document's.
+    fn servers(&self, item: &'a Value, operation: &'a Value) -> &'a Value {
+        [operation, item, self.document]
+            .into_iter()
+            .map(|holder| &holder["servers"])
+            .find(|servers| servers.as_array().is_some_and(|list| !list.is_empty()))
+            .unwrap_or(&Value::Null)
     }
 
     /// The first server's URL with its variables' defaults.
@@ -247,26 +321,18 @@ impl<'a> Converter<'a> {
         url
     }
 
-    /// The path part of Swagger's `basePath` or the first OpenAPI server; the host and scheme
-    /// are the profile's.
-    fn base_path(&self, item: &Value, operation: &Value) -> String {
+    /// The path part of Swagger's `basePath` or the operation's first server; the host and
+    /// scheme are the profile's.
+    fn base_path(&self, item: &'a Value, operation: &'a Value) -> String {
         let mut base = if self.swagger {
             self.document["basePath"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned()
         } else {
-            let servers = [operation, item, self.document]
-                .into_iter()
-                .map(|holder| &holder["servers"])
-                .find(|servers| servers.is_array())
-                .unwrap_or(&Value::Null);
-            let url = self.server_url(servers);
-            match url.find("://") {
-                Some(scheme) => url[scheme + 3..]
-                    .find('/')
-                    .map(|slash| url[scheme + 3 + slash..].to_owned())
-                    .unwrap_or_default(),
+            let url = self.server_url(self.servers(item, operation));
+            match origin(&url) {
+                Some(origin) => url[origin.len()..].to_owned(),
                 None => url,
             }
         };
@@ -304,14 +370,30 @@ impl<'a> Converter<'a> {
         depth: usize,
         field: &str,
     ) -> Result<Value, String> {
-        if depth > DEPTH {
-            return Ok(Value::Null);
+        // A schema whose parts share components can grow far beyond its depth: the sample
+        // ends where it would become too large to be one.
+        if depth > DEPTH || self.budget == 0 {
+            self.cut |= self.budget == 0;
+            return Ok(supplied.cloned().unwrap_or(Value::Null));
         }
+        self.budget -= 1;
         if let Some(reference) = schema["$ref"].as_str() {
+            // OpenAPI 3.1 reads the keywords beside a `$ref` too: its example or default
+            // is this use's value.
+            let local = supplied
+                .cloned()
+                .or_else(|| self.example(schema))
+                .or_else(|| schema.get("default").cloned());
             if !refs.insert(reference.to_owned()) {
-                return Ok(supplied.cloned().unwrap_or(Value::Null));
+                return Ok(local.unwrap_or(Value::Null));
             }
-            let value = self.sample(self.reference(reference)?, supplied, refs, depth + 1, field);
+            let value = self.sample(
+                self.reference(reference)?,
+                local.as_ref(),
+                refs,
+                depth + 1,
+                field,
+            );
             refs.remove(reference);
             return value;
         }
@@ -321,9 +403,16 @@ impl<'a> Converter<'a> {
             .or_else(|| schema.get("default").cloned())
             .or_else(|| schema.get("const").cloned())
             .or_else(|| schema["enum"].get(0).cloned());
+        let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
         for choice in ["oneOf", "anyOf"] {
             if let Some(first) = schema[choice].get(0) {
-                return self.sample(first, explicit.as_ref(), refs, depth + 1, field);
+                let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
+                // What the schema says beside its alternatives holds for each of them.
+                return if composed && chosen.is_object() {
+                    self.object(schema, Some(chosen), explicit.is_none(), refs, depth, field)
+                } else {
+                    Ok(chosen)
+                };
             }
         }
         // OpenAPI 3.1 nullable types such as ["null", "string"]: sample the non-null one.
@@ -336,8 +425,9 @@ impl<'a> Converter<'a> {
             other => other.as_str(),
         }
         .unwrap_or_default();
-        if schema.get("properties").is_some() || schema.get("allOf").is_some() || kind == "object" {
-            return self.object(schema, explicit, refs, depth, field);
+        if composed || kind == "object" {
+            let fill = explicit.is_none();
+            return self.object(schema, explicit, fill, refs, depth, field);
         }
         if kind == "array"
             && let Some(Value::Array(entries)) = &explicit
@@ -351,28 +441,44 @@ impl<'a> Converter<'a> {
         if let Some(explicit) = explicit {
             return Ok(explicit);
         }
-        Ok(if kind == "array" {
-            json!([self.sample(&schema["items"], None, refs, depth + 1, field)?])
-        } else {
-            self.samples.create(schema, kind, field)
-        })
+        if kind != "array" {
+            return Ok(self.samples.create(schema, kind, field));
+        }
+        // As many items as the schema asks for at least, one when it does not say.
+        let most = schema["maxItems"].as_u64().unwrap_or(u64::MAX);
+        let count = schema["minItems"]
+            .as_u64()
+            .unwrap_or(1)
+            .max(1)
+            .min(most)
+            .min(ITEMS);
+        let item = match count {
+            0 => return Ok(json!([])),
+            _ => self.sample(&schema["items"], None, refs, depth + 1, field)?,
+        };
+        Ok(Value::Array(vec![item; count as usize]))
     }
 
+    /// An object of the schema's properties. `base` is what there is of it already; with
+    /// `fill`, the properties it lacks are sampled, and without (the document gave the object
+    /// as an example) it keeps the fields it was given.
     fn object(
         &mut self,
         schema: &'a Value,
-        explicit: Option<Value>,
+        base: Option<Value>,
+        fill: bool,
         refs: &mut HashSet<String>,
         depth: usize,
         field: &str,
     ) -> Result<Value, String> {
-        let mut value = match explicit.clone() {
+        let mut value = match base.clone() {
             Some(Value::Object(fields)) => fields,
             Some(other) => return Ok(other),
             None => Map::new(),
         };
+        let given = base.as_ref().filter(|_| !fill);
         for part in schema["allOf"].as_array().into_iter().flatten() {
-            match self.sample(part, explicit.as_ref(), refs, depth + 1, field)? {
+            match self.sample(part, given, refs, depth + 1, field)? {
                 Value::Object(fields) => value.extend(fields),
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
                 other if schema.get("properties").is_none() => return Ok(other),
@@ -380,9 +486,12 @@ impl<'a> Converter<'a> {
             }
         }
         for (name, property) in schema["properties"].as_object().into_iter().flatten() {
-            if self.resolve(property)?["readOnly"].as_bool() == Some(true) {
+            // Read-only where the property is used, or where its schema is defined.
+            if property["readOnly"].as_bool() == Some(true)
+                || self.resolve(property)?["readOnly"].as_bool() == Some(true)
+            {
                 value.shift_remove(name);
-            } else {
+            } else if fill || value.contains_key(name) {
                 let current = value.get(name).cloned();
                 let sampled = self.sample(property, current.as_ref(), refs, depth + 1, name)?;
                 value.insert(name.clone(), sampled);
@@ -520,6 +629,8 @@ impl<'a> Converter<'a> {
         operation: &'a Value,
     ) -> Result<Operation, String> {
         let label = format!("{} {path}", method.to_uppercase());
+        self.budget = BUDGET;
+        self.cut = false;
         let mut todo = Vec::new();
         let mut headers = Map::new();
         // The operation's parameters replace the path's of the same place and name.
@@ -554,7 +665,8 @@ impl<'a> Converter<'a> {
             let value = self.parameter_value(parameter, name)?;
             match place {
                 "path" => {
-                    sent = sent.replace(&format!("{{{name}}}"), &encode(&flatten(&value, ",")))
+                    sent =
+                        sent.replace(&format!("{{{name}}}"), &path_value(name, &value, parameter))
                 }
                 "query" => self.query(&mut query, name, &value, parameter),
                 "header" => set_header(&mut headers, name, flatten(&value, ",")),
@@ -569,7 +681,13 @@ impl<'a> Converter<'a> {
                         .find(|kind| is_json(kind))
                         .or_else(|| self.consumes(operation).next())
                         .unwrap_or("application/json");
-                    body = Some(raw_body(&mut headers, value, kind));
+                    if is_json(kind) || media_type(kind).starts_with("text/") {
+                        body = Some(raw_body(&mut headers, value, kind));
+                    } else {
+                        // A sample of the schema is not this media type (XML, binary).
+                        default_header(&mut headers, "Content-Type", kind);
+                        todo.push(format!("add the {kind} request body"));
+                    }
                 }
                 "formData" => {
                     form_data = true;
@@ -610,6 +728,9 @@ impl<'a> Converter<'a> {
                         for (name, value) in value.as_object().into_iter().flatten() {
                             if multipart && self.is_file(schema, name, true, 0) {
                                 files.push(name.clone());
+                            } else if multipart && (value.is_object() || value.is_array()) {
+                                // A structured part of a multipart body is JSON by default.
+                                fields.insert(name.clone(), value.to_string().into());
                             } else {
                                 fields.insert(name.clone(), flatten(value, ",").into());
                             }
@@ -654,16 +775,21 @@ impl<'a> Converter<'a> {
             .filter(|_| in_path)
             .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
             .collect();
-        let mut request = json!({
-            "name": label,
-            "method": method.to_uppercase(),
-            "path": format!(
-                "{}{sent}{}{}",
-                self.base_path(item, operation),
-                if written.is_empty() { "" } else { "?" },
-                written.join("&")
-            ),
-        });
+        let target = format!(
+            "{}{sent}{}{}",
+            self.base_path(item, operation),
+            if written.is_empty() { "" } else { "?" },
+            written.join("&")
+        );
+        let mut request = json!({"name": label, "method": method.to_uppercase()});
+        // A server of the operation's own that is not the document's is said in full: the
+        // profile's address is the document's.
+        match origin(&self.server_url(self.servers(item, operation))) {
+            Some(own) if Some(&own) != self.server().as_ref() => {
+                request["url"] = format!("{own}{target}").into();
+            }
+            _ => request["path"] = target.into(),
+        }
         if !in_path && !query.is_empty() {
             request["query"] = query
                 .into_iter()
@@ -677,6 +803,13 @@ impl<'a> Converter<'a> {
         if let Some(body) = body {
             request["body"] = body;
         }
+        if std::mem::take(&mut self.cut) {
+            todo.push(format!(
+                "the sample values were cut short at {BUDGET}: the schema expands too far; complete or trim them"
+            ));
+        }
+        // The document's texts are literal: in plan data `${…}` reads a variable.
+        literal(&mut request);
         Ok(Operation {
             function: self.name(method, path, operation),
             label,

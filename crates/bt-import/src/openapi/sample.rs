@@ -66,10 +66,8 @@ impl Samples {
         if let Some(bound) = exclusive_high.as_f64() {
             high = high.min(bound);
         }
-        let mut step = schema["multipleOf"]
-            .as_f64()
-            .filter(|step| *step > 0.0)
-            .unwrap_or(if integer { 1.0 } else { 0.001 });
+        let declared = schema["multipleOf"].as_f64().filter(|step| *step > 0.0);
+        let mut step = declared.unwrap_or(if integer { 1.0 } else { 0.001 });
         if integer && step.fract() != 0.0 {
             step = 1.0;
         }
@@ -93,6 +91,10 @@ impl Samples {
                 Value::from(format!("{value:.6}").parse::<f64>().unwrap_or(value))
             }
         };
+        if first > last && !integer && declared.is_none() && low < high {
+            // A range narrower than the sampler's own step: its middle is in it.
+            return Value::from((low + high) / 2.0);
+        }
         if first > last {
             // No value fits the bounds as written: the lower one is the closest.
             return write(first);
@@ -236,5 +238,9 @@ mod tests {
         assert_eq!(date(366), "2001-01-01");
         let uuid = samples.create(&json!({"format": "uuid"}), "string", "ref");
         assert_eq!(uuid.as_str().unwrap().len(), 36);
+        // A range narrower than the default step still gets a value inside it.
+        let narrow = json!({"minimum": 0.0001, "maximum": 0.0002});
+        let value = samples.create(&narrow, "number", "rate").as_f64().unwrap();
+        assert!((0.0001..=0.0002).contains(&value), "{value}");
     }
 }

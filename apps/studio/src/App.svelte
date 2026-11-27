@@ -2798,12 +2798,12 @@
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
     onClose={() => ((importing = false), (importFrom = null))}
-    onImported={async (imported, importNotes) => {
+    onImported={async (imported, importNotes, functions) => {
       importing = false;
       importFrom = null;
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
-      const file = fileOf(imported);
+      const file = functions ? functions.file : fileOf(imported);
       if (file && plan) {
         await openPath(plan);
         const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
@@ -2814,7 +2814,7 @@
       await collapseFlows();
       notes = importNotes;
       // Request functions (an OpenAPI document) bring no flow or profile: the starter's stay.
-      if (!file?.startsWith("api/")) await offerStarterRemoval();
+      if (!functions) await offerStarterRemoval();
     }}
   />
 {/if}

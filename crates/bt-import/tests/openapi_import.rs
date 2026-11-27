@@ -282,3 +282,225 @@ fn what_is_not_an_openapi_json_document_is_refused_with_the_reason() {
         "GET /a: unresolved reference #/components/parameters/missing"
     );
 }
+
+/// The request of the one operation `document` has.
+fn only(document: serde_json::Value) -> bt_import::openapi::Operation {
+    let converted = bt_import::openapi::convert(&document.to_string(), "api.json").unwrap();
+    converted.groups[0].operations[0].clone()
+}
+
+fn with(operation: serde_json::Value, schemas: serde_json::Value) -> serde_json::Value {
+    json!({"openapi": "3.1.0", "paths": {"/things/{id}": {"patch": operation}}, "components": {"schemas": schemas}})
+}
+
+fn json_body(
+    schema: serde_json::Value,
+    example: Option<serde_json::Value>,
+    schemas: serde_json::Value,
+) -> serde_json::Value {
+    let mut media = json!({"schema": schema});
+    if let Some(example) = example {
+        media["example"] = example;
+    }
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": media}}}),
+        schemas,
+    ));
+    op.request["body"]["json"].clone()
+}
+
+#[test]
+fn a_sample_follows_what_the_document_gives_and_the_schema_asks() {
+    // An example of the whole object keeps its fields: nothing is added to what it updates.
+    let user = json!({"type": "object", "properties": {"displayName": {"type": "string"}, "email": {"type": "string"}, "id": {"type": "string", "readOnly": true}}});
+    assert_eq!(
+        json_body(
+            user.clone(),
+            Some(json!({"displayName": "Anna", "id": "7"})),
+            json!({})
+        ),
+        json!({"displayName": "Anna"})
+    );
+    assert_eq!(
+        json_body(user, None, json!({})).as_object().unwrap().len(),
+        2
+    );
+    // What a schema says beside its alternatives holds with the one sampled.
+    let either = json!({"properties": {"kind": {"type": "string", "enum": ["card"]}}, "oneOf": [{"properties": {"number": {"type": "string", "example": "4111"}}}, {"properties": {"iban": {"type": "string"}}}]});
+    assert_eq!(
+        json_body(either, None, json!({})),
+        json!({"number": "4111", "kind": "card"})
+    );
+    // OpenAPI 3.1: a default beside a `$ref` is this use's value, and `readOnly` there counts.
+    let referring = json!({"type": "object", "properties": {
+        "currency": {"$ref": "#/components/schemas/Code", "default": "EUR"},
+        "made": {"$ref": "#/components/schemas/Code", "readOnly": true}
+    }});
+    assert_eq!(
+        json_body(referring, None, json!({"Code": {"type": "string"}})),
+        json!({"currency": "EUR"})
+    );
+    // A list has as many items as it must at least, and none when it may have none.
+    let lists = json!({"type": "object", "properties": {
+        "point": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "example": 1.5}},
+        "none": {"type": "array", "maxItems": 0, "items": {"type": "string"}}
+    }});
+    assert_eq!(
+        json_body(lists, None, json!({})),
+        json!({"point": [1.5, 1.5], "none": []})
+    );
+}
+
+#[test]
+fn a_schema_that_expands_without_end_is_cut_short_and_said_so() {
+    // Twelve levels, each with four properties of the next: 16 million values, no cycle.
+    let mut schemas = serde_json::Map::new();
+    for level in 0..12 {
+        let next = json!({"$ref": format!("#/components/schemas/L{}", level + 1)});
+        schemas.insert(
+            format!("L{level}"),
+            json!({"type": "object", "properties": {"a": next, "b": next, "c": next, "d": next}}),
+        );
+    }
+    schemas.insert("L12".into(), json!({"type": "string"}));
+    let started = std::time::Instant::now();
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/L0"}}}}}),
+        schemas.into(),
+    ));
+    assert!(started.elapsed().as_secs() < 5);
+    assert!(
+        op.todo
+            .iter()
+            .any(|todo| todo.contains("cut short at 20000")),
+        "{:?}",
+        op.todo
+    );
+    assert!(op.request["body"]["json"].to_string().len() < 2_000_000);
+}
+
+#[test]
+fn requests_are_written_as_the_document_serializes_them() {
+    // Path parameters by style; the values are encoded, the delimiters are not.
+    let matrix = only(
+        json!({"openapi": "3.0.0", "paths": {"/pets/{id}/{tags}{point}": {"get": {"parameters": [
+            {"name": "id", "in": "path", "style": "matrix", "example": "4 2"},
+            {"name": "tags", "in": "path", "style": "label", "explode": true, "example": ["a", "b"]},
+            {"name": "point", "in": "path", "style": "matrix", "explode": true, "example": {"x": 1, "y": 2}}
+        ]}}}}),
+    );
+    assert_eq!(matrix.request["path"], "/pets/;id=4%202/.a.b;x=1;y=2");
+
+    // An operation's own server is said in full; the others keep the profile's address.
+    let servers = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.0", "servers": [{"url": "https://api.example/v1"}], "paths": {
+            "/a": {"get": {}},
+            "/upload": {"post": {"servers": [{"url": "https://files.example/v2/"}]}},
+            "/same": {"get": {"servers": [{"url": "https://api.example/other"}]}}
+        }})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    let requests: Vec<_> = servers.operations().map(|op| op.request.clone()).collect();
+    assert_eq!(requests[0]["path"], "/v1/a");
+    assert_eq!(requests[1]["url"], "https://files.example/v2/upload");
+    assert!(requests[1].get("path").is_none());
+    assert_eq!(requests[2]["path"], "/other/same");
+
+    // A Swagger body in a media type a sample cannot be written in is left to do.
+    let xml = only(
+        json!({"swagger": "2.0", "consumes": ["application/xml"], "paths": {"/a": {"post": {"parameters": [
+            {"name": "body", "in": "body", "schema": {"type": "object", "properties": {"a": {"type": "string"}}}}
+        ]}}}}),
+    );
+    assert!(xml.request.get("body").is_none(), "{}", xml.request);
+    assert_eq!(xml.request["headers"]["Content-Type"], "application/xml");
+    assert_eq!(xml.todo, ["add the application/xml request body"]);
+
+    // A structured part of a multipart body is JSON, as OpenAPI sends it by default.
+    let multipart = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {"type": "object", "properties": {
+            "metadata": {"type": "object", "properties": {"title": {"type": "string", "example": "x"}}},
+            "note": {"type": "string", "example": "plain"}
+        }}}}}}}}}),
+    );
+    assert_eq!(
+        multipart.request["body"]["multipart"]["fields"],
+        json!({"metadata": "{\"title\":\"x\"}", "note": "plain"})
+    );
+}
+
+#[test]
+fn the_documents_texts_cannot_become_code_or_variables() {
+    let dir = bt_test_support::TestDir::new("openapi-texts");
+    let document = json!({"openapi": "3.0.0", "info": {"title": "T"}, "paths": {
+        "/a*/{id}": {"post": {
+            "tags": ["evil\nconsole.log('ran'); //"],
+            "operationId": "public",
+            "summary": "ends */ console.log('ran'); /* and\u{2028}console.log('ran')",
+            "parameters": [
+                {"name": "id", "in": "path", "example": "$5"},
+                {"name": "q", "in": "query", "example": "${secret}"},
+                {"name": "X-Price", "in": "header", "example": "$$ ${x}"}
+            ],
+            "requestBody": {"content": {"application/json": {"example": {"text": "${name} costs $5", "${key}": 1}}}}
+        }},
+        "/b": {"get": {"operationId": "interface"}}
+    }});
+    let source = dir.join("a\u{2028}console.log('ran'); name.json");
+    fs::write(&source, document.to_string()).unwrap();
+    let out = dir.join("out");
+    let imported = bt_import::openapi::project::import(&source, &out).unwrap();
+    // The project reads: no reserved word names a function, no comment ends early.
+    bt_plan::typescript::prepare(&out.join("breaktest.config.ts")).unwrap();
+    let mut code = String::new();
+    for module in &imported.modules {
+        code.push_str(&fs::read_to_string(out.join(module)).unwrap());
+    }
+    for line in code.lines().filter(|line| line.contains("console.log")) {
+        assert!(
+            line.starts_with("//")
+                || line.starts_with("/**")
+                    && line.ends_with("*/")
+                    && line.matches("*/").count() == 1,
+            "{line}"
+        );
+    }
+    assert!(
+        !code.contains("function public(") && !code.contains("function interface("),
+        "{code}"
+    );
+    // Dollar signs are the document's own text, not variables of the virtual user.
+    assert!(!code.contains("vu.vars"), "{code}");
+    assert!(code.contains("\"${name} costs $5\""), "{code}");
+    assert!(code.contains("\"${key}\": 1"), "{code}");
+    assert!(code.contains("q: \"${secret}\""), "{code}");
+    assert!(code.contains("\"x-price\": \"$$ ${x}\""), "{code}");
+    assert!(code.contains("/a*/%245\""), "{code}");
+}
+
+#[test]
+fn a_new_project_folder_is_claimed_before_anything_is_written() {
+    let dir = bt_test_support::TestDir::new("openapi-claim");
+    let source = dir.join("api.json");
+    fs::write(&source, shop().to_string()).unwrap();
+    // A folder that is there, even empty, is another's: nothing is written into or removed.
+    let out = dir.join("taken");
+    fs::create_dir(&out).unwrap();
+    let error = bt_import::openapi::project::import(&source, &out).unwrap_err();
+    assert!(
+        error.to_string().contains("exists; give a new folder"),
+        "{error}"
+    );
+    assert!(out.exists() && fs::read_dir(&out).unwrap().next().is_none());
+    // Into an open project: no staged copy of the configuration is left behind.
+    let config = bt_codegen::starter::create(&dir, "mine").unwrap();
+    bt_import::openapi::project::import_into(&source, &config).unwrap();
+    let left: Vec<_> = fs::read_dir(config.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

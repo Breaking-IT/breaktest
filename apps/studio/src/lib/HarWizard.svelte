@@ -35,7 +35,9 @@
     onCurl?: (source: string) => Promise<void>;
     onJmx: (source: string) => Promise<void>;
     onClose: () => void;
-    onImported: (path: string, notes: string[]) => void;
+    /** `functions`: the import added request functions, not a flow; `file` is their first
+     *  module in the open project, or null for a new project. */
+    onImported: (path: string, notes: string[], functions?: { file: string | null }) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
   let flowId = $state("");
@@ -189,7 +191,7 @@
       if (!file) return;
       if (project && beforeImport && !(await beforeImport())) return;
       const result = await api.openapiImport(file, project ?? undefined);
-      onImported(result.path, result.notes);
+      onImported(result.path, result.notes, { file: result.module });
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }

@@ -179,9 +179,10 @@ export interface Backend {
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** An OpenAPI 3.x or Swagger 2.0 document, as JSON. */
   pickOpenApi(): Promise<string | null>;
-  /** Adds the document's operations as request functions to the project of `manifest` (`path`
-   *  is then the first module of them), or makes a project beside the document (its config). */
-  openapiImport(path: string, manifest?: string): Promise<{ path: string; notes: string[] }>;
+  /** Adds the document's operations as request functions to the project of `manifest`
+   *  (`module` is then the first module of them, relative to the project), or makes a project
+   *  beside the document. `path` is the project's configuration. */
+  openapiImport(path: string, manifest?: string): Promise<{ path: string; module: string | null; notes: string[] }>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */

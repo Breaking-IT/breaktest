@@ -47,6 +47,18 @@ fn free(name: &str, mut taken: impl FnMut(&str) -> bool) -> String {
         .expect("a free name")
 }
 
+/// A text of the document or a file name as part of a comment: on one line (line and
+/// paragraph separators are white space too), and without the end of a block comment.
+fn plain(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("*/", "* /")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
 /// The module of a group's functions, each with what the document says about its operation.
 fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
     let transactions: Map<String, serde_json::Value> = group
@@ -75,23 +87,23 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
         let at = code
             .find(&head)
             .ok_or_else(|| format!("the function {} was not written", op.function))?;
-        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut comment = format!("/** {}", op.label);
-        let summary = one_line(&op.summary);
+        let mut comment = format!("/** {}", plain(&op.label));
+        let summary = plain(&op.summary);
         if !summary.is_empty() {
-            comment.push_str(&format!(": {}", summary.replace("*/", "* /")));
+            comment.push_str(&format!(": {summary}"));
         }
         comment.push_str(" */\n");
         for todo in &op.todo {
-            comment.push_str(&format!("// TODO(bt import): {}\n", one_line(todo)));
+            comment.push_str(&format!("// TODO(bt import): {}\n", plain(todo)));
         }
         code.insert_str(at, &comment);
     }
     Ok(format!(
-        "// {}: {} request{} imported from {source}, with sample values.\n{code}",
-        group.name,
+        "// {}: {} request{} imported from {}, with sample values.\n{code}",
+        plain(&group.name),
         group.operations.len(),
         if group.operations.len() == 1 { "" } else { "s" },
+        plain(source),
     ))
 }
 
@@ -122,17 +134,27 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
             1,
         );
     }
+    let flow = bt_codegen::starter::flow()?;
     let io = |e: std::io::Error| format!("cannot create {}: {e}", out.display());
-    fs::create_dir_all(out.join("flows")).map_err(io)?;
+    if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(io)?;
+    }
+    // Making the folder itself claims it: an import that finds it there, made by another
+    // meanwhile, writes nothing into it and removes nothing of it.
+    fs::create_dir(out).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => Error::AlreadyExists {
+            path: out.to_owned(),
+            detail: "exists; give a new folder",
+        },
+        _ => io(e).into(),
+    })?;
     let config_path = out.join(bt_plan::typescript::MANIFEST);
-    let written = fs::write(
-        out.join(bt_codegen::starter::FLOW_FILE),
-        bt_codegen::starter::flow()?,
-    )
-    .and_then(|()| fs::write(&config_path, config))
-    .map_err(io)
-    .map_err(Error::from)
-    .and_then(|()| add(source, &config_path, true));
+    let written = fs::create_dir(out.join("flows"))
+        .and_then(|()| fs::write(out.join(bt_codegen::starter::FLOW_FILE), flow))
+        .and_then(|()| fs::write(&config_path, config))
+        .map_err(io)
+        .map_err(Error::from)
+        .and_then(|()| add(source, &config_path, true));
     match written {
         Ok(imported) => {
             bt_plan::editor_support::enable(out)?;
@@ -196,6 +218,10 @@ fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> 
     edits.insert(target.add_import(&imports.join("\n")));
     let updated = edits.apply(&original)?;
 
+    // The configuration is replaced in one step by a finished copy beside it, so a write that
+    // fails half-way leaves the project's own as it was.
+    let staged = root.join(format!(".{namespace}-openapi-config.tmp"));
+    writes.push((staged.clone(), updated.clone().into_bytes()));
     let written = write_all(&writes)?;
     let finish = (|| -> Result<(), String> {
         let buffers = bt_plan::load::Buffers::from([(config_path.to_path_buf(), updated.clone())]);
@@ -209,7 +235,11 @@ fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> 
         if fs::read_to_string(config_path).map_err(|e| e.to_string())? != original {
             return Err("the project configuration changed during the import".into());
         }
-        fs::write(config_path, &updated).map_err(|e| e.to_string())
+        let permissions = fs::metadata(config_path)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        fs::set_permissions(&staged, permissions).map_err(|e| e.to_string())?;
+        fs::rename(&staged, config_path).map_err(|e| e.to_string())
     })();
     if let Err(error) = finish {
         written.undo();
@@ -235,6 +265,13 @@ fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> 
             .into(),
     );
     for op in converted.operations() {
+        if let Some(url) = op.request["url"].as_str() {
+            let own = url.split('/').take(3).collect::<Vec<_>>().join("/");
+            notes.push(format!(
+                "{} (`{}`) has a server of its own, {own}: it is sent there, not to the profile's `http.baseUrl`",
+                op.label, op.function
+            ));
+        }
         for todo in &op.todo {
             notes.push(format!("{} (`{}`): {todo}", op.label, op.function));
         }

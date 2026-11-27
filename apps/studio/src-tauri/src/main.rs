@@ -446,9 +446,11 @@ async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImporte
 
 #[derive(serde::Serialize)]
 struct OpenApiImported {
-    /// The first module of request functions in an open project, or the new project's
-    /// configuration.
+    /// The project's configuration: the open project's as Studio gave it, or the new one's.
     path: String,
+    /// The first module of request functions, relative to the project with `/` between its
+    /// parts, when they were added to an open project.
+    module: Option<String>,
     notes: Vec<String>,
 }
 
@@ -458,29 +460,26 @@ struct OpenApiImported {
 async fn openapi_import(path: String, manifest: Option<String>) -> Result<OpenApiImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let source = Path::new(&path);
-        let (imported, open) = match manifest {
+        match manifest {
             Some(manifest) => {
                 let imported =
                     bt_import::openapi::project::import_into(source, Path::new(&manifest))?;
-                // The path as Studio knows the project, not its canonical form.
-                let open = Path::new(&manifest)
-                    .parent()
-                    .zip(imported.modules.first())
-                    .map(|(root, module)| root.join(module));
-                (imported, open)
+                Ok(OpenApiImported {
+                    path: manifest,
+                    module: imported.modules.first().cloned(),
+                    notes: imported.notes,
+                })
             }
-            None => (
-                bt_import::openapi::project::import(source, &bt_import::folder_beside(source))?,
-                None,
-            ),
-        };
-        Ok(OpenApiImported {
-            path: open
-                .unwrap_or_else(|| imported.config.clone())
-                .to_string_lossy()
-                .into_owned(),
-            notes: imported.notes,
-        })
+            None => {
+                let imported =
+                    bt_import::openapi::project::import(source, &bt_import::folder_beside(source))?;
+                Ok(OpenApiImported {
+                    path: imported.config.to_string_lossy().into_owned(),
+                    module: None,
+                    notes: imported.notes,
+                })
+            }
+        }
     })
     .await
     .map_err(|e| format!("the conversion stopped: {e}"))?
