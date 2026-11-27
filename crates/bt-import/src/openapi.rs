@@ -89,6 +89,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         budget: BUDGET,
         steps: STEPS,
         checks: std::cell::Cell::new(STEPS),
+        unsure: std::cell::Cell::new(false),
         cut: false,
         pending: Vec::new(),
     };
@@ -144,6 +145,8 @@ struct Converter<'a> {
     steps: usize,
     /// The schemas the search for file fields may still look at.
     checks: std::cell::Cell<usize>,
+    /// Whether that search was ended before it knew.
+    unsure: std::cell::Cell<bool>,
     cut: bool,
     /// What sampling found left to do for the current operation.
     pending: Vec<String>,
@@ -310,14 +313,18 @@ impl<'a> Converter<'a> {
     }
 
     fn resolve(&self, mut node: &'a Value) -> Result<&'a Value, String> {
-        let mut seen = HashSet::new();
-        while let Some(reference) = node["$ref"].as_str() {
-            if !seen.insert(reference) {
-                return Err(format!("circular reference {reference}"));
+        // A chain of references is followed as far as a schema is deep; one that goes round,
+        // or on and on, ends there.
+        for _ in 0..=DEPTH {
+            match node["$ref"].as_str() {
+                Some(reference) => node = self.reference(reference)?,
+                None => return Ok(node),
             }
-            node = self.reference(reference)?;
         }
-        Ok(node)
+        Err(format!(
+            "the references from {} go round or are more than {DEPTH} long",
+            text(&node["$ref"])
+        ))
     }
 
     /// The scheme and host of Swagger's `host` or the first OpenAPI server.
@@ -342,10 +349,23 @@ impl<'a> Converter<'a> {
     /// The first server's URL with its variables' defaults.
     fn server_url(&self, servers: &Value) -> String {
         let server = &servers[0];
-        let mut url = server["url"].as_str().unwrap_or_default().to_owned();
-        for (name, variable) in server["variables"].as_object().into_iter().flatten() {
-            url = url.replace(&format!("{{{name}}}"), &text(&variable["default"]));
+        let template = server["url"].as_str().unwrap_or_default();
+        // One pass over the URL as written: a default that holds braces is not read again.
+        let mut url = String::new();
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}') else {
+                break;
+            };
+            let name = &rest[open + 1..open + close];
+            url.push_str(&rest[..open]);
+            match server["variables"].get(name) {
+                Some(variable) => url.push_str(&text(&variable["default"])),
+                None => url.push_str(&rest[open..=open + close]),
+            }
+            rest = &rest[open + close + 1..];
         }
+        url.push_str(rest);
         url
     }
 
@@ -637,8 +657,13 @@ impl<'a> Converter<'a> {
                         // A part that left a field of the example as it was says nothing
                         // about it: what an earlier part made of it stays.
                         let untouched = example.is_some_and(|e| e.get(&name) == Some(&field));
-                        if !untouched || !value.contains_key(&name) {
-                            value.insert(name, field);
+                        match value.get_mut(&name) {
+                            Some(_) if untouched => {}
+                            // Made up, not given: what two parts say of one object adds up.
+                            Some(known) if example.is_none() => merge(known, field),
+                            _ => {
+                                value.insert(name, field);
+                            }
                         }
                     }
                 }
@@ -671,6 +696,7 @@ impl<'a> Converter<'a> {
         }
         // The same end as sampling has: shared parts are looked at once per way to them.
         let Some(left) = self.checks.get().checked_sub(1) else {
+            self.unsure.set(true);
             return false;
         };
         self.checks.set(left);
@@ -678,8 +704,11 @@ impl<'a> Converter<'a> {
             return false;
         };
         for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = schema[choice].get(0) {
-                return self.is_file(first, name, find_property, depth + 1);
+            // The alternative sampled, and then what the schema says beside it.
+            if let Some(first) = schema[choice].get(0)
+                && self.is_file(first, name, find_property, depth + 1)
+            {
+                return true;
             }
         }
         if find_property {
@@ -930,7 +959,7 @@ impl<'a> Converter<'a> {
                         for (name, value) in value.as_object().into_iter().flatten() {
                             let file = multipart && self.is_file(schema, name, true, 0);
                             // A search that ran out does not know: the request says so.
-                            self.cut |= self.checks.get() == 0;
+                            self.cut |= self.unsure.replace(false);
                             if file {
                                 files.push(name.clone());
                             } else if multipart && (value.is_object() || value.is_array()) {
@@ -1092,6 +1121,23 @@ impl<'a> Converter<'a> {
                 query.push(pair(name, &flatten(value, delimiter)));
             }
         }
+    }
+}
+
+/// Adds `more` to `known`: objects field by field, anything else replaced.
+fn merge(known: &mut Value, more: Value) {
+    match (known, more) {
+        (Value::Object(known), Value::Object(more)) => {
+            for (name, value) in more {
+                match known.get_mut(&name) {
+                    Some(present) => merge(present, value),
+                    None => {
+                        known.insert(name, value);
+                    }
+                }
+            }
+        }
+        (known, more) => *known = more,
     }
 }
 

@@ -892,3 +892,55 @@ fn the_search_for_file_fields_ends_too() {
         op.todo
     );
 }
+
+#[test]
+fn what_the_seventh_review_found_holds() {
+    // A server variable's default is text, not a template to expand again.
+    let server = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.0", "servers": [{"url": "https://{host}/{a}/{b}", "variables": {
+        "host": {"default": "api.example"}, "a": {"default": "{b}{b}"}, "b": {"default": "x"}
+    }}], "paths": {"/p": {"get": {}}}})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    assert_eq!(server.server.as_deref(), Some("https://api.example"));
+    assert_eq!(
+        server.groups[0].operations[0].request["path"],
+        "/{b}{b}/x/p"
+    );
+    // A file beside the alternatives of a multipart body is a file.
+    let upload = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {
+            "type": "object",
+            "properties": {"attachment": {"type": "string", "format": "binary"}},
+            "oneOf": [{"properties": {"title": {"type": "string", "example": "t"}}}, {"properties": {"other": {"type": "string"}}}]
+        }}}}}}}}),
+    );
+    assert_eq!(
+        upload.request["body"]["multipart"]["fields"],
+        json!({"title": "t"})
+    );
+    assert_eq!(
+        upload.todo,
+        ["add the file for attachment to the multipart body's `files`"]
+    );
+    // What two parts say of one object adds up.
+    let parts = json!({"allOf": [
+        {"properties": {"address": {"type": "object", "properties": {"street": {"type": "string", "example": "Main"}}}}},
+        {"properties": {"address": {"type": "object", "properties": {"postcode": {"type": "string", "example": "1000"}}}}}
+    ]});
+    assert_eq!(
+        json_body(parts, None, json!({})),
+        json!({"address": {"street": "Main", "postcode": "1000"}})
+    );
+    // References that go round are refused with the place; a short chain is followed.
+    let round = json!({"openapi": "3.0.0", "paths": {"/a": {"get": {"parameters": [{"$ref": "#/components/parameters/A"}]}}},
+        "components": {"parameters": {"A": {"$ref": "#/components/parameters/B"}, "B": {"$ref": "#/components/parameters/A"}}}});
+    let error = bt_import::openapi::convert(&round.to_string(), "api.json").unwrap_err();
+    assert!(
+        error.starts_with("GET /a: the references from #/components/parameters/")
+            && error.contains("go round"),
+        "{error}"
+    );
+}
