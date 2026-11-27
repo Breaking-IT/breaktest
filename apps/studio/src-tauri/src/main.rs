@@ -454,10 +454,14 @@ struct OpenApiImported {
     notes: Vec<String>,
 }
 
-/// Adds the request functions of an OpenAPI or Swagger JSON document to the supplied project,
-/// or makes a project of them beside the document from the start screen.
+/// Adds the request functions of an OpenAPI or Swagger JSON document, a file or a URL, to the
+/// supplied project, or makes a project of them: beside the file, or for a URL in `folder`.
 #[tauri::command]
-async fn openapi_import(path: String, manifest: Option<String>) -> Result<OpenApiImported, String> {
+async fn openapi_import(
+    path: String,
+    manifest: Option<String>,
+    folder: Option<String>,
+) -> Result<OpenApiImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let source = Path::new(&path);
         match manifest {
@@ -471,8 +475,17 @@ async fn openapi_import(path: String, manifest: Option<String>) -> Result<OpenAp
                 })
             }
             None => {
-                let imported =
-                    bt_import::openapi::project::import(source, &bt_import::folder_beside(source))?;
+                let out = match (bt_import::openapi::project::url(source), folder) {
+                    (Some(_), Some(folder)) => {
+                        let (_, name) = bt_import::openapi::project::names(source);
+                        bt_import::free_folder(Path::new(&folder), &name)
+                    }
+                    (Some(_), None) => {
+                        return Err("Choose a folder for the new project".into());
+                    }
+                    (None, _) => bt_import::folder_beside(source),
+                };
+                let imported = bt_import::openapi::project::import(source, &out)?;
                 Ok(OpenApiImported {
                     path: imported.config.to_string_lossy().into_owned(),
                     module: None,

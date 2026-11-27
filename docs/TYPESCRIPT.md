@@ -49,7 +49,11 @@ bodies are built from the schema, and the request's `name` is the operation
 marked `TODO(bt import)` above the function. The requests are sent to the profile's
 `http.baseUrl`; a new project (`bt import-openapi api.json`) takes the document's server,
 and `bt import-openapi api.json --into <project>` adds the functions to a project without
-changing its profiles. A document in YAML has to be converted to JSON first.
+changing its profiles. The document may be a file or the URL it is served at
+(`bt import-openapi https://api.example.com/swagger/v1/swagger.json`; in Studio, the URL
+field of the OpenAPI import): it is fetched once and only read, its folder is named after
+the host, and a document that names no server sends to the host it came from. A document
+in YAML has to be converted to JSON first.
 
 ## Project layout
 

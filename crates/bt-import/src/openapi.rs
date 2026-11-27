@@ -157,6 +157,12 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
     if groups.is_empty() {
         return Err(format!("{name} contains no HTTP operations"));
     }
+    if !notes
+        .iter()
+        .any(|note| note.starts_with("the API asks for"))
+    {
+        notes.extend(converter.defined());
+    }
     Ok(Converted {
         title: document["info"]["title"]
             .as_str()
@@ -564,6 +570,34 @@ impl<'a> Converter<'a> {
             (None, Some(_)) => return Ok(Value::Null),
             (None, None) => None,
         };
+        // A discriminator's mapping says which schemas the value is one of, and what its
+        // property holds for each. Reached through one of them (which then refers back to
+        // this schema), the property names that one; reached directly, the first of them is
+        // sampled, with its name there.
+        let discriminator = &schema["discriminator"];
+        let property = discriminator["propertyName"].as_str();
+        let mapping = discriminator["mapping"].as_object();
+        let inside = mapping
+            .into_iter()
+            .flatten()
+            .find(|(_, target)| target.as_str().is_some_and(|target| refs.contains(target)))
+            .map(|(key, _)| key.clone());
+        if explicit.is_none()
+            && inside.is_none()
+            && let Some(property) = property
+            && let Some((key, target)) = mapping.and_then(|mapping| mapping.iter().next())
+            && let Some(reference) = target.as_str()
+            && reference.starts_with("#/")
+        {
+            refs.insert(reference.to_owned());
+            let value = self.sample(self.reference(reference)?, None, refs, depth + 1, field);
+            refs.remove(reference);
+            let mut value = value?;
+            if let Value::Object(fields) = &mut value {
+                fields.insert(property.to_owned(), key.clone().into());
+            }
+            return Ok(value);
+        }
         let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
         for choice in ["oneOf", "anyOf"] {
             // The first alternative that describes a value: one that only constrains
@@ -599,7 +633,14 @@ impl<'a> Converter<'a> {
         .unwrap_or_default();
         if composed || kind == "object" {
             let fill = explicit.is_none();
-            let value = self.object(schema, explicit, fill, refs, depth, field)?;
+            let mut value = self.object(schema, explicit, fill, refs, depth, field)?;
+            // The schema this one was reached through, by its name in the mapping.
+            if fill
+                && let (Some(property), Some(key)) = (property, inside)
+                && let Value::Object(fields) = &mut value
+            {
+                fields.insert(property.to_owned(), key.into());
+            }
             // An object made up under such alternatives has all the fields, and says so.
             if choosing && fill && value.as_object().is_some_and(|fields| !fields.is_empty()) {
                 let note = format!(
@@ -758,6 +799,8 @@ impl<'a> Converter<'a> {
                         }
                     }
                 }
+                // A part that leads back to where the sample came from adds nothing.
+                Value::Null => {}
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
                 other if schema.get("properties").is_none() && value.is_empty() => {
                     return Ok(other);
@@ -883,6 +926,32 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// What a security scheme asks a request to carry.
+    fn scheme(&self, name: &str) -> String {
+        let scheme = [
+            &self.document["components"]["securitySchemes"][name],
+            &self.document["securityDefinitions"][name],
+        ]
+        .into_iter()
+        .find(|scheme| scheme.is_object())
+        .and_then(|scheme| self.resolve(scheme).ok());
+        match scheme.and_then(|scheme| Some((scheme, scheme["type"].as_str()?))) {
+            Some((scheme, "apiKey")) => format!(
+                "an API key in the {} `{}`",
+                text(&scheme["in"]),
+                text(&scheme["name"])
+            ),
+            Some((scheme, "http")) => {
+                format!("an `Authorization` header ({})", text(&scheme["scheme"]))
+            }
+            Some((_, "basic")) => "an `Authorization` header (basic)".to_owned(),
+            Some((_, "mutualTLS")) => "a TLS client certificate".to_owned(),
+            Some((_, other)) => format!("an `Authorization` token ({other})"),
+            // Defined in another file, or not at all: the name is what there is.
+            None => "credentials".to_owned(),
+        }
+    }
+
     /// The credentials an operation asks for, which no sample holds: one remark per scheme.
     fn credentials(&self, operation: &'a Value) -> Vec<String> {
         let required = match operation.get("security") {
@@ -892,33 +961,30 @@ impl<'a> Converter<'a> {
         let schemes = required[0].as_object().into_iter().flatten();
         schemes
             .map(|(name, _)| {
-                let scheme = [
-                    &self.document["components"]["securitySchemes"][name],
-                    &self.document["securityDefinitions"][name],
-                ]
-                .into_iter()
-                .find(|scheme| scheme.is_object())
-                .and_then(|scheme| self.resolve(scheme).ok());
-                let how = match scheme.and_then(|scheme| Some((scheme, scheme["type"].as_str()?))) {
-                    Some((scheme, "apiKey")) => format!(
-                        "an API key in the {} `{}`",
-                        text(&scheme["in"]),
-                        text(&scheme["name"])
-                    ),
-                    Some((scheme, "http")) => {
-                        format!("an `Authorization` header ({})", text(&scheme["scheme"]))
-                    }
-                    Some((_, "basic")) => "an `Authorization` header (basic)".to_owned(),
-                    Some((_, "mutualTLS")) => "a TLS client certificate".to_owned(),
-                    Some((_, other)) => format!("an `Authorization` token ({other})"),
-                    // Defined in another file, or not at all: the name is what there is.
-                    None => "credentials".to_owned(),
-                };
                 format!(
-                    "the API asks for {how} (security scheme `{name}`), which the requests do not send: add it to the profile or to the requests"
+                    "the API asks for {} (security scheme `{name}`), which the requests do not send: add it to the profile or to the requests",
+                    self.scheme(name)
                 )
             })
             .collect()
+    }
+
+    /// The security schemes the document defines, for when it requires none of them: many
+    /// documents say how to sign in without saying which operations need it.
+    fn defined(&self) -> Vec<String> {
+        [
+            &self.document["components"]["securitySchemes"],
+            &self.document["securityDefinitions"],
+        ]
+        .into_iter()
+        .flat_map(|schemes| schemes.as_object().into_iter().flatten())
+        .map(|(name, _)| {
+            format!(
+                "the document defines {} (security scheme `{name}`) without saying which operations need it: the API may still ask for it, and the requests do not send it",
+                self.scheme(name)
+            )
+        })
+        .collect()
     }
 
     /// Whether the field `name` of a multipart body is a file, following the alternatives
@@ -1036,12 +1102,17 @@ impl<'a> Converter<'a> {
                 .map(|(kind, _)| kind.as_str())
                 .collect())
         };
+        let mut success = false;
         for (status, response) in operation["responses"].as_object().into_iter().flatten() {
             if status.starts_with('2') {
+                success = true;
                 kinds.extend(content(response)?);
             }
         }
-        if kinds.is_empty() {
+        // `default` stands for the answer only when no success is described: beside a
+        // `204` without a body it is the error, and its type is not what the request asks
+        // for.
+        if kinds.is_empty() && !success {
             kinds = content(&operation["responses"]["default"])?;
         }
         let mut unique: Vec<&str> = Vec::new();

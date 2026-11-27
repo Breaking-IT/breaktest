@@ -506,6 +506,7 @@ dependencies = [
  "serde_json_path",
  "sha2",
  "tempfile",
+ "ureq",
  "url",
  "zip",
 ]

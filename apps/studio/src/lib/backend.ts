@@ -180,9 +180,10 @@ export interface Backend {
   /** An OpenAPI 3.x or Swagger 2.0 document, as JSON. */
   pickOpenApi(): Promise<string | null>;
   /** Adds the document's operations as request functions to the project of `manifest`
-   *  (`module` is then the first module of them, relative to the project), or makes a project
-   *  beside the document. `path` is the project's configuration. */
-  openapiImport(path: string, manifest?: string): Promise<{ path: string; module: string | null; notes: string[] }>;
+   *  (`module` is then the first module of them, relative to the project), or makes a project:
+   *  beside the document, or for a URL in `folder`. `source` is a file or an http(s) URL;
+   *  `path` in the answer is the project's configuration. */
+  openapiImport(source: string, manifest?: string, folder?: string): Promise<{ path: string; module: string | null; notes: string[] }>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
@@ -315,10 +316,10 @@ async function tauriBackend(): Promise<Transport> {
     },
     jmxImport: (path, manifest) => invoke("jmx_import", { path, manifest }),
     pickOpenApi: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "OpenAPI or Swagger JSON", extensions: ["json"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "OpenAPI JSON", extensions: ["json"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    openapiImport: (path, manifest) => invoke("openapi_import", { path, manifest }),
+    openapiImport: (path, manifest, folder) => invoke("openapi_import", { path, manifest, folder }),
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),

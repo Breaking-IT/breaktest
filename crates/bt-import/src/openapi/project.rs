@@ -47,6 +47,9 @@ fn free(name: &str, mut taken: impl FnMut(&str) -> bool) -> String {
         .expect("a free name")
 }
 
+/// The most of an operation's summary that goes above its function.
+const SUMMARY: usize = 160;
+
 /// A text of the document or a file name as part of a comment: on one line (line and
 /// paragraph separators are white space too), and without the end of a block comment.
 fn plain(text: &str) -> String {
@@ -93,7 +96,17 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
             .ok_or_else(|| format!("the function {} was not written", op.function))?
             + 1;
         let mut comment = format!("/** {}", plain(&op.label));
-        let summary = plain(&op.summary);
+        // A summary is a line; a description that stands in for one is cut to a line.
+        let mut summary = plain(&op.summary);
+        if summary.chars().count() > SUMMARY {
+            summary = summary
+                .chars()
+                .take(SUMMARY)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+                + "…";
+        }
         if !summary.is_empty() {
             comment.push_str(&format!(": {summary}"));
         }
@@ -112,7 +125,8 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
     ))
 }
 
-/// Adds the request functions of the OpenAPI document `source` to the project of `manifest`.
+/// Adds the request functions of the OpenAPI document `source`, a file or a URL (see [`url`]),
+/// to the project of `manifest`.
 pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
     let config_path = manifest
         .canonicalize()
@@ -121,7 +135,7 @@ pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
 }
 
 /// Creates the project `out`, which must not exist, with the request functions of the OpenAPI
-/// document `source`: the starter project, sending to the document's server.
+/// document `source`, a file or a URL: the starter project, sending to the document's server.
 pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     if out.exists() {
         return Err(Error::AlreadyExists {
@@ -247,14 +261,89 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     })
 }
 
+/// The document is a file, or with `http://` or `https://` in front a URL to fetch it from.
+pub fn url(source: &Path) -> Option<&str> {
+    source
+        .to_str()
+        .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
+}
+
+/// What the document is called in the modules' comments, and the name its folder gets: a
+/// file's name and stem; of a URL its last part, and the host's first name
+/// (`https://shop-api.example/v1/swagger.json`: `swagger.json` and `shop-api`), since the
+/// documents of many APIs are all called `swagger.json`.
+pub fn names(source: &Path) -> (String, String) {
+    let text = |name: Option<&std::ffi::OsStr>| {
+        name.map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    match url(source).and_then(|address| url::Url::parse(address).ok()) {
+        Some(address) => {
+            let file = address
+                .path_segments()
+                .and_then(|mut parts| parts.next_back().map(str::to_owned))
+                .filter(|part| !part.is_empty())
+                .unwrap_or_else(|| "the OpenAPI document".into());
+            let host = address.host_str().unwrap_or_default();
+            let stem = host.split('.').next().unwrap_or_default().to_owned();
+            (file, stem)
+        }
+        None => (text(source.file_name()), text(source.file_stem())),
+    }
+}
+
+/// The most of a document that is fetched: as much as a module may hold.
+const FETCH_LIMIT: u64 = 32 * 1024 * 1024;
+
+fn fetch(address: &str) -> Result<String, Error> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .build(),
+    );
+    let mut response = agent
+        .get(address)
+        .header("Accept", "application/json")
+        .header("User-Agent", "BreakTest")
+        .call()
+        .map_err(|e| format!("cannot fetch {address}: {e}"))?;
+    Ok(response
+        .body_mut()
+        .with_config()
+        .limit(FETCH_LIMIT)
+        .read_to_string()
+        .map_err(|e| format!("cannot read {address}: {e}"))?)
+}
+
 fn read(source: &Path) -> Result<Converted, Error> {
-    let name = source
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "the OpenAPI document".into());
-    let text =
-        fs::read_to_string(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
-    Ok(super::convert(&text, &name)?)
+    let (name, _) = names(source);
+    let name = if name.is_empty() {
+        "the OpenAPI document".to_owned()
+    } else {
+        name
+    };
+    let text = match url(source) {
+        Some(address) => fetch(address)?,
+        None => fs::read_to_string(source)
+            .map_err(|e| format!("cannot read {}: {e}", source.display()))?,
+    };
+    let mut converted = super::convert(&text, &name)?;
+    // A document that names no server (or only a path) is served by the host it came from.
+    if converted.server.is_none()
+        && let Some(address) = url(source).and_then(|address| url::Url::parse(address).ok())
+        && let Some(host) = address.host_str()
+    {
+        let port = address
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        converted.server = Some(format!("{}://{host}{port}", address.scheme()));
+        converted.notes.insert(
+            0,
+            "the document names no server: its requests go to the host it was fetched from".into(),
+        );
+    }
+    Ok(converted)
 }
 
 fn add(
@@ -271,14 +360,9 @@ fn add(
     let original = fs::read_to_string(config_path)
         .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
     let target = Config::read(&original)?;
-    let file = source
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = source
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let (file, stem) = names(source);
+    // A URL is said whole: its last part alone does not say which API it was.
+    let file = url(source).map(str::to_owned).unwrap_or(file);
     let namespace = free(&slug(&stem, "openapi"), |name| {
         root.join("api").join(name).exists()
     });

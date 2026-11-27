@@ -49,7 +49,8 @@ enum Command {
     ImportNeoLoad(import::ImportNeoLoad),
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6(import::ImportK6),
-    /// Create a TypeScript project from an OpenAPI or Swagger JSON document, or add to one:
+    /// Create a TypeScript project from an OpenAPI or Swagger JSON document (a file or its
+    /// URL), or add to one:
     /// each operation becomes a request function with sample values, in a module per tag.
     #[command(name = "import-openapi")]
     ImportOpenapi(import::ImportOpenapi),

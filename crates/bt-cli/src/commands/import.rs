@@ -709,10 +709,11 @@ impl ImportK6 {
 
 #[derive(clap::Args)]
 pub struct ImportOpenapi {
-    /// The OpenAPI 3.x or Swagger 2.0 document, as JSON.
+    /// The OpenAPI 3.x or Swagger 2.0 document, as JSON: a file, or the URL it is served at
+    /// (`https://api.example/swagger/v1/swagger.json`).
     document: PathBuf,
     /// The new project's folder; it must not exist. Default: a new folder beside the
-    /// document, `<name>-plan`.
+    /// document, `<name>-plan`; for a URL, in the current folder, named after its host.
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
     /// Add the request functions to this project instead of making a new one: the TypeScript
@@ -734,7 +735,14 @@ impl ImportOpenapi {
                 bt_import::openapi::project::import_into(&document, &config)
             }
             None => {
-                let out = out.unwrap_or_else(|| bt_import::folder_beside(&document));
+                let out =
+                    out.unwrap_or_else(|| match bt_import::openapi::project::url(&document) {
+                        Some(_) => {
+                            let (_, name) = bt_import::openapi::project::names(&document);
+                            bt_import::free_folder(Path::new("."), &name)
+                        }
+                        None => bt_import::folder_beside(&document),
+                    });
                 bt_import::openapi::project::import(&document, &out)
             }
         };

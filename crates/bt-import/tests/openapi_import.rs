@@ -1275,3 +1275,76 @@ fn a_new_project_is_made_aside_and_moved_into_place() {
     assert!(op.request["body"]["json"].is_i64(), "{}", op.request);
     assert!(op.todo.is_empty(), "{:?}", op.todo);
 }
+
+#[test]
+fn what_a_real_document_showed_holds() {
+    // A success without a body: the error's type is not what the request accepts.
+    let silent = only(
+        json!({"openapi": "3.0.4", "paths": {"/a": {"post": {"responses": {
+        "204": {"description": "done"}, "default": {"content": {"application/problem+json": {}}}}}}}}),
+    );
+    assert!(
+        silent.request.get("headers").is_none(),
+        "{}",
+        silent.request
+    );
+    // Only `default` described: it is the answer.
+    let only_default = only(
+        json!({"openapi": "3.0.4", "paths": {"/a": {"get": {"responses": {
+        "default": {"content": {"application/json": {}}}}}}}}),
+    );
+    assert_eq!(
+        only_default.request["headers"]["Accept"],
+        "application/json"
+    );
+    // A discriminator: the first mapped schema is sampled, and its property names it.
+    let result = json!({"$ref": "#/components/schemas/Result"});
+    let schemas = json!({
+        "Result": {"type": "object", "required": ["_type"], "properties": {"_type": {"type": "string"}},
+            "discriminator": {"propertyName": "_type", "mapping": {"Money": "#/components/schemas/Money", "Ticket": "#/components/schemas/Ticket"}}},
+        "Money": {"allOf": [{"$ref": "#/components/schemas/Result"}, {"type": "object", "properties": {"amount": {"type": "integer", "example": 5}}}]},
+        "Ticket": {"allOf": [{"$ref": "#/components/schemas/Result"}, {"type": "object", "properties": {"draw": {"type": "string"}}}]}
+    });
+    assert_eq!(
+        json_body(result, None, schemas.clone()),
+        json!({"_type": "Money", "amount": 5})
+    );
+    // Reached through one of the mapped schemas, the property names that one.
+    let ticket = json!({"oneOf": [{"$ref": "#/components/schemas/Ticket"}, {"$ref": "#/components/schemas/Money"}]});
+    let sampled = json_body(ticket, None, schemas);
+    assert_eq!(sampled["_type"], "Ticket");
+    assert!(
+        sampled.get("draw").is_some() && sampled.get("amount").is_none(),
+        "{sampled}"
+    );
+    // A scheme that is defined and required nowhere is still said.
+    let defined = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.4", "security": [{}], "paths": {"/a": {"get": {}}},
+        "components": {"securitySchemes": {"Bearer": {"type": "http", "scheme": "bearer"}}}})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    assert_eq!(
+        defined.notes,
+        [
+            "the document defines an `Authorization` header (bearer) (security scheme `Bearer`) without saying which operations need it: the API may still ask for it, and the requests do not send it"
+        ]
+    );
+    // A URL is a document too: its last part names it, its host the folder.
+    let address = std::path::Path::new("https://shop-api.example:8443/swagger/v1/swagger.json");
+    assert_eq!(
+        bt_import::openapi::project::url(address),
+        Some("https://shop-api.example:8443/swagger/v1/swagger.json")
+    );
+    assert_eq!(
+        bt_import::openapi::project::names(address),
+        ("swagger.json".to_owned(), "shop-api".to_owned())
+    );
+    let file = std::path::Path::new("/tmp/shop api.json");
+    assert_eq!(bt_import::openapi::project::url(file), None);
+    assert_eq!(
+        bt_import::openapi::project::names(file),
+        ("shop api.json".to_owned(), "shop api".to_owned())
+    );
+}
