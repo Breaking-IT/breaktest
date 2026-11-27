@@ -696,3 +696,62 @@ fn the_documents_texts_stay_where_they_are_written() {
         "{code}"
     );
 }
+
+#[test]
+fn what_the_third_review_found_holds() {
+    // A server's query stays where the operation's path is appended to it.
+    let gateway = only(
+        json!({"openapi": "3.0.0", "servers": [{"url": "https://api.example/gateway?route="}], "paths": {"/pets": {"get": {}}}}),
+    );
+    assert_eq!(gateway.request["path"], "/gateway?route=/pets");
+    // An example beside the alternative's `$ref` is complete as well.
+    let either = json!({"properties": {"note": {"type": "string"}}, "oneOf": [{"$ref": "#/components/schemas/User", "example": {"name": "Ada"}}]});
+    let user = json!({"User": {"type": "object", "properties": {"name": {"type": "string"}}}});
+    assert_eq!(json_body(either, None, user), json!({"name": "Ada"}));
+    // Properties beside the body's `$ref` are the body's.
+    let beside = json!({"$ref": "#/components/schemas/Base", "properties": {"tenantId": {"type": "string", "example": "t1"}}});
+    assert_eq!(
+        json_body(beside, None, json!({"Base": {"type": "object"}})),
+        json!({"tenantId": "t1"})
+    );
+    // A read-only field stays out when a later `allOf` part knows nothing of it.
+    let parts = json!({"allOf": [
+        {"properties": {"id": {"type": "integer", "readOnly": true}}},
+        {"properties": {"name": {"type": "string"}}}
+    ]});
+    assert_eq!(
+        json_body(parts, Some(json!({"id": 7, "name": "Ada"})), json!({})),
+        json!({"name": "Ada"})
+    );
+    // Examples count for their size: repeated in lists they end the sample at its limit.
+    let values: Vec<u32> = (0..100).collect();
+    let leaf = json!({"type": "object", "example": {"values": values}});
+    let lists = json!({"type": "array", "minItems": 20, "items": {"type": "array", "minItems": 20, "items": leaf}});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": lists}}}}),
+        json!({}),
+    ));
+    assert!(
+        op.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        op.todo
+    );
+    let integers = op.request["body"]["json"].to_string().matches(',').count();
+    assert!(integers < 21_000, "{integers}");
+    // An exploded matrix list writes an empty item as the name alone.
+    let matrix = only(
+        json!({"openapi": "3.0.0", "paths": {"/a{id}": {"get": {"parameters": [
+            {"name": "id", "in": "path", "style": "matrix", "explode": true, "example": ["", "x"]}
+        ]}}}}),
+    );
+    assert_eq!(matrix.request["path"], "/a;id;id=x");
+    // A bound that is a multiple of the step is the value.
+    assert_eq!(
+        json_body(
+            json!({"type": "number", "minimum": 0.07, "maximum": 0.07, "multipleOf": 0.01}),
+            None,
+            json!({})
+        ),
+        json!(0.07)
+    );
+}

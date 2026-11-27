@@ -217,10 +217,9 @@ fn path_value(name: &str, value: &Value, parameter: &Value) -> String {
         _ => format!("{prefix}{body}"),
     };
     match value {
-        Value::Array(items) if explode && style == "matrix" => items
-            .iter()
-            .map(|value| format!(";{key}={}", item(value)))
-            .collect(),
+        Value::Array(items) if explode && style == "matrix" => {
+            items.iter().map(|value| named(item(value))).collect()
+        }
         Value::Array(items) => named(items.iter().map(item).collect::<Vec<_>>().join(separator)),
         Value::Object(fields) if explode => format!(
             "{prefix}{}",
@@ -349,11 +348,12 @@ impl<'a> Converter<'a> {
         } else {
             let url = self.server_url(self.servers(item, operation));
             match (origin(&url), url.find("//")) {
-                // What follows the host: its path, without a query or fragment.
+                // What follows the host, as written: the operation's path is appended to it.
                 (Some(_), Some(slashes)) => {
                     let rest = &url[slashes + 2..];
-                    let path = rest.find('/').map_or("", |at| &rest[at..]);
-                    path[..path.find(['?', '#']).unwrap_or(path.len())].to_owned()
+                    rest.find(['/', '?', '#'])
+                        .map_or("", |at| &rest[at..])
+                        .to_owned()
                 }
                 _ => url,
             }
@@ -402,10 +402,15 @@ impl<'a> Converter<'a> {
         if let Some(reference) = schema["$ref"].as_str() {
             // OpenAPI 3.1 reads the keywords beside a `$ref` too: its example or default
             // is this use's value.
-            let local = supplied
-                .cloned()
-                .or_else(|| self.example(schema))
+            let own = self
+                .example(schema)
                 .or_else(|| schema.get("default").cloned());
+            let local = match (supplied, own) {
+                (Some(supplied), _) => Some(supplied.clone()),
+                (None, Some(own)) if self.afford(&own) => Some(own),
+                (None, Some(_)) => return Ok(Value::Null),
+                (None, None) => None,
+            };
             if !refs.insert(reference.to_owned()) {
                 return Ok(local.unwrap_or(Value::Null));
             }
@@ -417,23 +422,35 @@ impl<'a> Converter<'a> {
                 field,
             );
             refs.remove(reference);
-            return value;
+            // Properties and parts beside the `$ref` are the object's too.
+            let beside = schema.get("properties").is_some() || schema.get("allOf").is_some();
+            return match value? {
+                value @ Value::Object(_) if beside => {
+                    self.object(schema, Some(value), local.is_none(), refs, depth, field)
+                }
+                value => Ok(value),
+            };
         }
-        let explicit = supplied
-            .cloned()
-            .or_else(|| self.example(schema))
+        let own = self
+            .example(schema)
             .or_else(|| schema.get("default").cloned())
             .or_else(|| schema.get("const").cloned())
             .or_else(|| schema["enum"].get(0).cloned());
+        let explicit = match (supplied, own) {
+            (Some(supplied), _) => Some(supplied.clone()),
+            // An example is as large as the document wrote it, and counts as that.
+            (None, Some(own)) if self.afford(&own) => Some(own),
+            (None, Some(_)) => return Ok(Value::Null),
+            (None, None) => None,
+        };
         let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
         for choice in ["oneOf", "anyOf"] {
             if let Some(first) = schema[choice].get(0) {
                 let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
-                let given = explicit.is_some()
-                    || self
-                        .resolve(first)
-                        .is_ok_and(|first| self.example(first).is_some_and(|e| e.is_object()));
+                let whole = |node: &Value| self.example(node).is_some_and(|e| e.is_object());
+                let given =
+                    explicit.is_some() || whole(first) || self.resolve(first).is_ok_and(whole);
                 // What the schema says beside its alternatives holds for each of them.
                 return if composed && chosen.is_object() {
                     self.object(schema, Some(chosen), !given, refs, depth, field)
@@ -500,6 +517,27 @@ impl<'a> Converter<'a> {
         Ok(Value::Array(items))
     }
 
+    /// Counts a value the document supplies against what a request's samples may hold.
+    /// False, with the sample marked as cut short, when it no longer fits.
+    fn afford(&mut self, value: &Value) -> bool {
+        fn size(value: &Value) -> usize {
+            match value {
+                Value::Array(items) => 1 + items.iter().map(size).sum::<usize>(),
+                Value::Object(fields) => 1 + fields.values().map(size).sum::<usize>(),
+                _ => 1,
+            }
+        }
+        // A scalar is the call that reads it, which is counted already.
+        let cost = size(value) - 1;
+        if cost > self.budget {
+            self.budget = 0;
+            self.cut = true;
+            return false;
+        }
+        self.budget -= cost;
+        true
+    }
+
     /// An object of the schema's properties. `base` is what there is of it already; with
     /// `fill`, the properties it lacks are sampled, and without (the document gave the object
     /// as an example) it keeps the fields it was given.
@@ -518,14 +556,19 @@ impl<'a> Converter<'a> {
             None => Map::new(),
         };
         let given = base.as_ref().filter(|_| !fill);
+        // What any part took out of the example (a read-only field) stays out, whatever
+        // the parts after it say.
+        let mut removed: HashSet<String> = HashSet::new();
         for part in schema["allOf"].as_array().into_iter().flatten() {
             match self.sample(part, given, refs, depth + 1, field)? {
                 Value::Object(fields) => {
-                    // What a part took out of the example (a read-only field) stays out.
                     if let Some(Value::Object(example)) = given {
-                        value.retain(|name, _| {
-                            !example.contains_key(name) || fields.contains_key(name)
-                        });
+                        removed.extend(
+                            example
+                                .keys()
+                                .filter(|name| !fields.contains_key(*name))
+                                .cloned(),
+                        );
                     }
                     value.extend(fields);
                 }
@@ -534,6 +577,7 @@ impl<'a> Converter<'a> {
                 _ => {}
             }
         }
+        value.retain(|name, _| !removed.contains(name));
         for (name, property) in schema["properties"].as_object().into_iter().flatten() {
             // Read-only where the property is used, or where its schema is defined.
             if property["readOnly"].as_bool() == Some(true)

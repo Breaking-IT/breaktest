@@ -71,8 +71,17 @@ impl Samples {
         if integer && step.fract() != 0.0 {
             step = 1.0;
         }
-        let mut first = (low / step).ceil();
-        let mut last = (high / step).floor();
+        // A bound that is a multiple of the step is one: 0.07 / 0.01 is not quite 7.
+        let near = |quotient: f64| {
+            let whole = quotient.round();
+            if (quotient - whole).abs() < 1e-9 * whole.abs().max(1.0) {
+                whole
+            } else {
+                quotient
+            }
+        };
+        let mut first = near(low / step).ceil();
+        let mut last = near(high / step).floor();
         if (exclusive_low.is_number() || exclusive_low == &Value::Bool(true)) && first * step == low
         {
             first += 1.0;
