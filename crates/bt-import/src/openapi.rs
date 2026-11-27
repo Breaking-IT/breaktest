@@ -601,7 +601,7 @@ impl<'a> Converter<'a> {
             let fill = explicit.is_none();
             let value = self.object(schema, explicit, fill, refs, depth, field)?;
             // An object made up under such alternatives has all the fields, and says so.
-            if choosing && fill && value.is_object() {
+            if choosing && fill && value.as_object().is_some_and(|fields| !fields.is_empty()) {
                 let note = format!(
                     "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
                 );

@@ -167,54 +167,72 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         let _ = fs::remove_dir(&staging);
         return Err(io(e).into());
     }
-    let made = (|| -> Result<Imported, Error> {
-        let config_path = building.join(bt_plan::typescript::MANIFEST);
-        write_all(&[
-            (
-                building.join(bt_codegen::starter::FLOW_FILE),
-                flow.as_bytes().to_vec(),
-            ),
-            (config_path.clone(), config.into_bytes()),
-        ])?;
-        // The document as it was read above: the profile and the requests are one reading.
-        let imported = add(converted, source, &config_path, true)?;
-        // Into place: onto nothing, or an empty folder; a folder with something in it, or
-        // a file, made there meanwhile is another's and stays.
-        if out.exists() {
-            return Err(Error::AlreadyExists {
-                path: out.to_owned(),
-                detail: "exists; give a new folder",
-            });
+    // A failure takes back what this import wrote, file by file, and each folder only when
+    // nothing else is in it: whatever another put in the staging folder stays, with it.
+    let take_back = |modules: &[String], starter: crate::har_project::Written| {
+        for module in modules {
+            let file = building.join(module);
+            let _ = fs::remove_file(&file);
+            // `api/<document>`, then `api`.
+            for folder in file.ancestors().skip(1).take(2) {
+                let _ = fs::remove_dir(folder);
+            }
         }
-        fs::rename(&building, out).map_err(|e| match out.exists() {
-            true => Error::AlreadyExists {
+        starter.undo();
+        let _ = fs::remove_dir(&building);
+        let _ = fs::remove_dir(&staging);
+    };
+    let config_path = building.join(bt_plan::typescript::MANIFEST);
+    let starter = match write_all(&[
+        (
+            building.join(bt_codegen::starter::FLOW_FILE),
+            flow.as_bytes().to_vec(),
+        ),
+        (config_path.clone(), config.into_bytes()),
+    ]) {
+        Ok(starter) => starter,
+        Err(error) => {
+            take_back(&[], Default::default());
+            return Err(error);
+        }
+    };
+    // The document as it was read above: the profile and the requests are one reading.
+    // When this fails it has taken back its own modules.
+    let imported = match add(converted, source, &config_path, true) {
+        Ok(imported) => imported,
+        Err(error) => {
+            take_back(&[], starter);
+            return Err(error);
+        }
+    };
+    // Into place: onto nothing, or an empty folder; a folder with something in it, or a
+    // file, made there meanwhile is another's and stays.
+    let moved = match out.exists() {
+        true => Err(None),
+        false => fs::rename(&building, out).map_err(Some),
+    };
+    if let Err(why) = moved {
+        take_back(&imported.modules, starter);
+        return Err(match why.filter(|_| !out.exists()) {
+            Some(e) => io(e).into(),
+            None => Error::AlreadyExists {
                 path: out.to_owned(),
                 detail: "exists; give a new folder",
             },
-            false => io(e).into(),
-        })?;
-        Ok(imported)
-    })();
-    match made {
-        Ok(imported) => {
-            let _ = fs::remove_dir(&staging);
-            bt_plan::editor_support::enable(out)?;
-            let folder = imported
-                .folder
-                .strip_prefix(&building)
-                .map(|relative| out.join(relative))
-                .unwrap_or_else(|_| imported.folder.clone());
-            Ok(Imported {
-                config: out.join(bt_plan::typescript::MANIFEST),
-                folder,
-                ..imported
-            })
-        }
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(error)
-        }
+        });
     }
+    let _ = fs::remove_dir(&staging);
+    bt_plan::editor_support::enable(out)?;
+    let folder = imported
+        .folder
+        .strip_prefix(&building)
+        .map(|relative| out.join(relative))
+        .unwrap_or_else(|_| imported.folder.clone());
+    Ok(Imported {
+        config: out.join(bt_plan::typescript::MANIFEST),
+        folder,
+        ..imported
+    })
 }
 
 fn read(source: &Path) -> Result<Converted, Error> {
