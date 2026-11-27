@@ -287,16 +287,6 @@ pub fn shown(address: &str) -> String {
     }
 }
 
-/// The scheme and host of a URL, as [`super::convert_at`] takes them.
-fn located(address: &url::Url) -> Option<String> {
-    let host = address.host_str()?;
-    let port = address
-        .port()
-        .map(|port| format!(":{port}"))
-        .unwrap_or_default();
-    Some(format!("{}://{host}{port}", address.scheme()))
-}
-
 /// What the document is called in the modules' comments, and the name its folder gets: a
 /// file's name and stem; of a URL its last part, and the host's first name
 /// (`https://shop-api.example/v1/swagger.json`: `swagger.json` and `shop-api`), since the
@@ -331,7 +321,7 @@ const FETCH_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// The document at `address`, and where it was in the end: a redirect leads to the host
 /// that serves it.
-fn fetch(address: &str) -> Result<(String, Option<String>), Error> {
+fn fetch(address: &str) -> Result<(String, String), Error> {
     use ureq::ResponseExt;
     let said = shown(address);
     let agent = ureq::Agent::new_with_config(
@@ -358,12 +348,8 @@ fn fetch(address: &str) -> Result<(String, Option<String>), Error> {
             };
             format!("cannot fetch {said}: {why}")
         })?;
-    // Where the document was in the end. A host this cannot take apart is one a request
-    // cannot be sent to either: the project then names no server, and says so.
-    let location = url::Url::parse(&response.get_uri().to_string())
-        .ok()
-        .as_ref()
-        .and_then(located);
+    // Relative server paths resolve against the final document URL after redirects.
+    let location = shown(&response.get_uri().to_string());
     let text = response
         .body_mut()
         .with_config()
@@ -386,7 +372,10 @@ fn read(source: &Path) -> Result<Converted, Error> {
         name
     };
     let (text, location) = match url(source) {
-        Some(address) => fetch(address)?,
+        Some(address) => {
+            let (text, location) = fetch(address)?;
+            (text, Some(location))
+        }
         None => (
             fs::read_to_string(source)
                 .map_err(|e| format!("cannot read {}: {e}", source.display()))?,

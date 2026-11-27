@@ -89,3 +89,26 @@ export default flow({ name: "Main" }, async (vu) => {
   const clash = flow.replace('import { flow } from "breaktest";', 'import { flow } from "breaktest";\nimport { listPets } from "./other";');
   assert.throws(() => addFunctionCall(clash, clash, flowNode(clash), "inside", { name: "listPets", file: "api/shop/pets.ts", source: pets }, "flows/main.ts"), /already names something else/);
 });
+
+test("calls use the enclosing flow or shared function's virtual user", () => {
+  const source = flow.replace("async (vu)", "async (client)").replace('await vu.get("/");',
+    'await client.transaction("pets", async () => {\n        await client.get("/");\n    });');
+  const fn = { name: "listPets", file: "api/pets.ts", source: pets };
+  const root = flowNode(source);
+  for (const target of [root, root.children[0]]) {
+    const added = addFunctionCall(source, source, target, "inside", fn, "flows/main.ts");
+    assert.ok(added.text.slice(added.at).startsWith("await listPets(client);"));
+  }
+  const helper = "export async function warm(actor: VU) {}";
+  const fragment = outlineOf(helper, "warm.ts")[0];
+  assert.match(addFunctionCall(helper, helper, fragment, "inside", fn, "warm.ts").text, /await listPets\(actor\)/);
+});
+
+test("a default-exported function gets a reusable default import", () => {
+  const fn = { name: "listPets", file: "api/pets.ts", source: pets.replace("export async", "export default async") };
+  const withNamed = flow.replace('import { flow }', 'import { login } from "../api/pets";\nimport { flow }');
+  const add = (source: string) => addFunctionCall(source, source, flowNode(source), "inside", fn, "flows/main.ts").text;
+  const twice = add(add(withNamed));
+  assert.equal(twice.match(/import listPets from "\.\.\/api\/pets";/g)?.length, 1);
+  assert.equal(twice.match(/await listPets\(vu\);/g)?.length, 2);
+});

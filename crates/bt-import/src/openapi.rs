@@ -76,9 +76,8 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
     convert_at(text, name, None)
 }
 
-/// Reads a document as [`convert`] does, knowing the scheme and host it was fetched from
-/// (`https://api.example`): a document that names no server, and a server given as a path,
-/// are relative to where the document is.
+/// Reads a document as [`convert`] does, resolving relative server URLs against its
+/// final retrieval URL.
 pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Converted, String> {
     let document: Value = serde_json::from_str(text).map_err(|e| {
         format!("{name} is not JSON ({e}); an OpenAPI document in YAML has to be converted to JSON first")
@@ -94,7 +93,7 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
     };
     let mut converter = Converter {
         document: &document,
-        location: location.map(str::to_owned),
+        location: location.and_then(|address| url::Url::parse(address).ok()),
         swagger,
         samples: sample::Samples::default(),
         names: ["exports", "require", "module"].map(String::from).into(),
@@ -190,8 +189,8 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
 
 struct Converter<'a> {
     document: &'a Value,
-    /// The scheme and host the document was fetched from, when it was.
-    location: Option<String>,
+    /// The final retrieval URL for resolving relative server references.
+    location: Option<url::Url>,
     swagger: bool,
     samples: sample::Samples,
     /// The function names given out.
@@ -425,7 +424,10 @@ impl<'a> Converter<'a> {
     fn named(&self) -> Option<String> {
         if self.swagger {
             let host = self.document["host"].as_str().filter(|h| !h.is_empty())?;
-            let scheme = self.document["schemes"][0].as_str().unwrap_or("https");
+            let scheme = self.document["schemes"][0]
+                .as_str()
+                .or_else(|| self.location.as_ref().map(url::Url::scheme))
+                .unwrap_or("https");
             return Some(format!("{scheme}://{host}"));
         }
         origin(&self.server_url(&self.document["servers"]))
@@ -435,13 +437,13 @@ impl<'a> Converter<'a> {
     /// from (for Swagger with the scheme the document asks for).
     fn server(&self) -> Option<String> {
         self.named().or_else(|| {
-            let location = self.location.as_deref()?;
+            let location = origin(self.location.as_ref()?.as_str())?;
             let scheme = self.document["schemes"][0]
                 .as_str()
                 .filter(|_| self.swagger);
             Some(match (scheme, location.split_once("://")) {
                 (Some(scheme), Some((_, host))) => format!("{scheme}://{host}"),
-                _ => location.to_owned(),
+                _ => location,
             })
         })
     }
@@ -475,6 +477,18 @@ impl<'a> Converter<'a> {
             rest = &rest[open + close + 1..];
         }
         url.push_str(rest);
+        if !url.is_empty()
+            && url::Url::parse(&url) == Err(url::ParseError::RelativeUrlWithoutBase)
+            && let Some(resolved) = self.location.as_ref().and_then(|base| base.join(&url).ok())
+        {
+            // Keep a path-only server relative to the active profile. A network-path
+            // reference names its own host and inherits only the document's scheme.
+            return if url.starts_with("//") {
+                resolved.to_string()
+            } else {
+                resolved[url::Position::BeforePath..].to_owned()
+            };
+        }
         url
     }
 
@@ -1522,7 +1536,12 @@ impl<'a> Converter<'a> {
             // A server of the operation's own that is a path is at the host the document
             // is at, which need not be the server the document names.
             let its_own = servers.is_array() && !std::ptr::eq(servers, &self.document["servers"]);
-            let own = origin(&written).or_else(|| self.location.clone().filter(|_| its_own));
+            let own = origin(&written).or_else(|| {
+                self.location
+                    .as_ref()
+                    .filter(|_| its_own)
+                    .and_then(|base| origin(base.as_str()))
+            });
             if own.is_none() && its_own {
                 // Read from a file, or from a host that cannot be addressed: where that
                 // is, is not known, and the request goes to the profile's address.

@@ -1684,3 +1684,54 @@ fn made_up_field_names_count_for_their_length() {
         op.todo
     );
 }
+
+#[test]
+fn relative_servers_resolve_from_the_redirect_destination() {
+    use bt_test_support::{HttpServer, Response};
+    let server = HttpServer::start(|request| match request.target.as_str() {
+        "/entry" => Response::ok("")
+            .status(302)
+            .header("Location", "/docs/spec/openapi.json"),
+        "/docs/spec/openapi.json" => Response::json(
+            &json!({
+                "openapi": "3.0.3", "servers": [{"url": "v1"}],
+                "paths": {
+                    "/pets": {"get": {}},
+                    "/users": {"get": {"servers": [{"url": "../admin"}]}}
+                }
+            })
+            .to_string(),
+        ),
+        _ => Response::ok("").status(404),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let source = format!("{}/entry", server.base_url());
+    let imported = bt_import::openapi::project::import(source.as_ref(), &project).unwrap();
+    let modules: String = imported
+        .modules
+        .iter()
+        .map(|path| fs::read_to_string(project.join(path)).unwrap())
+        .collect();
+    assert!(modules.contains(r#""/docs/spec/v1/pets""#), "{modules}");
+    assert!(
+        modules.contains(&format!("{}/docs/admin/users", server.base_url())),
+        "{modules}"
+    );
+}
+
+#[test]
+fn swagger_with_a_host_inherits_the_retrieval_scheme() {
+    let spec =
+        json!({"swagger": "2.0", "host": "service.example:8080", "paths": {"/pets": {"get": {}}}});
+    let converted = bt_import::openapi::convert_at(
+        &spec.to_string(),
+        "swagger.json",
+        Some("http://docs.example/spec/swagger.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        converted.server.as_deref(),
+        Some("http://service.example:8080")
+    );
+}
