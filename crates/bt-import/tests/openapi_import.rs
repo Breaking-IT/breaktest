@@ -944,3 +944,157 @@ fn what_the_seventh_review_found_holds() {
         "{error}"
     );
 }
+
+#[test]
+fn what_the_eighth_review_found_holds() {
+    let convert = |document: serde_json::Value| {
+        bt_import::openapi::convert(&document.to_string(), "api.json").unwrap()
+    };
+    // The same server spelled another way is the same server: its requests stay relative.
+    let same = convert(
+        json!({"openapi": "3.0.0", "servers": [{"url": "https://prod.example/v1"}], "paths": {
+            "/orders": {"get": {"servers": [{"url": "HTTPS://Prod.Example:443/v2"}]}}
+        }}),
+    );
+    assert_eq!(same.groups[0].operations[0].request["path"], "/v2/orders");
+    // A relative server with a URL in its query is still relative.
+    let relative = convert(
+        json!({"openapi": "3.0.0", "servers": [{"url": "/gateway?target=https://upstream.example"}], "paths": {"/a": {"get": {}}}}),
+    );
+    assert_eq!(relative.server, None);
+    assert_eq!(
+        relative.groups[0].operations[0].request["path"],
+        "/gateway?target=https://upstream.example/a"
+    );
+
+    // A schema that only constrains is a rule, not the value: the object stays an object.
+    let contact = json!({"type": "object", "properties": {"email": {"type": "string", "example": "a@b.c"}, "phone": {"type": "string", "example": "1"}},
+        "oneOf": [{"required": ["email"]}, {"required": ["phone"]}]});
+    assert_eq!(
+        json_body(contact, None, json!({})),
+        json!({"email": "a@b.c", "phone": "1"})
+    );
+    let ruled = json!({"allOf": [{"type": "object", "properties": {"email": {"type": "string", "example": "a@b.c"}}}, {"required": ["email"]}]});
+    assert_eq!(json_body(ruled, None, json!({})), json!({"email": "a@b.c"}));
+    // A read-only field one part forbids is out, whatever another part put in.
+    let parts = json!({"allOf": [
+        {"properties": {"profile": {"type": "object", "properties": {"id": {"type": "integer", "default": 7}}}}},
+        {"properties": {"profile": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}, "name": {"type": "string", "default": "Ada"}}}}}
+    ]});
+    assert_eq!(
+        json_body(parts, None, json!({})),
+        json!({"profile": {"name": "Ada"}})
+    );
+    // A dictionary: its required entries are sampled, and read-only fields of its entries
+    // are taken out of an example.
+    let dictionary = json!({"type": "object", "required": ["tenant"], "additionalProperties": {"type": "string", "example": "t"}});
+    assert_eq!(
+        json_body(dictionary, None, json!({})),
+        json!({"tenant": "t"})
+    );
+    let people = json!({"type": "object", "additionalProperties": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}});
+    assert_eq!(
+        json_body(
+            people,
+            Some(json!({"alice": {"id": 7, "name": "Ada"}})),
+            json!({})
+        ),
+        json!({"alice": {"name": "Ada"}})
+    );
+
+    // Credentials the API asks for are said once per scheme.
+    let secured = convert(
+        json!({"openapi": "3.0.0", "security": [{"Key": []}], "paths": {"/a": {"get": {}}, "/b": {"get": {}}, "/open": {"get": {"security": []}},
+        "/token": {"get": {"security": [{"Bearer": []}]}}},
+        "components": {"securitySchemes": {"Key": {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "Bearer": {"type": "http", "scheme": "bearer"}}}}),
+    );
+    assert_eq!(
+        secured.notes,
+        [
+            "the API asks for an API key in the header `X-API-Key` (security scheme `Key`), which the requests do not send: add it to the profile's headers or to the requests",
+            "the API asks for an `Authorization` header (bearer) (security scheme `Bearer`), which the requests do not send: add it to the profile's headers or to the requests",
+        ]
+    );
+    // What was not read of a path is said: fields beside its `$ref`, OpenAPI 3.2's operations.
+    let paths = convert(json!({"openapi": "3.2.0", "paths": {
+        "/orders": {"$ref": "#/components/pathItems/Common", "post": {}},
+        "/items": {"get": {}, "query": {}, "additionalOperations": {"COPY": {}}}
+    }, "components": {"pathItems": {"Common": {"get": {}}}}}));
+    assert_eq!(paths.operations().count(), 2);
+    assert_eq!(
+        paths.notes,
+        [
+            "the path /orders has fields beside its `$ref` that were not read: check its operations, parameters and server",
+            "the path /items has `query`, which was not imported",
+            "the path /items has `additionalOperations`, which was not imported",
+        ]
+    );
+    // A media type that is a reference is read.
+    let media = only(
+        json!({"openapi": "3.2.0", "paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"$ref": "#/components/mediaTypes/Order"}}}}}},
+        "components": {"mediaTypes": {"Order": {"schema": {"type": "object", "properties": {"sku": {"type": "string", "example": "s1"}}}}}}}),
+    );
+    assert_eq!(media.request["body"]["json"], json!({"sku": "s1"}));
+
+    // Lists and objects in forms, parts with headers and typed parameters are left to check.
+    let form = only(json!({"openapi": "3.1.0", "paths": {"/a": {"post": {
+        "parameters": [{"name": "filter", "in": "query", "content": {"application/xml": {"schema": {"type": "object", "properties": {"a": {"type": "string"}}}}}}],
+        "requestBody": {"content": {"application/x-www-form-urlencoded": {
+            "schema": {"type": "object", "properties": {"tags": {"type": "array", "example": ["a", "b"], "items": {"type": "string"}}, "note": {"type": "string", "example": "n"}}},
+            "encoding": {"note": {"headers": {"X-Part-ID": {"schema": {"type": "string"}}}}}
+        }}}
+    }}}}));
+    assert_eq!(
+        form.request["body"],
+        json!({"form": {"tags": "a,b", "note": "n"}})
+    );
+    assert_eq!(form.todo.len(), 3, "{:?}", form.todo);
+    assert!(
+        form.todo[2].contains("the parameter `filter` is application/xml"),
+        "{:?}",
+        form.todo
+    );
+    assert!(
+        form.todo[0].contains("the field `note` has headers of its own"),
+        "{:?}",
+        form.todo
+    );
+    assert!(
+        form.todo[1].contains("the form field `tags` holds a list or an object"),
+        "{:?}",
+        form.todo
+    );
+}
+
+#[test]
+fn names_the_loader_and_a_modules_wrapper_use_do_not_name_functions() {
+    let dir = bt_test_support::TestDir::new("openapi-names");
+    let document = json!({"openapi": "3.0.0", "info": {"title": "T"}, "security": [{"Key": []}], "paths": {
+        "/a": {"get": {"tags": ["t"], "operationId": "exports"}},
+        "/b": {"get": {"tags": ["t"], "operationId": "listOrders"}},
+        "/c": {"get": {"tags": ["t"], "operationId": "__btListOrders"}},
+        "/d": {"get": {"tags": ["t"], "operationId": "require"}}
+    }, "components": {"securitySchemes": {"Key": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}}});
+    let source = dir.join("api.json");
+    fs::write(&source, document.to_string()).unwrap();
+    let out = dir.join("out");
+    let imported = bt_import::openapi::project::import(&source, &out).unwrap();
+    bt_plan::typescript::prepare(&out.join("breaktest.config.ts")).unwrap();
+    let code = fs::read_to_string(out.join("api/api/t.ts")).unwrap();
+    for name in ["exports", "require", "__btListOrders"] {
+        assert!(!code.contains(&format!("function {name}(")), "{code}");
+    }
+    assert!(
+        code.contains("function listOrders(") && code.contains("function btListOrders("),
+        "{code}"
+    );
+    // What holds for the whole document is in the report.
+    assert!(
+        imported
+            .notes
+            .iter()
+            .any(|note| note.contains("API key in the header `X-API-Key`")),
+        "{:?}",
+        imported.notes
+    );
+}

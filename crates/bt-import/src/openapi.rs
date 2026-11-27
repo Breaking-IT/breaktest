@@ -56,6 +56,9 @@ pub struct Converted {
     /// Where the API is served, `https://api.example.com`, when the document says.
     pub server: Option<String>,
     pub groups: Vec<Group>,
+    /// What holds for the document as a whole and the functions do not show: credentials the
+    /// API asks for, and parts of the document that were not read.
+    pub notes: Vec<String>,
 }
 
 impl Converted {
@@ -82,7 +85,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         document: &document,
         swagger,
         samples: sample::Samples::default(),
-        names: BTreeSet::new(),
+        names: ["exports", "require", "module"].map(String::from).into(),
         modern: document["openapi"]
             .as_str()
             .is_some_and(|version| version.starts_with("3.") && !version.starts_with("3.0")),
@@ -94,11 +97,31 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         pending: Vec::new(),
     };
     let mut groups: Vec<Group> = Vec::new();
-    for (path, item) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
-        let item = converter.resolve(item)?;
+    let mut notes: Vec<String> = Vec::new();
+    for (path, written) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
+        let item = converter.resolve(written)?;
+        // OpenAPI 3.1 reads what a path says beside its `$ref`; this import reads the target.
+        if written.get("$ref").is_some() && written.as_object().is_some_and(|o| o.len() > 1) {
+            notes.push(format!(
+                "the path {path} has fields beside its `$ref` that were not read: check its operations, parameters and server"
+            ));
+        }
+        // OpenAPI 3.2's further operations have no request function.
+        for more in ["query", "additionalOperations"] {
+            if item.get(more).is_some() {
+                notes.push(format!(
+                    "the path {path} has `{more}`, which was not imported"
+                ));
+            }
+        }
         for (method, operation) in item.as_object().into_iter().flatten() {
             if !METHODS.contains(&method.as_str()) {
                 continue;
+            }
+            for credential in converter.credentials(operation) {
+                if !notes.contains(&credential) {
+                    notes.push(credential);
+                }
             }
             let group = operation["tags"][0]
                 .as_str()
@@ -128,6 +151,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
             .to_owned(),
         server: converter.server(),
         groups,
+        notes,
     })
 }
 
@@ -186,20 +210,32 @@ fn encode(value: &str) -> String {
     out
 }
 
-/// The scheme and host of an absolute URL.
+/// The scheme and host of an absolute URL, in one spelling: lower case, without the scheme's
+/// own port. A `://` further on (in a query) does not make a relative URL absolute.
 fn origin(url: &str) -> Option<String> {
-    let scheme = match url.strip_prefix("//") {
+    let (scheme, rest) = match url.strip_prefix("//") {
         // A network-path reference names a host too: `//files.example/v2`.
-        Some(rest) => {
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            return (end > 0).then(|| format!("https://{}", &rest[..end]));
+        Some(rest) => ("https", rest),
+        None => {
+            let (scheme, rest) = url.split_once("://")?;
+            let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+            if !named {
+                return None;
+            }
+            (scheme, rest)
         }
-        None => url.find("://")?,
     };
-    let end = url[scheme + 3..]
-        .find(['/', '?', '#'])
-        .map_or(url.len(), |at| scheme + 3 + at);
-    (end > scheme + 3).then(|| url[..end].to_owned())
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())].to_ascii_lowercase();
+    let host = match scheme.as_str() {
+        "https" => host.strip_suffix(":443").unwrap_or(&host),
+        "http" => host.strip_suffix(":80").unwrap_or(&host),
+        _ => &host,
+    };
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
 }
 
 /// Writes every text value of plan data so it is sent as it is: `$$` is a `$` there.
@@ -315,16 +351,19 @@ impl<'a> Converter<'a> {
     fn resolve(&self, mut node: &'a Value) -> Result<&'a Value, String> {
         // A chain of references is followed as far as a schema is deep; one that goes round,
         // or on and on, ends there.
-        for _ in 0..=DEPTH {
+        let start = node["$ref"].as_str().unwrap_or_default();
+        for _ in 0..DEPTH {
             match node["$ref"].as_str() {
                 Some(reference) => node = self.reference(reference)?,
                 None => return Ok(node),
             }
         }
-        Err(format!(
-            "the references from {} go round or are more than {DEPTH} long",
-            text(&node["$ref"])
-        ))
+        match node.get("$ref") {
+            None => Ok(node),
+            Some(_) => Err(format!(
+                "the references from {start} go round or are more than {DEPTH} long"
+            )),
+        }
     }
 
     /// The scheme and host of Swagger's `host` or the first OpenAPI server.
@@ -497,7 +536,14 @@ impl<'a> Converter<'a> {
         };
         let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
         for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = schema[choice].get(0) {
+            // The first alternative that describes a value: one that only constrains
+            // (`required: [email]`) is a rule about the schema beside it.
+            let first = schema[choice]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|alternative| !self.shapeless(alternative));
+            if let Some(first) = first {
                 let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
                 let given = explicit.is_some() || self.has_object_example(first);
@@ -642,6 +688,9 @@ impl<'a> Converter<'a> {
         // the parts after it say.
         let mut removed: HashSet<String> = HashSet::new();
         for part in schema["allOf"].as_array().into_iter().flatten() {
+            if self.shapeless(part) {
+                continue;
+            }
             match self.sample(part, given, refs, depth + 1, field)? {
                 Value::Object(fields) => {
                     let example = given.and_then(Value::as_object);
@@ -668,7 +717,9 @@ impl<'a> Converter<'a> {
                     }
                 }
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
-                other if schema.get("properties").is_none() => return Ok(other),
+                other if schema.get("properties").is_none() && value.is_empty() => {
+                    return Ok(other);
+                }
                 _ => {}
             }
         }
@@ -685,7 +736,125 @@ impl<'a> Converter<'a> {
                 value.insert(name.clone(), sampled);
             }
         }
+        // A dictionary's required entries have no property of their own: they are sampled
+        // as `additionalProperties` describes them.
+        let entries = &schema["additionalProperties"];
+        if fill && entries.is_object() {
+            for name in schema["required"].as_array().into_iter().flatten() {
+                let Some(name) = name.as_str().filter(|name| !value.contains_key(*name)) else {
+                    continue;
+                };
+                if schema["properties"].get(name).is_none() {
+                    let sampled = self.sample(entries, None, refs, depth + 1, name)?;
+                    value.insert(name.to_owned(), sampled);
+                }
+            }
+        }
         Ok(Value::Object(value))
+    }
+
+    /// Whether a schema says nothing of what its value is: it only constrains the schema it
+    /// stands in (`required`, `minProperties`, a description).
+    fn shapeless(&self, node: &'a Value) -> bool {
+        const SHAPES: [&str; 14] = [
+            "$ref",
+            "type",
+            "enum",
+            "const",
+            "properties",
+            "additionalProperties",
+            "items",
+            "allOf",
+            "oneOf",
+            "anyOf",
+            "example",
+            "examples",
+            "default",
+            "format",
+        ];
+        node.is_object() && !SHAPES.iter().any(|keyword| node.get(keyword).is_some())
+    }
+
+    /// Takes out of a body what the schema marks read-only, wherever it is: a last pass over
+    /// the finished value, so what one part of a schema put in and another forbids is out.
+    fn strip(&self, value: &mut Value, node: &'a Value, depth: usize) {
+        if depth > DEPTH || node.is_null() {
+            return;
+        }
+        let Some(left) = self.checks.get().checked_sub(1) else {
+            self.unsure.set(true);
+            return;
+        };
+        self.checks.set(left);
+        let Ok(schema) = self.resolve(node) else {
+            return;
+        };
+        for part in schema["allOf"].as_array().into_iter().flatten() {
+            self.strip(value, part, depth + 1);
+        }
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = schema[choice].get(0) {
+                self.strip(value, first, depth + 1);
+            }
+        }
+        match value {
+            Value::Object(fields) => {
+                let entries = &schema["additionalProperties"];
+                let names: Vec<String> = fields.keys().cloned().collect();
+                for name in names {
+                    let property = match schema["properties"].get(&name) {
+                        Some(property) => property,
+                        None if entries.is_object() => entries,
+                        None => continue,
+                    };
+                    let read_only = |node: &Value| node["readOnly"].as_bool() == Some(true);
+                    if read_only(property) || self.resolve(property).is_ok_and(read_only) {
+                        fields.shift_remove(&name);
+                    } else if let Some(child) = fields.get_mut(&name) {
+                        self.strip(child, property, depth + 1);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.strip(item, &schema["items"], depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The credentials an operation asks for, which no sample holds: one remark per scheme.
+    fn credentials(&self, operation: &'a Value) -> Vec<String> {
+        let required = match operation.get("security") {
+            Some(security) => security,
+            None => &self.document["security"],
+        };
+        let schemes = required[0].as_object().into_iter().flatten();
+        schemes
+            .filter_map(|(name, _)| {
+                let scheme = [
+                    &self.document["components"]["securitySchemes"][name],
+                    &self.document["securityDefinitions"][name],
+                ]
+                .into_iter()
+                .find(|scheme| scheme.is_object())?;
+                let scheme = self.resolve(scheme).ok()?;
+                let how = match scheme["type"].as_str()? {
+                    "apiKey" => format!(
+                        "an API key in the {} `{}`",
+                        text(&scheme["in"]),
+                        text(&scheme["name"])
+                    ),
+                    "http" => format!("an `Authorization` header ({})", text(&scheme["scheme"])),
+                    "basic" => "an `Authorization` header (basic)".to_owned(),
+                    other => format!("an `Authorization` token ({other})"),
+                };
+                Some(format!(
+                    "the API asks for {how} (security scheme `{name}`), which the requests do not send: add it to the profile's headers or to the requests"
+                ))
+            })
+            .collect()
     }
 
     /// Whether the field `name` of a multipart body is a file, following the alternatives
@@ -758,6 +927,11 @@ impl<'a> Converter<'a> {
             0,
             name,
         )?;
+        if !is_json(kind) && (value.is_object() || value.is_array()) {
+            self.pending.push(format!(
+                "the parameter `{name}` is {kind}: it is written as JSON here, write it in that type"
+            ));
+        }
         Ok(if is_json(kind) || value.is_object() || value.is_array() {
             Value::String(value.to_string())
         } else {
@@ -820,6 +994,11 @@ impl<'a> Converter<'a> {
             .filter(|id| id.chars().any(char::is_alphanumeric))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{method} {path}"));
+        // `__bt…` is the loader's own; a module's `exports` and `require` are its wrapper's.
+        let wanted = match wanted.starts_with("__bt") {
+            true => wanted.trim_start_matches('_').to_owned(),
+            false => wanted,
+        };
         let name = bt_codegen::identifier(&wanted, &self.names);
         self.names.insert(name.clone());
         name
@@ -869,7 +1048,11 @@ impl<'a> Converter<'a> {
             {
                 continue;
             }
-            let value = self.parameter_value(parameter, name)?;
+            let mut value = self.parameter_value(parameter, name)?;
+            if place == "body" {
+                self.strip(&mut value, &parameter["schema"], 0);
+                self.cut |= self.unsure.replace(false);
+            }
             match place {
                 "path" => {
                     sent =
@@ -914,6 +1097,9 @@ impl<'a> Converter<'a> {
                     if parameter["type"].as_str() == Some("file") {
                         files.push(name.to_owned());
                     } else {
+                        if value.is_object() || value.is_array() {
+                            todo.push(structured(name));
+                        }
                         fields.insert(name.to_owned(), flatten(&value, ",").into());
                     }
                 }
@@ -938,17 +1124,28 @@ impl<'a> Converter<'a> {
                     default_header(&mut headers, "Content-Type", declared);
                     todo.push(format!("add the {declared} request body"));
                 } else {
+                    // OpenAPI 3.2: a media type may be a reference itself.
+                    let media = self.resolve(media)?;
                     let schema = self.resolve(&media["schema"])?;
                     let supplied = self.example(media);
                     let supplied = self.supplied(supplied);
                     // The schema as written: what stands beside its `$ref` counts.
-                    let value = self.sample(
+                    let mut value = self.sample(
                         &media["schema"],
                         supplied.as_ref(),
                         &mut HashSet::new(),
                         0,
                         "body",
                     )?;
+                    self.strip(&mut value, &media["schema"], 0);
+                    self.cut |= self.unsure.replace(false);
+                    for (part, encoding) in media["encoding"].as_object().into_iter().flatten() {
+                        if encoding.get("headers").is_some() {
+                            todo.push(format!(
+                                "the field `{part}` has headers of its own in the document, which are not sent: check that the API does without them"
+                            ));
+                        }
+                    }
                     if kind != FORM && kind != MULTIPART && !writable(declared, &value) {
                         // An object is not text of this type (text/xml, text/csv).
                         default_header(&mut headers, "Content-Type", declared);
@@ -970,6 +1167,9 @@ impl<'a> Converter<'a> {
                                     "the multipart field `{name}` is sent as one text field holding JSON: check that the API reads it so"
                                 ));
                             } else {
+                                if value.is_object() || value.is_array() {
+                                    todo.push(structured(name));
+                                }
                                 fields.insert(name.clone(), flatten(value, ",").into());
                             }
                         }
@@ -1122,6 +1322,13 @@ impl<'a> Converter<'a> {
             }
         }
     }
+}
+
+/// What is left to do for a form field that holds a list or an object.
+fn structured(name: &str) -> String {
+    format!(
+        "the form field `{name}` holds a list or an object, written as one value joined by commas: check how the API reads it (repeated fields, JSON)"
+    )
 }
 
 /// Adds `more` to `known`: objects field by field, anything else replaced.

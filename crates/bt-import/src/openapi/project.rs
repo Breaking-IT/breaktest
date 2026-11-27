@@ -117,7 +117,7 @@ pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
-    add(source, &config_path, false)
+    add(read(source)?, source, &config_path, false)
 }
 
 /// Creates the project `out`, which must not exist, with the request functions of the OpenAPI
@@ -160,14 +160,19 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         .and_then(|()| fs::write(&config_path, config))
         .map_err(io)
         .map_err(Error::from)
-        .and_then(|()| add(source, &config_path, true));
+        // The document as it was read above: the profile and the requests are one reading.
+        .and_then(|()| add(converted, source, &config_path, true));
     match written {
         Ok(imported) => {
             bt_plan::editor_support::enable(out)?;
             Ok(imported)
         }
         Err(error) => {
-            let _ = fs::remove_dir_all(out);
+            // What this import made, and the folders only while nothing else is in them.
+            let _ = fs::remove_file(out.join(bt_codegen::starter::FLOW_FILE));
+            let _ = fs::remove_file(&config_path);
+            let _ = fs::remove_dir(out.join("flows"));
+            let _ = fs::remove_dir(out);
             Err(error)
         }
     }
@@ -183,13 +188,17 @@ fn read(source: &Path) -> Result<Converted, Error> {
     Ok(super::convert(&text, &name)?)
 }
 
-fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> {
+fn add(
+    converted: Converted,
+    source: &Path,
+    config_path: &Path,
+    new: bool,
+) -> Result<Imported, Error> {
     // One import at a time in this process (Studio's windows share it): two that read the
     // same configuration would each write their own imports over the other's.
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = config_path.parent().ok_or("the project has no folder")?;
-    let converted = read(source)?;
     let original = fs::read_to_string(config_path)
         .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
     let target = Config::read(&original)?;
@@ -274,6 +283,7 @@ fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> 
         "values are samples (the document's examples, or `sample_…` placeholders that are the same for the same field everywhere): replace them with real data"
             .into(),
     );
+    notes.extend(converted.notes.iter().cloned());
     for op in converted.operations() {
         if let Some(url) = op.request["url"].as_str() {
             let own = url.split('/').take(3).collect::<Vec<_>>().join("/");
