@@ -1537,3 +1537,35 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
     let null = json!({"allOf": [{"$ref": "#/components/schemas/NullValue"}]});
     assert_eq!(json_body(null, None, schemas), json!(null));
 }
+
+#[test]
+fn one_values_read_only_pass_does_not_cost_anothers() {
+    // A parameter whose schema doubles at every level under both `oneOf` and `anyOf`, and a
+    // body whose example has a read-only field in a dictionary entry: the body is cleaned.
+    let mut schemas = serde_json::Map::new();
+    schemas.insert("S0".into(), json!({"type": "string"}));
+    for level in 1..=17 {
+        let previous = json!({"$ref": format!("#/components/schemas/S{}", level - 1)});
+        schemas.insert(
+            format!("S{level}"),
+            json!({"oneOf": [previous], "anyOf": [previous]}),
+        );
+    }
+    let started = std::time::Instant::now();
+    let op = only(with(
+        json!({
+            "parameters": [{"name": "q", "in": "query", "schema": {"$ref": "#/components/schemas/S17"}}],
+            "requestBody": {"content": {"application/json": {
+                "example": {"alice": {"id": 7, "name": "Ada"}},
+                "schema": {"type": "object", "additionalProperties": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}}
+            }}}
+        }),
+        schemas.into(),
+    ));
+    assert!(started.elapsed().as_secs() < 5);
+    assert_eq!(
+        op.request["body"]["json"],
+        json!({"alice": {"name": "Ada"}})
+    );
+    assert!(op.todo.is_empty(), "{:?}", op.todo);
+}

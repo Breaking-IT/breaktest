@@ -948,6 +948,14 @@ impl<'a> Converter<'a> {
         node.is_object() && !SHAPES.iter().any(|keyword| node.get(keyword).is_some())
     }
 
+    /// The read-only pass over one finished value, with an allowance of its own: what one
+    /// parameter's schema costs is not taken from the body's.
+    fn clean(&mut self, value: &mut Value, schema: &'a Value) {
+        self.checks.set(STEPS);
+        self.strip(value, schema, 0);
+        self.cut |= self.unsure.replace(false);
+    }
+
     /// Takes out of a body what the schema marks read-only, wherever it is: a last pass over
     /// the finished value, so what one part of a schema put in and another forbids is out.
     fn strip(&self, value: &mut Value, node: &'a Value, depth: usize) {
@@ -965,10 +973,12 @@ impl<'a> Converter<'a> {
         for part in schema["allOf"].as_array().into_iter().flatten() {
             self.strip(value, part, depth + 1);
         }
-        for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = self.alternative(schema, choice) {
-                self.strip(value, first, depth + 1);
-            }
+        // The one alternative that was sampled: `oneOf` before `anyOf`.
+        let sampled = self
+            .alternative(schema, "oneOf")
+            .or_else(|| self.alternative(schema, "anyOf"));
+        if let Some(first) = sampled {
+            self.strip(value, first, depth + 1);
         }
         match value {
             Value::Object(fields) => {
@@ -1075,13 +1085,15 @@ impl<'a> Converter<'a> {
         let Ok(schema) = self.resolve(node) else {
             return false;
         };
-        for choice in ["oneOf", "anyOf"] {
-            // The alternative sampled, and then what the schema says beside it.
-            if let Some(first) = self.alternative(schema, choice)
-                && self.is_file(first, name, find_property, depth + 1)
-            {
-                return true;
-            }
+        // The one alternative that was sampled (`oneOf` before `anyOf`), and then what the
+        // schema says beside it.
+        let sampled = self
+            .alternative(schema, "oneOf")
+            .or_else(|| self.alternative(schema, "anyOf"));
+        if let Some(first) = sampled
+            && self.is_file(first, name, find_property, depth + 1)
+        {
+            return true;
         }
         if find_property {
             if self.is_file(&schema["properties"][name], name, false, depth + 1) {
@@ -1115,8 +1127,7 @@ impl<'a> Converter<'a> {
             let schema = parameter.get("schema").unwrap_or(parameter);
             let mut value = self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name)?;
             // What the schema marks read-only is out of a parameter as it is of a body.
-            self.strip(&mut value, schema, 0);
-            self.cut |= self.unsure.replace(false);
+            self.clean(&mut value, schema);
             return Ok(value);
         };
         // A content parameter is one value in its media type, such as JSON in a query string.
@@ -1136,8 +1147,7 @@ impl<'a> Converter<'a> {
             0,
             name,
         )?;
-        self.strip(&mut value, &media["schema"], 0);
-        self.cut |= self.unsure.replace(false);
+        self.clean(&mut value, &media["schema"]);
         if !is_json(kind) && (value.is_object() || value.is_array()) {
             self.pending.push(format!(
                 "the parameter `{name}` is {kind}: it is written as JSON here, write it in that type"
@@ -1267,11 +1277,7 @@ impl<'a> Converter<'a> {
             {
                 continue;
             }
-            let mut value = self.parameter_value(parameter, name)?;
-            if place == "body" {
-                self.strip(&mut value, &parameter["schema"], 0);
-                self.cut |= self.unsure.replace(false);
-            }
+            let value = self.parameter_value(parameter, name)?;
             match place {
                 "path" => {
                     let written = match &value {
@@ -1371,8 +1377,9 @@ impl<'a> Converter<'a> {
                         0,
                         "body",
                     )?;
-                    self.strip(&mut value, &media["schema"], 0);
-                    self.cut |= self.unsure.replace(false);
+                    self.clean(&mut value, &media["schema"]);
+                    // The search for file fields has an allowance of its own as well.
+                    self.checks.set(STEPS);
                     for (part, encoding) in media["encoding"].as_object().into_iter().flatten() {
                         if encoding.get("headers").is_some() {
                             todo.push(format!(
