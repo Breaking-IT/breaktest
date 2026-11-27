@@ -93,6 +93,9 @@ pub struct Manual {
     pub element: String,
     pub status: Status,
     pub reason: String,
+    /// The file with the comment, in a project of files ([`emit_files`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// A project file and the places it marks.
@@ -181,6 +184,7 @@ impl Emitter<'_> {
             element: element.to_owned(),
             status,
             reason: one_line(reason),
+            file: None,
         });
     }
     /// The comment for a place, with the code it stands for commented out below it; the place
@@ -283,8 +287,269 @@ fn settings(plan: &ir::Plan, skip: &[&str]) -> Result<Map<String, Value>, String
     Ok(ordered)
 }
 
+/// A project as files: the project file, one module per flow, and the module the flows share.
+#[derive(Debug, Clone)]
+pub struct EmittedFiles {
+    /// `breaktest.config.ts`: the project's settings and tests, which import the flows.
+    pub config: String,
+    /// The flow modules and the shared module, by their path in the project.
+    pub modules: Vec<(String, String)>,
+    pub manual: Vec<Manual>,
+    /// Each flow's export, by the flow's key in the plan.
+    pub flow_names: BTreeMap<String, String>,
+    /// Each flow's module, by its export: `flows/checkout.ts`.
+    pub flow_files: BTreeMap<String, String>,
+}
+
+/// A plan as a project of files (see [`emit_project`] for the comments): each flow in a module
+/// of its own in `dir` (`flows`, or `flows/<import>` beside a project's own), named after the
+/// flow, and what the flows share (header sets, shared transactions, data sources, helpers) in
+/// `<dir>/shared.ts`. The project file imports the flows.
+pub fn emit_files(plan: &ir::Plan, hints: &Hints, dir: &str) -> Result<EmittedFiles, Error> {
+    Ok(files(parts(plan, None, hints)?, dir)?)
+}
+
+/// The pieces of a project or flow module, in the order the one-file form writes them.
+struct Parts {
+    /// What the module needs from `breaktest` besides `defineProject` and `flow`.
+    imports: Vec<&'static str>,
+    /// Comments for the top: what the import left out outside the flows.
+    comments: Vec<Manual>,
+    constants: String,
+    declarations: Vec<String>,
+    /// The shared transactions' functions.
+    functions: Vec<String>,
+    /// Each flow's key, name and `export const … = flow(…)`.
+    flows: Vec<(String, String, String)>,
+    manual: Vec<Manual>,
+    /// Where each of `manual` is, in its order: the top of the project file, the shared
+    /// module, or the flow of that index.
+    origins: Vec<Origin>,
+    names: BTreeMap<String, String>,
+    /// The project's settings, for a project.
+    settings: Option<Code>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Top,
+    Shared,
+    Flow(usize),
+}
+
 /// The project file, or with `module` the flow module whose one flow is exported by that name.
 fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emitted, String> {
+    let parts = parts(plan, module, hints)?;
+    let mut imports = vec![if module.is_none() {
+        "defineProject, flow"
+    } else {
+        "flow"
+    }];
+    imports.extend(&parts.imports);
+    let mut out = format!("import {{ {} }} from \"breaktest\";\n", imports.join(", "));
+    comments(&mut out, &parts.comments);
+    if !parts.constants.is_empty() {
+        out.push_str("\n// Headers the recorded requests share.\n");
+        out.push_str(&parts.constants);
+    }
+    for declaration in &parts.declarations {
+        out.push('\n');
+        out.push_str(declaration);
+    }
+    for code in parts
+        .functions
+        .iter()
+        .chain(parts.flows.iter().map(|(.., code)| code))
+    {
+        out.push_str(code);
+    }
+    if let Some(settings) = &parts.settings {
+        out.push_str(&format!(
+            "\nexport default defineProject({});\n",
+            settings.print(0, 29)
+        ));
+    }
+    Ok(Emitted {
+        source: out,
+        manual: parts.manual,
+        flow_names: parts.names,
+    })
+}
+
+/// What the import left out outside the flows, as comments.
+fn comments(out: &mut String, comments: &[Manual]) {
+    if !comments.is_empty() {
+        out.push('\n');
+        for comment in comments {
+            line(
+                out,
+                0,
+                &format!(
+                    "// {}{}",
+                    comment.status.marker(),
+                    one_line(&comment.reason)
+                ),
+            );
+        }
+    }
+}
+
+/// Top-level declarations exported: `const`, `let` and functions.
+fn exported(code: &str) -> String {
+    let mut out = String::with_capacity(code.len() + 64);
+    for part in code.split_inclusive('\n') {
+        if ["const ", "let ", "function ", "async function "]
+            .iter()
+            .any(|start| part.starts_with(start))
+        {
+            out.push_str("export ");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// The names a module exports.
+fn exports(code: &str) -> Vec<String> {
+    code.lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("export ")?;
+            let rest = ["async function ", "function ", "const ", "let "]
+                .iter()
+                .find_map(|start| rest.strip_prefix(start))?;
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+                .collect();
+            (!name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
+/// The identifiers in code (and in its strings: an import too many does no harm).
+fn identifiers(code: &str) -> BTreeSet<&str> {
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// A file name for a flow: its name in lowercase words joined by `-`.
+fn file_name(label: &str, taken: &mut BTreeSet<String>) -> String {
+    let mut base = String::new();
+    for c in label.chars() {
+        if c.is_ascii_alphanumeric() {
+            base.push(c.to_ascii_lowercase());
+        } else if !base.ends_with('-') && !base.is_empty() {
+            base.push('-');
+        }
+    }
+    let base: String = base.trim_end_matches('-').chars().take(60).collect();
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() { "flow" } else { base };
+    let name = (1..)
+        .map(|n| {
+            if n == 1 {
+                base.to_owned()
+            } else {
+                format!("{base}-{n}")
+            }
+        })
+        .find(|name| name != "shared" && !taken.contains(name))
+        .expect("a free file name");
+    taken.insert(name.clone());
+    name
+}
+
+fn files(parts: Parts, dir: &str) -> Result<EmittedFiles, String> {
+    let dir = dir.trim_end_matches('/');
+    let mut modules = Vec::new();
+    let mut shared = String::new();
+    let imports: Vec<&str> = parts
+        .imports
+        .iter()
+        .copied()
+        .filter(|import| *import != "type VU" || !parts.functions.is_empty())
+        .collect();
+    if !imports.is_empty() {
+        shared.push_str(&format!(
+            "import {{ {} }} from \"breaktest\";\n",
+            imports.join(", ")
+        ));
+    }
+    if !parts.constants.is_empty() {
+        shared.push_str("\n// Headers the recorded requests share.\n");
+        shared.push_str(&exported(&parts.constants));
+    }
+    for declaration in &parts.declarations {
+        shared.push('\n');
+        shared.push_str(&exported(declaration));
+    }
+    for function in &parts.functions {
+        shared.push_str(&exported(function));
+    }
+    let names = exports(&shared);
+    let mut taken = BTreeSet::new();
+    let mut flow_files = BTreeMap::new();
+    let mut paths = Vec::new();
+    let mut config = "import { defineProject } from \"breaktest\";\n".to_owned();
+    for (key, label, code) in &parts.flows {
+        let export = &parts.names[key];
+        let file = file_name(label, &mut taken);
+        let used = identifiers(code);
+        let needed: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| used.contains(name))
+            .collect();
+        let mut module = "import { flow } from \"breaktest\";\n".to_owned();
+        if !needed.is_empty() {
+            module.push_str(&format!(
+                "import {{ {} }} from \"./shared\";\n",
+                needed.join(", ")
+            ));
+        }
+        module.push_str(code);
+        let path = format!("{dir}/{file}.ts");
+        paths.push(path.clone());
+        config.push_str(&format!("import {{ {export} }} from \"./{dir}/{file}\";\n"));
+        flow_files.insert(export.clone(), path.clone());
+        modules.push((path, module));
+    }
+    if !names.is_empty() {
+        modules.push((format!("{dir}/shared.ts"), shared));
+    }
+    comments(&mut config, &parts.comments);
+    if let Some(settings) = &parts.settings {
+        config.push_str(&format!(
+            "\nexport default defineProject({});\n",
+            settings.print(0, 29)
+        ));
+    }
+    let manual = parts
+        .manual
+        .into_iter()
+        .zip(&parts.origins)
+        .map(|(mut note, origin)| {
+            note.file = Some(match origin {
+                Origin::Top => "breaktest.config.ts".into(),
+                Origin::Shared => format!("{dir}/shared.ts"),
+                Origin::Flow(i) => paths[*i].clone(),
+            });
+            note
+        })
+        .collect();
+    Ok(EmittedFiles {
+        config,
+        modules,
+        manual,
+        flow_names: parts.names,
+        flow_files,
+    })
+}
+
+/// The pieces of the project file, or with `module` of the flow module whose one flow is
+/// exported by that name.
+fn parts(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Parts, String> {
     let flows = &plan.flows;
     let headers = &plan.shared.headers;
     let transactions = &plan.shared.transactions;
@@ -335,9 +600,13 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
     }
 
     // The functions and flows first: what they need at the top of the module shows meanwhile.
-    let mut body = String::new();
+    let mut functions = Vec::new();
+    let mut flow_codes = Vec::new();
+    // Where the notes so far are: (how many there are by then, where they are).
+    let mut ends = Vec::new();
     for (key, function) in &emitter.fragments {
         let fragment = &emitter.shared[key];
+        let mut body = String::new();
         body.push_str(&format!("\nasync function {function}(vu: VU) {{\n"));
         *emitter.fragment.borrow_mut() = Some(key.clone());
         emitter.nested(Some(key.as_str()), Some(false), || {
@@ -345,8 +614,11 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
         })?;
         *emitter.fragment.borrow_mut() = None;
         body.push_str("}\n");
+        functions.push(body);
     }
+    ends.insert(0, (emitter.notes.borrow().len(), Origin::Shared));
     for (id, flow) in flows {
+        let mut body = String::new();
         let label = flow.name.clone().unwrap_or_else(|| id.clone());
         let mut members = vec![(Some("name".to_owned()), Code::Text(emitter.text(&label)?))];
         let fields = [
@@ -391,20 +663,17 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
             emitter.steps(&flow.steps, &mut body, 1)
         })?;
         body.push_str("});\n");
+        ends.push((emitter.notes.borrow().len(), Origin::Flow(flow_codes.len())));
+        flow_codes.push((id.clone(), label, body));
     }
 
-    let mut imports = vec![if module.is_none() {
-        "defineProject, flow"
-    } else {
-        "flow"
-    }];
+    let mut imports = Vec::new();
     if !emitter.csv.borrow().is_empty() {
         imports.push("csv");
     }
     if !emitter.fragments.is_empty() {
         imports.push("type VU");
     }
-    let mut out = format!("import {{ {} }} from \"breaktest\";\n", imports.join(", "));
     // What the import got wrong in a request: said at the top, and in the report.
     let comments: Vec<Manual> = hints
         .comments
@@ -415,42 +684,32 @@ fn emit_with(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Emi
             path: problem.path,
             element: "request".into(),
             status: Status::Todo,
+            file: None,
         }))
         .collect();
-    if !comments.is_empty() {
-        out.push('\n');
-        for comment in &comments {
-            line(
-                &mut out,
-                0,
-                &format!(
-                    "// {}{}",
-                    comment.status.marker(),
-                    one_line(&comment.reason)
-                ),
-            );
-        }
-    }
-    if !constants.is_empty() {
-        out.push_str("\n// Headers the recorded requests share.\n");
-        out.push_str(&constants);
-    }
-    for declaration in emitter.declarations.borrow().iter() {
-        out.push('\n');
-        out.push_str(declaration);
-    }
-    out.push_str(&body);
-    let manual = comments.into_iter().chain(emitter.notes.take()).collect();
-    if module.is_none() {
-        out.push_str(&format!(
-            "\nexport default defineProject({});\n",
-            config(&Value::Object(settings(plan, &[])?), &names).print(0, 29)
-        ));
-    }
-    Ok(Emitted {
-        source: out,
+    let notes = emitter.notes.take();
+    let mut origins = vec![Origin::Top; comments.len()];
+    origins.extend((0..notes.len()).map(|i| {
+        ends.iter()
+            .find(|(end, _)| i < *end)
+            .map_or(Origin::Shared, |(_, origin)| *origin)
+    }));
+    let manual = comments.iter().cloned().chain(notes).collect();
+    let settings = match module {
+        None => Some(config(&Value::Object(settings(plan, &[])?), &names)),
+        Some(_) => None,
+    };
+    Ok(Parts {
+        imports,
+        comments,
+        constants,
+        declarations: emitter.declarations.take(),
+        functions,
+        flows: flow_codes,
         manual,
-        flow_names: names,
+        origins,
+        names,
+        settings,
     })
 }
 

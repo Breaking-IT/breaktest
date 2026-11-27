@@ -29,8 +29,33 @@ fn import(
     let out = dir.join("project");
     let imported = bt_import::import_typescript(&dir.join(name), &out)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let source = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    let source = project_text(&out);
     (dir, out, source, imported)
+}
+
+/// The flow modules of a project, by path, in order.
+fn flow_modules(project: &Path) -> Vec<(PathBuf, String)> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(project.join("flows"))
+        .map(|dir| dir.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.sort();
+    files
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "ts"))
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            (path, text)
+        })
+        .collect()
+}
+
+/// The project file and its modules as one text.
+fn project_text(project: &Path) -> String {
+    let mut text = std::fs::read_to_string(project.join("breaktest.config.ts")).unwrap();
+    for (_, module) in flow_modules(project) {
+        text.push_str(&module);
+    }
+    text
 }
 
 fn errors(project: &Path) -> Vec<String> {
@@ -182,14 +207,19 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
 /// tests run on this import's output, kept as a fixture there.
 #[test]
 fn studios_translation_fixture_is_this_imports_output() {
-    let (_dir, out, source, _) = import("untranslated.jmx");
+    let (_dir, out, _, _) = import("untranslated.jmx");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/studio/tests/fixtures/untranslated.config.ts");
-    let kept = std::fs::read_to_string(&fixture).unwrap();
+        .join("../../apps/studio/tests/fixtures/untranslated.flow.ts");
+    let kept = std::fs::read_to_string(&fixture).unwrap_or_default();
+    let modules = flow_modules(&out);
+    let (path, module) = modules
+        .iter()
+        .find(|(_, text)| text.contains("TODO(bt import): translate"))
+        .expect("the flow with the markers");
     assert!(
-        kept == source,
+        &kept == module,
         "the markers changed: copy {} to {}",
-        out.join("breaktest.config.ts").display(),
+        path.display(),
         fixture.display()
     );
 }
@@ -255,7 +285,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
             {"transaction": {"name": "Paced", "pacing": "3s", "steps": [{"request": {"path": "/paced"}}]}},
             {"endIfFailed": "iteration"},
             {"if": {"condition": "${__groovy(foo.bar())}", "then": [{"request": {"path": "/never"}}]}},
-            {"set": {"id": "${uuid()}", "when": "${time()}", "odd": "${nope(1)}"}},
+            {"set": {"id": "${uuid()}", "when": "${time()}", "odd": "${nope(1)}", "day": "${time(yyyy-MM-dd)}", "code": "${randomString(4,ab)}", "sep": "a${char(30)}"}},
             {"call": "a"},
         ]}},
     });
@@ -267,7 +297,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
     std::fs::write(dir.join("breaktest.config.ts"), source).unwrap();
     assert_eq!(errors(&dir), Vec::<String>::new(), "{source}");
     for expected in [
-        "let nCounter: number | undefined;",
+        "const nCounter: { value?: number } = {};",
         "const kept = vu.state[\"counter m 1\"] as [number, number] | undefined;",
         "vu.vars.r = String(1 + Math.floor(Math.random() * 6)).padStart(2, \"0\");",
         "for (const item of [\"x\", \"y\"]) {",
@@ -286,6 +316,9 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
         "if (false) {",
         "vu.vars.id = crypto.randomUUID();",
         "vu.vars.when = String(Date.now());",
+        "vu.vars.day = format(undefined, \"yyyy-MM-dd\");",
+        "vu.vars.sep = `a${String.fromCharCode(30)}`;",
+        "vu.vars.code = Array.from({ length: 4 }, () => \"ab\".charAt(Math.floor(Math.random() * \"ab\".length))).join(\"\");",
         "vu.vars.odd = untranslated(\"${nope(1)}\");",
         "function untranslated(what: string): string {",
         "    vu.stop(\"iteration\");\n",

@@ -172,7 +172,10 @@
   const openKey = (node: OutlineNode) => node.uid !== undefined ? `#${node.uid}` : key(node);
   /** Flag colours on elements in a list (and inside them): for a section or group heading. */
   const flagsIn = (items: OutlineNode[]) => [...new Set(items.flatMap((node) => [...(flags[key(node)]?.colors ?? []), ...(flags[key(node)]?.inside ?? [])]))];
-  const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && !["folder","sharedGroup"].includes(node.kind));
+  // Flows start collapsed (a project can hold many large ones); tests and profiles show their parts.
+  const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && !["folder","sharedGroup","flow"].includes(node.kind));
+  /** Sections start open, but Profiles, which is seldom needed while working on the flows. */
+  const sectionOpen = (id: string) => expanded[sectionRowId(id)] ?? id !== "profiles";
   // Going to an element (palette, flags, search) reveals it, through collapsed ancestors, its
   // collapsed section and its group under Shared. Once per selection: collapsing the branch of
   // the selected element afterwards stays collapsed.
@@ -217,7 +220,7 @@
   function apply(next: Cursor) { cursor = next.cursor; committed = next.committed; follow = next.follow; }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let removing = false;
-  const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen: (id) => expanded[sectionRowId(id)] ?? true }));
+  const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen }));
   const rowAt = $derived(new Map(rows.map((row, index) => [row.id, index])));
   const domId = (id: string) => `ot-${instance}-${rowAt.get(id) ?? "x"}`;
   // A selection made elsewhere (palette, search, the editor) moves the cursor with it.
@@ -232,6 +235,10 @@
     apply(followSelection({ ...cursorState(), follow: true }, selected));
     if (rowAt.has(cursor)) reveal(cursor);
     focusTree();
+  }
+  /** Every flow shows collapsed (after an import, which can bring many large flows). */
+  export function collapseFlows() {
+    for (const node of displayed) if (node.kind === "flow") expanded[openKey(node)] = false;
   }
   /** The cursor goes where the pointer clicked, and the keys work from there. */
   function pointAt(id: string) { clearTimeout(timer); timer = undefined; cursor = id; committed = id; focusTree(); }
@@ -354,7 +361,7 @@
 
 <div class="outline-tree" role="tree" aria-multiselectable="true" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
-    {@const open = expanded[`section:${section.id}`] ?? true}
+    {@const open = sectionOpen(section.id)}
     <div class="section" data-project-folder={section.id==="files" ? "" : undefined} oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
       <button class="section-head ghost" tabindex="-1" onclick={() => { marked=[];anchor="";pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
       {#if ["flows","tests","profiles"].includes(section.id)}<button class="ghost" aria-label={"Add to "+section.label} onclick={()=>onEntity(section.id as Entity)}>+</button>{/if}

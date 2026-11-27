@@ -1116,10 +1116,19 @@ mod jmx_tests {
             None,
         ))
         .unwrap();
+        // Each flow a module of its own; the report says which file holds each marker.
+        let marked = imported
+            .report
+            .manual
+            .iter()
+            .find_map(|note| note.file.clone())
+            .expect("a marker's file");
+        let project = Path::new(&imported.path).parent().unwrap();
         assert!(
-            read_file(imported.path.clone())
+            read_file(project.join(&marked).to_string_lossy().into_owned())
                 .unwrap()
-                .contains("TODO(bt import)")
+                .contains("(bt import)"),
+            "{marked}"
         );
         assert!(!imported.report.manual.is_empty());
         // A JMX it cannot convert gives the error the window shows, and no folder.

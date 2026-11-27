@@ -22,6 +22,7 @@ mod functions;
 mod request;
 mod script;
 mod udp;
+mod websocket;
 mod workload;
 
 pub struct Imported {
@@ -238,6 +239,7 @@ impl<'a> Converter<'a> {
             element: element.class.clone(),
             status: bt_codegen::Status::LeftOut,
             reason: format!("{} \"{}\", disabled", element.class, element.name),
+            file: None,
         });
     }
 
@@ -481,6 +483,9 @@ impl<'a> Converter<'a> {
                 .chain(self.script_step(element))
                 .collect(),
             "UDPSampler" | "UDPReceiverSampler" => self.udp(element, scope),
+            "WebSocketConnectSampler" | "WebSocketSendWaitSampler" | "WebSocketCloseSampler" => {
+                self.websocket(element, scope)
+            }
             "DummySampler" => self.dummy(element),
             "TestAction" => self.action(element, scope),
             _ => self.request(element, scope),
@@ -928,6 +933,7 @@ pub(crate) fn convert_for_project(
         &mut converter.report,
         &mut recording_links,
         namespace,
+        !source.correlated,
     );
     let text = serde_json::to_string(&plan).expect("json");
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");

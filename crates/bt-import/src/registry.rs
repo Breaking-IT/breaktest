@@ -42,6 +42,8 @@ pub fn kind(class: &str) -> Kind {
         | "OpenModelThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction"
         | "DummySampler" | "UDPSampler" | "UDPReceiverSampler" => Sampler,
+        // The BreakTest fork's WebSocket samplers; other WebSocket plugins stay out of scope.
+        "WebSocketConnectSampler" | "WebSocketSendWaitSampler" | "WebSocketCloseSampler" => Sampler,
         "TransactionController"
         | "ParallelController"
         | "LoopController"

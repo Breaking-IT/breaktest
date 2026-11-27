@@ -92,7 +92,7 @@ pub struct Fragment {
     pub steps: Vec<Step>,
 }
 
-/// UDP sampler options plus the encoding of the outgoing JMeter payload.
+/// UDP or WebSocket sampler options, plus whether the outgoing payload is written as hex.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Udp {
@@ -111,6 +111,11 @@ pub enum Step {
     Request(Request),
     UdpSend(Udp),
     UdpReceive(Udp),
+    /// WebSocket steps: their options as the `vu.ws*` calls take them.
+    WsConnect(Udp),
+    WsSend(Udp),
+    WsReceive(Udp),
+    WsClose(Udp),
     /// Group steps and report their total time under one name.
     Transaction(Transaction),
     /// Run steps at the same time, as a browser fetches page resources.
@@ -186,6 +191,10 @@ step_kinds! {
     "request" => Request,
     "udpSend" => UdpSend,
     "udpReceive" => UdpReceive,
+    "wsConnect" => WsConnect,
+    "wsSend" => WsSend,
+    "wsReceive" => WsReceive,
+    "wsClose" => WsClose,
     "transaction" => Transaction,
     "parallel" => Parallel,
     "background" => Background,
@@ -660,6 +669,10 @@ mod tests {
             "parallel",
             "script",
             "throttle",
+            "wsConnect",
+            "wsSend",
+            "wsReceive",
+            "wsClose",
         ] {
             assert!(
                 STEP_KINDS.contains(&kind),
@@ -667,7 +680,7 @@ mod tests {
             );
             assert!(message.contains(&format!("`{kind}`")), "{message}");
         }
-        assert_eq!(STEP_KINDS.len(), 28);
+        assert_eq!(STEP_KINDS.len(), 32);
     }
 
     #[test]

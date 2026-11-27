@@ -43,6 +43,10 @@ enum Command {
     ImportCurl(import::ImportCurl),
     /// Create a TypeScript project from a JMeter test plan (.jmx).
     ImportJmx(import::ImportJmx),
+    /// Create a TypeScript project from a NeoLoad project (its .nlp, its folder or a ZIP): each
+    /// User Path becomes a flow.
+    #[command(name = "import-neoload")]
+    ImportNeoLoad(import::ImportNeoLoad),
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6(import::ImportK6),
     /// Record a TypeScript project through a local proxy. Set the browser's HTTP and HTTPS proxy to
@@ -78,6 +82,7 @@ fn main() -> ExitCode {
         Command::ImportHar(command) => command.run(format),
         Command::ImportCurl(command) => command.run(format),
         Command::ImportJmx(command) => command.run(format),
+        Command::ImportNeoLoad(command) => command.run(format),
         Command::ImportK6(command) => command.run(format),
         Command::Record(command) => command.run(format),
         Command::Pack(command) => command.run(format),

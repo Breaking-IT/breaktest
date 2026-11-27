@@ -1,6 +1,5 @@
-import { defineProject, flow, csv } from "breaktest";
-
-const customersRows = csv("data/customers.csv", { variables: ["email", "plan"], header: true });
+import { flow } from "breaktest";
+import { customersRows } from "./shared";
 
 export const users = flow({ name: "Users", onError: "continue" }, async (vu) => {
     Object.assign(vu.vars, customersRows.next(vu));
@@ -44,16 +43,4 @@ export const users = flow({ name: "Users", onError: "continue" }, async (vu) => 
     }
     await vu.sleep("10ms");
     await vu.get(`/list?page=${vu.vars.page}&m=${vu.vars.email}`, { name: "Page" });
-});
-
-export default defineProject({
-    name: "Untranslated",
-    profiles: {
-        default: {
-            default: true,
-            http: { baseUrl: "http://untranslated.test:8080", followRedirects: false },
-            cookies: false,
-        },
-    },
-    tests: { load: { duration: "1h", flows: [{ flow: users, loops: 1, newUserEachIteration: false }] } },
 });

@@ -71,11 +71,11 @@ impl Builder<'_> {
             .map(Ok)
             .unwrap_or_else(|| crate::archive::read_to_string(&path))
             .map_err(|e| diagnostic(&path, "ts-read", e.to_string()))?;
-        if source.len() > 16 * 1024 * 1024 {
+        if source.len() > 32 * 1024 * 1024 {
             return Err(diagnostic(
                 &path,
                 "ts-source-size",
-                "module exceeds 16 MiB source limit",
+                "module exceeds 32 MiB source limit",
             ));
         }
         if let Some(cached) = self

@@ -58,6 +58,9 @@ pub fn pattern(format: &str) -> Result<String, String> {
         out.push_str(match (c, n) {
             ('y' | 'u', 2) => "%y",
             ('y' | 'u', _) => "%Y",
+            // The week-based year, as in ISO weeks.
+            ('Y', 2) => "%g",
+            ('Y', _) => "%G",
             ('M', 1) => "%-m",
             ('M', 2) => "%m",
             ('M', 3) => "%b",
@@ -140,16 +143,21 @@ pub fn shift(format: &str, amount: &str, base: Option<&str>) -> Result<String, S
             }
         }
     };
-    let millis = duration_ms(amount)?;
-    formatted(
-        date.checked_add_signed(chrono::Duration::milliseconds(millis))
-            .ok_or("timeShift date overflow")?,
-        format,
-    )
+    let (months, millis) = duration(amount)?;
+    let date = match months {
+        0 => Some(date),
+        m if m > 0 => date.checked_add_months(chrono::Months::new(m.unsigned_abs())),
+        m => date.checked_sub_months(chrono::Months::new(m.unsigned_abs())),
+    }
+    .and_then(|date| date.checked_add_signed(chrono::Duration::milliseconds(millis)))
+    .ok_or("timeShift date overflow")?;
+    formatted(date, format)
 }
-fn duration_ms(value: &str) -> Result<i64, String> {
+/// An ISO duration as whole months (its years and months, applied by the calendar as a day of
+/// a month that is too short becomes the month's last day) and milliseconds.
+fn duration(value: &str) -> Result<(i32, i64), String> {
     if value.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
     let (sign, value) = if let Some(s) = value.strip_prefix('-') {
         (-1., s)
@@ -160,6 +168,7 @@ fn duration_ms(value: &str) -> Result<i64, String> {
         .strip_prefix('P')
         .ok_or("timeShift expects an ISO duration such as P2D or PT1H")?;
     let mut total = 0.;
+    let mut months = 0i32;
     let mut number = String::new();
     let mut time = false;
     let mut fields = 0;
@@ -177,11 +186,25 @@ fn duration_ms(value: &str) -> Result<i64, String> {
             .map_err(|_| "invalid ISO duration number")?;
         number.clear();
         let seconds = match (c, time) {
+            ('Y' | 'M', false) => {
+                if n.fract() != 0. || n.abs() > 1e6 {
+                    return Err("timeShift takes whole years and months".into());
+                }
+                months += n as i32 * if c == 'Y' { 12 } else { 1 };
+                fields += 1;
+                continue;
+            }
+            ('W', false) => 7. * 86400.,
             ('D', false) => 86400.,
             ('H', true) => 3600.,
             ('M', true) => 60.,
             ('S', true) => 1.,
-            _ => return Err("timeShift supports days, hours, minutes and seconds".into()),
+            _ => {
+                return Err(
+                    "timeShift supports years, months, weeks, days, hours, minutes and seconds"
+                        .into(),
+                );
+            }
         };
         total += n * seconds;
         fields += 1;
@@ -190,5 +213,40 @@ fn duration_ms(value: &str) -> Result<i64, String> {
     if !number.is_empty() || fields == 0 || !ms.is_finite() || ms.abs() > i64::MAX as f64 {
         return Err("invalid ISO duration".into());
     }
-    Ok(ms as i64)
+    Ok(((months as f64 * sign) as i32, ms.round() as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_take_calendar_months_and_years() {
+        assert_eq!(duration("P3M"), Ok((3, 0)));
+        assert_eq!(duration("P-1M"), Ok((-1, 0)));
+        assert_eq!(duration("-P1Y2M"), Ok((-14, 0)));
+        assert_eq!(duration("P1MT2H"), Ok((1, 7_200_000)));
+        assert_eq!(duration("P2W"), Ok((0, 14 * 86_400_000)));
+        assert_eq!(duration("PT-0.25S"), Ok((0, -250)));
+        assert!(duration("P1.5M").is_err());
+        let base = "2026-01-31";
+        assert_eq!(
+            shift("yyyy-MM-dd", "P1M", Some(base)).unwrap(),
+            "2026-02-28"
+        );
+        assert_eq!(
+            shift("yyyy-MM-dd", "P-2M", Some(base)).unwrap(),
+            "2025-11-30"
+        );
+        assert_eq!(
+            shift("yyyy-MM-dd", "P1Y", Some(base)).unwrap(),
+            "2027-01-31"
+        );
+    }
+
+    #[test]
+    fn the_week_based_year_is_a_pattern() {
+        assert_eq!(pattern("YYYY-MM-dd").unwrap(), "%G-%m-%d");
+        assert_eq!(pattern("YY").unwrap(), "%g");
+    }
 }

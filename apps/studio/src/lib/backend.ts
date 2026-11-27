@@ -123,7 +123,8 @@ export type ImportReport = { requests: number; flows: number; review: ImportNote
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string; element?: string; name?: string };
 /** A place in the converted TypeScript that does not say what the JMX said, marked there with a
  * `TODO(bt import)` or `REVIEW(bt import)` comment: `path` is the flow and the steps down to it. */
-export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut" | "translated"; reason: string };
+/** `file`: the project file with the marker, when the import wrote each flow in a module of its own. */
+export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut" | "translated"; reason: string; file?: string };
 /** A script of a JMX import to translate with an agent: what script-translate.ts found at its
  *  marker, the project (`breaktest.config.ts`) and the selected translation CLI. */
 export type TranslateScriptRequest = TranslationJob & { project: string; agent: string };
@@ -173,6 +174,8 @@ export interface Backend {
   pickK6(): Promise<string | null>;
   k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
   pickJmx(): Promise<string | null>;
+  /** A NeoLoad project: its .zip export or its .nlp file; converted by the same jmxImport. */
+  pickNeoLoad(): Promise<string | null>;
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
@@ -298,6 +301,10 @@ async function tauriBackend(): Promise<Transport> {
     k6Import: (path, manifest) => invoke("k6_import", { path, manifest }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    pickNeoLoad: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "NeoLoad projects", extensions: ["zip", "nlp"] }] });
       return typeof picked === "string" ? picked : null;
     },
     jmxImport: (path, manifest) => invoke("jmx_import", { path, manifest }),
@@ -514,6 +521,7 @@ function previewBackend(): Transport {
     pickK6: async () => { throw new Error("Open Studio on your desktop to import a local k6 script."); },
     k6Import: async () => { throw new Error("k6 conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
+    pickNeoLoad: async () => "shop-neoload.zip",
     jmxImport: async (_source, manifest) => {
       const path = manifest ?? "shop-plan/breaktest.config.ts";
       let module: string | undefined;

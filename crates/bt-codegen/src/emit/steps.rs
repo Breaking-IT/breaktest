@@ -180,7 +180,12 @@ impl Emitter<'_> {
         match step {
             Step::Disabled(_) => unreachable!("handled above"),
             Step::Request(request) => self.request(request)?.statement(out, depth),
-            Step::UdpSend(udp) | Step::UdpReceive(udp) => {
+            Step::UdpSend(udp)
+            | Step::UdpReceive(udp)
+            | Step::WsConnect(udp)
+            | Step::WsSend(udp)
+            | Step::WsReceive(udp)
+            | Step::WsClose(udp) => {
                 let mut options = Vec::new();
                 for (key, value) in &udp.options {
                     let code = match (key.as_str(), value.as_str()) {
@@ -194,9 +199,14 @@ impl Emitter<'_> {
                         ("payload", Some(raw)) if udp.hex_payload => {
                             let payload = self.text(raw)?;
                             Code::Text(format!(
-                                "((hex: string) => {{\n    if (!/^(?:[0-9a-f]{{2}})*$/i.test(hex)) {{\n        throw new Error(\"Invalid hex UDP payload\");\n    }}\n    return Uint8Array.from(hex.match(/../g) ?? [], pair => parseInt(pair, 16));\n}})({payload})"
+                                "((hex: string) => {{\n    if (!/^(?:[0-9a-f]{{2}})*$/i.test(hex)) {{\n        throw new Error(\"Invalid hex payload\");\n    }}\n    return Uint8Array.from(hex.match(/../g) ?? [], pair => parseInt(pair, 16));\n}})({payload})"
                             ))
                         }
+                        // Header names are always quoted, as in a request's headers.
+                        ("headers", _) if value.is_object() => match self.value(value)? {
+                            Code::Object(members) => Code::Headers(members),
+                            other => other,
+                        },
                         _ => self.value(value)?,
                     };
                     options.push((Some(key.clone()), code));

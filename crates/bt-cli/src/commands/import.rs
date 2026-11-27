@@ -1,4 +1,4 @@
-//! `bt import-har`, `bt import-curl`, `bt import-jmx` and `bt import-k6`, and what `bt record`
+//! `bt import-har`, `bt import-curl`, `bt import-jmx`, `bt import-neoload` and `bt import-k6`, and what `bt record`
 //! shares with them: the pauses and where the new flow goes.
 use super::Format;
 use clap::ValueEnum;
@@ -543,6 +543,126 @@ impl ImportJmx {
             }
             Err(message) => {
                 eprintln!("{message}");
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct ImportNeoLoad {
+    /// The NeoLoad project: its .nlp file, its folder, or a ZIP export of it.
+    project: PathBuf,
+    /// Folder to write the project into; it must not exist. Default: next to the NeoLoad
+    /// project, named after it.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// In a ZIP of several NeoLoad projects, the one to convert (its .nlp name).
+    #[arg(long, value_name = "NAME")]
+    project_name: Option<String>,
+    /// Convert only this User Path (its uid); repeat for more. Default: all of them.
+    #[arg(long = "user-path", value_name = "UID")]
+    user_paths: Vec<String>,
+    /// Connect timeout of every request, in seconds.
+    #[arg(long, default_value_t = 10)]
+    connect_timeout: u64,
+    /// Response timeout of every request, in seconds.
+    #[arg(long, default_value_t = 60)]
+    response_timeout: u64,
+    /// List the project's User Paths and write nothing.
+    #[arg(long)]
+    list: bool,
+    /// Write the intermediate BreakTest JMX to this file as well (for checking the conversion).
+    #[arg(long, value_name = "FILE")]
+    jmx: Option<PathBuf>,
+    /// Print the whole import report as JSON instead of a summary.
+    #[arg(long)]
+    report: bool,
+}
+
+impl ImportNeoLoad {
+    pub fn run(self, format: Format) -> ExitCode {
+        let result = (|| -> Result<(), String> {
+            let Self {
+                project,
+                out,
+                project_name,
+                user_paths,
+                connect_timeout,
+                response_timeout,
+                list,
+                jmx,
+                report,
+            } = self;
+            if list {
+                let paths = bt_import::neoload::user_paths(&project, project_name.as_deref())
+                    .map_err(|e| e.to_string())?;
+                match format {
+                    Format::Json => {
+                        println!("{}", serde_json::to_string_pretty(&paths).expect("json"))
+                    }
+                    Format::Text => {
+                        for path in paths {
+                            println!(
+                                "{}\t{} transactions, {} requests, {} scripts{}",
+                                path.uid,
+                                path.transactions,
+                                path.requests,
+                                path.scripts.len(),
+                                if path.name == path.uid {
+                                    String::new()
+                                } else {
+                                    format!(" ({})", path.name)
+                                }
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let options = bt_import::neoload::Options {
+                user_paths,
+                connect_timeout_ms: connect_timeout.saturating_mul(1000),
+                response_timeout_ms: response_timeout.saturating_mul(1000),
+                project: project_name,
+            };
+            if let Some(jmx) = &jmx {
+                let read =
+                    bt_import::neoload::read(&project, &options).map_err(|e| e.to_string())?;
+                std::fs::write(jmx, read.jmx)
+                    .map_err(|e| format!("cannot write {}: {e}", jmx.display()))?;
+            }
+            let out = match out {
+                Some(out) => out,
+                None => bt_import::folder_beside(&project),
+            };
+            let imported =
+                bt_import::import_neoload(&project, &out, &options).map_err(|e| e.to_string())?;
+            if report || matches!(format, Format::Json) {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&imported.report).expect("json")
+                );
+            } else {
+                println!("{}", out.join(bt_plan::typescript::MANIFEST).display());
+                println!("{}", imported.report.summary());
+                let (review, unsupported) = (
+                    imported.report.review.len(),
+                    imported.report.unsupported.len(),
+                );
+                if review + unsupported > 0 {
+                    println!(
+                        "{review} to review and {unsupported} not converted: see {}",
+                        out.join("import-report.json").display()
+                    );
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
                 ExitCode::from(2)
             }
         }

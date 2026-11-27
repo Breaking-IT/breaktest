@@ -12,7 +12,7 @@ pub mod ir;
 pub mod starter;
 
 pub use emit::{
-    Emitted, Hints, Manual, ScriptHint, Status, emit, emit_project, flow_module, identifier,
-    project_config,
+    Emitted, EmittedFiles, Hints, Manual, ScriptHint, Status, emit, emit_files, emit_project,
+    flow_module, identifier, project_config,
 };
 pub use error::Error;

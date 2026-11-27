@@ -589,7 +589,7 @@ fn an_imported_untranslated_script_sampler_fails_as_its_transaction_and_the_rest
         "{}",
         String::from_utf8_lossy(&imported.stderr)
     );
-    let source = std::fs::read_to_string(f.dir.join("project/breaktest.config.ts")).unwrap();
+    let source = std::fs::read_to_string(f.dir.join("project/flows/users.ts")).unwrap();
     assert!(
         source.contains("TODO(bt import): translate the JSR223 sampler \"Compute totals\""),
         "{source}"

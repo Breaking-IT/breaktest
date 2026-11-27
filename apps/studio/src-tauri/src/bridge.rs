@@ -207,6 +207,14 @@ pub fn running_snapshot(plan: &Path) -> Result<Option<Value>, String> {
     }
     Ok(Some(snapshot.clone()))
 }
+/// Whether `next` is an older state than `current`, published late: a lower revision of the
+/// same project from the same page. A page loaded again (or another project) counts its
+/// revisions from 0, so its snapshots are never held back by the ones before it.
+fn stale(current: &Value, next: &Value) -> bool {
+    current["session"] == next["session"]
+        && current["path"] == next["path"]
+        && next["revision"].as_u64().unwrap_or(0) < current["revision"].as_u64().unwrap_or(0)
+}
 #[tauri::command]
 pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), String> {
     #[cfg(not(unix))]
@@ -220,9 +228,7 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
             .map_err(|e| e.to_string())?;
         let folder = plan.parent().ok_or("Plan folder is required")?.join(".bt");
         let mut inner = state.0.lock().unwrap();
-        if snapshot["revision"].as_u64().unwrap_or(0)
-            < inner.snapshot["revision"].as_u64().unwrap_or(0)
-        {
+        if stale(&inner.snapshot, &snapshot) {
             return Ok(());
         }
         let discovery = folder.join("studio.json");
@@ -252,6 +258,27 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_late_snapshot_of_the_same_page_and_project_is_ignored() {
+        let current = json!({"session":"a","path":"/p/breaktest.config.ts","revision":40});
+        assert!(stale(
+            &current,
+            &json!({"session":"a","path":"/p/breaktest.config.ts","revision":39})
+        ));
+        assert!(!stale(
+            &current,
+            &json!({"session":"a","path":"/p/breaktest.config.ts","revision":41})
+        ));
+        // The page was loaded again, or another project opened: its revisions start over.
+        assert!(!stale(
+            &current,
+            &json!({"session":"b","path":"/p/breaktest.config.ts","revision":2})
+        ));
+        assert!(!stale(
+            &current,
+            &json!({"session":"a","path":"/q/breaktest.config.ts","revision":2})
+        ));
+    }
     #[test]
     fn requests_need_the_token_and_a_validation_belongs_to_the_open_project() {
         let mut inner = Inner {
