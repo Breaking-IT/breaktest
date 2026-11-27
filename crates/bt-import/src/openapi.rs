@@ -57,6 +57,8 @@ pub struct Converted {
     pub title: String,
     /// Where the API is served, `https://api.example.com`, when the document says.
     pub server: Option<String>,
+    /// Whether `server` is where the document was fetched from, the document naming none.
+    pub fetched: bool,
     pub groups: Vec<Group>,
     /// What holds for the document as a whole and the functions do not show: credentials the
     /// API asks for, and parts of the document that were not read.
@@ -129,15 +131,13 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
         }
         if beside {
             notes.push(format!(
-                "the path {path} has fields beside its `$ref` that were not read: check its operations, parameters and server"
+                "Not read: what the path {path} says beside its `$ref`. Check its operations, parameters and server"
             ));
         }
         // OpenAPI 3.2's further operations have no request function.
         for more in ["query", "additionalOperations"] {
             if item.get(more).is_some() {
-                notes.push(format!(
-                    "the path {path} has `{more}`, which was not imported"
-                ));
+                notes.push(format!("Not imported: `{more}` of the path {path}"));
             }
         }
         for (method, operation) in item.as_object().into_iter().flatten() {
@@ -171,19 +171,9 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
     }
     if !notes
         .iter()
-        .any(|note| note.starts_with("the API asks for"))
+        .any(|note| note.starts_with("Authentication not included"))
     {
         notes.extend(converter.defined());
-    }
-    if converter.named().is_none()
-        && let Some(location) = &converter.location
-    {
-        notes.insert(
-            0,
-            format!(
-                "the document names no server: it is served by the host it was fetched from, {location}"
-            ),
-        );
     }
     Ok(Converted {
         title: document["info"]["title"]
@@ -192,6 +182,7 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
             .unwrap_or(name)
             .to_owned(),
         server: converter.server(),
+        fetched: converter.named().is_none() && converter.location.is_some(),
         groups,
         notes,
     })
@@ -1061,12 +1052,16 @@ impl<'a> Converter<'a> {
                 text(&scheme["in"]),
                 text(&scheme["name"])
             ),
-            Some((scheme, "http")) => {
-                format!("an `Authorization` header ({})", text(&scheme["scheme"]))
+            Some((scheme, "http")) => match text(&scheme["scheme"]).to_ascii_lowercase().as_str() {
+                "bearer" => "a bearer token in the `Authorization` header".to_owned(),
+                "basic" => "a user name and password in the `Authorization` header".to_owned(),
+                other => format!("an `Authorization` header ({other})"),
+            },
+            Some((_, "basic")) => {
+                "a user name and password in the `Authorization` header".to_owned()
             }
-            Some((_, "basic")) => "an `Authorization` header (basic)".to_owned(),
             Some((_, "mutualTLS")) => "a TLS client certificate".to_owned(),
-            Some((_, other)) => format!("an `Authorization` token ({other})"),
+            Some((_, other)) => format!("a token in the `Authorization` header ({other})"),
             // Defined in another file, or not at all: the name is what there is.
             None => "credentials".to_owned(),
         }
@@ -1082,7 +1077,7 @@ impl<'a> Converter<'a> {
         schemes
             .map(|(name, _)| {
                 format!(
-                    "the API asks for {} (security scheme `{name}`), which the requests do not send: add it to the profile or to the requests",
+                    "Authentication not included: the API asks for {} (scheme `{name}`). Add it to the profile or the requests",
                     self.scheme(name)
                 )
             })
@@ -1100,7 +1095,7 @@ impl<'a> Converter<'a> {
         .flat_map(|schemes| schemes.as_object().into_iter().flatten())
         .map(|(name, _)| {
             format!(
-                "the document defines {} (security scheme `{name}`) without saying which operations need it: the API may still ask for it, and the requests do not send it",
+                "Authentication may be needed: the document defines {} (scheme `{name}`) without saying which operations use it",
                 self.scheme(name)
             )
         })

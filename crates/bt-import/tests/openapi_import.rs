@@ -211,7 +211,7 @@ fn a_document_is_added_to_an_open_project_beside_what_it_has() {
         first
             .notes
             .iter()
-            .any(|n| n.contains("the document's server is https://api.shop.example")),
+            .any(|n| n.contains("Base URL not changed: the API is at https://api.shop.example")),
         "{:?}",
         first.notes
     );
@@ -1011,8 +1011,8 @@ fn what_the_eighth_review_found_holds() {
     assert_eq!(
         secured.notes,
         [
-            "the API asks for an API key in the header `X-API-Key` (security scheme `Key`), which the requests do not send: add it to the profile or to the requests",
-            "the API asks for an `Authorization` header (bearer) (security scheme `Bearer`), which the requests do not send: add it to the profile or to the requests",
+            "Authentication not included: the API asks for an API key in the header `X-API-Key` (scheme `Key`). Add it to the profile or the requests",
+            "Authentication not included: the API asks for a bearer token in the `Authorization` header (scheme `Bearer`). Add it to the profile or the requests",
         ]
     );
     // What was not read of a path is said: fields beside its `$ref`, OpenAPI 3.2's operations.
@@ -1024,9 +1024,9 @@ fn what_the_eighth_review_found_holds() {
     assert_eq!(
         paths.notes,
         [
-            "the path /orders has fields beside its `$ref` that were not read: check its operations, parameters and server",
-            "the path /items has `query`, which was not imported",
-            "the path /items has `additionalOperations`, which was not imported",
+            "Not read: what the path /orders says beside its `$ref`. Check its operations, parameters and server",
+            "Not imported: `query` of the path /items",
+            "Not imported: `additionalOperations` of the path /items",
         ]
     );
     // A media type that is a reference is read.
@@ -1150,8 +1150,8 @@ fn what_the_ninth_review_found_holds() {
     assert_eq!(
         secured.notes,
         [
-            "the API asks for credentials (security scheme `Key`), which the requests do not send: add it to the profile or to the requests",
-            "the API asks for a TLS client certificate (security scheme `Cert`), which the requests do not send: add it to the profile or to the requests",
+            "Authentication not included: the API asks for credentials (scheme `Key`). Add it to the profile or the requests",
+            "Authentication not included: the API asks for a TLS client certificate (scheme `Cert`). Add it to the profile or the requests",
         ]
     );
     // Swagger lists in a path and a header are joined as their collectionFormat says.
@@ -1178,7 +1178,7 @@ fn what_the_ninth_review_found_holds() {
         "components": {"pathItems": {"Regional": {"$ref": "#/components/pathItems/Base", "servers": [{"url": "https://eu.example"}]}, "Base": {"get": {}}}}}),
     );
     assert_eq!(chained.notes.len(), 1);
-    assert!(chained.notes[0].starts_with("the path /orders has fields beside its `$ref`"));
+    assert!(chained.notes[0].starts_with("Not read: what the path /orders says beside its `$ref`"));
     // A parameter's media type that is a reference is read.
     let filter = only(
         json!({"openapi": "3.2.0", "paths": {"/a": {"get": {"parameters": [
@@ -1328,7 +1328,7 @@ fn what_a_real_document_showed_holds() {
     assert_eq!(
         defined.notes,
         [
-            "the document defines an `Authorization` header (bearer) (security scheme `Bearer`) without saying which operations need it: the API may still ask for it, and the requests do not send it"
+            "Authentication may be needed: the document defines a bearer token in the `Authorization` header (scheme `Bearer`) without saying which operations use it"
         ]
     );
     // A URL is a document too: its last part names it, its host the folder.
@@ -1371,9 +1371,7 @@ fn a_document_from_a_url_is_where_it_was_fetched_and_keeps_no_secrets() {
     );
     assert_eq!(plain.server.as_deref(), Some("https://staging.example"));
     assert_eq!(plain.groups[0].operations[0].request["path"], "/health");
-    assert!(
-        plain.notes[0].contains("served by the host it was fetched from, https://staging.example")
-    );
+    assert!(plain.fetched && plain.notes.is_empty());
     // A path as an operation's own server is at the document's host, not the named server's.
     let mixed = at(
         json!({"openapi": "3.0.4", "servers": [{"url": "https://prod.example/v1"}], "paths": {

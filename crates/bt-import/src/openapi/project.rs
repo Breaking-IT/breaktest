@@ -471,21 +471,30 @@ fn add(
     }
 
     let functions = converted.operations().count();
+    // What was done, then what to know, then what is left to do: each a line that starts
+    // with what it is about.
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
     let mut notes = vec![format!(
-        "{functions} request function{} in {} module{} in {folder}, one per tag; call one from a flow with `await name(vu)`",
-        if functions == 1 { "" } else { "s" },
+        "Imported {functions} request function{} into {folder} ({} module{}, one per tag)",
+        plural(functions),
         modules.len(),
-        if modules.len() == 1 { "" } else { "s" },
+        plural(modules.len()),
     )];
     notes.push(match (&converted.server, new) {
-        (Some(server), true) => format!("the profile `local` sends to {server}, the document's server"),
-        (Some(server), false) => format!(
-            "the document's server is {server}; the requests are sent to the `http.baseUrl` of the profile they run with"
+        (Some(server), true) if converted.fetched => format!(
+            "Base URL set to {server}, where the document was fetched (it names no server)"
         ),
-        (None, _) => "the document names no server; set `http.baseUrl` in the profile to where the API is".into(),
+        (Some(server), true) => format!("Base URL set to {server}"),
+        (Some(server), false) => format!(
+            "Base URL not changed: the API is at {server}, and the requests go to the profile's `http.baseUrl`"
+        ),
+        (None, _) => {
+            "No base URL: the document names no server. Set `http.baseUrl` in the profile".into()
+        }
     });
+    notes.push("Use: import a function into a flow and call it with `await name(vu)`".into());
     notes.push(
-        "values are samples (the document's examples, or `sample_…` placeholders that are the same for the same field everywhere): replace them with real data"
+        "Values are samples (the document's examples, or `sample_…` placeholders): replace them with real data"
             .into(),
     );
     notes.extend(converted.notes.iter().cloned());
@@ -493,12 +502,25 @@ fn add(
         if let Some(url) = op.request["url"].as_str() {
             let own = url.split('/').take(3).collect::<Vec<_>>().join("/");
             notes.push(format!(
-                "{} (`{}`) has a server of its own, {own}: it is sent there, not to the profile's `http.baseUrl`",
+                "Own server: {} (`{}`) is sent to {own}, not to the profile's `http.baseUrl`",
                 op.label, op.function
             ));
         }
-        for todo in &op.todo {
-            notes.push(format!("{} (`{}`): {todo}", op.label, op.function));
+    }
+    let todo = converted
+        .operations()
+        .map(|op| op.todo.len())
+        .sum::<usize>();
+    if todo > 0 {
+        notes.push(format!(
+            "To do: {todo} thing{} left, marked `TODO(bt import)` above the function{}",
+            plural(todo),
+            plural(todo)
+        ));
+        for op in converted.operations() {
+            for item in &op.todo {
+                notes.push(format!("To do: {} (`{}`): {item}", op.label, op.function));
+            }
         }
     }
     Ok(Imported {
