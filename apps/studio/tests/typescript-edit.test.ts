@@ -453,3 +453,16 @@ test("drops into for and while bodies preserve local bindings and the moved step
   const bare = flow.replace("while (vu.vars.active) {}", 'while (vu.vars.active) await vu.sleep("1s");');
   assert.equal(accepts(pick(bare, "Lookup"), pick(bare, "While"), "inside"), false);
 });
+
+test("a function and a call of it show as the transaction or request they consist of, else as code", async () => {
+  const { lookOf } = await import("../src/lib/outline-rules.ts");
+  const step = (kind: string, disabled?: "step") => ({ kind, children: [], disabled });
+  assert.equal(lookOf({ kind: "fragment", children: [step("transaction")] }), "transaction");
+  assert.equal(lookOf({ kind: "fragment", children: [step("request")] }), "request");
+  // A step that is switched off does not count; several steps, other steps or none are code.
+  assert.equal(lookOf({ kind: "call", children: [step("request", "step"), step("transaction")] }), "transaction");
+  assert.equal(lookOf({ kind: "fragment", children: [step("request"), step("request")] }), "code");
+  assert.equal(lookOf({ kind: "fragment", children: [step("think")] }), "code");
+  assert.equal(lookOf({ kind: "call", children: [] }), "code");
+  assert.equal(lookOf({ kind: "flow", children: [step("request")] }), "flow");
+});
