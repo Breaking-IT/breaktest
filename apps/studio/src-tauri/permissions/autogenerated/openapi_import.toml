@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-openapi-import"
+description = "Enables the openapi_import command without any pre-configured scope."
+commands.allow = ["openapi_import"]
+
+[[permission]]
+identifier = "deny-openapi-import"
+description = "Denies the openapi_import command without any pre-configured scope."
+commands.deny = ["openapi_import"]
