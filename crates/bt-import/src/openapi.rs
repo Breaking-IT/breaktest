@@ -88,6 +88,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
             .is_some_and(|version| version.starts_with("3.") && !version.starts_with("3.0")),
         budget: BUDGET,
         steps: STEPS,
+        checks: std::cell::Cell::new(STEPS),
         cut: false,
         pending: Vec::new(),
     };
@@ -141,6 +142,8 @@ struct Converter<'a> {
     /// ended there.
     budget: usize,
     steps: usize,
+    /// The schemas the search for file fields may still look at.
+    checks: std::cell::Cell<usize>,
     cut: bool,
     /// What sampling found left to do for the current operation.
     pending: Vec<String>,
@@ -666,6 +669,11 @@ impl<'a> Converter<'a> {
         if depth > DEPTH || node.is_null() {
             return false;
         }
+        // The same end as sampling has: shared parts are looked at once per way to them.
+        let Some(left) = self.checks.get().checked_sub(1) else {
+            return false;
+        };
+        self.checks.set(left);
         let Ok(schema) = self.resolve(node) else {
             return false;
         };
@@ -798,6 +806,7 @@ impl<'a> Converter<'a> {
         let label = format!("{} {path}", method.to_uppercase());
         self.budget = BUDGET;
         self.steps = STEPS;
+        self.checks.set(STEPS);
         self.cut = false;
         self.pending.clear();
         let mut todo = Vec::new();
@@ -919,7 +928,10 @@ impl<'a> Converter<'a> {
                         form_data = true;
                         multipart = kind == MULTIPART;
                         for (name, value) in value.as_object().into_iter().flatten() {
-                            if multipart && self.is_file(schema, name, true, 0) {
+                            let file = multipart && self.is_file(schema, name, true, 0);
+                            // A search that ran out does not know: the request says so.
+                            self.cut |= self.checks.get() == 0;
+                            if file {
                                 files.push(name.clone());
                             } else if multipart && (value.is_object() || value.is_array()) {
                                 // A structured part of a multipart body is JSON by default.
@@ -1018,7 +1030,7 @@ impl<'a> Converter<'a> {
         todo.append(&mut self.pending);
         if std::mem::take(&mut self.cut) {
             todo.push(format!(
-                "the sample values were cut short at {BUDGET}: the schema expands too far; complete or trim them, and check for fields that are missing"
+                "the sample values were cut short: the schema expands too far (more than {BUDGET} values, or {STEPS} schemas to walk through); complete or trim them, and check for fields and files that are missing"
             ));
         }
         // The document's texts are literal: in plan data `${…}` reads a variable.

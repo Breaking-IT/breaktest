@@ -370,9 +370,7 @@ fn a_schema_that_expands_without_end_is_cut_short_and_said_so() {
     ));
     assert!(started.elapsed().as_secs() < 5);
     assert!(
-        op.todo
-            .iter()
-            .any(|todo| todo.contains("cut short at 20000")),
+        op.todo.iter().any(|todo| todo.contains("cut short")),
         "{:?}",
         op.todo
     );
@@ -867,5 +865,30 @@ fn what_the_fifth_review_found_holds() {
         exact.todo.iter().any(|todo| todo.contains("cut short")),
         "{:?}",
         exact.todo
+    );
+}
+
+#[test]
+fn the_search_for_file_fields_ends_too() {
+    // The shared parts of the fifth review, as a multipart body with a field to classify.
+    let mut schemas = serde_json::Map::new();
+    for level in 0..40 {
+        let next = json!({"$ref": format!("#/components/schemas/L{}", level + 1)});
+        schemas.insert(format!("L{level}"), json!({"allOf": [next, next]}));
+    }
+    schemas.insert("L40".into(), json!({"type": "object"}));
+    schemas["L0"]["properties"] = json!({"note": {"type": "string"}});
+    let started = std::time::Instant::now();
+    let op = only(with(
+        json!({"requestBody": {"content": {"multipart/form-data": {"example": {"note": "ok"}, "schema": {"$ref": "#/components/schemas/L0"}}}}}),
+        schemas.into(),
+    ));
+    assert!(started.elapsed().as_secs() < 10);
+    assert!(
+        op.todo
+            .iter()
+            .any(|todo| todo.contains("cut short") && todo.contains("files")),
+        "{:?}",
+        op.todo
     );
 }
