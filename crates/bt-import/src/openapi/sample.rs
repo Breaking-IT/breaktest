@@ -91,7 +91,7 @@ impl Samples {
                 Value::from(format!("{value:.6}").parse::<f64>().unwrap_or(value))
             }
         };
-        if first > last && !integer && declared.is_none() && low < high {
+        if first > last && !integer && declared.is_none() && low <= high {
             // A range narrower than the sampler's own step: its middle is in it.
             return Value::from((low + high) / 2.0);
         }

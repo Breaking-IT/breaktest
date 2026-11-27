@@ -50,13 +50,16 @@ fn free(name: &str, mut taken: impl FnMut(&str) -> bool) -> String {
 /// A text of the document or a file name as part of a comment: on one line (line and
 /// paragraph separators are white space too), and without the end of a block comment.
 fn plain(text: &str) -> String {
-    text.split_whitespace()
+    // Control characters go first: taking one out of `*<control>/` would make a `*/`.
+    let visible: String = text
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    visible
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace("*/", "* /")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect()
 }
 
 /// The module of a group's functions, each with what the document says about its operation.
@@ -83,10 +86,12 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
         .find(|(path, _)| path == "api/shared.ts")
         .ok_or("the OpenAPI document gave no request function")?;
     for op in &group.operations {
-        let head = format!("export async function {}(vu: VU)", op.function);
+        // At the start of a line: a text of the document is inside a string, on one line.
+        let head = format!("\nexport async function {}(vu: VU)", op.function);
         let at = code
             .find(&head)
-            .ok_or_else(|| format!("the function {} was not written", op.function))?;
+            .ok_or_else(|| format!("the function {} was not written", op.function))?
+            + 1;
         let mut comment = format!("/** {}", plain(&op.label));
         let summary = plain(&op.summary);
         if !summary.is_empty() {
@@ -128,9 +133,10 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     let converted = read(source)?;
     let mut config = bt_codegen::starter::config(&converted.title)?;
     if let Some(server) = &converted.server {
+        // The profile's address, not a project that happens to be named like it.
         config = config.replacen(
-            "\"http://localhost\"",
-            &bt_plan::ts_syntax::quote(server),
+            "baseUrl: \"http://localhost\"",
+            &format!("baseUrl: {}", bt_plan::ts_syntax::quote(server)),
             1,
         );
     }
@@ -178,6 +184,10 @@ fn read(source: &Path) -> Result<Converted, Error> {
 }
 
 fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> {
+    // One import at a time in this process (Studio's windows share it): two that read the
+    // same configuration would each write their own imports over the other's.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = config_path.parent().ok_or("the project has no folder")?;
     let converted = read(source)?;
     let original = fs::read_to_string(config_path)

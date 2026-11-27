@@ -504,3 +504,195 @@ fn a_new_project_folder_is_claimed_before_anything_is_written() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn the_edges_of_sampling_and_serializing_hold() {
+    // An example on the chosen alternative is complete too: nothing is added beside it.
+    let either = json!({"properties": {"note": {"type": "string"}}, "oneOf": [{"$ref": "#/components/schemas/Named"}]});
+    let named = json!({"Named": {"type": "object", "example": {"name": "Ada"}, "properties": {"name": {"type": "string"}}}});
+    assert_eq!(json_body(either, None, named), json!({"name": "Ada"}));
+    // A default beside the body's own `$ref` is the body.
+    assert_eq!(
+        json_body(
+            json!({"$ref": "#/components/schemas/Code", "default": "EUR"}),
+            None,
+            json!({"Code": {"type": "string"}})
+        ),
+        json!("EUR")
+    );
+    // A read-only field of an example stays out when an `allOf` part says so.
+    let parts = json!({"allOf": [{"properties": {"id": {"type": "integer", "readOnly": true}}}]});
+    assert_eq!(
+        json_body(parts, Some(json!({"id": 7, "name": "Ada"})), json!({})),
+        json!({"name": "Ada"})
+    );
+    // Items that must differ are sampled apart; a pair of booleans cannot be, and is said.
+    let unique = json!({"type": "object", "properties": {
+        "codes": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"type": "string"}}
+    }});
+    let codes = json_body(unique, None, json!({}))["codes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(codes.len(), 3);
+    assert!(
+        codes[0] != codes[1] && codes[1] != codes[2] && codes[0] != codes[2],
+        "{codes:?}"
+    );
+    let flags = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema":
+        {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "boolean"}}}}}}),
+        json!({}),
+    ));
+    assert_eq!(
+        flags.todo,
+        ["the items of `body` must differ: change the repeated ones"]
+    );
+    // More items than a sample holds are said, not silently left out.
+    let many = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema":
+        {"type": "array", "minItems": 21, "items": {"type": "integer"}}}}}}),
+        json!({}),
+    ));
+    assert_eq!(many.request["body"]["json"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        many.todo,
+        ["`body` needs 21 items and has 20: add the rest"]
+    );
+    // Lists in lists count every item: the sample ends at its limit.
+    let mut nested = json!({"type": "string"});
+    for _ in 0..6 {
+        nested = json!({"type": "array", "minItems": 20, "items": nested});
+    }
+    let nested = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": nested}}}}),
+        json!({}),
+    ));
+    assert!(
+        nested.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        nested.todo
+    );
+    assert!(nested.request["body"]["json"].to_string().len() < 2_000_000);
+    // One value is its own range.
+    assert_eq!(
+        json_body(
+            json!({"type": "number", "minimum": 0.0001, "maximum": 0.0001}),
+            None,
+            json!({})
+        ),
+        json!(0.0001)
+    );
+
+    // The body the importer can write is chosen over one it cannot.
+    let chosen = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {
+            "application/xml": {"schema": {"type": "object"}},
+            "application/x-www-form-urlencoded": {"schema": {"type": "object", "properties": {"a": {"type": "string", "example": "1"}}}}
+        }}}}}}),
+    );
+    assert_eq!(chosen.request["body"], json!({"form": {"a": "1"}}));
+    assert!(chosen.todo.is_empty());
+    // An object is not XML, whatever the type is called.
+    for document in [
+        json!({"swagger": "2.0", "consumes": ["text/xml"], "paths": {"/a": {"post": {"parameters": [{"name": "body", "in": "body", "schema": {"type": "object", "properties": {"a": {"type": "string"}}}}]}}}}),
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"text/xml": {"schema": {"type": "object", "properties": {"a": {"type": "string"}}}}}}}}}}),
+    ] {
+        let xml = only(document);
+        assert!(xml.request.get("body").is_none(), "{}", xml.request);
+        assert_eq!(xml.todo, ["add the text/xml request body"]);
+    }
+    // A text body that is a text is written.
+    let plain = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"text/plain": {"schema": {"type": "string", "example": "hello"}}}}}}}}),
+    );
+    assert_eq!(plain.request["body"], "hello");
+    // A structured multipart field is JSON text, and said to be checked.
+    let multipart = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {"type": "object", "properties": {
+            "tags": {"type": "array", "example": ["a", "b"], "items": {"type": "string"}}
+        }}}}}}}}}),
+    );
+    assert_eq!(
+        multipart.request["body"]["multipart"]["fields"],
+        json!({"tags": "[\"a\",\"b\"]"})
+    );
+    assert_eq!(multipart.todo.len(), 1);
+
+    // Headers and matrix parameters as RFC 6570 writes them.
+    let styles = only(
+        json!({"openapi": "3.0.0", "paths": {"/a{empty}": {"get": {"parameters": [
+            {"name": "empty", "in": "path", "style": "matrix", "example": ""},
+            {"name": "X-Point", "in": "header", "explode": true, "example": {"x": 1, "y": 2}},
+            {"name": "X-Flat", "in": "header", "example": {"x": 1, "y": 2}}
+        ]}}}}),
+    );
+    assert_eq!(styles.request["path"], "/a;empty");
+    assert_eq!(styles.request["headers"]["X-Point"], "x=1,y=2");
+    assert_eq!(styles.request["headers"]["X-Flat"], "x,1,y,2");
+
+    // A server given without its scheme still names a host; Swagger's own schemes count.
+    let network = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.0", "servers": [{"url": "https://api.example"}], "paths": {
+            "/upload": {"post": {"servers": [{"url": "//files.example/v2"}]}}
+        }})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    assert_eq!(
+        network.groups[0].operations[0].request["url"],
+        "https://files.example/v2/upload"
+    );
+    let secure = bt_import::openapi::convert(
+        &json!({"swagger": "2.0", "host": "api.example", "schemes": ["http"], "paths": {
+            "/login": {"post": {"schemes": ["https"]}},
+            "/news": {"get": {}}
+        }})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    assert_eq!(secure.server.as_deref(), Some("http://api.example"));
+    let requests: Vec<_> = secure.operations().map(|op| op.request.clone()).collect();
+    assert_eq!(requests[0]["url"], "https://api.example/login");
+    assert_eq!(requests[1]["path"], "/news");
+}
+
+#[test]
+fn the_documents_texts_stay_where_they_are_written() {
+    let dir = bt_test_support::TestDir::new("openapi-places");
+    // A project named like the starter's address; a summary whose control character hides
+    // the end of a comment; a sample that reads like the next function's first line.
+    let document = json!({"openapi": "3.0.0", "info": {"title": "http://localhost"}, "servers": [{"url": "https://shop.example"}], "paths": {
+        "/a": {"post": {"tags": ["t"], "operationId": "alpha", "summary": "ends *\u{1}/ console.log('ran'); /*",
+            "requestBody": {"content": {"application/json": {"example": "export async function beta(vu: VU)"}}}}},
+        "/b": {"get": {"tags": ["t"], "operationId": "beta", "summary": "The second"}}
+    }});
+    let source = dir.join("api.json");
+    fs::write(&source, document.to_string()).unwrap();
+    let out = dir.join("out");
+    bt_import::openapi::project::import(&source, &out).unwrap();
+    bt_plan::typescript::prepare(&out.join("breaktest.config.ts")).unwrap();
+    let config = fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    assert!(config.contains("name: \"http://localhost\""), "{config}");
+    assert!(
+        config.contains("baseUrl: \"https://shop.example\""),
+        "{config}"
+    );
+    let code = fs::read_to_string(out.join("api/api/t.ts")).unwrap();
+    assert!(
+        code.contains(
+            "/** POST /a: ends * / console.log('ran'); /* */\nexport async function alpha(vu: VU) {"
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains("json: \"export async function beta(vu: VU)\""),
+        "{code}"
+    );
+    assert!(
+        code.contains("/** GET /b: The second */\nexport async function beta(vu: VU) {"),
+        "{code}"
+    );
+}

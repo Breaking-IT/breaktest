@@ -83,6 +83,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         names: BTreeSet::new(),
         budget: BUDGET,
         cut: false,
+        pending: Vec::new(),
     };
     let mut groups: Vec<Group> = Vec::new();
     for (path, item) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
@@ -132,6 +133,8 @@ struct Converter<'a> {
     /// ended there.
     budget: usize,
     cut: bool,
+    /// What sampling found left to do for the current operation.
+    pending: Vec<String>,
 }
 
 /// A scalar as text; anything else as JSON.
@@ -170,7 +173,14 @@ fn encode(value: &str) -> String {
 
 /// The scheme and host of an absolute URL.
 fn origin(url: &str) -> Option<String> {
-    let scheme = url.find("://")?;
+    let scheme = match url.strip_prefix("//") {
+        // A network-path reference names a host too: `//files.example/v2`.
+        Some(rest) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            return (end > 0).then(|| format!("https://{}", &rest[..end]));
+        }
+        None => url.find("://")?,
+    };
     let end = url[scheme + 3..]
         .find(['/', '?', '#'])
         .map_or(url.len(), |at| scheme + 3 + at);
@@ -201,6 +211,8 @@ fn path_value(name: &str, value: &Value, parameter: &Value) -> String {
         _ => ("", ","),
     };
     let named = |body: String| match style {
+        // RFC 6570: an empty value is the name alone.
+        "matrix" if body.is_empty() => format!(";{key}"),
         "matrix" => format!(";{key}={body}"),
         _ => format!("{prefix}{body}"),
     };
@@ -263,9 +275,14 @@ fn default_header(headers: &mut Map<String, Value>, name: &str, value: &str) {
 /// The media type to send of the ones an operation accepts: JSON when there is one.
 fn choose_media(content: &Value) -> Option<(&String, &Value)> {
     let content = content.as_object()?;
+    let supported = |kind: &str| {
+        let kind = media_type(kind);
+        kind == FORM || kind == MULTIPART || kind.starts_with("text/")
+    };
     content
         .iter()
         .find(|(kind, _)| is_json(kind))
+        .or_else(|| content.iter().find(|(kind, _)| supported(kind)))
         .or_else(|| content.iter().next())
 }
 
@@ -331,9 +348,14 @@ impl<'a> Converter<'a> {
                 .to_owned()
         } else {
             let url = self.server_url(self.servers(item, operation));
-            match origin(&url) {
-                Some(origin) => url[origin.len()..].to_owned(),
-                None => url,
+            match (origin(&url), url.find("//")) {
+                // What follows the host: its path, without a query or fragment.
+                (Some(_), Some(slashes)) => {
+                    let rest = &url[slashes + 2..];
+                    let path = rest.find('/').map_or("", |at| &rest[at..]);
+                    path[..path.find(['?', '#']).unwrap_or(path.len())].to_owned()
+                }
+                _ => url,
             }
         };
         base.truncate(base.trim_end_matches('/').len());
@@ -407,9 +429,14 @@ impl<'a> Converter<'a> {
         for choice in ["oneOf", "anyOf"] {
             if let Some(first) = schema[choice].get(0) {
                 let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
+                // An example of the whole object, here or on the alternative, is complete.
+                let given = explicit.is_some()
+                    || self
+                        .resolve(first)
+                        .is_ok_and(|first| self.example(first).is_some_and(|e| e.is_object()));
                 // What the schema says beside its alternatives holds for each of them.
                 return if composed && chosen.is_object() {
-                    self.object(schema, Some(chosen), explicit.is_none(), refs, depth, field)
+                    self.object(schema, Some(chosen), !given, refs, depth, field)
                 } else {
                     Ok(chosen)
                 };
@@ -446,17 +473,31 @@ impl<'a> Converter<'a> {
         }
         // As many items as the schema asks for at least, one when it does not say.
         let most = schema["maxItems"].as_u64().unwrap_or(u64::MAX);
-        let count = schema["minItems"]
-            .as_u64()
-            .unwrap_or(1)
-            .max(1)
-            .min(most)
-            .min(ITEMS);
-        let item = match count {
-            0 => return Ok(json!([])),
-            _ => self.sample(&schema["items"], None, refs, depth + 1, field)?,
-        };
-        Ok(Value::Array(vec![item; count as usize]))
+        let least = schema["minItems"].as_u64().unwrap_or(1).max(1).min(most);
+        if least > ITEMS {
+            self.pending.push(format!(
+                "`{field}` needs {least} items and has {ITEMS}: add the rest"
+            ));
+        }
+        // Each item is sampled, so each counts; items that must differ are sampled as
+        // fields of their own.
+        let unique = schema["uniqueItems"].as_bool() == Some(true);
+        let mut items = Vec::new();
+        for index in 0..least.min(ITEMS) {
+            let name = match index {
+                0 => field.to_owned(),
+                _ if unique => format!("{field}{}", index + 1),
+                _ => field.to_owned(),
+            };
+            let item = self.sample(&schema["items"], None, refs, depth + 1, &name)?;
+            if unique && items.contains(&item) {
+                self.pending.push(format!(
+                    "the items of `{field}` must differ: change the repeated ones"
+                ));
+            }
+            items.push(item);
+        }
+        Ok(Value::Array(items))
     }
 
     /// An object of the schema's properties. `base` is what there is of it already; with
@@ -479,7 +520,15 @@ impl<'a> Converter<'a> {
         let given = base.as_ref().filter(|_| !fill);
         for part in schema["allOf"].as_array().into_iter().flatten() {
             match self.sample(part, given, refs, depth + 1, field)? {
-                Value::Object(fields) => value.extend(fields),
+                Value::Object(fields) => {
+                    // What a part took out of the example (a read-only field) stays out.
+                    if let Some(Value::Object(example)) = given {
+                        value.retain(|name, _| {
+                            !example.contains_key(name) || fields.contains_key(name)
+                        });
+                    }
+                    value.extend(fields);
+                }
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
                 other if schema.get("properties").is_none() => return Ok(other),
                 _ => {}
@@ -631,6 +680,7 @@ impl<'a> Converter<'a> {
         let label = format!("{} {path}", method.to_uppercase());
         self.budget = BUDGET;
         self.cut = false;
+        self.pending.clear();
         let mut todo = Vec::new();
         let mut headers = Map::new();
         // The operation's parameters replace the path's of the same place and name.
@@ -669,7 +719,20 @@ impl<'a> Converter<'a> {
                         sent.replace(&format!("{{{name}}}"), &path_value(name, &value, parameter))
                 }
                 "query" => self.query(&mut query, name, &value, parameter),
-                "header" => set_header(&mut headers, name, flatten(&value, ",")),
+                "header" => {
+                    // A header is `simple` style: an exploded object is `x=1,y=2`.
+                    let written = match &value {
+                        Value::Object(fields) if parameter["explode"].as_bool() == Some(true) => {
+                            fields
+                                .iter()
+                                .map(|(field, value)| format!("{field}={}", text(value)))
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        }
+                        other => flatten(other, ","),
+                    };
+                    set_header(&mut headers, name, written);
+                }
                 "cookie" => cookies.push(format!(
                     "{}={}",
                     encode(name),
@@ -681,7 +744,7 @@ impl<'a> Converter<'a> {
                         .find(|kind| is_json(kind))
                         .or_else(|| self.consumes(operation).next())
                         .unwrap_or("application/json");
-                    if is_json(kind) || media_type(kind).starts_with("text/") {
+                    if writable(kind, &value) {
                         body = Some(raw_body(&mut headers, value, kind));
                     } else {
                         // A sample of the schema is not this media type (XML, binary).
@@ -720,9 +783,19 @@ impl<'a> Converter<'a> {
                 } else {
                     let schema = self.resolve(&media["schema"])?;
                     let supplied = self.example(media);
-                    let value =
-                        self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, "body")?;
-                    if kind == FORM || kind == MULTIPART {
+                    // The schema as written: what stands beside its `$ref` counts.
+                    let value = self.sample(
+                        &media["schema"],
+                        supplied.as_ref(),
+                        &mut HashSet::new(),
+                        0,
+                        "body",
+                    )?;
+                    if kind != FORM && kind != MULTIPART && !writable(declared, &value) {
+                        // An object is not text of this type (text/xml, text/csv).
+                        default_header(&mut headers, "Content-Type", declared);
+                        todo.push(format!("add the {declared} request body"));
+                    } else if kind == FORM || kind == MULTIPART {
                         form_data = true;
                         multipart = kind == MULTIPART;
                         for (name, value) in value.as_object().into_iter().flatten() {
@@ -730,7 +803,11 @@ impl<'a> Converter<'a> {
                                 files.push(name.clone());
                             } else if multipart && (value.is_object() || value.is_array()) {
                                 // A structured part of a multipart body is JSON by default.
+                                // The engine sends it as a plain field, and a list as one.
                                 fields.insert(name.clone(), value.to_string().into());
+                                todo.push(format!(
+                                    "the multipart field `{name}` is sent as one text field holding JSON: check that the API reads it so"
+                                ));
                             } else {
                                 fields.insert(name.clone(), flatten(value, ",").into());
                             }
@@ -784,7 +861,16 @@ impl<'a> Converter<'a> {
         let mut request = json!({"name": label, "method": method.to_uppercase()});
         // A server of the operation's own that is not the document's is said in full: the
         // profile's address is the document's.
-        match origin(&self.server_url(self.servers(item, operation))) {
+        let own = if self.swagger {
+            // Swagger: an operation may name its own schemes for the document's host.
+            let host = self.document["host"].as_str().filter(|h| !h.is_empty());
+            let scheme = operation["schemes"][0].as_str();
+            host.zip(scheme)
+                .map(|(host, scheme)| format!("{scheme}://{host}"))
+        } else {
+            origin(&self.server_url(self.servers(item, operation)))
+        };
+        match own {
             Some(own) if Some(&own) != self.server().as_ref() => {
                 request["url"] = format!("{own}{target}").into();
             }
@@ -803,6 +889,7 @@ impl<'a> Converter<'a> {
         if let Some(body) = body {
             request["body"] = body;
         }
+        todo.append(&mut self.pending);
         if std::mem::take(&mut self.cut) {
             todo.push(format!(
                 "the sample values were cut short at {BUDGET}: the schema expands too far; complete or trim them"
@@ -868,6 +955,13 @@ impl<'a> Converter<'a> {
             }
         }
     }
+}
+
+/// Whether a sample can be written as a body of this type: anything as JSON, and a text as
+/// a text type. An object is not XML or CSV.
+fn writable(content_type: &str, value: &Value) -> bool {
+    is_json(content_type)
+        || media_type(content_type).starts_with("text/") && !value.is_object() && !value.is_array()
 }
 
 /// A JSON or text body, with the content type the engine does not set by itself.
