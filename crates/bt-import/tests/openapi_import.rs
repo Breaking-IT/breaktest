@@ -1389,6 +1389,26 @@ fn a_document_from_a_url_is_where_it_was_fetched_and_keeps_no_secrets() {
         "https://staging.example/internal/health"
     );
     assert_eq!(requests[1]["path"], "/v1/orders");
+    // An operation's own server is said in full even when it is the host the document
+    // was at: in an open project the profile may be elsewhere.
+    let own = at(
+        json!({"openapi": "3.0.4", "paths": {
+            "/health": {"get": {"servers": [{"url": "https://docs.example/internal"}]}},
+            "/ping": {"get": {"servers": [{"url": "/internal"}]}},
+            "/plain": {"get": {}}
+        }}),
+        "https://docs.example",
+    );
+    let requests: Vec<_> = own.operations().map(|op| op.request.clone()).collect();
+    assert_eq!(requests[0]["url"], "https://docs.example/internal/health");
+    assert_eq!(requests[1]["url"], "https://docs.example/internal/ping");
+    assert_eq!(requests[2]["path"], "/plain");
+    // A URL that cannot be taken apart gives nothing of its text to a name.
+    assert_eq!(
+        names(Path::new("http://docs.123/openapi?token=abc")),
+        ("the OpenAPI document".to_owned(), "openapi".to_owned())
+    );
+    assert_eq!(shown("http://docs.123/openapi?token=abc"), "the URL");
     // Swagger without a host: the document's host, with the scheme the document asks for.
     let swagger = at(
         json!({"swagger": "2.0", "schemes": ["https"], "paths": {"/a": {"get": {}}}}),
@@ -1413,6 +1433,23 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
         json_body(pet, None, schemas.clone()),
         json!({"kind": "cat", "lives": 9, "tenantId": "t1"})
     );
+    // A part beside the alternatives that also describes the property does not replace
+    // the name, and an enum's first value is not taken for the choice.
+    let merged = json!({"oneOf": [{"$ref": "#/components/schemas/Cat"}], "allOf": [{"properties": {"kind": {"type": "string"}}}],
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Cat"}}});
+    assert_eq!(json_body(merged, None, schemas.clone())["kind"], "cat");
+    let listed = json!({"oneOf": [{"$ref": "#/components/schemas/Listed"}],
+        "discriminator": {"propertyName": "kind", "mapping": {"dog": "Dog", "cat": "Listed"}}});
+    let more = json!({"Listed": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["dog", "cat"]}}}, "Dog": {"type": "object"}});
+    assert_eq!(json_body(listed, None, more), json!({"kind": "cat"}));
+    // A mapping without alternatives: the mapped schema's own example is left as it is,
+    // and a schema in another file is not followed.
+    let base = json!({"type": "object", "discriminator": {"propertyName": "kind", "mapping": {"cat": "Sampled"}}});
+    let sampled = json!({"Sampled": {"type": "object", "example": {"name": "Milo"}}});
+    assert_eq!(json_body(base, None, sampled), json!({"name": "Milo"}));
+    let elsewhere = json!({"type": "object", "properties": {"kind": {"type": "string", "example": "x"}},
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "https://schemas.example/cat.json"}}});
+    assert_eq!(json_body(elsewhere, None, json!({})), json!({"kind": "x"}));
     // An example that names one of the mapping's keys keeps its own.
     let named = json!({"oneOf": [{"$ref": "#/components/schemas/Named"}],
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/components/schemas/Named", "feline": "#/components/schemas/Named"}}});

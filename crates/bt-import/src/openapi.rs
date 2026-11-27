@@ -617,6 +617,8 @@ impl<'a> Converter<'a> {
             .into_iter()
             .flatten()
             .filter_map(|(key, target)| Some((key, mapped(target.as_str()?))))
+            // A schema in another file is not read: such an entry is as if not there.
+            .filter(|(_, target)| target.starts_with("#/"))
             .collect();
         let inside = mapping
             .iter()
@@ -637,7 +639,12 @@ impl<'a> Converter<'a> {
             let value = self.sample(self.reference(reference)?, None, refs, depth + 1, field);
             refs.remove(reference);
             let mut value = value?;
-            name_in(&mut value, property, key, &mapping);
+            let given = self
+                .reference(reference)
+                .is_ok_and(|target| self.has_object_example(target));
+            if !given {
+                name_in(&mut value, property, key);
+            }
             return Ok(value);
         }
         let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
@@ -645,23 +652,25 @@ impl<'a> Converter<'a> {
             // The first alternative that describes a value: one that only constrains
             // (`required: [email]`) is a rule about the schema beside it.
             if let Some(first) = self.alternative(schema, choice) {
-                let mut chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
+                let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
                 let given = explicit.is_some() || self.has_object_example(first);
-                // The alternative sampled, by its name in the discriminator's mapping.
+                // What the schema says beside its alternatives holds for each of them.
+                let mut value = if composed && chosen.is_object() {
+                    self.object(schema, Some(chosen), !given, refs, depth, field)?
+                } else {
+                    chosen
+                };
+                // Last, so nothing made up beside it stands in its place: the alternative
+                // sampled, by its name in the discriminator's mapping.
                 if !given
                     && let Some(property) = property
                     && let Some(reference) = first["$ref"].as_str()
                     && let Some((key, _)) = mapping.iter().find(|(_, target)| target == reference)
                 {
-                    name_in(&mut chosen, property, key, &mapping);
+                    name_in(&mut value, property, key);
                 }
-                // What the schema says beside its alternatives holds for each of them.
-                return if composed && chosen.is_object() {
-                    self.object(schema, Some(chosen), !given, refs, depth, field)
-                } else {
-                    Ok(chosen)
-                };
+                return Ok(value);
             }
         }
         // Alternatives that only constrain (`required: [email]` or `required: [phone]`)
@@ -686,7 +695,7 @@ impl<'a> Converter<'a> {
             let mut value = self.object(schema, explicit, fill, refs, depth, field)?;
             // The schema this one was reached through, by its name in the mapping.
             if fill && let (Some(property), Some(key)) = (property, inside) {
-                name_in(&mut value, property, &key, &mapping);
+                name_in(&mut value, property, &key);
             }
             // An object made up under such alternatives has all the fields, and says so.
             if choosing && fill && value.as_object().is_some_and(|fields| !fields.is_empty()) {
@@ -1458,7 +1467,9 @@ impl<'a> Converter<'a> {
             })
         };
         match own {
-            Some(own) if Some(&own) != self.server().as_ref() => {
+            // Compared with the server the document names: where it was fetched from is only
+            // where requests go when nothing else is said, in a new project.
+            Some(own) if Some(&own) != self.named().as_ref() => {
                 request["url"] = format!("{own}{target}").into();
             }
             _ => request["path"] = target.into(),
@@ -1574,17 +1585,11 @@ fn mapped(target: &str) -> String {
     }
 }
 
-/// Writes the mapping's `key` into an object's discriminator property, unless it already
-/// holds one of the mapping's names (an example's own choice among them).
-fn name_in(value: &mut Value, property: &str, key: &str, mapping: &[(&String, String)]) {
+/// Writes the mapping's `key` into an object's discriminator property. Only made-up values
+/// are named so: an example is left as the document gave it.
+fn name_in(value: &mut Value, property: &str, key: &str) {
     if let Value::Object(fields) = value {
-        let named = fields
-            .get(property)
-            .and_then(Value::as_str)
-            .is_some_and(|now| mapping.iter().any(|(name, _)| name.as_str() == now));
-        if !named {
-            fields.insert(property.to_owned(), key.into());
-        }
+        fields.insert(property.to_owned(), key.into());
     }
 }
 
