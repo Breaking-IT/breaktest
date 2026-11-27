@@ -15,6 +15,7 @@
   import { starterLeftovers } from "./lib/starter-leftovers";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
+  import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
@@ -1714,6 +1715,24 @@
     });
   }
 
+  /** Calls one of the project's functions from where the explorer's menu was opened: at the end
+   *  of a flow or a container, or after a step; the function is imported where it is called. */
+  function addFunction(target: OutlineNode, fn: OutlineNode) {
+    return queued(async () => {
+      try {
+        if (target.path[0] !== "@ts") throw new Error("Select a flow or a step to add to.");
+        const file = target.file ?? "", from = fn.file ?? "";
+        await editIn(file, target);
+        // The function's own file as Studio holds it: the flow's when it is the same.
+        const source = from === file ? text : (await projectSources())[from];
+        if (source === undefined) throw new Error(`${from} is not in the project any more. Refresh the outline.`);
+        const added = addFunctionCall(text, outlineText!, target, tsContainer(target) ? "inside" : "after", { name: fn.label, file: from, source }, file);
+        await showStep(added, target, added.kind);
+        message = `Added a call of ${fn.label}`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   /** Adds a step from the explorer: only steps of a TypeScript flow take one. */
   function addProfileCsv(node: OutlineNode) {
     return queued(async () => {
@@ -2588,7 +2607,7 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

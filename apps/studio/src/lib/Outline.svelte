@@ -12,7 +12,7 @@
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
 
 
-  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
@@ -61,6 +61,7 @@
     if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
     folderTarget=(event.target as Element).closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder ?? null;
     menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
+    functionsOpen = false;
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: 4, node};
     void tick().then(() => {
       if (!menu || !menuElement) return;
@@ -74,6 +75,25 @@
     if (menu) {
       if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
       onAdd(menu.node, kind, "inside");
+    }
+    menu = null;
+  }
+  // The project's functions, for calling one from a flow: all of them, or with more than a
+  // few the ones whose name or file holds what is typed.
+  let functionFilter = $state("");
+  // While the functions are listed the menu is wider: their names are long.
+  let functionsOpen = $state(false);
+  const functions = $derived(displayed.filter(node => node.kind === "fragment"));
+  const offered = $derived.by(() => {
+    const wanted = functionFilter.trim().toLowerCase();
+    return wanted ? functions.filter(fn => `${fn.label} ${fn.file ?? ""}`.toLowerCase().includes(wanted)) : functions;
+  });
+  /** Whether `node` is the function `fn` itself or a step of it: a function does not call itself. */
+  const within = (node: OutlineNode, fn: OutlineNode) => (node.file ?? "") === (fn.file ?? "") && fn.path.every((part, i) => node.path[i] === part);
+  function addFunction(fn: OutlineNode) {
+    if (menu?.node && onAddFunction) {
+      if (tsContainer(menu.node)) expanded[openKey(menu.node)] = true;
+      onAddFunction(menu.node, fn);
     }
     menu = null;
   }
@@ -405,7 +425,7 @@
 
 {#if menu}
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
-  <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-top="{menu.y}px">
+  <div class="add-menu" class:wide={functionsOpen} bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-left="{menu.x}px" style:--menu-top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
@@ -445,6 +465,21 @@
           <details name="insertion-category"><summary>{group.title}</summary>
           {#each group.items as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>{label}</button>{/each}</details>
         {/each}
+        {#if onAddFunction}
+          <details name="insertion-category" ontoggle={(event) => { functionFilter = ""; functionsOpen = event.currentTarget.open; }}>
+            <summary>Functions{#if functions.length}<span class="count">{functions.length}</span>{/if}</summary>
+            {#if !functions.length}
+              <span class="dim function-hint">No functions yet. Add one under Shared → Functions, or import an OpenAPI document.</span>
+            {:else}
+              {#if functions.length > 8}<input class="function-filter" type="search" placeholder="Filter functions" aria-label="Filter functions" bind:value={functionFilter} />{/if}
+              <div class="function-list">
+                {#each offered as fn (`${fn.file}:${fn.label}`)}
+                  <button disabled={!current || (!!menu.node && within(menu.node, fn))} title={`${fn.label} · ${fn.file || manifestFile}`} onclick={() => addFunction(fn)}>{fn.label}</button>
+                {:else}<span class="dim function-hint">No function matches.</span>{/each}
+              </div>
+            {/if}
+          </details>
+        {/if}
       </div>
     {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
@@ -455,6 +490,14 @@
   .element-groups summary { cursor:pointer;padding:5px 8px;font-weight:600; }
   .element-groups details button { display:block;width:100%;text-align:left;padding-left:24px; }
   .sampler-protocol { margin-left:16px; }
+  .element-groups summary .count { margin-left:6px;font-weight:400;opacity:.6; }
+  .function-list { max-height:260px;overflow-y:auto;overscroll-behavior:contain; }
+  /* Wide enough for most names, within the window; a longer name takes a second line. */
+  .add-menu.wide { width:min(460px, calc(100vw - var(--menu-left) - 8px)); }
+  /* The whole name, on as many lines as it takes: names of an imported API are long. */
+  .element-groups details .function-list button { overflow-wrap:anywhere;white-space:normal; }
+  .function-filter { width:calc(100% - 32px);margin:2px 8px 4px 24px; }
+  .function-hint { display:block;padding:4px 8px 4px 24px; }
   .flag { display: inline-flex; gap: 1px; flex: none; }
   .flag-inside { display: inline-flex; gap: 2px; flex: none; }
   .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }
