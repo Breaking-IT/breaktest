@@ -23,6 +23,8 @@ const DEPTH: usize = 40;
 /// The values one request's samples may hold together, and the items of a sampled list.
 const BUDGET: usize = 20_000;
 const ITEMS: u64 = 20;
+/// What all the values of one request may hold together.
+const POOL: usize = 4 * BUDGET;
 /// The schemas one request's samples may walk through.
 const STEPS: usize = 200_000;
 
@@ -98,6 +100,8 @@ pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Conv
             .as_str()
             .is_some_and(|version| version.starts_with("3.") && !version.starts_with("3.0")),
         budget: BUDGET,
+        pool: POOL,
+        granted: BUDGET,
         steps: STEPS,
         checks: std::cell::Cell::new(STEPS),
         unsure: std::cell::Cell::new(false),
@@ -206,6 +210,9 @@ struct Converter<'a> {
     /// How many more values the samples of the current operation may hold, and whether one
     /// ended there.
     budget: usize,
+    /// What is left for the operation's values together, and what the current one got of it.
+    pool: usize,
+    granted: usize,
     steps: usize,
     /// The schemas the search for file fields may still look at.
     checks: std::cell::Cell<usize>,
@@ -728,7 +735,16 @@ impl<'a> Converter<'a> {
             return Ok(explicit);
         }
         if kind != "array" {
-            return Ok(self.samples.create(schema, kind, field));
+            let made = self.samples.create(schema, kind, field);
+            // A long text counts for its length: a request is bounded in bytes, not only
+            // in how many values it has.
+            let cost = weight(&made) - 1;
+            if cost > self.budget {
+                self.cut = true;
+                return Ok(Value::Null);
+            }
+            self.budget -= cost;
+            return Ok(made);
         }
         // As many items as the schema asks for at least, one when it does not say.
         let most = schema["maxItems"].as_u64().unwrap_or(u64::MAX);
@@ -800,15 +816,8 @@ impl<'a> Converter<'a> {
     /// Counts a value the document supplies against what a request's samples may hold.
     /// False, with the sample marked as cut short, when it no longer fits.
     fn afford(&mut self, value: &Value) -> bool {
-        fn size(value: &Value) -> usize {
-            match value {
-                Value::Array(items) => 1 + items.iter().map(size).sum::<usize>(),
-                Value::Object(fields) => 1 + fields.values().map(size).sum::<usize>(),
-                _ => 1,
-            }
-        }
         // A scalar is the call that reads it, which is counted already.
-        let cost = size(value) - 1;
+        let cost = weight(value) - 1;
         if cost > self.budget {
             self.cut = true;
             return false;
@@ -948,6 +957,16 @@ impl<'a> Converter<'a> {
         node.is_object() && !SHAPES.iter().any(|keyword| node.get(keyword).is_some())
     }
 
+    /// Before each value of a request (a parameter, the body): allowances of its own, so what
+    /// one schema costs is not taken from the next. The value budget comes out of one pool
+    /// for the operation, which bounds what a request can hold in all.
+    fn fresh(&mut self) {
+        self.pool = self.pool.saturating_sub(self.granted - self.budget);
+        self.granted = self.pool.min(BUDGET);
+        self.budget = self.granted;
+        self.steps = STEPS;
+    }
+
     /// The read-only pass over one finished value, with an allowance of its own: what one
     /// parameter's schema costs is not taken from the body's.
     fn clean(&mut self, value: &mut Value, schema: &'a Value) {
@@ -970,16 +989,8 @@ impl<'a> Converter<'a> {
         let Ok(schema) = self.resolve(node) else {
             return;
         };
-        for part in schema["allOf"].as_array().into_iter().flatten() {
-            self.strip(value, part, depth + 1);
-        }
-        // Under both keywords: a value satisfies an alternative of each, and a field either
-        // marks read-only is not sent. What that costs is this value's own allowance.
-        for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = self.alternative(schema, choice) {
-                self.strip(value, first, depth + 1);
-            }
-        }
+        // The schema's own fields first: they are what it says itself, and are looked at
+        // whatever its parts and alternatives then cost.
         match value {
             Value::Object(fields) => {
                 let entries = &schema["additionalProperties"];
@@ -1006,6 +1017,16 @@ impl<'a> Converter<'a> {
                 }
             }
             _ => {}
+        }
+        for part in schema["allOf"].as_array().into_iter().flatten() {
+            self.strip(value, part, depth + 1);
+        }
+        // Under both keywords: a value satisfies an alternative of each, and a field either
+        // marks read-only is not sent. What that costs is this value's own allowance.
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = self.alternative(schema, choice) {
+                self.strip(value, first, depth + 1);
+            }
         }
     }
 
@@ -1085,15 +1106,7 @@ impl<'a> Converter<'a> {
         let Ok(schema) = self.resolve(node) else {
             return false;
         };
-        // Under both keywords, as the read-only pass looks, and then what the schema says
-        // beside them.
-        for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = self.alternative(schema, choice)
-                && self.is_file(first, name, find_property, depth + 1)
-            {
-                return true;
-            }
-        }
+        // What the schema says itself first, whatever its alternatives then cost.
         if find_property {
             if self.is_file(&schema["properties"][name], name, false, depth + 1) {
                 return true;
@@ -1108,6 +1121,14 @@ impl<'a> Converter<'a> {
                 return true;
             }
         }
+        // Then under both keywords, as the read-only pass looks.
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = self.alternative(schema, choice)
+                && self.is_file(first, name, find_property, depth + 1)
+            {
+                return true;
+            }
+        }
         schema["allOf"]
             .as_array()
             .into_iter()
@@ -1116,10 +1137,7 @@ impl<'a> Converter<'a> {
     }
 
     fn parameter_value(&mut self, parameter: &'a Value, name: &str) -> Result<Value, String> {
-        // Each value is made with allowances of its own, as it is cleaned with one: what
-        // one parameter's schema costs is not taken from the next, or from the body.
-        self.steps = STEPS;
-        self.budget = BUDGET;
+        self.fresh();
         let supplied = self.example(parameter);
         let supplied = self.supplied(supplied);
         let Some((kind, media)) = parameter["content"]
@@ -1244,7 +1262,9 @@ impl<'a> Converter<'a> {
         operation: &'a Value,
     ) -> Result<Operation, String> {
         let label = format!("{} {path}", method.to_uppercase());
-        self.budget = BUDGET;
+        self.pool = POOL;
+        self.granted = 0;
+        self.budget = 0;
         self.steps = STEPS;
         self.checks.set(STEPS);
         self.cut = false;
@@ -1370,8 +1390,7 @@ impl<'a> Converter<'a> {
                     // OpenAPI 3.2: a media type may be a reference itself.
                     let media = self.resolve(media)?;
                     let schema = self.resolve(&media["schema"])?;
-                    self.steps = STEPS;
-                    self.budget = BUDGET;
+                    self.fresh();
                     let supplied = self.example(media);
                     let supplied = self.supplied(supplied);
                     // The schema as written: what stands beside its `$ref` counts.
@@ -1628,6 +1647,21 @@ fn mapped(target: &str) -> String {
 fn name_in(value: &mut Value, property: &str, key: &str) {
     if let Value::Object(fields) = value {
         fields.insert(property.to_owned(), key.into());
+    }
+}
+
+/// What a value counts for against the budget: one per value, and a text for its length.
+fn weight(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(weight).sum::<usize>(),
+        Value::Object(fields) => {
+            1 + fields
+                .iter()
+                .map(|(name, value)| name.len() / 64 + weight(value))
+                .sum::<usize>()
+        }
+        Value::String(text) => 1 + text.len() / 64,
+        _ => 1,
     }
 }
 

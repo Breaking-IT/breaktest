@@ -1589,3 +1589,73 @@ fn one_values_read_only_pass_does_not_cost_anothers() {
     ));
     assert_eq!(filter.request["query"]["filter"], "{\"name\":\"Ada\"}");
 }
+
+#[test]
+fn a_request_is_bounded_in_all_and_a_schemas_own_fields_come_first() {
+    // Seven parameters that would each hold 80 MB of text: a text counts for its length,
+    // and the request's values share one pool.
+    let long = json!({"type": "array", "minItems": 20, "items": {"type": "array", "minItems": 20, "items":
+        {"type": "array", "minItems": 20, "items": {"type": "string", "minLength": 10000}}}});
+    let parameters: Vec<_> = (0..7)
+        .map(|n| json!({"name": format!("p{n}"), "in": "query", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Long"}}}}))
+        .collect();
+    let op = only(with(
+        json!({"parameters": parameters}),
+        json!({"Long": long}),
+    ));
+    assert!(
+        op.request.to_string().len() < 8_000_000,
+        "{}",
+        op.request.to_string().len()
+    );
+    assert!(
+        op.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        op.todo
+    );
+
+    // Alternatives that cannot be walked to their end do not keep a schema's own fields
+    // from being looked at: its read-only entries go, its file field is a file.
+    let mut schemas = serde_json::Map::new();
+    schemas.insert("S0".into(), json!({"type": "object"}));
+    for level in 1..=17 {
+        let previous = json!({"$ref": format!("#/components/schemas/S{}", level - 1)});
+        schemas.insert(
+            format!("S{level}"),
+            json!({"oneOf": [previous], "anyOf": [previous]}),
+        );
+    }
+    let root = |more: serde_json::Value| {
+        let mut schema =
+            json!({"oneOf": [{"type": "object"}], "anyOf": [{"$ref": "#/components/schemas/S17"}]});
+        schema
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        schema
+    };
+    let dictionary = root(
+        json!({"additionalProperties": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}}),
+    );
+    let body = only(with(
+        json!({"requestBody": {"content": {"application/json": {"example": {"alice": {"id": 7, "name": "Ada"}}, "schema": dictionary}}}}),
+        schemas.clone().into(),
+    ));
+    assert_eq!(
+        body.request["body"]["json"],
+        json!({"alice": {"name": "Ada"}})
+    );
+    let upload =
+        root(json!({"properties": {"attachment": {"type": "string", "format": "binary"}}}));
+    let form = only(with(
+        json!({"requestBody": {"content": {"multipart/form-data": {"example": {"attachment": "example"}, "schema": upload}}}}),
+        schemas.into(),
+    ));
+    assert!(
+        form.todo
+            .iter()
+            .any(|todo| todo.contains("add the file for attachment")),
+        "{:?}",
+        form.todo
+    );
+}
