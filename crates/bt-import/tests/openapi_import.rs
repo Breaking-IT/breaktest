@@ -1421,6 +1421,25 @@ fn a_document_from_a_url_is_where_it_was_fetched_and_keeps_no_secrets() {
         "{:?}",
         order.todo
     );
+    // A key in such a server's query is in the request, and nowhere else.
+    let keyed = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.4", "servers": [{"url": "https://prod.example"}], "paths": {
+            "/orders": {"post": {"servers": [{"url": "/gateway?api_key=sk_example&route="}]}}
+        }})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    let order = &keyed.groups[0].operations[0];
+    assert_eq!(
+        order.request["path"],
+        "/gateway?api_key=sk_example&route=/orders"
+    );
+    assert!(
+        order.todo[0].contains("(`/gateway`)") && !order.todo[0].contains("sk_example"),
+        "{:?}",
+        order.todo
+    );
     // A URL that cannot be taken apart gives nothing of its text to a name.
     assert_eq!(
         names(Path::new("http://docs.123/openapi?token=abc")),
@@ -1498,6 +1517,15 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
     let made = json!({"type": "object", "properties": {"kind": {"type": "string", "readOnly": true}},
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "Cat"}}});
     assert_eq!(json_body(made, None, schemas.clone()), json!({"lives": 9}));
+    // A read-only field an example brings is out of a parameter as it is of a body.
+    let exampled = json!({"type": "object", "properties": {"kind": {"type": "string", "readOnly": true}},
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Whole"}}});
+    let whole = json!({"Whole": {"type": "object", "example": {"kind": "cat", "lives": 9}}});
+    let filter = only(with(
+        json!({"parameters": [{"name": "filter", "in": "query", "content": {"application/json": {"schema": exampled}}}]}),
+        whole,
+    ));
+    assert_eq!(filter.request["query"]["filter"], "{\"lives\":9}");
     // An example that names one of the mapping's keys keeps its own.
     let named = json!({"oneOf": [{"$ref": "#/components/schemas/Named"}],
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/components/schemas/Named", "feline": "#/components/schemas/Named"}}});

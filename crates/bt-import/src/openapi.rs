@@ -1113,7 +1113,11 @@ impl<'a> Converter<'a> {
         else {
             // Swagger 2 describes the value on the parameter itself.
             let schema = parameter.get("schema").unwrap_or(parameter);
-            return self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name);
+            let mut value = self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name)?;
+            // What the schema marks read-only is out of a parameter as it is of a body.
+            self.strip(&mut value, schema, 0);
+            self.cut |= self.unsure.replace(false);
+            return Ok(value);
         };
         // A content parameter is one value in its media type, such as JSON in a query string.
         // OpenAPI 3.2: the media type may be a reference.
@@ -1125,13 +1129,15 @@ impl<'a> Converter<'a> {
                 self.supplied(example)
             }
         };
-        let value = self.sample(
+        let mut value = self.sample(
             &media["schema"],
             supplied.as_ref(),
             &mut HashSet::new(),
             0,
             name,
         )?;
+        self.strip(&mut value, &media["schema"], 0);
+        self.cut |= self.unsure.replace(false);
         if !is_json(kind) && (value.is_object() || value.is_array()) {
             self.pending.push(format!(
                 "the parameter `{name}` is {kind}: it is written as JSON here, write it in that type"
@@ -1478,8 +1484,10 @@ impl<'a> Converter<'a> {
             if own.is_none() && its_own {
                 // Read from a file, or from a host that cannot be addressed: where that
                 // is, is not known, and the request goes to the profile's address.
+                // The path alone: a query on it may hold a key, and is in the request anyway.
+                let path = &written[..written.find(['?', '#']).unwrap_or(written.len())];
                 todo.push(format!(
-                    "this operation has a server of its own given as a path (`{written}`), relative to where the document is served, which is not known here: check that the profile's address is the right host for it"
+                    "this operation has a server of its own given as a path (`{path}`), relative to where the document is served, which is not known here: check that the profile's address is the right host for it"
                 ));
             }
             own
