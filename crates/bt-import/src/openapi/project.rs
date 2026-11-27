@@ -149,18 +149,24 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         }
         None => PathBuf::from("."),
     };
-    // The project is made in a folder of its own beside where it goes, under a name nobody
-    // else has, and moved there in one step when it is whole. A failure removes that folder
-    // only: nothing anyone else can have opened or saved is touched.
-    let name = out
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    // The project is made in a folder of its own beside where it goes, inside a folder only
+    // this user can open, under a name nobody else has, and moved into place in one step
+    // when it is whole. A failure removes that folder only: nothing anyone else can have
+    // opened or saved is touched.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let building = parent.join(format!(".{name}.importing-{}-{stamp}", std::process::id()));
-    fs::create_dir(&building).map_err(io)?;
+    let staging = parent.join(format!(".bt-import-{}-{stamp}", std::process::id()));
+    let mut private = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&staging).map_err(io)?;
+    // The project itself has the access any new folder gets: it is what stays.
+    let building = staging.join("project");
+    if let Err(e) = fs::create_dir(&building) {
+        let _ = fs::remove_dir(&staging);
+        return Err(io(e).into());
+    }
     let made = (|| -> Result<Imported, Error> {
         let config_path = building.join(bt_plan::typescript::MANIFEST);
         write_all(&[
@@ -174,6 +180,12 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         let imported = add(converted, source, &config_path, true)?;
         // Into place: onto nothing, or an empty folder; a folder with something in it, or
         // a file, made there meanwhile is another's and stays.
+        if out.exists() {
+            return Err(Error::AlreadyExists {
+                path: out.to_owned(),
+                detail: "exists; give a new folder",
+            });
+        }
         fs::rename(&building, out).map_err(|e| match out.exists() {
             true => Error::AlreadyExists {
                 path: out.to_owned(),
@@ -185,6 +197,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     })();
     match made {
         Ok(imported) => {
+            let _ = fs::remove_dir(&staging);
             bt_plan::editor_support::enable(out)?;
             let folder = imported
                 .folder
@@ -198,7 +211,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
             })
         }
         Err(error) => {
-            let _ = fs::remove_dir_all(&building);
+            let _ = fs::remove_dir_all(&staging);
             Err(error)
         }
     }

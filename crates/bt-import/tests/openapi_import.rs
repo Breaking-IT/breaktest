@@ -1266,4 +1266,12 @@ fn a_new_project_is_made_aside_and_moved_into_place() {
     ));
     assert_eq!(op.todo.len(), 1, "{:?}", op.todo);
     assert!(op.todo[0].contains("allows one of several sets of fields"));
+    // A number under the same kind of alternatives has no fields to remove.
+    let number = json!({"allOf": [{"type": "integer"}], "oneOf": [{"maximum": 0}, {"minimum": 1}]});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": number}}}}),
+        json!({}),
+    ));
+    assert!(op.request["body"]["json"].is_i64(), "{}", op.request);
+    assert!(op.todo.is_empty(), "{:?}", op.todo);
 }

@@ -581,21 +581,12 @@ impl<'a> Converter<'a> {
             }
         }
         // Alternatives that only constrain (`required: [email]` or `required: [phone]`)
-        // choose among the fields beside them: the sample has them all, and says so.
-        if ["oneOf", "anyOf"].iter().any(|choice| {
+        // choose among the fields beside them.
+        let choosing = ["oneOf", "anyOf"].iter().any(|choice| {
             schema[*choice]
                 .as_array()
                 .is_some_and(|alternatives| !alternatives.is_empty())
-        }) && explicit.is_none()
-            && composed
-        {
-            let note = format!(
-                "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
-            );
-            if !self.pending.contains(&note) {
-                self.pending.push(note);
-            }
-        }
+        });
         // OpenAPI 3.1 nullable types such as ["null", "string"]: sample the non-null one.
         let kind = match &schema["type"] {
             Value::Array(kinds) => kinds
@@ -608,7 +599,17 @@ impl<'a> Converter<'a> {
         .unwrap_or_default();
         if composed || kind == "object" {
             let fill = explicit.is_none();
-            return self.object(schema, explicit, fill, refs, depth, field);
+            let value = self.object(schema, explicit, fill, refs, depth, field)?;
+            // An object made up under such alternatives has all the fields, and says so.
+            if choosing && fill && value.is_object() {
+                let note = format!(
+                    "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
+                );
+                if !self.pending.contains(&note) {
+                    self.pending.push(note);
+                }
+            }
+            return Ok(value);
         }
         if kind == "array"
             && let Some(Value::Array(entries)) = &explicit
