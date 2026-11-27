@@ -1228,3 +1228,42 @@ fn a_swagger_path_list_keeps_its_separators() {
     ));
     assert!(number.todo.is_empty(), "{:?}", number.todo);
 }
+
+#[test]
+fn a_new_project_is_made_aside_and_moved_into_place() {
+    let dir = bt_test_support::TestDir::new("openapi-aside");
+    let source = dir.join("api.json");
+    fs::write(&source, shop().to_string()).unwrap();
+    let listing = |folder: &std::path::Path| {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // A project that is made: its paths are the place it was asked for, nothing is left
+    // beside it.
+    let out = dir.join("made");
+    let imported = bt_import::openapi::project::import(&source, &out).unwrap();
+    assert_eq!(imported.config, out.join("breaktest.config.ts"));
+    assert_eq!(imported.folder, out.join("api/api"));
+    assert!(imported.config.exists() && imported.folder.join("pets.ts").exists());
+    assert_eq!(listing(&dir), ["api.json", "made"]);
+    // A file where the project should go: the import fails, the file stays as it is, and
+    // nothing of the import is left.
+    let taken = dir.join("taken");
+    fs::write(&taken, "mine").unwrap();
+    assert!(bt_import::openapi::project::import(&source, &taken).is_err());
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "mine");
+    assert_eq!(listing(&dir), ["api.json", "made", "taken"]);
+    // The remark about sets of fields also holds for fields that come from `allOf`.
+    let contact = json!({"allOf": [{"type": "object", "properties": {"email": {"type": "string"}, "phone": {"type": "string"}}}],
+        "oneOf": [{"required": ["email"]}, {"required": ["phone"]}]});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": contact}}}}),
+        json!({}),
+    ));
+    assert_eq!(op.todo.len(), 1, "{:?}", op.todo);
+    assert!(op.todo[0].contains("allows one of several sets of fields"));
+}

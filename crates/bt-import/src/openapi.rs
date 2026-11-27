@@ -587,7 +587,7 @@ impl<'a> Converter<'a> {
                 .as_array()
                 .is_some_and(|alternatives| !alternatives.is_empty())
         }) && explicit.is_none()
-            && schema.get("properties").is_some()
+            && composed
         {
             let note = format!(
                 "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"

@@ -142,44 +142,63 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     }
     let flow = bt_codegen::starter::flow()?;
     let io = |e: std::io::Error| format!("cannot create {}: {e}", out.display());
-    if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(io)?;
-    }
-    // Making the folder itself claims it: an import that finds it there, made by another
-    // meanwhile, writes nothing into it and removes nothing of it.
-    fs::create_dir(out).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => Error::AlreadyExists {
-            path: out.to_owned(),
-            detail: "exists; give a new folder",
-        },
-        _ => io(e).into(),
-    })?;
-    let config_path = out.join(bt_plan::typescript::MANIFEST);
-    // New files only, and what was made is known: a file another put there meanwhile is
-    // neither written over nor removed.
-    let starter = write_all(&[
-        (
-            out.join(bt_codegen::starter::FLOW_FILE),
-            flow.as_bytes().to_vec(),
-        ),
-        (config_path.clone(), config.clone().into_bytes()),
-    ])
-    .inspect_err(|_| {
-        let _ = fs::remove_dir(out);
-    })?;
-    // The document as it was read above: the profile and the requests are one reading.
-    match add(converted, source, &config_path, true) {
+    let parent = match out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => {
+            fs::create_dir_all(parent).map_err(io)?;
+            parent.to_owned()
+        }
+        None => PathBuf::from("."),
+    };
+    // The project is made in a folder of its own beside where it goes, under a name nobody
+    // else has, and moved there in one step when it is whole. A failure removes that folder
+    // only: nothing anyone else can have opened or saved is touched.
+    let name = out
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let building = parent.join(format!(".{name}.importing-{}-{stamp}", std::process::id()));
+    fs::create_dir(&building).map_err(io)?;
+    let made = (|| -> Result<Imported, Error> {
+        let config_path = building.join(bt_plan::typescript::MANIFEST);
+        write_all(&[
+            (
+                building.join(bt_codegen::starter::FLOW_FILE),
+                flow.as_bytes().to_vec(),
+            ),
+            (config_path.clone(), config.into_bytes()),
+        ])?;
+        // The document as it was read above: the profile and the requests are one reading.
+        let imported = add(converted, source, &config_path, true)?;
+        // Into place: onto nothing, or an empty folder; a folder with something in it, or
+        // a file, made there meanwhile is another's and stays.
+        fs::rename(&building, out).map_err(|e| match out.exists() {
+            true => Error::AlreadyExists {
+                path: out.to_owned(),
+                detail: "exists; give a new folder",
+            },
+            false => io(e).into(),
+        })?;
+        Ok(imported)
+    })();
+    match made {
         Ok(imported) => {
             bt_plan::editor_support::enable(out)?;
-            Ok(imported)
+            let folder = imported
+                .folder
+                .strip_prefix(&building)
+                .map(|relative| out.join(relative))
+                .unwrap_or_else(|_| imported.folder.clone());
+            Ok(Imported {
+                config: out.join(bt_plan::typescript::MANIFEST),
+                folder,
+                ..imported
+            })
         }
         Err(error) => {
-            // What this import made, while it is still what it made: a configuration saved
-            // over meanwhile is someone's work, and stays with the folder.
-            if fs::read_to_string(&config_path).is_ok_and(|now| now == config) {
-                starter.undo();
-                let _ = fs::remove_dir(out);
-            }
+            let _ = fs::remove_dir_all(&building);
             Err(error)
         }
     }
