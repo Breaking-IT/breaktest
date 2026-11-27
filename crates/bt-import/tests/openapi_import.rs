@@ -1204,3 +1204,27 @@ fn what_the_ninth_review_found_holds() {
         ["add the file for file to the multipart body's `files`"]
     );
 }
+
+#[test]
+fn a_swagger_path_list_keeps_its_separators() {
+    // Each item is encoded; the comma between them is the separator, as csv is by default.
+    let csv = only(
+        json!({"swagger": "2.0", "paths": {"/orders/{ids}": {"get": {"parameters": [
+            {"name": "ids", "in": "path", "required": true, "type": "array", "items": {"type": "string"}, "default": ["a,b", "c"]}
+        ]}}}}),
+    );
+    assert_eq!(csv.request["path"], "/orders/a%2Cb,c");
+    let spaced = only(
+        json!({"swagger": "2.0", "paths": {"/orders/{ids}": {"get": {"parameters": [
+            {"name": "ids", "in": "path", "required": true, "type": "array", "items": {"type": "string"}, "default": ["a", "b"], "collectionFormat": "ssv"}
+        ]}}}}),
+    );
+    assert_eq!(spaced.request["path"], "/orders/a%20b");
+    // The remark about sets of fields is for objects: a number with alternatives has none.
+    let number = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema":
+        {"type": "integer", "oneOf": [{"maximum": 0}, {"minimum": 1}]}}}}}),
+        json!({}),
+    ));
+    assert!(number.todo.is_empty(), "{:?}", number.todo);
+}

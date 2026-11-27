@@ -162,7 +162,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
             out.join(bt_codegen::starter::FLOW_FILE),
             flow.as_bytes().to_vec(),
         ),
-        (config_path.clone(), config.into_bytes()),
+        (config_path.clone(), config.clone().into_bytes()),
     ])
     .inspect_err(|_| {
         let _ = fs::remove_dir(out);
@@ -174,9 +174,12 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
             Ok(imported)
         }
         Err(error) => {
-            // What this import made, and the folder only while nothing else is in it.
-            starter.undo();
-            let _ = fs::remove_dir(out);
+            // What this import made, while it is still what it made: a configuration saved
+            // over meanwhile is someone's work, and stays with the folder.
+            if fs::read_to_string(&config_path).is_ok_and(|now| now == config) {
+                starter.undo();
+                let _ = fs::remove_dir(out);
+            }
             Err(error)
         }
     }

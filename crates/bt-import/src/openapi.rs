@@ -587,6 +587,7 @@ impl<'a> Converter<'a> {
                 .as_array()
                 .is_some_and(|alternatives| !alternatives.is_empty())
         }) && explicit.is_none()
+            && schema.get("properties").is_some()
         {
             let note = format!(
                 "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
@@ -1123,11 +1124,18 @@ impl<'a> Converter<'a> {
             match place {
                 "path" => {
                     let written = match &value {
-                        Value::Array(items) if self.swagger => items
-                            .iter()
-                            .map(|item| encode(&text(item)))
-                            .collect::<Vec<_>>()
-                            .join(&encode(collection_delimiter(parameter)).replace("%7C", "|")),
+                        Value::Array(items) if self.swagger => {
+                            // The items are encoded; what joins them is not, but for
+                            // what a path cannot hold as it is.
+                            let between = match collection_delimiter(parameter) {
+                                " " => "%20",
+                                "\t" => "%09",
+                                other => other,
+                            };
+                            let items: Vec<String> =
+                                items.iter().map(|item| encode(&text(item))).collect();
+                            items.join(between)
+                        }
                         _ => path_value(name, &value, parameter),
                     };
                     sent = sent.replace(&format!("{{{name}}}"), &written);
