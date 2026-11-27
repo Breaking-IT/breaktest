@@ -155,23 +155,27 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         _ => io(e).into(),
     })?;
     let config_path = out.join(bt_plan::typescript::MANIFEST);
-    let written = fs::create_dir(out.join("flows"))
-        .and_then(|()| fs::write(out.join(bt_codegen::starter::FLOW_FILE), flow))
-        .and_then(|()| fs::write(&config_path, config))
-        .map_err(io)
-        .map_err(Error::from)
-        // The document as it was read above: the profile and the requests are one reading.
-        .and_then(|()| add(converted, source, &config_path, true));
-    match written {
+    // New files only, and what was made is known: a file another put there meanwhile is
+    // neither written over nor removed.
+    let starter = write_all(&[
+        (
+            out.join(bt_codegen::starter::FLOW_FILE),
+            flow.as_bytes().to_vec(),
+        ),
+        (config_path.clone(), config.into_bytes()),
+    ])
+    .inspect_err(|_| {
+        let _ = fs::remove_dir(out);
+    })?;
+    // The document as it was read above: the profile and the requests are one reading.
+    match add(converted, source, &config_path, true) {
         Ok(imported) => {
             bt_plan::editor_support::enable(out)?;
             Ok(imported)
         }
         Err(error) => {
-            // What this import made, and the folders only while nothing else is in them.
-            let _ = fs::remove_file(out.join(bt_codegen::starter::FLOW_FILE));
-            let _ = fs::remove_file(&config_path);
-            let _ = fs::remove_dir(out.join("flows"));
+            // What this import made, and the folder only while nothing else is in it.
+            starter.undo();
             let _ = fs::remove_dir(out);
             Err(error)
         }

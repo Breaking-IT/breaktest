@@ -1011,8 +1011,8 @@ fn what_the_eighth_review_found_holds() {
     assert_eq!(
         secured.notes,
         [
-            "the API asks for an API key in the header `X-API-Key` (security scheme `Key`), which the requests do not send: add it to the profile's headers or to the requests",
-            "the API asks for an `Authorization` header (bearer) (security scheme `Bearer`), which the requests do not send: add it to the profile's headers or to the requests",
+            "the API asks for an API key in the header `X-API-Key` (security scheme `Key`), which the requests do not send: add it to the profile or to the requests",
+            "the API asks for an `Authorization` header (bearer) (security scheme `Bearer`), which the requests do not send: add it to the profile or to the requests",
         ]
     );
     // What was not read of a path is said: fields beside its `$ref`, OpenAPI 3.2's operations.
@@ -1096,5 +1096,111 @@ fn names_the_loader_and_a_modules_wrapper_use_do_not_name_functions() {
             .any(|note| note.contains("API key in the header `X-API-Key`")),
         "{:?}",
         imported.notes
+    );
+}
+
+#[test]
+fn what_the_ninth_review_found_holds() {
+    let convert = |document: serde_json::Value| {
+        bt_import::openapi::convert(&document.to_string(), "api.json").unwrap()
+    };
+    // One host has one spelling, an IPv6 address too; credentials are not part of it.
+    let same = convert(
+        json!({"openapi": "3.0.0", "servers": [{"url": "https://[2001:db8::1]/v1"}], "paths": {
+            "/orders": {"get": {"servers": [{"url": "https://[2001:0db8:0:0:0:0:0:1]/v2"}]}}
+        }}),
+    );
+    assert_eq!(same.groups[0].operations[0].request["path"], "/v2/orders");
+    assert_eq!(same.server.as_deref(), Some("https://[2001:db8::1]"));
+    // A name the loader keeps for itself, however the id spelled it.
+    let named = convert(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"get": {"operationId": "-__btListOrders"}}}}),
+    );
+    assert_eq!(named.groups[0].operations[0].function, "btListOrders");
+    // A name that may be a pattern property is not an entry of the dictionary.
+    let patterned = json!({"type": "object", "required": ["x-client"], "patternProperties": {"^x-": {"type": "string"}}, "additionalProperties": {"readOnly": true}});
+    assert_eq!(
+        json_body(patterned, Some(json!({"x-client": "mobile"})), json!({})),
+        json!({"x-client": "mobile"})
+    );
+    // Alternatives that only constrain: the sample has all the fields, and says so.
+    let contact = json!({"type": "object", "properties": {"email": {"type": "string", "example": "a@b.c"}, "phone": {"type": "string", "example": "1"}},
+        "oneOf": [{"required": ["email"]}, {"required": ["phone"]}]});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": contact}}}}),
+        json!({}),
+    ));
+    assert_eq!(
+        op.todo,
+        [
+            "`body` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
+        ]
+    );
+    // A dictionary entry required by a part that only constrains is sampled.
+    let dictionary = json!({"type": "object", "additionalProperties": {"type": "string", "example": "t"}, "allOf": [{"required": ["tenant"]}]});
+    assert_eq!(
+        json_body(dictionary, None, json!({})),
+        json!({"tenant": "t"})
+    );
+    // A security scheme defined elsewhere is still named; a client certificate is called one.
+    let secured = convert(
+        json!({"openapi": "3.1.0", "security": [{"Key": [], "Cert": []}], "paths": {"/a": {"get": {}}},
+        "components": {"securitySchemes": {"Key": {"$ref": "./common.json#/components/securitySchemes/Key"}, "Cert": {"type": "mutualTLS"}}}}),
+    );
+    assert_eq!(
+        secured.notes,
+        [
+            "the API asks for credentials (security scheme `Key`), which the requests do not send: add it to the profile or to the requests",
+            "the API asks for a TLS client certificate (security scheme `Cert`), which the requests do not send: add it to the profile or to the requests",
+        ]
+    );
+    // Swagger lists in a path and a header are joined as their collectionFormat says.
+    let pipes = only(
+        json!({"swagger": "2.0", "paths": {"/orders/{ids}": {"get": {"parameters": [
+            {"name": "ids", "in": "path", "required": true, "type": "array", "items": {"type": "integer"}, "default": [10, 20], "collectionFormat": "pipes"},
+            {"name": "X-Ids", "in": "header", "type": "array", "items": {"type": "integer"}, "default": [1, 2], "collectionFormat": "ssv"}
+        ]}}}}),
+    );
+    assert_eq!(pipes.request["path"], "/orders/10|20");
+    assert_eq!(pipes.request["headers"]["X-Ids"], "1 2");
+    // An item that holds the separator is encoded on its own: the separator stays one.
+    let brands = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"get": {"parameters": [
+            {"name": "brand", "in": "query", "explode": false, "example": ["ACME, Inc.", "North"], "schema": {"type": "array"}},
+            {"name": "q", "in": "query", "example": "x"}
+        ]}}}}),
+    );
+    assert_eq!(brands.request["path"], "/a?brand=ACME%2C%20Inc.,North&q=x");
+    assert!(brands.request.get("query").is_none());
+    // A path item that says more beside a `$ref` further along is noted too.
+    let chained = convert(
+        json!({"openapi": "3.1.0", "servers": [{"url": "https://us.example"}], "paths": {"/orders": {"$ref": "#/components/pathItems/Regional"}},
+        "components": {"pathItems": {"Regional": {"$ref": "#/components/pathItems/Base", "servers": [{"url": "https://eu.example"}]}, "Base": {"get": {}}}}}),
+    );
+    assert_eq!(chained.notes.len(), 1);
+    assert!(chained.notes[0].starts_with("the path /orders has fields beside its `$ref`"));
+    // A parameter's media type that is a reference is read.
+    let filter = only(
+        json!({"openapi": "3.2.0", "paths": {"/a": {"get": {"parameters": [
+        {"name": "filter", "in": "query", "content": {"application/json": {"$ref": "#/components/mediaTypes/Filter"}}}
+    ]}}}, "components": {"mediaTypes": {"Filter": {"example": {"status": "open"}}}}}),
+    );
+    assert_eq!(
+        filter.request["query"],
+        json!({"filter": "{\"status\":\"open\"}"})
+    );
+    // The file search and the sample take the same alternative.
+    let upload = only(
+        json!({"openapi": "3.0.0", "paths": {"/a": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {
+            "anyOf": [{"required": ["url"]}, {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}, "title": {"type": "string", "example": "t"}}}]
+        }}}}}}}}),
+    );
+    assert_eq!(
+        upload.request["body"]["multipart"]["fields"],
+        json!({"title": "t"})
+    );
+    assert_eq!(
+        upload.todo,
+        ["add the file for file to the multipart body's `files`"]
     );
 }

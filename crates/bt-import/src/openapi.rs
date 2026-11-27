@@ -99,9 +99,23 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
     let mut groups: Vec<Group> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for (path, written) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
-        let item = converter.resolve(written)?;
-        // OpenAPI 3.1 reads what a path says beside its `$ref`; this import reads the target.
-        if written.get("$ref").is_some() && written.as_object().is_some_and(|o| o.len() > 1) {
+        // OpenAPI 3.1 reads what a path says beside its `$ref`, at every step to its
+        // target; this import reads the target.
+        let mut item = written;
+        let mut beside = false;
+        for _ in 0..DEPTH {
+            let Some(reference) = item["$ref"].as_str() else {
+                break;
+            };
+            beside |= item.as_object().is_some_and(|fields| fields.len() > 1);
+            item = converter.reference(reference)?;
+        }
+        if item.get("$ref").is_some() {
+            return Err(format!(
+                "{path}: its references go round or are more than {DEPTH} long"
+            ));
+        }
+        if beside {
             notes.push(format!(
                 "the path {path} has fields beside its `$ref` that were not read: check its operations, parameters and server"
             ));
@@ -210,14 +224,15 @@ fn encode(value: &str) -> String {
     out
 }
 
-/// The scheme and host of an absolute URL, in one spelling: lower case, without the scheme's
-/// own port. A `://` further on (in a query) does not make a relative URL absolute.
+/// The scheme and host of an absolute URL, in one spelling (as a URL parser writes them:
+/// lower case, without the scheme's own port, an IPv6 address in its short form) and without
+/// credentials. A `://` further on (in a query) does not make a relative URL absolute.
 fn origin(url: &str) -> Option<String> {
-    let (scheme, rest) = match url.strip_prefix("//") {
+    let absolute = match url.strip_prefix("//") {
         // A network-path reference names a host too: `//files.example/v2`.
-        Some(rest) => ("https", rest),
+        Some(rest) => format!("https://{rest}"),
         None => {
-            let (scheme, rest) = url.split_once("://")?;
+            let (scheme, _) = url.split_once("://")?;
             let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
                 && scheme
                     .chars()
@@ -225,17 +240,32 @@ fn origin(url: &str) -> Option<String> {
             if !named {
                 return None;
             }
-            (scheme, rest)
+            url.to_owned()
         }
     };
-    let scheme = scheme.to_ascii_lowercase();
-    let host = rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())].to_ascii_lowercase();
-    let host = match scheme.as_str() {
-        "https" => host.strip_suffix(":443").unwrap_or(&host),
-        "http" => host.strip_suffix(":80").unwrap_or(&host),
-        _ => &host,
-    };
+    if let Ok(parsed) = url::Url::parse(&absolute)
+        && let Some(host) = parsed.host_str()
+    {
+        let port = parsed
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        return Some(format!("{}://{host}{port}", parsed.scheme()));
+    }
+    // Not a URL a parser reads (a `{variable}` without a default): as it is written.
+    let (scheme, rest) = absolute.split_once("://")?;
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+}
+
+/// How a Swagger 2 list is joined, by its `collectionFormat`.
+fn collection_delimiter(parameter: &Value) -> &'static str {
+    match parameter["collectionFormat"].as_str() {
+        Some("ssv") => " ",
+        Some("tsv") => "\t",
+        Some("pipes") => "|",
+        _ => ",",
+    }
 }
 
 /// Writes every text value of plan data so it is sent as it is: `$$` is a `$` there.
@@ -538,12 +568,7 @@ impl<'a> Converter<'a> {
         for choice in ["oneOf", "anyOf"] {
             // The first alternative that describes a value: one that only constrains
             // (`required: [email]`) is a rule about the schema beside it.
-            let first = schema[choice]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|alternative| !self.shapeless(alternative));
-            if let Some(first) = first {
+            if let Some(first) = self.alternative(schema, choice) {
                 let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
                 let given = explicit.is_some() || self.has_object_example(first);
@@ -553,6 +578,21 @@ impl<'a> Converter<'a> {
                 } else {
                     Ok(chosen)
                 };
+            }
+        }
+        // Alternatives that only constrain (`required: [email]` or `required: [phone]`)
+        // choose among the fields beside them: the sample has them all, and says so.
+        if ["oneOf", "anyOf"].iter().any(|choice| {
+            schema[*choice]
+                .as_array()
+                .is_some_and(|alternatives| !alternatives.is_empty())
+        }) && explicit.is_none()
+        {
+            let note = format!(
+                "`{field}` allows one of several sets of fields and the sample has all of them: remove the ones that do not go together"
+            );
+            if !self.pending.contains(&note) {
+                self.pending.push(note);
             }
         }
         // OpenAPI 3.1 nullable types such as ["null", "string"]: sample the non-null one.
@@ -739,8 +779,14 @@ impl<'a> Converter<'a> {
         // A dictionary's required entries have no property of their own: they are sampled
         // as `additionalProperties` describes them.
         let entries = &schema["additionalProperties"];
-        if fill && entries.is_object() {
-            for name in schema["required"].as_array().into_iter().flatten() {
+        if fill && entries.is_object() && schema.get("patternProperties").is_none() {
+            // Required here, or by a part that only constrains.
+            let parts = schema["allOf"].as_array().into_iter().flatten();
+            let required: Vec<&Value> = std::iter::once(schema)
+                .chain(parts)
+                .flat_map(|holder| holder["required"].as_array().into_iter().flatten())
+                .collect();
+            for name in required {
                 let Some(name) = name.as_str().filter(|name| !value.contains_key(*name)) else {
                     continue;
                 };
@@ -751,6 +797,15 @@ impl<'a> Converter<'a> {
             }
         }
         Ok(Value::Object(value))
+    }
+
+    /// The alternative of `oneOf` or `anyOf` that is sampled: the first that describes a
+    /// value. One that only constrains is a rule about the schema beside it.
+    fn alternative(&self, schema: &'a Value, choice: &str) -> Option<&'a Value> {
+        let alternatives = schema[choice].as_array()?;
+        alternatives
+            .iter()
+            .find(|alternative| !self.shapeless(alternative))
     }
 
     /// Whether a schema says nothing of what its value is: it only constrains the schema it
@@ -793,7 +848,7 @@ impl<'a> Converter<'a> {
             self.strip(value, part, depth + 1);
         }
         for choice in ["oneOf", "anyOf"] {
-            if let Some(first) = schema[choice].get(0) {
+            if let Some(first) = self.alternative(schema, choice) {
                 self.strip(value, first, depth + 1);
             }
         }
@@ -802,9 +857,11 @@ impl<'a> Converter<'a> {
                 let entries = &schema["additionalProperties"];
                 let names: Vec<String> = fields.keys().cloned().collect();
                 for name in names {
+                    // With `patternProperties` a name may be one of those: not an entry.
+                    let patterned = schema.get("patternProperties").is_some();
                     let property = match schema["properties"].get(&name) {
                         Some(property) => property,
-                        None if entries.is_object() => entries,
+                        None if entries.is_object() && !patterned => entries,
                         None => continue,
                     };
                     let read_only = |node: &Value| node["readOnly"].as_bool() == Some(true);
@@ -832,27 +889,32 @@ impl<'a> Converter<'a> {
         };
         let schemes = required[0].as_object().into_iter().flatten();
         schemes
-            .filter_map(|(name, _)| {
+            .map(|(name, _)| {
                 let scheme = [
                     &self.document["components"]["securitySchemes"][name],
                     &self.document["securityDefinitions"][name],
                 ]
                 .into_iter()
-                .find(|scheme| scheme.is_object())?;
-                let scheme = self.resolve(scheme).ok()?;
-                let how = match scheme["type"].as_str()? {
-                    "apiKey" => format!(
+                .find(|scheme| scheme.is_object())
+                .and_then(|scheme| self.resolve(scheme).ok());
+                let how = match scheme.and_then(|scheme| Some((scheme, scheme["type"].as_str()?))) {
+                    Some((scheme, "apiKey")) => format!(
                         "an API key in the {} `{}`",
                         text(&scheme["in"]),
                         text(&scheme["name"])
                     ),
-                    "http" => format!("an `Authorization` header ({})", text(&scheme["scheme"])),
-                    "basic" => "an `Authorization` header (basic)".to_owned(),
-                    other => format!("an `Authorization` token ({other})"),
+                    Some((scheme, "http")) => {
+                        format!("an `Authorization` header ({})", text(&scheme["scheme"]))
+                    }
+                    Some((_, "basic")) => "an `Authorization` header (basic)".to_owned(),
+                    Some((_, "mutualTLS")) => "a TLS client certificate".to_owned(),
+                    Some((_, other)) => format!("an `Authorization` token ({other})"),
+                    // Defined in another file, or not at all: the name is what there is.
+                    None => "credentials".to_owned(),
                 };
-                Some(format!(
-                    "the API asks for {how} (security scheme `{name}`), which the requests do not send: add it to the profile's headers or to the requests"
-                ))
+                format!(
+                    "the API asks for {how} (security scheme `{name}`), which the requests do not send: add it to the profile or to the requests"
+                )
             })
             .collect()
     }
@@ -874,7 +936,7 @@ impl<'a> Converter<'a> {
         };
         for choice in ["oneOf", "anyOf"] {
             // The alternative sampled, and then what the schema says beside it.
-            if let Some(first) = schema[choice].get(0)
+            if let Some(first) = self.alternative(schema, choice)
                 && self.is_file(first, name, find_property, depth + 1)
             {
                 return true;
@@ -913,6 +975,8 @@ impl<'a> Converter<'a> {
             return self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name);
         };
         // A content parameter is one value in its media type, such as JSON in a query string.
+        // OpenAPI 3.2: the media type may be a reference.
+        let media = self.resolve(media)?;
         let supplied = match supplied {
             Some(supplied) => Some(supplied),
             None => {
@@ -999,7 +1063,10 @@ impl<'a> Converter<'a> {
             true => wanted.trim_start_matches('_').to_owned(),
             false => wanted,
         };
-        let name = bt_codegen::identifier(&wanted, &self.names);
+        let mut name = bt_codegen::identifier(&wanted, &self.names);
+        if name.starts_with("__bt") {
+            name = bt_codegen::identifier(name.trim_start_matches('_'), &self.names);
+        }
         self.names.insert(name.clone());
         name
     }
@@ -1055,8 +1122,15 @@ impl<'a> Converter<'a> {
             }
             match place {
                 "path" => {
-                    sent =
-                        sent.replace(&format!("{{{name}}}"), &path_value(name, &value, parameter))
+                    let written = match &value {
+                        Value::Array(items) if self.swagger => items
+                            .iter()
+                            .map(|item| encode(&text(item)))
+                            .collect::<Vec<_>>()
+                            .join(&encode(collection_delimiter(parameter)).replace("%7C", "|")),
+                        _ => path_value(name, &value, parameter),
+                    };
+                    sent = sent.replace(&format!("{{{name}}}"), &written);
                 }
                 "query" => self.query(&mut query, name, &value, parameter),
                 "header" => {
@@ -1069,6 +1143,7 @@ impl<'a> Converter<'a> {
                                 .collect::<Vec<_>>()
                                 .join(",")
                         }
+                        other if self.swagger => flatten(other, collection_delimiter(parameter)),
                         other => flatten(other, ","),
                     };
                     set_header(&mut headers, name, written);
@@ -1207,14 +1282,20 @@ impl<'a> Converter<'a> {
         // The query is an object of its own, unless a name occurs twice (a list sent as
         // repeated parameters), which only the path can say.
         let base = self.base_path(item, operation);
-        let names: HashSet<&String> = query.iter().map(|(name, _)| name).collect();
-        // A server URL with a query of its own takes the parameters after it.
+        let names: HashSet<&String> = query.iter().map(|(name, _, _)| name).collect();
+        // A server URL with a query of its own takes the parameters after it; so does a
+        // value that is written in a way of its own.
         let joined = base.contains('?');
-        let in_path = names.len() < query.len() || joined;
+        let in_path = names.len() < query.len()
+            || joined
+            || query.iter().any(|(_, _, exact)| exact.is_some());
         let written: Vec<String> = query
             .iter()
             .filter(|_| in_path)
-            .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+            .map(|(name, value, exact)| {
+                let value = exact.clone().unwrap_or_else(|| encode(value));
+                format!("{}={value}", encode(name))
+            })
             .collect();
         let target = format!(
             "{base}{sent}{}{}",
@@ -1246,7 +1327,7 @@ impl<'a> Converter<'a> {
         if !in_path && !query.is_empty() {
             request["query"] = query
                 .into_iter()
-                .map(|(name, value)| (name, Value::String(value)))
+                .map(|(name, value, _)| (name, Value::String(value)))
                 .collect::<Map<_, _>>()
                 .into();
         }
@@ -1281,7 +1362,7 @@ impl<'a> Converter<'a> {
     /// (Swagger 2: `collectionFormat`).
     fn query(
         &self,
-        query: &mut Vec<(String, String)>,
+        query: &mut Vec<(String, String, Option<String>)>,
         name: &str,
         value: &Value,
         parameter: &Value,
@@ -1295,7 +1376,7 @@ impl<'a> Converter<'a> {
         } else {
             format == "multi"
         };
-        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned(), None);
         match value {
             Value::Object(fields) if explode || style == "deepObject" => {
                 for (field, value) in fields {
@@ -1318,7 +1399,22 @@ impl<'a> Converter<'a> {
                     (_, "tsv") => "\t",
                     _ => ",",
                 };
-                query.push(pair(name, &flatten(value, delimiter)));
+                // An item that holds the separator itself: each item is encoded on its own,
+                // so the separators between them stay what they are.
+                let exact = value
+                    .as_array()
+                    .filter(|items| items.iter().any(|item| text(item).contains(delimiter)))
+                    .map(|items| {
+                        let between = match delimiter {
+                            " " => "%20",
+                            "\t" => "%09",
+                            other => other,
+                        };
+                        let items: Vec<String> =
+                            items.iter().map(|item| encode(&text(item))).collect();
+                        items.join(between)
+                    });
+                query.push((name.to_owned(), flatten(value, delimiter), exact));
             }
         }
     }
