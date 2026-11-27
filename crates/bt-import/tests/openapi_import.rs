@@ -828,3 +828,44 @@ fn what_the_fourth_review_found_holds() {
     assert_eq!(old.request["body"]["json"], json!({}));
     assert!(old.todo.is_empty());
 }
+
+#[test]
+fn what_the_fifth_review_found_holds() {
+    // Parts that share components over many levels are walked to an end, with an example
+    // too: forty levels of two parts each are a million million ways to the same schema.
+    let mut schemas = serde_json::Map::new();
+    for level in 0..40 {
+        let next = json!({"$ref": format!("#/components/schemas/L{}", level + 1)});
+        schemas.insert(format!("L{level}"), json!({"allOf": [next, next]}));
+    }
+    schemas.insert("L40".into(), json!({"type": "object"}));
+    let started = std::time::Instant::now();
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"example": {}, "schema": {"$ref": "#/components/schemas/L0"}}}}}),
+        schemas.into(),
+    ));
+    assert!(started.elapsed().as_secs() < 10);
+    assert!(
+        op.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        op.todo
+    );
+    // Keywords beside a `$ref` are said in every version that reads them, 3.2 as 3.1.
+    let later = only(
+        json!({"openapi": "3.2.0", "paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"schema":
+        {"$ref": "#/components/schemas/Base", "properties": {"tenantId": {"type": "string"}}}}}}}}}, "components": {"schemas": {"Base": {"type": "object"}}}}),
+    );
+    assert_eq!(later.todo.len(), 1, "{:?}", later.todo);
+    assert!(later.todo[0].contains("beside its `$ref`"));
+    // A supplied example counts whole: one of exactly the limit's size no longer fits.
+    let values: Vec<u32> = (0..20_000).collect();
+    let exact = only(with(
+        json!({"requestBody": {"content": {"application/json": {"example": values, "schema": {"type": "array"}}}}}),
+        json!({}),
+    ));
+    assert!(
+        exact.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        exact.todo
+    );
+}

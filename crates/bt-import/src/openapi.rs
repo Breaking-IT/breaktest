@@ -23,6 +23,8 @@ const DEPTH: usize = 40;
 /// The values one request's samples may hold together, and the items of a sampled list.
 const BUDGET: usize = 20_000;
 const ITEMS: u64 = 20;
+/// The schemas one request's samples may walk through.
+const STEPS: usize = 200_000;
 
 /// One operation as a request function.
 #[derive(Debug, Clone)]
@@ -83,8 +85,9 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         names: BTreeSet::new(),
         modern: document["openapi"]
             .as_str()
-            .is_some_and(|version| version.starts_with("3.1")),
+            .is_some_and(|version| version.starts_with("3.") && !version.starts_with("3.0")),
         budget: BUDGET,
+        steps: STEPS,
         cut: false,
         pending: Vec::new(),
     };
@@ -132,11 +135,12 @@ struct Converter<'a> {
     samples: sample::Samples,
     /// The function names given out.
     names: BTreeSet<String>,
-    /// OpenAPI 3.1, where a schema's `$ref` does not replace what stands beside it.
+    /// OpenAPI 3.1 and later, where a schema's `$ref` does not replace what stands beside it.
     modern: bool,
     /// How many more values the samples of the current operation may hold, and whether one
     /// ended there.
     budget: usize,
+    steps: usize,
     cut: bool,
     /// What sampling found left to do for the current operation.
     pending: Vec<String>,
@@ -402,6 +406,13 @@ impl<'a> Converter<'a> {
         if depth > DEPTH {
             return Ok(supplied.cloned().unwrap_or(Value::Null));
         }
+        // Parts that share components are walked once per way to them, whatever the size
+        // of the value: the walk itself has an end, and what it had not reached is left out.
+        if self.steps == 0 {
+            self.cut = true;
+            return Ok(Value::Null);
+        }
+        self.steps -= 1;
         // A value the document supplied was counted where it came in (`afford`), and is
         // worked through to its end; a value to make up counts here.
         if supplied.is_none() {
@@ -556,7 +567,14 @@ impl<'a> Converter<'a> {
     /// An example of a parameter or a body, counted like any other; one too large to count
     /// is left out, and the sample is made from the schema and marked as cut short.
     fn supplied(&mut self, example: Option<Value>) -> Option<Value> {
-        example.filter(|example| self.afford(example))
+        // The value itself counts here first: no sampling call pays for what was supplied.
+        let example = example?;
+        if self.budget == 0 {
+            self.cut = true;
+            return None;
+        }
+        self.budget -= 1;
+        self.afford(&example).then_some(example)
     }
 
     /// Counts a value the document supplies against what a request's samples may hold.
@@ -779,6 +797,7 @@ impl<'a> Converter<'a> {
     ) -> Result<Operation, String> {
         let label = format!("{} {path}", method.to_uppercase());
         self.budget = BUDGET;
+        self.steps = STEPS;
         self.cut = false;
         self.pending.clear();
         let mut todo = Vec::new();
@@ -999,7 +1018,7 @@ impl<'a> Converter<'a> {
         todo.append(&mut self.pending);
         if std::mem::take(&mut self.cut) {
             todo.push(format!(
-                "the sample values were cut short at {BUDGET}: the schema expands too far; complete or trim them"
+                "the sample values were cut short at {BUDGET}: the schema expands too far; complete or trim them, and check for fields that are missing"
             ));
         }
         // The document's texts are literal: in plan data `${…}` reads a variable.
