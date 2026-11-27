@@ -1348,3 +1348,79 @@ fn what_a_real_document_showed_holds() {
         ("shop api.json".to_owned(), "shop api".to_owned())
     );
 }
+
+#[test]
+fn a_document_from_a_url_is_where_it_was_fetched_and_keeps_no_secrets() {
+    use bt_import::openapi::project::{names, shown, url};
+    use std::path::Path;
+    // What signs in to fetch the document is not shown or written anywhere.
+    assert_eq!(
+        shown("https://reader:password@docs.example/v1/openapi.json?token=abc#x"),
+        "https://docs.example/v1/openapi.json"
+    );
+    // The scheme in any case; a folder name a file system takes.
+    assert!(url(Path::new("HTTPS://docs.example/openapi.json")).is_some());
+    assert_eq!(names(Path::new("http://[::1]:8000/openapi.json")).1, "1");
+    let at = |document: serde_json::Value, location: &str| {
+        bt_import::openapi::convert_at(&document.to_string(), "api.json", Some(location)).unwrap()
+    };
+    // No server named: the host the document was at (after any redirect) is the server.
+    let plain = at(
+        json!({"openapi": "3.0.4", "paths": {"/health": {"get": {}}}}),
+        "https://staging.example",
+    );
+    assert_eq!(plain.server.as_deref(), Some("https://staging.example"));
+    assert_eq!(plain.groups[0].operations[0].request["path"], "/health");
+    assert!(
+        plain.notes[0].contains("served by the host it was fetched from, https://staging.example")
+    );
+    // A path as an operation's own server is at the document's host, not the named server's.
+    let mixed = at(
+        json!({"openapi": "3.0.4", "servers": [{"url": "https://prod.example/v1"}], "paths": {
+            "/health": {"get": {"servers": [{"url": "/internal"}]}},
+            "/orders": {"get": {}}
+        }}),
+        "https://staging.example",
+    );
+    assert_eq!(mixed.server.as_deref(), Some("https://prod.example"));
+    let requests: Vec<_> = mixed.operations().map(|op| op.request.clone()).collect();
+    assert_eq!(
+        requests[0]["url"],
+        "https://staging.example/internal/health"
+    );
+    assert_eq!(requests[1]["path"], "/v1/orders");
+    // Swagger without a host: the document's host, with the scheme the document asks for.
+    let swagger = at(
+        json!({"swagger": "2.0", "schemes": ["https"], "paths": {"/a": {"get": {}}}}),
+        "http://docs.example",
+    );
+    assert_eq!(swagger.server.as_deref(), Some("https://docs.example"));
+}
+
+#[test]
+fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
+    let schemas = json!({
+        "Cat": {"type": "object", "properties": {"kind": {"type": "string"}, "lives": {"type": "integer", "example": 9}}},
+        "Named": {"type": "object", "example": {"kind": "feline", "name": "Milo"}, "properties": {"kind": {"type": "string"}}},
+        "NullValue": {"type": "null", "const": null}
+    });
+    // Beside `oneOf` the alternative is chosen as ever, with the fields beside it; the
+    // discriminator's property names it.
+    let pet = json!({"type": "object", "required": ["tenantId"], "properties": {"tenantId": {"type": "string", "example": "t1"}},
+        "oneOf": [{"$ref": "#/components/schemas/Cat"}],
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Cat"}}});
+    assert_eq!(
+        json_body(pet, None, schemas.clone()),
+        json!({"kind": "cat", "lives": 9, "tenantId": "t1"})
+    );
+    // An example that names one of the mapping's keys keeps its own.
+    let named = json!({"oneOf": [{"$ref": "#/components/schemas/Named"}],
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/components/schemas/Named", "feline": "#/components/schemas/Named"}}});
+    assert_eq!(
+        json_body(named, None, schemas.clone()),
+        json!({"kind": "feline", "name": "Milo"})
+    );
+    // `null` as the one part of an `allOf` is the value.
+    let null = json!({"allOf": [{"$ref": "#/components/schemas/NullValue"}]});
+    assert_eq!(json_body(null, None, schemas), json!(null));
+}

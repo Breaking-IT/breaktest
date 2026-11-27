@@ -69,6 +69,13 @@ impl Converted {
 
 /// Reads `text`, the document `name`, into its operations.
 pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
+    convert_at(text, name, None)
+}
+
+/// Reads a document as [`convert`] does, knowing the scheme and host it was fetched from
+/// (`https://api.example`): a document that names no server, and a server given as a path,
+/// are relative to where the document is.
+pub fn convert_at(text: &str, name: &str, location: Option<&str>) -> Result<Converted, String> {
     let document: Value = serde_json::from_str(text).map_err(|e| {
         format!("{name} is not JSON ({e}); an OpenAPI document in YAML has to be converted to JSON first")
     })?;
@@ -83,6 +90,7 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
     };
     let mut converter = Converter {
         document: &document,
+        location: location.map(str::to_owned),
         swagger,
         samples: sample::Samples::default(),
         names: ["exports", "require", "module"].map(String::from).into(),
@@ -163,6 +171,16 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
     {
         notes.extend(converter.defined());
     }
+    if converter.named().is_none()
+        && let Some(location) = &converter.location
+    {
+        notes.insert(
+            0,
+            format!(
+                "the document names no server: it is served by the host it was fetched from, {location}"
+            ),
+        );
+    }
     Ok(Converted {
         title: document["info"]["title"]
             .as_str()
@@ -177,6 +195,8 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
 
 struct Converter<'a> {
     document: &'a Value,
+    /// The scheme and host the document was fetched from, when it was.
+    location: Option<String>,
     swagger: bool,
     samples: sample::Samples,
     /// The function names given out.
@@ -402,14 +422,30 @@ impl<'a> Converter<'a> {
         }
     }
 
-    /// The scheme and host of Swagger's `host` or the first OpenAPI server.
-    fn server(&self) -> Option<String> {
+    /// The scheme and host the document itself names: Swagger's `host`, or the first OpenAPI
+    /// server when it is a full URL.
+    fn named(&self) -> Option<String> {
         if self.swagger {
             let host = self.document["host"].as_str().filter(|h| !h.is_empty())?;
             let scheme = self.document["schemes"][0].as_str().unwrap_or("https");
             return Some(format!("{scheme}://{host}"));
         }
         origin(&self.server_url(&self.document["servers"]))
+    }
+
+    /// Where the API is: the server the document names, or else the host it was fetched
+    /// from (for Swagger with the scheme the document asks for).
+    fn server(&self) -> Option<String> {
+        self.named().or_else(|| {
+            let location = self.location.as_deref()?;
+            let scheme = self.document["schemes"][0]
+                .as_str()
+                .filter(|_| self.swagger);
+            Some(match (scheme, location.split_once("://")) {
+                (Some(scheme), Some((_, host))) => format!("{scheme}://{host}"),
+                _ => location.to_owned(),
+            })
+        })
     }
 
     /// The servers that hold for an operation: its own, its path's, or the document's.
@@ -572,30 +608,36 @@ impl<'a> Converter<'a> {
         };
         // A discriminator's mapping says which schemas the value is one of, and what its
         // property holds for each. Reached through one of them (which then refers back to
-        // this schema), the property names that one; reached directly, the first of them is
-        // sampled, with its name there.
+        // this schema), the property names that one. Reached directly, with no `oneOf` or
+        // `anyOf` to choose by, the first of them is sampled, with its name there.
         let discriminator = &schema["discriminator"];
         let property = discriminator["propertyName"].as_str();
-        let mapping = discriminator["mapping"].as_object();
-        let inside = mapping
+        let mapping: Vec<(&String, String)> = discriminator["mapping"]
+            .as_object()
             .into_iter()
             .flatten()
-            .find(|(_, target)| target.as_str().is_some_and(|target| refs.contains(target)))
-            .map(|(key, _)| key.clone());
+            .filter_map(|(key, target)| Some((key, mapped(target.as_str()?))))
+            .collect();
+        let inside = mapping
+            .iter()
+            .find(|(_, target)| refs.contains(target))
+            .map(|(key, _)| (*key).clone());
+        let alternatives = ["oneOf", "anyOf"].iter().any(|choice| {
+            schema[*choice]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        });
         if explicit.is_none()
             && inside.is_none()
+            && !alternatives
             && let Some(property) = property
-            && let Some((key, target)) = mapping.and_then(|mapping| mapping.iter().next())
-            && let Some(reference) = target.as_str()
-            && reference.starts_with("#/")
+            && let Some((key, reference)) = mapping.first()
         {
-            refs.insert(reference.to_owned());
+            refs.insert(reference.clone());
             let value = self.sample(self.reference(reference)?, None, refs, depth + 1, field);
             refs.remove(reference);
             let mut value = value?;
-            if let Value::Object(fields) = &mut value {
-                fields.insert(property.to_owned(), key.clone().into());
-            }
+            name_in(&mut value, property, key, &mapping);
             return Ok(value);
         }
         let composed = schema.get("properties").is_some() || schema.get("allOf").is_some();
@@ -603,9 +645,17 @@ impl<'a> Converter<'a> {
             // The first alternative that describes a value: one that only constrains
             // (`required: [email]`) is a rule about the schema beside it.
             if let Some(first) = self.alternative(schema, choice) {
-                let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
+                let mut chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
                 let given = explicit.is_some() || self.has_object_example(first);
+                // The alternative sampled, by its name in the discriminator's mapping.
+                if !given
+                    && let Some(property) = property
+                    && let Some(reference) = first["$ref"].as_str()
+                    && let Some((key, _)) = mapping.iter().find(|(_, target)| target == reference)
+                {
+                    name_in(&mut chosen, property, key, &mapping);
+                }
                 // What the schema says beside its alternatives holds for each of them.
                 return if composed && chosen.is_object() {
                     self.object(schema, Some(chosen), !given, refs, depth, field)
@@ -635,11 +685,8 @@ impl<'a> Converter<'a> {
             let fill = explicit.is_none();
             let mut value = self.object(schema, explicit, fill, refs, depth, field)?;
             // The schema this one was reached through, by its name in the mapping.
-            if fill
-                && let (Some(property), Some(key)) = (property, inside)
-                && let Value::Object(fields) = &mut value
-            {
-                fields.insert(property.to_owned(), key.into());
+            if fill && let (Some(property), Some(key)) = (property, inside) {
+                name_in(&mut value, property, &key, &mapping);
             }
             // An object made up under such alternatives has all the fields, and says so.
             if choosing && fill && value.as_object().is_some_and(|fields| !fields.is_empty()) {
@@ -770,6 +817,10 @@ impl<'a> Converter<'a> {
         // What any part took out of the example (a read-only field) stays out, whatever
         // the parts after it say.
         let mut removed: HashSet<String> = HashSet::new();
+        let several = schema["allOf"]
+            .as_array()
+            .is_some_and(|parts| parts.len() > 1)
+            || schema.get("properties").is_some();
         for part in schema["allOf"].as_array().into_iter().flatten() {
             if self.shapeless(part) {
                 continue;
@@ -799,8 +850,9 @@ impl<'a> Converter<'a> {
                         }
                     }
                 }
-                // A part that leads back to where the sample came from adds nothing.
-                Value::Null => {}
+                // Beside other parts, a part that leads back to where the sample came from
+                // adds nothing; alone, null is the value (`type: null`).
+                Value::Null if several => {}
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
                 other if schema.get("properties").is_none() && value.is_empty() => {
                     return Ok(other);
@@ -1396,7 +1448,14 @@ impl<'a> Converter<'a> {
             host.zip(scheme)
                 .map(|(host, scheme)| format!("{scheme}://{host}"))
         } else {
-            origin(&self.server_url(self.servers(item, operation)))
+            let servers = self.servers(item, operation);
+            origin(&self.server_url(servers)).or_else(|| {
+                // A server of the operation's own that is a path is at the host the
+                // document is at, which need not be the server the document names.
+                let its_own =
+                    servers.is_array() && !std::ptr::eq(servers, &self.document["servers"]);
+                self.location.clone().filter(|_| its_own)
+            })
         };
         match own {
             Some(own) if Some(&own) != self.server().as_ref() => {
@@ -1505,6 +1564,28 @@ fn structured(name: &str) -> String {
     format!(
         "the form field `{name}` holds a list or an object, written as one value joined by commas: check how the API reads it (repeated fields, JSON)"
     )
+}
+
+/// A discriminator mapping's target as a reference: it may be a schema's name alone.
+fn mapped(target: &str) -> String {
+    match target.contains('/') {
+        true => target.to_owned(),
+        false => format!("#/components/schemas/{target}"),
+    }
+}
+
+/// Writes the mapping's `key` into an object's discriminator property, unless it already
+/// holds one of the mapping's names (an example's own choice among them).
+fn name_in(value: &mut Value, property: &str, key: &str, mapping: &[(&String, String)]) {
+    if let Value::Object(fields) = value {
+        let named = fields
+            .get(property)
+            .and_then(Value::as_str)
+            .is_some_and(|now| mapping.iter().any(|(name, _)| name.as_str() == now));
+        if !named {
+            fields.insert(property.to_owned(), key.into());
+        }
+    }
 }
 
 /// Adds `more` to `known`: objects field by field, anything else replaced.

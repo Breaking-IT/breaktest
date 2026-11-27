@@ -101,7 +101,7 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
         if summary.chars().count() > SUMMARY {
             summary = summary
                 .chars()
-                .take(SUMMARY)
+                .take(SUMMARY - 1)
                 .collect::<String>()
                 .trim_end()
                 .to_owned()
@@ -263,9 +263,38 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
 
 /// The document is a file, or with `http://` or `https://` in front a URL to fetch it from.
 pub fn url(source: &Path) -> Option<&str> {
-    source
-        .to_str()
-        .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
+    source.to_str().filter(|text| {
+        let scheme = text
+            .split_once("://")
+            .map(|(scheme, _)| scheme.to_ascii_lowercase());
+        matches!(scheme.as_deref(), Some("http" | "https"))
+    })
+}
+
+/// A URL as it is shown and written into the project: without the credentials and the
+/// query it may carry (`https://user:secret@host/api.json?token=…`), which are for the
+/// fetch only.
+pub fn shown(address: &str) -> String {
+    match url::Url::parse(address) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        Err(_) => "the URL".to_owned(),
+    }
+}
+
+/// The scheme and host of a URL, as [`super::convert_at`] takes them.
+fn located(address: &url::Url) -> Option<String> {
+    let host = address.host_str()?;
+    let port = address
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Some(format!("{}://{host}{port}", address.scheme()))
 }
 
 /// What the document is called in the modules' comments, and the name its folder gets: a
@@ -285,7 +314,8 @@ pub fn names(source: &Path) -> (String, String) {
                 .filter(|part| !part.is_empty())
                 .unwrap_or_else(|| "the OpenAPI document".into());
             let host = address.host_str().unwrap_or_default();
-            let stem = host.split('.').next().unwrap_or_default().to_owned();
+            // The host's first name, as a folder can be called (an address has `[` and `:`).
+            let stem = slug(host.split('.').next().unwrap_or_default(), "openapi");
             (file, stem)
         }
         None => (text(source.file_name()), text(source.file_stem())),
@@ -295,24 +325,51 @@ pub fn names(source: &Path) -> (String, String) {
 /// The most of a document that is fetched: as much as a module may hold.
 const FETCH_LIMIT: u64 = 32 * 1024 * 1024;
 
-fn fetch(address: &str) -> Result<String, Error> {
+/// The document at `address`, and where it was in the end: a redirect leads to the host
+/// that serves it.
+fn fetch(address: &str) -> Result<(String, Option<String>), Error> {
+    use ureq::ResponseExt;
+    let said = shown(address);
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(30)))
             .build(),
     );
+    // Uncompressed, so the limit is on what is read into memory. Errors say the URL as it
+    // is shown, and the kind of failure: the client's own text may hold the whole URL.
     let mut response = agent
         .get(address)
         .header("Accept", "application/json")
+        .header("Accept-Encoding", "identity")
         .header("User-Agent", "BreakTest")
         .call()
-        .map_err(|e| format!("cannot fetch {address}: {e}"))?;
-    Ok(response
+        .map_err(|e| {
+            let why = match e {
+                ureq::Error::StatusCode(status) => format!("the server answered {status}"),
+                ureq::Error::Timeout(_) => "it took longer than 30 seconds".to_owned(),
+                ureq::Error::Io(e) => e.to_string(),
+                ureq::Error::HostNotFound => "the host was not found".to_owned(),
+                ureq::Error::TooManyRedirects => "it redirects too often".to_owned(),
+                _ => "the connection failed".to_owned(),
+            };
+            format!("cannot fetch {said}: {why}")
+        })?;
+    let location = url::Url::parse(&response.get_uri().to_string())
+        .ok()
+        .as_ref()
+        .and_then(located);
+    let text = response
         .body_mut()
         .with_config()
         .limit(FETCH_LIMIT)
         .read_to_string()
-        .map_err(|e| format!("cannot read {address}: {e}"))?)
+        .map_err(|_| {
+            format!(
+                "cannot read {said}: it is not text, or larger than {} MB",
+                FETCH_LIMIT >> 20
+            )
+        })?;
+    Ok((text, location))
 }
 
 fn read(source: &Path) -> Result<Converted, Error> {
@@ -322,28 +379,16 @@ fn read(source: &Path) -> Result<Converted, Error> {
     } else {
         name
     };
-    let text = match url(source) {
+    let (text, location) = match url(source) {
         Some(address) => fetch(address)?,
-        None => fs::read_to_string(source)
-            .map_err(|e| format!("cannot read {}: {e}", source.display()))?,
+        None => (
+            fs::read_to_string(source)
+                .map_err(|e| format!("cannot read {}: {e}", source.display()))?,
+            None,
+        ),
     };
-    let mut converted = super::convert(&text, &name)?;
     // A document that names no server (or only a path) is served by the host it came from.
-    if converted.server.is_none()
-        && let Some(address) = url(source).and_then(|address| url::Url::parse(address).ok())
-        && let Some(host) = address.host_str()
-    {
-        let port = address
-            .port()
-            .map(|port| format!(":{port}"))
-            .unwrap_or_default();
-        converted.server = Some(format!("{}://{host}{port}", address.scheme()));
-        converted.notes.insert(
-            0,
-            "the document names no server: its requests go to the host it was fetched from".into(),
-        );
-    }
-    Ok(converted)
+    Ok(super::convert_at(&text, &name, location.as_deref())?)
 }
 
 fn add(
@@ -361,8 +406,9 @@ fn add(
         .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
     let target = Config::read(&original)?;
     let (file, stem) = names(source);
-    // A URL is said whole: its last part alone does not say which API it was.
-    let file = url(source).map(str::to_owned).unwrap_or(file);
+    // A URL is said with its host and path: its last part alone does not say which API it
+    // was. Not with what it may carry to sign in.
+    let file = url(source).map(shown).unwrap_or(file);
     let namespace = free(&slug(&stem, "openapi"), |name| {
         root.join("api").join(name).exists()
     });
