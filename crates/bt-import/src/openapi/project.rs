@@ -358,17 +358,12 @@ fn fetch(address: &str) -> Result<(String, Option<String>), Error> {
             };
             format!("cannot fetch {said}: {why}")
         })?;
-    let last = response.get_uri().to_string();
-    let location = match url::Url::parse(&last) {
-        Ok(parsed) => located(&parsed),
-        // A host this parser refuses, which the fetch reached all the same: the scheme
-        // and host as written, without anything before an `@`.
-        Err(_) => last.split_once("://").and_then(|(scheme, rest)| {
-            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-            let host = authority.rsplit('@').next().unwrap_or_default();
-            (!host.is_empty()).then(|| format!("{scheme}://{host}"))
-        }),
-    };
+    // Where the document was in the end. A host this cannot take apart is one a request
+    // cannot be sent to either: the project then names no server, and says so.
+    let location = url::Url::parse(&response.get_uri().to_string())
+        .ok()
+        .as_ref()
+        .and_then(located);
     let text = response
         .body_mut()
         .with_config()

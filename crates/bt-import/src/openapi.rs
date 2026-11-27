@@ -624,6 +624,12 @@ impl<'a> Converter<'a> {
             .iter()
             .find(|(_, target)| refs.contains(target))
             .map(|(key, _)| (*key).clone());
+        // A discriminator property this schema marks read-only is not sent, named or not.
+        let property = property.filter(|property| {
+            let declared = &schema["properties"][*property];
+            let read_only = |node: &Value| node["readOnly"].as_bool() == Some(true);
+            !read_only(declared) && !self.resolve(declared).is_ok_and(read_only)
+        });
         let alternatives = ["oneOf", "anyOf"].iter().any(|choice| {
             schema[*choice]
                 .as_array()
@@ -752,7 +758,8 @@ impl<'a> Converter<'a> {
         Ok(Value::Array(items))
     }
 
-    /// Whether the schema, or one it refers to along its `$ref`s, has an object as example.
+    /// Whether the schema, one it refers to along its `$ref`s, or the alternative sampled of
+    /// it, has an object as example.
     fn has_object_example(&self, mut node: &'a Value) -> bool {
         for _ in 0..DEPTH {
             if self
@@ -761,12 +768,16 @@ impl<'a> Converter<'a> {
             {
                 return true;
             }
-            match node["$ref"]
-                .as_str()
-                .map(|reference| self.reference(reference))
-            {
-                Some(Ok(next)) => node = next,
-                _ => return false,
+            // On along its `$ref`, and then the alternative that is sampled of it.
+            let next = match node["$ref"].as_str() {
+                Some(reference) => self.reference(reference).ok(),
+                None => self
+                    .alternative(node, "oneOf")
+                    .or_else(|| self.alternative(node, "anyOf")),
+            };
+            match next {
+                Some(next) => node = next,
+                None => return false,
             }
         }
         false

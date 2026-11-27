@@ -1450,6 +1450,22 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
     let elsewhere = json!({"type": "object", "properties": {"kind": {"type": "string", "example": "x"}},
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "https://schemas.example/cat.json"}}});
     assert_eq!(json_body(elsewhere, None, json!({})), json!({"kind": "x"}));
+    // An example on the alternative a mapped schema is sampled as is left alone too.
+    let deep = json!({"type": "object", "discriminator": {"propertyName": "kind", "mapping": {"cat": "Wrapped", "feline": "Wrapped"}}});
+    let wrapped = json!({"Wrapped": {"oneOf": [{"type": "object", "example": {"kind": "feline", "name": "Milo"}}]}});
+    assert_eq!(
+        json_body(deep, None, wrapped),
+        json!({"kind": "feline", "name": "Milo"})
+    );
+    // A discriminator property that is read-only is not sent.
+    let locked = json!({"oneOf": [{"$ref": "#/components/schemas/Cat"}],
+        "properties": {"kind": {"type": "string", "readOnly": true}},
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Cat"}}});
+    let filter = only(with(
+        json!({"parameters": [{"name": "filter", "in": "query", "content": {"application/json": {"schema": locked}}}]}),
+        schemas.clone(),
+    ));
+    assert_eq!(filter.request["query"]["filter"], "{\"lives\":9}");
     // An example that names one of the mapping's keys keeps its own.
     let named = json!({"oneOf": [{"$ref": "#/components/schemas/Named"}],
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/components/schemas/Named", "feline": "#/components/schemas/Named"}}});
