@@ -94,6 +94,7 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-neoload <project>` | Creates a project from a NeoLoad project (its `.nlp`, its folder or a ZIP): each User Path becomes a flow. `--list` shows the User Paths, `--user-path <uid>` picks them, `--project-name` picks one project of a ZIP that holds several; the report lists what needs review |
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
+| `bt import-openapi <api.json>` | Creates a project from an OpenAPI 3 or Swagger 2 JSON document, or adds to one with `--into <project>`: each operation becomes a request function with sample values, in a module per tag |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
 | `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
 | `bt init-types [project]` | Writes editor declarations and `tsconfig.json` without overwriting files |

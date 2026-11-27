@@ -1,0 +1,752 @@
+//! Turns an OpenAPI 3.x or Swagger 2.0 JSON document into sample requests, one function per
+//! operation, without contacting the API.
+//!
+//! Each operation becomes a request with sample values: the document's examples, defaults and
+//! enums where it has them, and otherwise placeholders that are the same for the same field
+//! everywhere (see [`sample`]). The functions are grouped by the operation's first tag, as the
+//! API's own documentation groups them; [`project`] writes each group as a module.
+
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeSet, HashSet};
+
+pub mod project;
+mod sample;
+
+const METHODS: [&str; 8] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+];
+/// OpenAPI 3 says header parameters with these names SHALL be ignored.
+const IGNORED_HEADERS: [&str; 3] = ["accept", "content-type", "authorization"];
+const FORM: &str = "application/x-www-form-urlencoded";
+const MULTIPART: &str = "multipart/form-data";
+const DEPTH: usize = 40;
+
+/// One operation as a request function.
+#[derive(Debug, Clone)]
+pub struct Operation {
+    /// The function's name, unique in the document.
+    pub function: String,
+    /// `GET /pets/{petId}`: the operation as the document names it, and the request's name
+    /// in the results.
+    pub label: String,
+    /// The operation's summary, or its description.
+    pub summary: String,
+    /// What the import could not write for this request and is left to do.
+    pub todo: Vec<String>,
+    /// The request step's options, as plan data.
+    pub request: Value,
+}
+
+/// The operations of one tag.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub name: String,
+    pub operations: Vec<Operation>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Converted {
+    /// The API's title, or the file's name.
+    pub title: String,
+    /// Where the API is served, `https://api.example.com`, when the document says.
+    pub server: Option<String>,
+    pub groups: Vec<Group>,
+}
+
+impl Converted {
+    pub fn operations(&self) -> impl Iterator<Item = &Operation> {
+        self.groups.iter().flat_map(|group| &group.operations)
+    }
+}
+
+/// Reads `text`, the document `name`, into its operations.
+pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
+    let document: Value = serde_json::from_str(text).map_err(|e| {
+        format!("{name} is not JSON ({e}); an OpenAPI document in YAML has to be converted to JSON first")
+    })?;
+    let swagger = document["swagger"].as_str() == Some("2.0");
+    let openapi = document["openapi"]
+        .as_str()
+        .is_some_and(|version| version.starts_with("3."));
+    let Some(paths) = document["paths"].as_object().filter(|_| swagger || openapi) else {
+        return Err(format!(
+            "{name} is not an OpenAPI 3.x or Swagger 2.0 JSON document with paths"
+        ));
+    };
+    let mut converter = Converter {
+        document: &document,
+        swagger,
+        samples: sample::Samples::default(),
+        names: BTreeSet::new(),
+    };
+    let mut groups: Vec<Group> = Vec::new();
+    for (path, item) in paths.iter().filter(|(path, _)| path.starts_with('/')) {
+        let item = converter.resolve(item)?;
+        for (method, operation) in item.as_object().into_iter().flatten() {
+            if !METHODS.contains(&method.as_str()) {
+                continue;
+            }
+            let group = operation["tags"][0]
+                .as_str()
+                .filter(|tag| !tag.trim().is_empty())
+                .or_else(|| path.split('/').nth(1).filter(|part| !part.is_empty()))
+                .unwrap_or("Endpoints");
+            let converted = converter
+                .operation(path, method, item, operation)
+                .map_err(|why| format!("{} {path}: {why}", method.to_uppercase()))?;
+            match groups.iter_mut().find(|g| g.name == group) {
+                Some(found) => found.operations.push(converted),
+                None => groups.push(Group {
+                    name: group.to_owned(),
+                    operations: vec![converted],
+                }),
+            }
+        }
+    }
+    if groups.is_empty() {
+        return Err(format!("{name} contains no HTTP operations"));
+    }
+    Ok(Converted {
+        title: document["info"]["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(name)
+            .to_owned(),
+        server: converter.server(),
+        groups,
+    })
+}
+
+struct Converter<'a> {
+    document: &'a Value,
+    swagger: bool,
+    samples: sample::Samples,
+    /// The function names given out.
+    names: BTreeSet<String>,
+}
+
+/// A scalar as text; anything else as JSON.
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "null".into(),
+        other => other.to_string(),
+    }
+}
+
+/// An object as its keys and values, a list as its items, joined by `delimiter`.
+fn flatten(value: &Value, delimiter: &str) -> String {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .flat_map(|(name, value)| [name.clone(), text(value)])
+            .collect::<Vec<_>>()
+            .join(delimiter),
+        Value::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(delimiter),
+        other => text(other),
+    }
+}
+
+fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn media_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_json(content_type: &str) -> bool {
+    let kind = media_type(content_type);
+    kind == "application/json" || kind.ends_with("+json")
+}
+
+fn set_header(headers: &mut Map<String, Value>, name: &str, value: String) {
+    let existing = headers
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .cloned();
+    if let Some(existing) = existing {
+        headers.shift_remove(&existing);
+    }
+    headers.insert(name.to_owned(), value.into());
+}
+
+fn default_header(headers: &mut Map<String, Value>, name: &str, value: &str) {
+    if !headers.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+        headers.insert(name.to_owned(), value.into());
+    }
+}
+
+/// The media type to send of the ones an operation accepts: JSON when there is one.
+fn choose_media(content: &Value) -> Option<(&String, &Value)> {
+    let content = content.as_object()?;
+    content
+        .iter()
+        .find(|(kind, _)| is_json(kind))
+        .or_else(|| content.iter().next())
+}
+
+impl<'a> Converter<'a> {
+    fn reference(&self, reference: &str) -> Result<&'a Value, String> {
+        let Some(pointer) = reference.strip_prefix('#').filter(|p| p.starts_with('/')) else {
+            return Err(format!(
+                "only references within this JSON file are supported: {reference}"
+            ));
+        };
+        self.document
+            .pointer(pointer)
+            .ok_or_else(|| format!("unresolved reference {reference}"))
+    }
+
+    fn resolve(&self, mut node: &'a Value) -> Result<&'a Value, String> {
+        let mut seen = HashSet::new();
+        while let Some(reference) = node["$ref"].as_str() {
+            if !seen.insert(reference) {
+                return Err(format!("circular reference {reference}"));
+            }
+            node = self.reference(reference)?;
+        }
+        Ok(node)
+    }
+
+    /// The scheme and host of Swagger's `host` or the first OpenAPI server.
+    fn server(&self) -> Option<String> {
+        if self.swagger {
+            let host = self.document["host"].as_str().filter(|h| !h.is_empty())?;
+            let scheme = self.document["schemes"][0].as_str().unwrap_or("https");
+            return Some(format!("{scheme}://{host}"));
+        }
+        let url = self.server_url(&self.document["servers"]);
+        let scheme = url.find("://")?;
+        let end = url[scheme + 3..]
+            .find('/')
+            .map_or(url.len(), |slash| scheme + 3 + slash);
+        Some(url[..end].to_owned())
+    }
+
+    /// The first server's URL with its variables' defaults.
+    fn server_url(&self, servers: &Value) -> String {
+        let server = &servers[0];
+        let mut url = server["url"].as_str().unwrap_or_default().to_owned();
+        for (name, variable) in server["variables"].as_object().into_iter().flatten() {
+            url = url.replace(&format!("{{{name}}}"), &text(&variable["default"]));
+        }
+        url
+    }
+
+    /// The path part of Swagger's `basePath` or the first OpenAPI server; the host and scheme
+    /// are the profile's.
+    fn base_path(&self, item: &Value, operation: &Value) -> String {
+        let mut base = if self.swagger {
+            self.document["basePath"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            let servers = [operation, item, self.document]
+                .into_iter()
+                .map(|holder| &holder["servers"])
+                .find(|servers| servers.is_array())
+                .unwrap_or(&Value::Null);
+            let url = self.server_url(servers);
+            match url.find("://") {
+                Some(scheme) => url[scheme + 3..]
+                    .find('/')
+                    .map(|slash| url[scheme + 3 + slash..].to_owned())
+                    .unwrap_or_default(),
+                None => url,
+            }
+        };
+        base.truncate(base.trim_end_matches('/').len());
+        if base.is_empty() || base.starts_with('/') {
+            base
+        } else {
+            format!("/{base}")
+        }
+    }
+
+    fn example(&self, node: &Value) -> Option<Value> {
+        if let Some(example) = node.get("example") {
+            return Some(example.clone());
+        }
+        match &node["examples"] {
+            Value::Array(examples) => examples.first().cloned(),
+            Value::Object(examples) => {
+                let first = examples.values().next()?;
+                let first = match first["$ref"].as_str() {
+                    Some(reference) => self.reference(reference).ok()?,
+                    None => first,
+                };
+                first.get("value").cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn sample(
+        &mut self,
+        schema: &'a Value,
+        supplied: Option<&Value>,
+        refs: &mut HashSet<String>,
+        depth: usize,
+        field: &str,
+    ) -> Result<Value, String> {
+        if depth > DEPTH {
+            return Ok(Value::Null);
+        }
+        if let Some(reference) = schema["$ref"].as_str() {
+            if !refs.insert(reference.to_owned()) {
+                return Ok(supplied.cloned().unwrap_or(Value::Null));
+            }
+            let value = self.sample(self.reference(reference)?, supplied, refs, depth + 1, field);
+            refs.remove(reference);
+            return value;
+        }
+        let explicit = supplied
+            .cloned()
+            .or_else(|| self.example(schema))
+            .or_else(|| schema.get("default").cloned())
+            .or_else(|| schema.get("const").cloned())
+            .or_else(|| schema["enum"].get(0).cloned());
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = schema[choice].get(0) {
+                return self.sample(first, explicit.as_ref(), refs, depth + 1, field);
+            }
+        }
+        // OpenAPI 3.1 nullable types such as ["null", "string"]: sample the non-null one.
+        let kind = match &schema["type"] {
+            Value::Array(kinds) => kinds
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|kind| *kind != "null")
+                .or_else(|| kinds.first().and_then(Value::as_str)),
+            other => other.as_str(),
+        }
+        .unwrap_or_default();
+        if schema.get("properties").is_some() || schema.get("allOf").is_some() || kind == "object" {
+            return self.object(schema, explicit, refs, depth, field);
+        }
+        if kind == "array"
+            && let Some(Value::Array(entries)) = &explicit
+        {
+            return entries
+                .iter()
+                .map(|entry| self.sample(&schema["items"], Some(entry), refs, depth + 1, field))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array);
+        }
+        if let Some(explicit) = explicit {
+            return Ok(explicit);
+        }
+        Ok(if kind == "array" {
+            json!([self.sample(&schema["items"], None, refs, depth + 1, field)?])
+        } else {
+            self.samples.create(schema, kind, field)
+        })
+    }
+
+    fn object(
+        &mut self,
+        schema: &'a Value,
+        explicit: Option<Value>,
+        refs: &mut HashSet<String>,
+        depth: usize,
+        field: &str,
+    ) -> Result<Value, String> {
+        let mut value = match explicit.clone() {
+            Some(Value::Object(fields)) => fields,
+            Some(other) => return Ok(other),
+            None => Map::new(),
+        };
+        for part in schema["allOf"].as_array().into_iter().flatten() {
+            match self.sample(part, explicit.as_ref(), refs, depth + 1, field)? {
+                Value::Object(fields) => value.extend(fields),
+                // allOf also wraps scalar and enum references, especially in .NET APIs.
+                other if schema.get("properties").is_none() => return Ok(other),
+                _ => {}
+            }
+        }
+        for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+            if self.resolve(property)?["readOnly"].as_bool() == Some(true) {
+                value.shift_remove(name);
+            } else {
+                let current = value.get(name).cloned();
+                let sampled = self.sample(property, current.as_ref(), refs, depth + 1, name)?;
+                value.insert(name.clone(), sampled);
+            }
+        }
+        Ok(Value::Object(value))
+    }
+
+    /// Whether the field `name` of a multipart body is a file, following the alternatives
+    /// `sample` takes.
+    fn is_file(&self, node: &'a Value, name: &str, find_property: bool, depth: usize) -> bool {
+        if depth > DEPTH || node.is_null() {
+            return false;
+        }
+        let Ok(schema) = self.resolve(node) else {
+            return false;
+        };
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = schema[choice].get(0) {
+                return self.is_file(first, name, find_property, depth + 1);
+            }
+        }
+        if find_property {
+            if self.is_file(&schema["properties"][name], name, false, depth + 1) {
+                return true;
+            }
+        } else {
+            let format = schema["format"].as_str().unwrap_or_default();
+            if schema["type"].as_str() == Some("file")
+                || matches!(format, "binary" | "base64")
+                || schema.get("contentMediaType").is_some()
+                || self.is_file(&schema["items"], name, false, depth + 1)
+            {
+                return true;
+            }
+        }
+        schema["allOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|part| self.is_file(part, name, find_property, depth + 1))
+    }
+
+    fn parameter_value(&mut self, parameter: &'a Value, name: &str) -> Result<Value, String> {
+        let supplied = self.example(parameter);
+        let Some((kind, media)) = parameter["content"]
+            .as_object()
+            .and_then(|content| content.iter().next())
+        else {
+            // Swagger 2 describes the value on the parameter itself.
+            let schema = parameter.get("schema").unwrap_or(parameter);
+            return self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name);
+        };
+        // A content parameter is one value in its media type, such as JSON in a query string.
+        let supplied = supplied.or_else(|| self.example(media));
+        let value = self.sample(
+            &media["schema"],
+            supplied.as_ref(),
+            &mut HashSet::new(),
+            0,
+            name,
+        )?;
+        Ok(if is_json(kind) || value.is_object() || value.is_array() {
+            Value::String(value.to_string())
+        } else {
+            value
+        })
+    }
+
+    fn consumes(&self, operation: &'a Value) -> impl Iterator<Item = &'a str> {
+        let consumes = match operation.get("consumes") {
+            Some(consumes) => consumes,
+            None => &self.document["consumes"],
+        };
+        consumes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+
+    fn accept(&self, operation: &'a Value) -> Result<String, String> {
+        let produces = match operation.get("produces") {
+            Some(produces) => produces,
+            None => &self.document["produces"],
+        };
+        let mut kinds: Vec<&str> = produces
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let content = |response: &'a Value| -> Result<Vec<&'a str>, String> {
+            let content = self.resolve(response)?["content"].as_object();
+            Ok(content
+                .into_iter()
+                .flatten()
+                .map(|(kind, _)| kind.as_str())
+                .collect())
+        };
+        for (status, response) in operation["responses"].as_object().into_iter().flatten() {
+            if status.starts_with('2') {
+                kinds.extend(content(response)?);
+            }
+        }
+        if kinds.is_empty() {
+            kinds = content(&operation["responses"]["default"])?;
+        }
+        let mut unique: Vec<&str> = Vec::new();
+        for kind in kinds {
+            if !unique.contains(&kind) {
+                unique.push(kind);
+            }
+        }
+        Ok(unique.join(", "))
+    }
+
+    /// A free function name for the operation: its `operationId`, or its method and path.
+    fn name(&mut self, method: &str, path: &str, operation: &Value) -> String {
+        let wanted = operation["operationId"]
+            .as_str()
+            .filter(|id| id.chars().any(char::is_alphanumeric))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{method} {path}"));
+        let name = bt_codegen::identifier(&wanted, &self.names);
+        self.names.insert(name.clone());
+        name
+    }
+
+    fn operation(
+        &mut self,
+        path: &str,
+        method: &str,
+        item: &'a Value,
+        operation: &'a Value,
+    ) -> Result<Operation, String> {
+        let label = format!("{} {path}", method.to_uppercase());
+        let mut todo = Vec::new();
+        let mut headers = Map::new();
+        // The operation's parameters replace the path's of the same place and name.
+        let mut parameters: Vec<(String, &'a Value)> = Vec::new();
+        for parameter in [item, operation]
+            .into_iter()
+            .flat_map(|holder| holder["parameters"].as_array().into_iter().flatten())
+        {
+            let parameter = self.resolve(parameter)?;
+            let key = format!("{}:{}", text(&parameter["in"]), text(&parameter["name"]));
+            match parameters.iter_mut().find(|(known, _)| *known == key) {
+                Some(found) => found.1 = parameter,
+                None => parameters.push((key, parameter)),
+            }
+        }
+        let mut sent = path.to_owned();
+        let mut query = Vec::new();
+        let mut cookies = Vec::new();
+        let mut fields = Map::new();
+        let mut files: Vec<String> = Vec::new();
+        let mut form_data = false;
+        let mut body = None;
+        for (_, parameter) in parameters {
+            let name = parameter["name"].as_str().unwrap_or_default();
+            let place = parameter["in"].as_str().unwrap_or_default();
+            if !self.swagger
+                && place == "header"
+                && IGNORED_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+            {
+                continue;
+            }
+            let value = self.parameter_value(parameter, name)?;
+            match place {
+                "path" => {
+                    sent = sent.replace(&format!("{{{name}}}"), &encode(&flatten(&value, ",")))
+                }
+                "query" => self.query(&mut query, name, &value, parameter),
+                "header" => set_header(&mut headers, name, flatten(&value, ",")),
+                "cookie" => cookies.push(format!(
+                    "{}={}",
+                    encode(name),
+                    encode(&flatten(&value, ","))
+                )),
+                "body" => {
+                    let kind = self
+                        .consumes(operation)
+                        .find(|kind| is_json(kind))
+                        .or_else(|| self.consumes(operation).next())
+                        .unwrap_or("application/json");
+                    body = Some(raw_body(&mut headers, value, kind));
+                }
+                "formData" => {
+                    form_data = true;
+                    if parameter["type"].as_str() == Some("file") {
+                        files.push(name.to_owned());
+                    } else {
+                        fields.insert(name.to_owned(), flatten(&value, ",").into());
+                    }
+                }
+                other => return Err(format!("unsupported parameter location `{other}`")),
+            }
+        }
+        let mut multipart = form_data
+            && (!files.is_empty()
+                || self
+                    .consumes(operation)
+                    .any(|kind| media_type(kind) == MULTIPART));
+        let request_body = self.resolve(&operation["requestBody"])?;
+        match choose_media(&request_body["content"]) {
+            Some((declared, media)) => {
+                let kind = media_type(declared);
+                if !is_json(&kind)
+                    && !kind.starts_with("text/")
+                    && kind != FORM
+                    && kind != MULTIPART
+                {
+                    // The request is kept so the rest of the API imports; its body is added by hand.
+                    default_header(&mut headers, "Content-Type", declared);
+                    todo.push(format!("add the {declared} request body"));
+                } else {
+                    let schema = self.resolve(&media["schema"])?;
+                    let supplied = self.example(media);
+                    let value =
+                        self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, "body")?;
+                    if kind == FORM || kind == MULTIPART {
+                        form_data = true;
+                        multipart = kind == MULTIPART;
+                        for (name, value) in value.as_object().into_iter().flatten() {
+                            if multipart && self.is_file(schema, name, true, 0) {
+                                files.push(name.clone());
+                            } else {
+                                fields.insert(name.clone(), flatten(value, ",").into());
+                            }
+                        }
+                    } else {
+                        body = Some(raw_body(&mut headers, value, declared));
+                    }
+                }
+            }
+            None if request_body.get("content").is_some() => {
+                todo.push("the request body has no media type".into());
+            }
+            None => {}
+        }
+        if form_data {
+            body = Some(if multipart {
+                json!({"multipart": {"fields": fields}})
+            } else {
+                json!({"form": fields})
+            });
+        }
+        if !files.is_empty() {
+            todo.push(format!(
+                "add the file{} for {} to the multipart body's `files`",
+                if files.len() == 1 { "" } else { "s" },
+                files.join(", ")
+            ));
+        }
+        if !cookies.is_empty() {
+            headers.insert("Cookie".into(), cookies.join("; ").into());
+        }
+        let accept = self.accept(operation)?;
+        if !accept.is_empty() {
+            default_header(&mut headers, "Accept", &accept);
+        }
+        // The query is an object of its own, unless a name occurs twice (a list sent as
+        // repeated parameters), which only the path can say.
+        let names: HashSet<&String> = query.iter().map(|(name, _)| name).collect();
+        let in_path = names.len() < query.len();
+        let written: Vec<String> = query
+            .iter()
+            .filter(|_| in_path)
+            .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+            .collect();
+        let mut request = json!({
+            "name": label,
+            "method": method.to_uppercase(),
+            "path": format!(
+                "{}{sent}{}{}",
+                self.base_path(item, operation),
+                if written.is_empty() { "" } else { "?" },
+                written.join("&")
+            ),
+        });
+        if !in_path && !query.is_empty() {
+            request["query"] = query
+                .into_iter()
+                .map(|(name, value)| (name, Value::String(value)))
+                .collect::<Map<_, _>>()
+                .into();
+        }
+        if !headers.is_empty() {
+            request["headers"] = headers.into();
+        }
+        if let Some(body) = body {
+            request["body"] = body;
+        }
+        Ok(Operation {
+            function: self.name(method, path, operation),
+            label,
+            summary: operation["summary"]
+                .as_str()
+                .or_else(|| operation["description"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            todo,
+            request,
+        })
+    }
+
+    /// The parameter as it is written in a query string, by its `style` and `explode`
+    /// (Swagger 2: `collectionFormat`).
+    fn query(
+        &self,
+        query: &mut Vec<(String, String)>,
+        name: &str,
+        value: &Value,
+        parameter: &Value,
+    ) {
+        let style = parameter["style"].as_str().unwrap_or("form");
+        let format = parameter["collectionFormat"]
+            .as_str()
+            .unwrap_or(if self.swagger { "csv" } else { "" });
+        let explode = if format.is_empty() {
+            parameter["explode"].as_bool().unwrap_or(style == "form")
+        } else {
+            format == "multi"
+        };
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        match value {
+            Value::Object(fields) if explode || style == "deepObject" => {
+                for (field, value) in fields {
+                    let key = if style == "deepObject" {
+                        format!("{name}[{field}]")
+                    } else {
+                        field.clone()
+                    };
+                    query.push(pair(&key, &text(value)));
+                }
+            }
+            Value::Object(_) => query.push(pair(name, &flatten(value, ","))),
+            Value::Array(items) if explode => {
+                query.extend(items.iter().map(|item| pair(name, &text(item))));
+            }
+            _ => {
+                let delimiter = match (style, format) {
+                    ("spaceDelimited", _) | (_, "ssv") => " ",
+                    ("pipeDelimited", _) | (_, "pipes") => "|",
+                    (_, "tsv") => "\t",
+                    _ => ",",
+                };
+                query.push(pair(name, &flatten(value, delimiter)));
+            }
+        }
+    }
+}
+
+/// A JSON or text body, with the content type the engine does not set by itself.
+fn raw_body(headers: &mut Map<String, Value>, value: Value, content_type: &str) -> Value {
+    if is_json(content_type) {
+        // `json` sends application/json; a vendor type (+json, a charset) is said.
+        if content_type != "application/json" {
+            default_header(headers, "Content-Type", content_type);
+        }
+        json!({"json": value})
+    } else {
+        default_header(headers, "Content-Type", content_type);
+        Value::String(text(&value))
+    }
+}

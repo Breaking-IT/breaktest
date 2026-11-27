@@ -9,7 +9,7 @@ the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index
 passes `bt check`.
 
 Studio’s **Import** dialog accepts HAR recordings, curl commands, JMeter plans, NeoLoad
-projects and k6 scripts. A NeoLoad project (its `.nlp` file, its folder, or a ZIP export)
+projects, k6 scripts and OpenAPI documents. A NeoLoad project (its `.nlp` file, its folder, or a ZIP export)
 converts like a JMeter plan: each User Path becomes a flow, containers transactions, page
 resources parallel requests, shared containers functions the flows call, If/While/Switch
 conditions, loops, forks and multipart uploads their TypeScript counterparts, WebSocket
@@ -34,6 +34,22 @@ header extractions, and text-only JSON selectors into the request. JavaScript th
 a typed JSON value can still read the response directly. A failed imported k6 check counts
 as a failed request in BreakTest reports. An optional extraction can return no value. To create a standalone TypeScript project from the
 command line, use `bt import-k6 script.js --out converted.ts`.
+
+An OpenAPI 3.x or Swagger 2.0 document (JSON) imports as request functions, not as a flow:
+each operation becomes `export async function <operationId>(vu: VU)` with one request, in a
+module per tag in `api/<document>/`, and `breaktest.config.ts` imports each module
+(`import "./api/shop/pets";`) so Studio lists the functions under Functions. Import a
+function into a flow and call it with `await listPets(vu)`. Values are samples: the
+document's examples, defaults and enums where it has them, and otherwise placeholders that
+are the same for the same field in every request (`sample_petId_…`, a fixed number), so one
+search finds every use to replace with real data. Path parameters are filled in, query
+parameters are a `query` object (in the path when a name repeats), JSON, form and text
+bodies are built from the schema, and the request's `name` is the operation
+(`GET /pets/{petId}`). A file to upload or a body in another media type is left to do,
+marked `TODO(bt import)` above the function. The requests are sent to the profile's
+`http.baseUrl`; a new project (`bt import-openapi api.json`) takes the document's server,
+and `bt import-openapi api.json --into <project>` adds the functions to a project without
+changing its profiles. A document in YAML has to be converted to JSON first.
 
 ## Project layout
 

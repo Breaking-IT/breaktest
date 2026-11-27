@@ -11,6 +11,7 @@
   import k6Icon from "../assets/import/k6.svg";
   import jmeterIcon from "../assets/import/jmeter.png";
   import neoloadIcon from "../assets/import/neoload.png";
+  import openapiIcon from "../assets/import/openapi.svg";
   import stores from "./recorder-stores.json";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { groupHosts, groupSelection } from "./host-groups";
@@ -153,7 +154,7 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "jmx" | "neoload" | "k6" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "neoload" | "k6" | "openapi" | "curl" | "record">("har");
 
   let k6Path = $state("");
   async function chooseK6() {
@@ -173,6 +174,21 @@
       if (!k6Project) return;
       if (beforeImport && !(await beforeImport())) return;
       const result = await api.k6Import(k6Path, k6Project);
+      onImported(result.path, result.notes);
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  // An OpenAPI document: its operations become request functions, in the open project or a
+  // new one beside the document.
+  async function chooseOpenApi() {
+    busy = true;
+    problem = "";
+    try {
+      const file = await api.pickOpenApi();
+      if (!file) return;
+      if (project && beforeImport && !(await beforeImport())) return;
+      const result = await api.openapiImport(file, project ?? undefined);
       onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
@@ -424,6 +440,7 @@
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
           <button role="tab" class:on={source === "neoload"} aria-selected={source === "neoload"} onclick={() => ((source = "neoload"), (problem = ""))} disabled={busy || !!recordingAt}><img src={neoloadIcon} alt="" width="18" height="18" /> NeoLoad project</button>
           <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}><img src={k6Icon} alt="" width="18" height="18" /> k6 script</button>
+          <button role="tab" class:on={source === "openapi"} aria-selected={source === "openapi"} onclick={() => ((source = "openapi"), (problem = ""))} disabled={busy || !!recordingAt}><img src={openapiIcon} alt="" width="18" height="18" /> OpenAPI / Swagger</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={busy || !!recordingAt}>Paste curl</button>
           <button role="tab" disabled={busy} class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
         </div>
@@ -454,6 +471,8 @@
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "neoload"}
         <p>{project ? "Add the User Paths of a NeoLoad project, as a .zip export or its .nlp file, to the open project as flows." : "Convert the User Paths of a NeoLoad project, as a .zip export or its .nlp file, into flows of a BreakTest project beside it."}</p>
+      {:else if step === 1 && source === "openapi"}
+        <p>{project ? "Add the operations of an OpenAPI 3 or Swagger 2 document (JSON) to the open project as request functions with sample values, one module per tag. Call them from your flows." : "Make a BreakTest project beside an OpenAPI 3 or Swagger 2 document (JSON), with its operations as request functions with sample values, one module per tag."}</p>
       {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
@@ -652,6 +671,8 @@
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "neoload"}
         <button class="primary" onclick={chooseNeoLoad}>Choose NeoLoad project…</button>
+      {:else if source === "openapi"}
+        <button class="primary" onclick={chooseOpenApi} disabled={busy}>{busy ? "Importing…" : "Choose OpenAPI document…"}</button>
       {:else if source === "curl"}
         <button class="primary" onclick={finishCurl} disabled={busy || !curlCount || (!onCurl && !curlOut.trim())}>{busy ? "Importing…" : onCurl ? "Add requests" : "Create project"}</button>
       {:else if step < 3}

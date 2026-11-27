@@ -444,6 +444,48 @@ async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImporte
     .map_err(|e| format!("the conversion stopped: {e}"))?
 }
 
+#[derive(serde::Serialize)]
+struct OpenApiImported {
+    /// The first module of request functions in an open project, or the new project's
+    /// configuration.
+    path: String,
+    notes: Vec<String>,
+}
+
+/// Adds the request functions of an OpenAPI or Swagger JSON document to the supplied project,
+/// or makes a project of them beside the document from the start screen.
+#[tauri::command]
+async fn openapi_import(path: String, manifest: Option<String>) -> Result<OpenApiImported, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = Path::new(&path);
+        let (imported, open) = match manifest {
+            Some(manifest) => {
+                let imported =
+                    bt_import::openapi::project::import_into(source, Path::new(&manifest))?;
+                // The path as Studio knows the project, not its canonical form.
+                let open = Path::new(&manifest)
+                    .parent()
+                    .zip(imported.modules.first())
+                    .map(|(root, module)| root.join(module));
+                (imported, open)
+            }
+            None => (
+                bt_import::openapi::project::import(source, &bt_import::folder_beside(source))?,
+                None,
+            ),
+        };
+        Ok(OpenApiImported {
+            path: open
+                .unwrap_or_else(|| imported.config.clone())
+                .to_string_lossy()
+                .into_owned(),
+            notes: imported.notes,
+        })
+    })
+    .await
+    .map_err(|e| format!("the conversion stopped: {e}"))?
+}
+
 fn convert_jmx(path: &str) -> Result<JmxImported, String> {
     let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
     Ok(JmxImported {
@@ -988,6 +1030,7 @@ fn main() {
             record::record_stop,
             record::record_cancel,
             jmx_import,
+            openapi_import,
             k6_import,
             export_pack,
             translate::translate_script,

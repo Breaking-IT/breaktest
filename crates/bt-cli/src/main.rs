@@ -49,6 +49,10 @@ enum Command {
     ImportNeoLoad(import::ImportNeoLoad),
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6(import::ImportK6),
+    /// Create a TypeScript project from an OpenAPI or Swagger JSON document, or add to one:
+    /// each operation becomes a request function with sample values, in a module per tag.
+    #[command(name = "import-openapi")]
+    ImportOpenapi(import::ImportOpenapi),
     /// Record a TypeScript project through a local proxy. Set the browser's HTTP and HTTPS proxy to
     /// 127.0.0.1:<port> and trust the certificate authority it prints. Type a transaction name
     /// and Enter to start a transaction; `stop`, Ctrl+D or Ctrl+C ends the recording, which is
@@ -84,6 +88,7 @@ fn main() -> ExitCode {
         Command::ImportJmx(command) => command.run(format),
         Command::ImportNeoLoad(command) => command.run(format),
         Command::ImportK6(command) => command.run(format),
+        Command::ImportOpenapi(command) => command.run(format),
         Command::Record(command) => command.run(format),
         Command::Pack(command) => command.run(format),
         Command::Schema(command) => command.run(),

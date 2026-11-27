@@ -1,0 +1,249 @@
+//! Writes an OpenAPI document's request functions into a TypeScript project: one module per
+//! tag in `api/<document>/`, each imported by `breaktest.config.ts` so the project knows them.
+
+use super::{Converted, Group};
+use crate::Error;
+use crate::har_project::write_all;
+use bt_codegen::config::{Config, Edits};
+use serde_json::{Map, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// What an OpenAPI import added to a project.
+#[derive(Debug)]
+pub struct Imported {
+    /// The project's `breaktest.config.ts`.
+    pub config: PathBuf,
+    /// The folder of the modules, `api/<document>`.
+    pub folder: PathBuf,
+    /// The modules, by their path in the project.
+    pub modules: Vec<String>,
+    /// How many request functions they hold.
+    pub functions: usize,
+    /// What to know or do after the import.
+    pub notes: Vec<String>,
+}
+
+/// A lower-case name for a file or folder: letters, digits and dashes.
+fn slug(name: &str, fallback: &str) -> String {
+    let mut slug = String::new();
+    for c in name.chars().take(48) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() { fallback } else { slug }.to_owned()
+}
+
+/// The first of `name`, `name-2`, … that `taken` does not hold.
+fn free(name: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    std::iter::once(name.to_owned())
+        .chain((2..).map(|n| format!("{name}-{n}")))
+        .find(|candidate| !taken(candidate))
+        .expect("a free name")
+}
+
+/// The module of a group's functions, each with what the document says about its operation.
+fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
+    let transactions: Map<String, serde_json::Value> = group
+        .operations
+        .iter()
+        .map(|op| {
+            (
+                op.function.clone(),
+                json!({"steps": [{"request": op.request}]}),
+            )
+        })
+        .collect();
+    let plan = json!({"version": 3, "name": title, "shared": {"transactions": transactions}});
+    let emitted = bt_codegen::emit_files(
+        &bt_codegen::ir::decode(&plan)?,
+        &bt_codegen::Hints::default(),
+        "api",
+    )?;
+    let (_, mut code) = emitted
+        .modules
+        .into_iter()
+        .find(|(path, _)| path == "api/shared.ts")
+        .ok_or("the OpenAPI document gave no request function")?;
+    for op in &group.operations {
+        let head = format!("export async function {}(vu: VU)", op.function);
+        let at = code
+            .find(&head)
+            .ok_or_else(|| format!("the function {} was not written", op.function))?;
+        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut comment = format!("/** {}", op.label);
+        let summary = one_line(&op.summary);
+        if !summary.is_empty() {
+            comment.push_str(&format!(": {}", summary.replace("*/", "* /")));
+        }
+        comment.push_str(" */\n");
+        for todo in &op.todo {
+            comment.push_str(&format!("// TODO(bt import): {}\n", one_line(todo)));
+        }
+        code.insert_str(at, &comment);
+    }
+    Ok(format!(
+        "// {}: {} request{} imported from {source}, with sample values.\n{code}",
+        group.name,
+        group.operations.len(),
+        if group.operations.len() == 1 { "" } else { "s" },
+    ))
+}
+
+/// Adds the request functions of the OpenAPI document `source` to the project of `manifest`.
+pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
+    let config_path = manifest
+        .canonicalize()
+        .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
+    add(source, &config_path, false)
+}
+
+/// Creates the project `out`, which must not exist, with the request functions of the OpenAPI
+/// document `source`: the starter project, sending to the document's server.
+pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
+    if out.exists() {
+        return Err(Error::AlreadyExists {
+            path: out.to_owned(),
+            detail: "exists; give a new folder",
+        });
+    }
+    // Read first: a document that does not convert leaves no folder behind.
+    let converted = read(source)?;
+    let mut config = bt_codegen::starter::config(&converted.title)?;
+    if let Some(server) = &converted.server {
+        config = config.replacen(
+            "\"http://localhost\"",
+            &bt_plan::ts_syntax::quote(server),
+            1,
+        );
+    }
+    let io = |e: std::io::Error| format!("cannot create {}: {e}", out.display());
+    fs::create_dir_all(out.join("flows")).map_err(io)?;
+    let config_path = out.join(bt_plan::typescript::MANIFEST);
+    let written = fs::write(
+        out.join(bt_codegen::starter::FLOW_FILE),
+        bt_codegen::starter::flow()?,
+    )
+    .and_then(|()| fs::write(&config_path, config))
+    .map_err(io)
+    .map_err(Error::from)
+    .and_then(|()| add(source, &config_path, true));
+    match written {
+        Ok(imported) => {
+            bt_plan::editor_support::enable(out)?;
+            Ok(imported)
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(out);
+            Err(error)
+        }
+    }
+}
+
+fn read(source: &Path) -> Result<Converted, Error> {
+    let name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "the OpenAPI document".into());
+    let text =
+        fs::read_to_string(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    Ok(super::convert(&text, &name)?)
+}
+
+fn add(source: &Path, config_path: &Path, new: bool) -> Result<Imported, Error> {
+    let root = config_path.parent().ok_or("the project has no folder")?;
+    let converted = read(source)?;
+    let original = fs::read_to_string(config_path)
+        .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
+    let target = Config::read(&original)?;
+    let file = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let namespace = free(&slug(&stem, "openapi"), |name| {
+        root.join("api").join(name).exists()
+    });
+    let folder = format!("api/{namespace}");
+    let mut taken = BTreeSet::new();
+    let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut modules = Vec::new();
+    for group in &converted.groups {
+        let name = free(&slug(&group.name, "endpoints"), |name| taken.contains(name));
+        taken.insert(name.clone());
+        let path = format!("{folder}/{name}.ts");
+        writes.push((
+            root.join(&path),
+            module(group, &converted.title, &file)?.into_bytes(),
+        ));
+        modules.push(path);
+    }
+    // The configuration imports each module, as it does a functions file made in Studio: a
+    // module nothing imports is not part of the project.
+    let imports: Vec<String> = modules
+        .iter()
+        .map(|path| format!("import \"./{}\";", path.trim_end_matches(".ts")))
+        .collect();
+    let mut edits = Edits::default();
+    edits.insert(target.add_import(&imports.join("\n")));
+    let updated = edits.apply(&original)?;
+
+    let written = write_all(&writes)?;
+    let finish = (|| -> Result<(), String> {
+        let buffers = bt_plan::load::Buffers::from([(config_path.to_path_buf(), updated.clone())]);
+        bt_plan::typescript::prepare_buffers(config_path, buffers).map_err(|issues| {
+            issues
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        if fs::read_to_string(config_path).map_err(|e| e.to_string())? != original {
+            return Err("the project configuration changed during the import".into());
+        }
+        fs::write(config_path, &updated).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = finish {
+        written.undo();
+        return Err(format!("the OpenAPI document was not added: {error}").into());
+    }
+
+    let functions = converted.operations().count();
+    let mut notes = vec![format!(
+        "{functions} request function{} in {} module{} in {folder}, one per tag; call one from a flow with `await name(vu)`",
+        if functions == 1 { "" } else { "s" },
+        modules.len(),
+        if modules.len() == 1 { "" } else { "s" },
+    )];
+    notes.push(match (&converted.server, new) {
+        (Some(server), true) => format!("the profile `local` sends to {server}, the document's server"),
+        (Some(server), false) => format!(
+            "the document's server is {server}; the requests are sent to the `http.baseUrl` of the profile they run with"
+        ),
+        (None, _) => "the document names no server; set `http.baseUrl` in the profile to where the API is".into(),
+    });
+    notes.push(
+        "values are samples (the document's examples, or `sample_…` placeholders that are the same for the same field everywhere): replace them with real data"
+            .into(),
+    );
+    for op in converted.operations() {
+        for todo in &op.todo {
+            notes.push(format!("{} (`{}`): {todo}", op.label, op.function));
+        }
+    }
+    Ok(Imported {
+        config: config_path.to_path_buf(),
+        folder: root.join(&folder),
+        modules,
+        functions,
+        notes,
+    })
+}
