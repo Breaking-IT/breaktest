@@ -708,11 +708,18 @@ fn what_the_third_review_found_holds() {
     let either = json!({"properties": {"note": {"type": "string"}}, "oneOf": [{"$ref": "#/components/schemas/User", "example": {"name": "Ada"}}]});
     let user = json!({"User": {"type": "object", "properties": {"name": {"type": "string"}}}});
     assert_eq!(json_body(either, None, user), json!({"name": "Ada"}));
-    // Properties beside the body's `$ref` are the body's.
+    // Properties beside a `$ref` (OpenAPI 3.1) are not sampled, and that is said.
     let beside = json!({"$ref": "#/components/schemas/Base", "properties": {"tenantId": {"type": "string", "example": "t1"}}});
+    let op = only(with(
+        json!({"requestBody": {"content": {"application/json": {"schema": beside}}}}),
+        json!({"Base": {"type": "object"}}),
+    ));
+    assert_eq!(op.request["body"]["json"], json!({}));
     assert_eq!(
-        json_body(beside, None, json!({"Base": {"type": "object"}})),
-        json!({"tenantId": "t1"})
+        op.todo,
+        [
+            "`body` has schema keywords beside its `$ref` (#/components/schemas/Base) that the sample does not apply: check its fields"
+        ]
     );
     // A read-only field stays out when a later `allOf` part knows nothing of it.
     let parts = json!({"allOf": [
@@ -754,4 +761,70 @@ fn what_the_third_review_found_holds() {
         ),
         json!(0.07)
     );
+}
+
+#[test]
+fn what_the_fourth_review_found_holds() {
+    // Parameters join a server's own query.
+    let gateway = only(
+        json!({"openapi": "3.0.0", "servers": [{"url": "https://api.example/gateway?route="}], "paths": {"/pets": {"get": {"parameters": [
+            {"name": "tag", "in": "query", "example": ["a", "b"], "schema": {"type": "array"}},
+            {"name": "q", "in": "query", "example": "x"}
+        ]}}}}),
+    );
+    assert_eq!(
+        gateway.request["path"],
+        "/gateway?route=/pets&tag=a&tag=b&q=x"
+    );
+    assert!(gateway.request.get("query").is_none());
+    // An example on a schema between the alternative and its target is complete.
+    let either = json!({"properties": {"note": {"type": "string"}}, "oneOf": [{"$ref": "#/components/schemas/Alias"}]});
+    let schemas = json!({
+        "Alias": {"$ref": "#/components/schemas/User", "example": {"name": "Ada"}},
+        "User": {"type": "object", "properties": {"name": {"type": "string"}}}
+    });
+    assert_eq!(json_body(either, None, schemas), json!({"name": "Ada"}));
+    // A read-only field inside an example's object stays out after a part that says nothing.
+    let parts = json!({"allOf": [
+        {"properties": {"profile": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}}},
+        {"type": "object"}
+    ]});
+    assert_eq!(
+        json_body(
+            parts,
+            Some(json!({"profile": {"id": 7, "name": "Ada"}})),
+            json!({})
+        ),
+        json!({"profile": {"name": "Ada"}})
+    );
+    // A large example is worked through to its end: every read-only field is taken out.
+    let items: Vec<_> = (0..8000).map(|_| json!({"id": 7})).collect();
+    let list = json!({"type": "array", "example": items, "items": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}});
+    let body = json_body(list, None, json!({}));
+    assert_eq!(body.as_array().unwrap().len(), 8000);
+    assert!(
+        body.as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item == &json!({}))
+    );
+    // Examples of parameters and bodies count too: one that is too large is left out.
+    let values: Vec<u32> = (0..30_000).collect();
+    let big = only(with(
+        json!({"requestBody": {"content": {"application/json": {"example": {"values": values}, "schema": {"type": "object"}}}}}),
+        json!({}),
+    ));
+    assert!(
+        big.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        big.todo
+    );
+    assert_eq!(big.request["body"]["json"], json!({}));
+    // OpenAPI 3.0: what stands beside a `$ref` is ignored, without a remark.
+    let old = only(
+        json!({"openapi": "3.0.3", "paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"schema":
+        {"$ref": "#/components/schemas/Base", "properties": {"tenantId": {"type": "string"}}}}}}}}}, "components": {"schemas": {"Base": {"type": "object"}}}}),
+    );
+    assert_eq!(old.request["body"]["json"], json!({}));
+    assert!(old.todo.is_empty());
 }

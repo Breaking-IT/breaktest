@@ -81,6 +81,9 @@ pub fn convert(text: &str, name: &str) -> Result<Converted, String> {
         swagger,
         samples: sample::Samples::default(),
         names: BTreeSet::new(),
+        modern: document["openapi"]
+            .as_str()
+            .is_some_and(|version| version.starts_with("3.1")),
         budget: BUDGET,
         cut: false,
         pending: Vec::new(),
@@ -129,6 +132,8 @@ struct Converter<'a> {
     samples: sample::Samples,
     /// The function names given out.
     names: BTreeSet<String>,
+    /// OpenAPI 3.1, where a schema's `$ref` does not replace what stands beside it.
+    modern: bool,
     /// How many more values the samples of the current operation may hold, and whether one
     /// ended there.
     budget: usize,
@@ -394,11 +399,18 @@ impl<'a> Converter<'a> {
     ) -> Result<Value, String> {
         // A schema whose parts share components can grow far beyond its depth: the sample
         // ends where it would become too large to be one.
-        if depth > DEPTH || self.budget == 0 {
-            self.cut |= self.budget == 0;
+        if depth > DEPTH {
             return Ok(supplied.cloned().unwrap_or(Value::Null));
         }
-        self.budget -= 1;
+        // A value the document supplied was counted where it came in (`afford`), and is
+        // worked through to its end; a value to make up counts here.
+        if supplied.is_none() {
+            if self.budget == 0 {
+                self.cut = true;
+                return Ok(Value::Null);
+            }
+            self.budget -= 1;
+        }
         if let Some(reference) = schema["$ref"].as_str() {
             // OpenAPI 3.1 reads the keywords beside a `$ref` too: its example or default
             // is this use's value.
@@ -422,14 +434,20 @@ impl<'a> Converter<'a> {
                 field,
             );
             refs.remove(reference);
-            // Properties and parts beside the `$ref` are the object's too.
-            let beside = schema.get("properties").is_some() || schema.get("allOf").is_some();
-            return match value? {
-                value @ Value::Object(_) if beside => {
-                    self.object(schema, Some(value), local.is_none(), refs, depth, field)
+            // OpenAPI 3.1 lets a schema say more beside its `$ref`; that is not sampled.
+            if self.modern
+                && ["properties", "allOf", "oneOf", "anyOf", "items", "type"]
+                    .iter()
+                    .any(|keyword| schema.get(keyword).is_some())
+            {
+                let note = format!(
+                    "`{field}` has schema keywords beside its `$ref` ({reference}) that the sample does not apply: check its fields"
+                );
+                if !self.pending.contains(&note) {
+                    self.pending.push(note);
                 }
-                value => Ok(value),
-            };
+            }
+            return value;
         }
         let own = self
             .example(schema)
@@ -448,9 +466,7 @@ impl<'a> Converter<'a> {
             if let Some(first) = schema[choice].get(0) {
                 let chosen = self.sample(first, explicit.as_ref(), refs, depth + 1, field)?;
                 // An example of the whole object, here or on the alternative, is complete.
-                let whole = |node: &Value| self.example(node).is_some_and(|e| e.is_object());
-                let given =
-                    explicit.is_some() || whole(first) || self.resolve(first).is_ok_and(whole);
+                let given = explicit.is_some() || self.has_object_example(first);
                 // What the schema says beside its alternatives holds for each of them.
                 return if composed && chosen.is_object() {
                     self.object(schema, Some(chosen), !given, refs, depth, field)
@@ -517,6 +533,32 @@ impl<'a> Converter<'a> {
         Ok(Value::Array(items))
     }
 
+    /// Whether the schema, or one it refers to along its `$ref`s, has an object as example.
+    fn has_object_example(&self, mut node: &'a Value) -> bool {
+        for _ in 0..DEPTH {
+            if self
+                .example(node)
+                .is_some_and(|example| example.is_object())
+            {
+                return true;
+            }
+            match node["$ref"]
+                .as_str()
+                .map(|reference| self.reference(reference))
+            {
+                Some(Ok(next)) => node = next,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// An example of a parameter or a body, counted like any other; one too large to count
+    /// is left out, and the sample is made from the schema and marked as cut short.
+    fn supplied(&mut self, example: Option<Value>) -> Option<Value> {
+        example.filter(|example| self.afford(example))
+    }
+
     /// Counts a value the document supplies against what a request's samples may hold.
     /// False, with the sample marked as cut short, when it no longer fits.
     fn afford(&mut self, value: &Value) -> bool {
@@ -530,7 +572,6 @@ impl<'a> Converter<'a> {
         // A scalar is the call that reads it, which is counted already.
         let cost = size(value) - 1;
         if cost > self.budget {
-            self.budget = 0;
             self.cut = true;
             return false;
         }
@@ -562,7 +603,8 @@ impl<'a> Converter<'a> {
         for part in schema["allOf"].as_array().into_iter().flatten() {
             match self.sample(part, given, refs, depth + 1, field)? {
                 Value::Object(fields) => {
-                    if let Some(Value::Object(example)) = given {
+                    let example = given.and_then(Value::as_object);
+                    if let Some(example) = example {
                         removed.extend(
                             example
                                 .keys()
@@ -570,7 +612,14 @@ impl<'a> Converter<'a> {
                                 .cloned(),
                         );
                     }
-                    value.extend(fields);
+                    for (name, field) in fields {
+                        // A part that left a field of the example as it was says nothing
+                        // about it: what an earlier part made of it stays.
+                        let untouched = example.is_some_and(|e| e.get(&name) == Some(&field));
+                        if !untouched || !value.contains_key(&name) {
+                            value.insert(name, field);
+                        }
+                    }
                 }
                 // allOf also wraps scalar and enum references, especially in .NET APIs.
                 other if schema.get("properties").is_none() => return Ok(other),
@@ -630,6 +679,7 @@ impl<'a> Converter<'a> {
 
     fn parameter_value(&mut self, parameter: &'a Value, name: &str) -> Result<Value, String> {
         let supplied = self.example(parameter);
+        let supplied = self.supplied(supplied);
         let Some((kind, media)) = parameter["content"]
             .as_object()
             .and_then(|content| content.iter().next())
@@ -639,7 +689,13 @@ impl<'a> Converter<'a> {
             return self.sample(schema, supplied.as_ref(), &mut HashSet::new(), 0, name);
         };
         // A content parameter is one value in its media type, such as JSON in a query string.
-        let supplied = supplied.or_else(|| self.example(media));
+        let supplied = match supplied {
+            Some(supplied) => Some(supplied),
+            None => {
+                let example = self.example(media);
+                self.supplied(example)
+            }
+        };
         let value = self.sample(
             &media["schema"],
             supplied.as_ref(),
@@ -827,6 +883,7 @@ impl<'a> Converter<'a> {
                 } else {
                     let schema = self.resolve(&media["schema"])?;
                     let supplied = self.example(media);
+                    let supplied = self.supplied(supplied);
                     // The schema as written: what stands beside its `$ref` counts.
                     let value = self.sample(
                         &media["schema"],
@@ -889,17 +946,23 @@ impl<'a> Converter<'a> {
         }
         // The query is an object of its own, unless a name occurs twice (a list sent as
         // repeated parameters), which only the path can say.
+        let base = self.base_path(item, operation);
         let names: HashSet<&String> = query.iter().map(|(name, _)| name).collect();
-        let in_path = names.len() < query.len();
+        // A server URL with a query of its own takes the parameters after it.
+        let joined = base.contains('?');
+        let in_path = names.len() < query.len() || joined;
         let written: Vec<String> = query
             .iter()
             .filter(|_| in_path)
             .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
             .collect();
         let target = format!(
-            "{}{sent}{}{}",
-            self.base_path(item, operation),
-            if written.is_empty() { "" } else { "?" },
+            "{base}{sent}{}{}",
+            match (written.is_empty(), joined) {
+                (true, _) => "",
+                (false, true) => "&",
+                (false, false) => "?",
+            },
             written.join("&")
         );
         let mut request = json!({"name": label, "method": method.to_uppercase()});
