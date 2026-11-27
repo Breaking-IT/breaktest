@@ -624,8 +624,9 @@ impl<'a> Converter<'a> {
             .iter()
             .find(|(_, target)| refs.contains(target))
             .map(|(key, _)| (*key).clone());
-        // A discriminator property this schema marks read-only is not sent, named or not.
-        let property = property.filter(|property| {
+        // A discriminator property this schema marks read-only is not sent: the mapping
+        // still says which schema is sampled, but the name is not written.
+        let named = property.filter(|property| {
             let declared = &schema["properties"][*property];
             let read_only = |node: &Value| node["readOnly"].as_bool() == Some(true);
             !read_only(declared) && !self.resolve(declared).is_ok_and(read_only)
@@ -648,7 +649,7 @@ impl<'a> Converter<'a> {
             let given = self
                 .reference(reference)
                 .is_ok_and(|target| self.has_object_example(target));
-            if !given {
+            if !given && named == Some(property) {
                 name_in(&mut value, property, key);
             }
             return Ok(value);
@@ -670,7 +671,7 @@ impl<'a> Converter<'a> {
                 // Last, so nothing made up beside it stands in its place: the alternative
                 // sampled, by its name in the discriminator's mapping.
                 if !given
-                    && let Some(property) = property
+                    && let Some(property) = named
                     && let Some(reference) = first["$ref"].as_str()
                     && let Some((key, _)) = mapping.iter().find(|(_, target)| target == reference)
                 {
@@ -700,7 +701,7 @@ impl<'a> Converter<'a> {
             let fill = explicit.is_none();
             let mut value = self.object(schema, explicit, fill, refs, depth, field)?;
             // The schema this one was reached through, by its name in the mapping.
-            if fill && let (Some(property), Some(key)) = (property, inside) {
+            if fill && let (Some(property), Some(key)) = (named, inside) {
                 name_in(&mut value, property, &key);
             }
             // An object made up under such alternatives has all the fields, and says so.
@@ -1469,13 +1470,19 @@ impl<'a> Converter<'a> {
                 .map(|(host, scheme)| format!("{scheme}://{host}"))
         } else {
             let servers = self.servers(item, operation);
-            origin(&self.server_url(servers)).or_else(|| {
-                // A server of the operation's own that is a path is at the host the
-                // document is at, which need not be the server the document names.
-                let its_own =
-                    servers.is_array() && !std::ptr::eq(servers, &self.document["servers"]);
-                self.location.clone().filter(|_| its_own)
-            })
+            let written = self.server_url(servers);
+            // A server of the operation's own that is a path is at the host the document
+            // is at, which need not be the server the document names.
+            let its_own = servers.is_array() && !std::ptr::eq(servers, &self.document["servers"]);
+            let own = origin(&written).or_else(|| self.location.clone().filter(|_| its_own));
+            if own.is_none() && its_own {
+                // Read from a file, or from a host that cannot be addressed: where that
+                // is, is not known, and the request goes to the profile's address.
+                todo.push(format!(
+                    "this operation has a server of its own given as a path (`{written}`), relative to where the document is served, which is not known here: check that the profile's address is the right host for it"
+                ));
+            }
+            own
         };
         match own {
             // Compared with the server the document names: where it was fetched from is only

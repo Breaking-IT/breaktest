@@ -1403,6 +1403,24 @@ fn a_document_from_a_url_is_where_it_was_fetched_and_keeps_no_secrets() {
     assert_eq!(requests[0]["url"], "https://docs.example/internal/health");
     assert_eq!(requests[1]["url"], "https://docs.example/internal/ping");
     assert_eq!(requests[2]["path"], "/plain");
+    // Without a known location (a file, or a host that cannot be addressed) such a path
+    // goes to the profile's address, and the function says to check it.
+    let unknown = bt_import::openapi::convert(
+        &json!({"openapi": "3.0.4", "servers": [{"url": "https://prod.example/v1"}], "paths": {
+            "/orders": {"post": {"servers": [{"url": "/internal"}]}}
+        }})
+        .to_string(),
+        "api.json",
+    )
+    .unwrap();
+    let order = &unknown.groups[0].operations[0];
+    assert_eq!(order.request["path"], "/internal/orders");
+    assert_eq!(order.todo.len(), 1);
+    assert!(
+        order.todo[0].contains("a server of its own given as a path (`/internal`)"),
+        "{:?}",
+        order.todo
+    );
     // A URL that cannot be taken apart gives nothing of its text to a name.
     assert_eq!(
         names(Path::new("http://docs.123/openapi?token=abc")),
@@ -1466,6 +1484,20 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
         schemas.clone(),
     ));
     assert_eq!(filter.request["query"]["filter"], "{\"lives\":9}");
+    // A read-only discriminator still says which schema is sampled; only its name is not sent.
+    let unnamed = json!({"type": "object", "properties": {"kind": {"type": "string", "readOnly": true}},
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Exampled"}}});
+    assert_eq!(
+        json_body(
+            unnamed,
+            None,
+            json!({"Exampled": {"type": "object", "example": {"lives": 9}}})
+        ),
+        json!({"lives": 9})
+    );
+    let made = json!({"type": "object", "properties": {"kind": {"type": "string", "readOnly": true}},
+        "discriminator": {"propertyName": "kind", "mapping": {"cat": "Cat"}}});
+    assert_eq!(json_body(made, None, schemas.clone()), json!({"lives": 9}));
     // An example that names one of the mapping's keys keeps its own.
     let named = json!({"oneOf": [{"$ref": "#/components/schemas/Named"}],
         "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/components/schemas/Named", "feline": "#/components/schemas/Named"}}});
