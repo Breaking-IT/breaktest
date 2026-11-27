@@ -170,7 +170,19 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     // A failure takes back what this import wrote, file by file, and each folder only when
     // nothing else is in it: whatever another put in the staging folder stays, with it.
     let take_back = |modules: &[String], starter: crate::har_project::Written| {
-        for module in modules {
+        // Only through folders that are still folders: one that was made a link since
+        // leads somewhere else, and nothing there is this import's.
+        let folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        let ours = |file: &Path| {
+            file.ancestors()
+                .skip(1)
+                .take_while(|parent| parent.starts_with(&staging))
+                .all(folder)
+        };
+        if !ours(&building.join(bt_codegen::starter::FLOW_FILE)) {
+            return;
+        }
+        for module in modules.iter().filter(|module| ours(&building.join(module))) {
             let file = building.join(module);
             let _ = fs::remove_file(&file);
             // `api/<document>`, then `api`.
