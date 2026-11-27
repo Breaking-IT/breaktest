@@ -973,12 +973,12 @@ impl<'a> Converter<'a> {
         for part in schema["allOf"].as_array().into_iter().flatten() {
             self.strip(value, part, depth + 1);
         }
-        // The one alternative that was sampled: `oneOf` before `anyOf`.
-        let sampled = self
-            .alternative(schema, "oneOf")
-            .or_else(|| self.alternative(schema, "anyOf"));
-        if let Some(first) = sampled {
-            self.strip(value, first, depth + 1);
+        // Under both keywords: a value satisfies an alternative of each, and a field either
+        // marks read-only is not sent. What that costs is this value's own allowance.
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = self.alternative(schema, choice) {
+                self.strip(value, first, depth + 1);
+            }
         }
         match value {
             Value::Object(fields) => {
@@ -1085,15 +1085,14 @@ impl<'a> Converter<'a> {
         let Ok(schema) = self.resolve(node) else {
             return false;
         };
-        // The one alternative that was sampled (`oneOf` before `anyOf`), and then what the
-        // schema says beside it.
-        let sampled = self
-            .alternative(schema, "oneOf")
-            .or_else(|| self.alternative(schema, "anyOf"));
-        if let Some(first) = sampled
-            && self.is_file(first, name, find_property, depth + 1)
-        {
-            return true;
+        // Under both keywords, as the read-only pass looks, and then what the schema says
+        // beside them.
+        for choice in ["oneOf", "anyOf"] {
+            if let Some(first) = self.alternative(schema, choice)
+                && self.is_file(first, name, find_property, depth + 1)
+            {
+                return true;
+            }
         }
         if find_property {
             if self.is_file(&schema["properties"][name], name, false, depth + 1) {
@@ -1117,6 +1116,10 @@ impl<'a> Converter<'a> {
     }
 
     fn parameter_value(&mut self, parameter: &'a Value, name: &str) -> Result<Value, String> {
+        // Each value is made with allowances of its own, as it is cleaned with one: what
+        // one parameter's schema costs is not taken from the next, or from the body.
+        self.steps = STEPS;
+        self.budget = BUDGET;
         let supplied = self.example(parameter);
         let supplied = self.supplied(supplied);
         let Some((kind, media)) = parameter["content"]
@@ -1367,6 +1370,8 @@ impl<'a> Converter<'a> {
                     // OpenAPI 3.2: a media type may be a reference itself.
                     let media = self.resolve(media)?;
                     let schema = self.resolve(&media["schema"])?;
+                    self.steps = STEPS;
+                    self.budget = BUDGET;
                     let supplied = self.example(media);
                     let supplied = self.supplied(supplied);
                     // The schema as written: what stands beside its `$ref` counts.

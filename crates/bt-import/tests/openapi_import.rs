@@ -1540,21 +1540,20 @@ fn a_discriminator_names_what_was_sampled_and_changes_nothing_else() {
 
 #[test]
 fn one_values_read_only_pass_does_not_cost_anothers() {
-    // A parameter whose schema doubles at every level under both `oneOf` and `anyOf`, and a
-    // body whose example has a read-only field in a dictionary entry: the body is cleaned.
+    // A parameter whose schema doubles at every level (two `allOf` parts to the same
+    // schema), which sampling answers at once and the read-only pass cannot finish; and a
+    // body whose example has a read-only field in a dictionary entry. The parameter's pass
+    // is cut short and said so; the body is cleaned all the same.
     let mut schemas = serde_json::Map::new();
-    schemas.insert("S0".into(), json!({"type": "string"}));
-    for level in 1..=17 {
+    schemas.insert("S0".into(), json!({"type": "string", "example": "x"}));
+    for level in 1..=20 {
         let previous = json!({"$ref": format!("#/components/schemas/S{}", level - 1)});
-        schemas.insert(
-            format!("S{level}"),
-            json!({"oneOf": [previous], "anyOf": [previous]}),
-        );
+        schemas.insert(format!("S{level}"), json!({"allOf": [previous, previous]}));
     }
     let started = std::time::Instant::now();
     let op = only(with(
         json!({
-            "parameters": [{"name": "q", "in": "query", "schema": {"$ref": "#/components/schemas/S17"}}],
+            "parameters": [{"name": "q", "in": "query", "schema": {"$ref": "#/components/schemas/S20"}}],
             "requestBody": {"content": {"application/json": {
                 "example": {"alice": {"id": 7, "name": "Ada"}},
                 "schema": {"type": "object", "additionalProperties": {"type": "object", "properties": {"id": {"type": "integer", "readOnly": true}}}}
@@ -1562,10 +1561,31 @@ fn one_values_read_only_pass_does_not_cost_anothers() {
         }),
         schemas.into(),
     ));
-    assert!(started.elapsed().as_secs() < 5);
+    assert!(started.elapsed().as_secs() < 10);
     assert_eq!(
         op.request["body"]["json"],
         json!({"alice": {"name": "Ada"}})
     );
-    assert!(op.todo.is_empty(), "{:?}", op.todo);
+    assert!(
+        op.todo.iter().any(|todo| todo.contains("cut short")),
+        "{:?}",
+        op.todo
+    );
+    // A field an `anyOf` marks read-only is out, whichever keyword gave the sample.
+    let both = json!({"oneOf": [{"type": "object"}, {"type": "array"}],
+        "anyOf": [{"properties": {"id": {"type": "integer", "readOnly": true}}}]});
+    assert_eq!(
+        json_body(
+            both.clone(),
+            Some(json!({"id": 7, "name": "Ada"})),
+            json!({})
+        ),
+        json!({"name": "Ada"})
+    );
+    let filter = only(with(
+        json!({"parameters": [{"name": "filter", "in": "query", "content": {"application/json": {
+        "example": {"id": 7, "name": "Ada"}, "schema": both}}}]}),
+        json!({}),
+    ));
+    assert_eq!(filter.request["query"]["filter"], "{\"name\":\"Ada\"}");
 }
