@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The installer's panes and choices. build-macos.sh fills in the @...@ values. -->
+<!-- The installer's panes and choices. build-macos.sh fills in the @...@ values.
+
+     The panes: Introduction (welcome.txt), License (the repository's LICENSE: installing is
+     accepting it), Installation Type opened directly on the list of choices (customize="always":
+     the browser question is a step of its own, not behind a Customize button), Installation,
+     Summary (conclusion.txt). No Read Me pane. Destination Select cannot be removed from
+     Installer's list of steps, but the domains allow only the startup disk, so there is no
+     destination to choose. -->
 <installer-gui-script minSpecVersion="2">
   <title>BreakTest Studio @VERSION@</title>
   <organization>io.breaktest</organization>
   <welcome file="welcome.txt" mime-type="text/plain"/>
-  <readme file="readme.txt" mime-type="text/plain"/>
   <license file="license.txt" mime-type="text/plain"/>
   <conclusion file="conclusion.txt" mime-type="text/plain"/>
-  <options customize="allow" hostArchitectures="@HOST_ARCHITECTURES@"/>
+  <options customize="always" hostArchitectures="@HOST_ARCHITECTURES@"/>
   <!-- Into / only: the link in /usr/local/bin and the machine-wide browser folder are fixed paths. -->
   <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
   <volume-check>
@@ -20,21 +26,21 @@
     <line choice="browser"/>
     <line choice="browser-full"/>
   </choices-outline>
-  <choice id="app" title="BreakTest Studio and bt"
-      description="The app in /Applications, with bt, Node.js and Playwright inside it, and bt in /usr/local/bin. Required."
+  <choice id="app" title="BreakTest Studio and bt (required)"
+      description="BreakTest Studio in /Applications, with bt, Node.js and Playwright inside it, and the bt command in Terminal (/usr/local/bin/bt)."
       enabled="false" start_selected="true">
     <pkg-ref id="io.breaktest.studio.pkg.app"/>
   </choice>
   <!-- On by default: browser flows are part of what Studio does, and a failed download never
        fails the installation (Studio offers it again later). -->
-  <choice id="browser" title="Browser support"
-      description="Chromium headless shell for browser flows, downloaded now, about 190 MB. Downloaded from Playwright's servers into /Library/Application Support/BreakTest/browser, for all users."
+  <choice id="browser" title="Install browser support (downloads Chromium now)"
+      description="Needed for browser flows: tests that drive a real Chromium. Downloads Chromium's headless shell now, about 190 MB, from Playwright's servers into /Library/Application Support/BreakTest/browser, for all users. This takes a few minutes. If the download fails or you are offline, the installation still completes and Studio offers &quot;Install browser support&quot; later. Untick to skip it."
       start_selected="true">
     <pkg-ref id="io.breaktest.studio.pkg.browser"/>
   </choice>
-  <!-- Only with Browser support: unselected and disabled while that is off. -->
-  <choice id="browser-full" title="Full Chromium (visible browser)"
-      description="For Show browser in validation, about 330 MB more. Needs Browser support."
+  <!-- Only with browser support: unselected and disabled while that is off. -->
+  <choice id="browser-full" title="Also install full Chromium (visible browser)"
+      description="Only needed to watch the browser: &quot;Show browser&quot; in a validation and bt --headed. Downloads about 330 MB more, now. Can be chosen only together with browser support."
       start_selected="false"
       enabled="choices['browser'].selected"
       selected="my.choice.selected &amp;&amp; choices['browser'].selected">

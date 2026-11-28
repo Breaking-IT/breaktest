@@ -52,9 +52,27 @@ project needs it.
 
 Open the `.pkg`. Because it is unsigned, macOS says it is from an unidentified developer:
 Control-click the file and choose **Open**, or allow it under **System Settings > Privacy &
-Security** after the first attempt. The installer's **Customize** step has the two choices:
-**Browser support** (on) and under it **Full Chromium (visible browser)** (off; it can only be
-chosen together with Browser support). Your administrator password is needed.
+Security** after the first attempt. The installer then shows these steps:
+
+1. **Introduction**: what is installed (the app in `/Applications`, `bt` in
+   `/usr/local/bin`) and that the next question is about browser support.
+2. **License**: BreakTest's beta licence; installing means accepting it (**Agree**).
+3. **Installation Type**, the browser question, shown as a list of choices with a description
+   under it for the one you click:
+   - **BreakTest Studio and bt (required)**: always ticked.
+   - **Install browser support (downloads Chromium now)**: ticked. Untick it to skip the
+     download (about 190 MB).
+   - **Also install full Chromium (visible browser)**: unticked; about 330 MB more, for
+     **Show browser** and `--headed`. It can be ticked only while browser support is.
+4. **Installation**: **Install** asks for your administrator password. With browser support
+   the download runs at the end and takes a few minutes; Installer shows no download progress
+   meanwhile (the log gets a line every 15 seconds).
+5. **Summary**: says where to look if the browser download failed
+   (`/Library/Application Support/BreakTest/installer.log`); Studio then offers **Install
+   browser support**.
+
+The package installs onto the startup disk only; Installer's list of steps still names
+**Destination Select**, but there is nothing to choose there.
 
 From Terminal:
 

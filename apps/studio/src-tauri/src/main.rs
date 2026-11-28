@@ -1153,6 +1153,31 @@ mod browser_pattern_tests {
 }
 
 #[cfg(test)]
+mod version_tests {
+    /// The product version is written in three places: the workspace's Cargo.toml (bt, Studio's
+    /// executable and the installers' default), Studio's package.json and tauri.conf.json (the
+    /// bundle Tauri builds). They must say the same.
+    #[test]
+    fn cargo_package_json_and_tauri_conf_agree_on_the_version() {
+        let version = |text: &str| -> String {
+            let json: serde_json::Value = serde_json::from_str(text).unwrap();
+            json["version"].as_str().unwrap().to_owned()
+        };
+        let workspace = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            version(include_str!("../../package.json")),
+            workspace,
+            "apps/studio/package.json and the workspace Cargo.toml disagree"
+        );
+        assert_eq!(
+            version(include_str!("../tauri.conf.json")),
+            workspace,
+            "apps/studio/src-tauri/tauri.conf.json and the workspace Cargo.toml disagree"
+        );
+    }
+}
+
+#[cfg(test)]
 mod script_file_tests {
     use super::*;
     #[test]

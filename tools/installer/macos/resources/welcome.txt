@@ -1,7 +1,5 @@
 BreakTest Studio @VERSION@
 
-This installs BreakTest Studio, the desktop app for building, validating and running load tests, together with bt, the command-line engine Studio runs.
+This installs BreakTest Studio in /Applications and the bt command for Terminal (/usr/local/bin/bt), for every user of this Mac.
 
-The next steps show what is installed where and let you choose browser support: Chromium for flows that drive a real browser. Browser support is downloaded during the installation; without it everything else works, and Studio offers to install it later.
-
-You need an administrator password: the app goes to /Applications and bt is made available to every user of this Mac.
+After the licence you choose whether to install browser support: Chromium for flows that drive a real browser, downloaded during the installation. You need an administrator password.

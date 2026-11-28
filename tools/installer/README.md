@@ -79,11 +79,32 @@ files go in through an installer-only overlay, `tauri build --config <generated 
 
 `productbuild` with `macos/distribution.xml` over three component packages:
 
-| Choice | Package identifier | What it does |
+| Choice (identifier, title) | Package identifier | What it does |
 | --- | --- | --- |
-| BreakTest Studio and bt (required) | `io.breaktest.studio.pkg.app` | the app into `/Applications`; postinstall links `/usr/local/bin/bt` |
-| Browser support (on by default) | `io.breaktest.studio.pkg.browser` | no payload; postinstall runs `bt browser install --system --headless-only` |
-| Full Chromium (visible browser) (off, only with Browser support) | `io.breaktest.studio.pkg.browser-full` | no payload; postinstall runs `bt browser install --system` |
+| `app`, "BreakTest Studio and bt (required)" | `io.breaktest.studio.pkg.app` | the app into `/Applications`; postinstall links `/usr/local/bin/bt` |
+| `browser`, "Install browser support (downloads Chromium now)", on by default | `io.breaktest.studio.pkg.browser` | no payload; postinstall runs `bt browser install --system --headless-only` |
+| `browser-full`, "Also install full Chromium (visible browser)", off, only with `browser` | `io.breaktest.studio.pkg.browser-full` | no payload; postinstall runs `bt browser install --system` |
+
+The panes, in order (see the comment at the top of `distribution.xml`):
+
+1. **Introduction**: `macos/resources/welcome.txt`, three sentences.
+2. **License**: the repository's `LICENSE`. Kept because the licence says that installing is
+   accepting it; Installer's Agree sheet is where that acceptance happens. (Studio shows the
+   licence too, under Help, but only after installation.)
+3. **Installation Type**, opened directly on the list of choices (`customize="always"`), so
+   the browser question is a step of its own with each choice's description below the list.
+   With `customize="allow"` (before) the pane showed a "Standard Install" summary and hid the
+   choices behind a Customize button.
+4. **Installation**: the password, then the packages. Scripts get no progress bar; the log
+   gets a line every 15 s.
+5. **Summary**: `macos/resources/conclusion.txt`, worded to be true whether the browser
+   download worked, failed or was not chosen (the distribution cannot read the scripts'
+   outcome).
+
+No Read Me pane (its content is in `docs/INSTALL.md`, the choice descriptions and the
+Summary). Destination Select stays in Installer's list of steps (no distribution option
+removes it; `rootVolumeOnly` is deprecated in favour of `<domains>`), but with only
+`enable_localSystem` there is no other destination to pick.
 
 Only the app package leaves a receipt (`pkgutil --pkgs | grep io.breaktest`); packages
 without payload leave none. The app package is not relocatable (Installer would otherwise
@@ -117,7 +138,7 @@ arm64 only, Apple silicon (`hostArchitectures`).
 
 To install, and to remove again:
 
-    sudo installer -pkg target/installer/macos/BreakTest-0.0.0-macos-arm64.pkg -target /
+    sudo installer -pkg target/installer/macos/BreakTest-0.0.3-macos-arm64.pkg -target /
     sudo "/Applications/BreakTest Studio.app/Contents/Resources/uninstall.sh" [--remove-browsers]
 
 or open the `.pkg` (unsigned: Control-click > Open). From the command line the browser choices
@@ -439,7 +460,8 @@ rpm and pacman.
 - **macOS**: numeric only, so a prerelease and its release carry the same version (neither is
   ordered first); harmless, as the app package is not version-checked. The installer's title
   and Welcome pane show the full input. `CFBundleShortVersionString` and `CFBundleVersion` are
-  set in the staged app before it is signed (Tauri would write `tauri.conf.json`'s `0.0.0`).
+  set in the staged app before it is signed (Tauri writes `tauri.conf.json`'s version, which
+  has no prerelease and is the workspace's, not `--version`).
 - **Windows**: the setup shows Tauri's `version`, writes it as `DisplayVersion` and compares
   it with the installed one as SemVer, so prereleases order there; the numeric
   VIProductVersion Tauri derives is MAJOR.MINOR.PATCH.0 (equal for a prerelease and its
@@ -483,4 +505,5 @@ run's **Artifacts**.
   `NODE_MACOS_MIN` against the new binary: `otool -l runtime/node/bin/node | grep minos`.
 - **Playwright**: change `version.rs` as its comment says (rebuild the embedded client and
   the flow types); `fetch-runtime.sh` follows it. A new Playwright can also change the browser
-  sizes quoted in `install.rs`, the installer's choices and `macos/resources/readme.txt`.
+  sizes quoted in `install.rs`, the macOS choices in `macos/distribution.xml`, the Windows
+  checkboxes in `windows/hooks.nsh` and `docs/INSTALL.md`.

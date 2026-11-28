@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the macOS installer: BreakTest Studio and bt in one .pkg, with browser support as a
-# choice in the installer's Customize step.
+# step of its own (the installer opens its Installation Type step on the choices).
 #
 #   tools/installer/build-macos.sh [--version <v>] [--arch arm64|x86_64|universal] [--out <dir>]
 #                                  [--no-build]
@@ -125,8 +125,9 @@ mkdir -p "$ROOT" "$WORK/pkgs" "$WORK/resources"
 step "Staging the app in $APP"
 # ditto keeps the bundle's modes, links and extended attributes as they are.
 ditto --noextattr --noqtn "$APP_BUILT" "$APP"
-# Tauri writes the version of tauri.conf.json (the workspace's, 0.0.0); the app carries the
-# installer's instead. Before signing: the signature seals Info.plist.
+# Tauri writes the version of tauri.conf.json (the workspace's); the app carries the
+# installer's instead (MAJOR.MINOR.PATCH, also for a prerelease or another --version). Before
+# signing: the signature seals Info.plist.
 plutil -replace CFBundleShortVersionString -string "$PKG_VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$PKG_VERSION" "$APP/Contents/Info.plist"
 set -- $TRIPLES
@@ -211,7 +212,7 @@ fill() {
     -e "s/@PLAYWRIGHT@/$PLAYWRIGHT_VERSION/g" "$1"
 }
 fill "$MACOS/distribution.xml" >"$WORK/distribution.xml"
-for pane in welcome readme conclusion; do
+for pane in welcome conclusion; do
   fill "$MACOS/resources/$pane.txt" >"$WORK/resources/$pane.txt"
 done
 cp "$REPO/LICENSE" "$WORK/resources/license.txt"

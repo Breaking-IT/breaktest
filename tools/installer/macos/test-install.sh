@@ -5,8 +5,8 @@
 #
 #   tools/installer/macos/test-install.sh <BreakTest-...pkg>
 #
-#   1. the package expanded: its choices, the app's payload, universal binaries when the
-#      package is universal;
+#   1. the package expanded: its choices (identifiers app, browser, browser-full, with their
+#      defaults), the app's payload, universal binaries when the package is universal;
 #   2. installed with `installer -applyChoiceChangesXML`: the app and Browser support (the
 #      headless shell), not full Chromium;
 #   3. /usr/local/bin/bt, bt browser status (starts a headless browser), and a headless browser
@@ -56,7 +56,15 @@ if [[ "$(basename "$PKG")" == *universal* ]]; then
 fi
 check "the app's signature verifies" codesign --verify --strict "$PAYLOAD"
 installer -pkg "$PKG" -showChoicesXML -target / >"$WORK/choices.plist" 2>/dev/null
-plutil -p "$WORK/choices.plist" | grep -E 'choiceIdentifier|selected"' | head -20
+# The choices as the installer's Installation Type step lists them, "<id> <selected> <enabled>":
+# the app always, browser support on, full Chromium off but selectable.
+choices="$(for i in 0 1 2; do
+  for key in choiceIdentifier choiceIsSelected choiceIsEnabled; do
+    plutil -extract "0.childItems.$i.$key" raw "$WORK/choices.plist" 2>/dev/null || echo "?"
+  done | paste -sd' ' -
+done)"
+echo "$choices"
+check "the choices and their defaults" test "$choices" = "$(printf 'app 1 false\nbrowser 1 true\nbrowser-full 0 true')"
 
 section "Install: the app and Browser support (headless), not full Chromium"
 cat >"$WORK/changes.xml" <<'EOF'
