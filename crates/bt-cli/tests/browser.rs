@@ -1,0 +1,1962 @@
+//! `bt browser` and browser flows run with the browser bt starts itself.
+//!
+//! The preflight tests run everywhere, against an empty install folder (`BT_BROWSER_DIR`).
+//! The others drive a real browser against an in-process site: they run only with
+//! `BT_TEST_BROWSER=1` and an install (`bt browser install`, or `BT_BROWSER_DIR` pointing at
+//! one); otherwise they pass without doing anything, and say so.
+
+use bt_test_support::{HttpServer, Request, Response, TestDir};
+use serde_json::Value;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn bt() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_bt"))
+}
+
+/// Whether the real-browser tests run here; says why not when they do not.
+fn browser_installed(test: &str) -> bool {
+    if std::env::var("BT_TEST_BROWSER").as_deref() != Ok("1") {
+        eprintln!("{test}: skipped, set BT_TEST_BROWSER=1 to run it with a real browser");
+        return false;
+    }
+    let status = bt()
+        .args(["browser", "status", "--format", "json"])
+        .output()
+        .unwrap();
+    if !status.status.success() {
+        eprintln!(
+            "{test}: skipped, no working browser install (run `bt browser install`): {}",
+            String::from_utf8_lossy(&status.stdout)
+        );
+        return false;
+    }
+    true
+}
+
+/// The `user` cookie a request carries, or `none`.
+fn user_cookie(request: &Request) -> String {
+    request
+        .header("cookie")
+        .unwrap_or_default()
+        .split(';')
+        .find_map(|pair| pair.trim().strip_prefix("user=").map(str::to_owned))
+        .unwrap_or_else(|| "none".into())
+}
+
+fn html(body: &str) -> Response {
+    Response::ok(format!("<!doctype html><html><body>{body}</body></html>"))
+        .header("Content-Type", "text/html; charset=utf-8")
+}
+
+/// The site the flows use: a home page, sign-in by cookie and local storage, a page that
+/// says whose cookie it got, and an upload form.
+fn site() -> HttpServer {
+    HttpServer::start(|request| {
+        let (path, query) = request
+            .target
+            .split_once('?')
+            .unwrap_or((&request.target, ""));
+        match (request.method.as_str(), path) {
+            ("GET", "/") => html("<h1>Home</h1>"),
+            ("GET", "/login") => {
+                let user = query.strip_prefix("u=").unwrap_or("nobody").to_owned();
+                html(&format!(
+                    "<h1>Signed in</h1><script>localStorage.setItem('u', '{user}')</script>"
+                ))
+                .header("Set-Cookie", &format!("user={user}; Path=/"))
+            }
+            ("GET", "/whoami") => html(&format!("<p id=who>{}</p>", user_cookie(request))),
+            ("GET", "/upload") => html(
+                "<form method=post enctype=multipart/form-data action=/upload>\
+                 <label>Avatar <input type=file name=avatar></label><button>Send</button></form>",
+            ),
+            ("POST", "/upload") => {
+                let body = request.body_text();
+                let name = body
+                    .split("filename=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap_or("nothing");
+                let content = body.contains("\r\n\r\nhello\r\n");
+                html(&format!(
+                    "<p id=got>{name} {}</p>",
+                    if content { "hello" } else { "?" }
+                ))
+            }
+            // A shop page: a stylesheet, a script that fetches, an image, a missing image and a
+            // `data:` image (no request). What a cache may keep says so.
+            ("GET", "/shop") => html(&format!(
+                "<link rel=stylesheet href=/shop.css><script src=/shop.js></script>\
+                 <h1>Shop</h1><img src=/pixel.png><img src=/nope.png><img src=\"data:image/png;base64,{}\">",
+                {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.encode(PIXEL)
+                }
+            )),
+            ("GET", "/shop.css") => Response::ok("h1 { color: teal }")
+                .header("Content-Type", "text/css")
+                .header("Cache-Control", "max-age=3600"),
+            ("GET", "/shop.js") => Response::ok(
+                "fetch('/api/items').then(r => r.json()).then(j => { document.title = j.title; });",
+            )
+            .header("Content-Type", "text/javascript")
+            .header("Cache-Control", "max-age=3600"),
+            ("GET", "/pixel.png") => Response::ok(PIXEL)
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "max-age=3600"),
+            ("GET", "/api/items") => {
+                Response::ok("{\"title\":\"items\"}").header("Content-Type", "application/json")
+            }
+            // A page whose stylesheet the browser must revalidate on every use: the server
+            // answers 304 to a matching `If-None-Match`, and says on the wire which it sent.
+            ("GET", "/fresh") => html("<link rel=stylesheet href=/fresh.css><h1>Fresh</h1>")
+                .header("Cache-Control", "no-store"),
+            ("GET", "/fresh.css") => {
+                if request.header("if-none-match") == Some("\"fresh-1\"") {
+                    Response::ok("")
+                        .status(304)
+                        .header("ETag", "\"fresh-1\"")
+                        .header("Cache-Control", "no-cache")
+                        .header("X-Wire", "304")
+                } else {
+                    Response::ok("h1 { color: navy }")
+                        .header("Content-Type", "text/css")
+                        .header("ETag", "\"fresh-1\"")
+                        .header("Cache-Control", "no-cache")
+                        .header("X-Wire", "200")
+                }
+            }
+            // A page whose content shifts after 200 ms and whose button takes 60 ms to answer.
+            ("GET", "/metrics") => html(
+                "<h1>Metrics</h1><p id=t>Some text.</p>\
+                 <button id=slow onclick=\"let s=Date.now();while(Date.now()-s<60){};t.textContent='done'\">Slow</button>\
+                 <script>setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
+                 document.body.insertBefore(d,document.body.firstChild)},200)</script>",
+            ),
+            ("GET", "/hop") => Response::ok("").status(302).header("Location", "/shop"),
+            ("GET", "/broken") => html("<h1>Broken</h1>").status(500),
+            _ => Response::ok("not here").status(404),
+        }
+    })
+}
+
+/// A 1×1 PNG.
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x01, 0x54, 0xa2, 0x4f, 0x5d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+];
+
+/// A project in `dir` on `site`: `flows/main.ts` runs `body`, test `load` runs `workload`.
+fn project(dir: &Path, site: &HttpServer, body: &str, workload: &str) -> PathBuf {
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
+    let plan = dir.join("breaktest.config.ts");
+    std::fs::write(
+        &plan,
+        format!(
+            r#"import {{ defineProject }} from 'breaktest';
+import main from './flows/main';
+export default defineProject({{
+  name: 'Browser test',
+  profiles: {{ local: {{ default: true, http: {{ baseUrl: '{}' }} }} }},
+  tests: {{ load: {{ duration: '1m', profile: 'local', flows: [{workload}] }} }},
+}});
+"#,
+            site.base_url()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("flows/main.ts"),
+        format!(
+            "import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'main' }}, async (vu) => {{\n{body}\n}});\n"
+        ),
+    )
+    .unwrap();
+    plan
+}
+
+fn lines(output: &Output) -> Vec<Value> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn summary(output: &Output) -> Value {
+    lines(output)
+        .into_iter()
+        .find(|event| event["type"] == "summary")
+        .unwrap_or_else(|| panic!("no summary:\n{}", describe(output)))
+}
+
+/// The summary row named `name`: its count and errors.
+fn row(summary: &Value, name: &str) -> (u64, u64) {
+    summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == name)
+        .fold((0, 0), |(count, errors), row| {
+            (
+                count + row["count"].as_u64().unwrap(),
+                errors + row["errors"].as_u64().unwrap(),
+            )
+        })
+}
+
+fn describe(output: &Output) -> String {
+    format!(
+        "{}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn run(plan: &Path, extra: &[&str]) -> Output {
+    bt().arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--no-db", "--format", "json"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+fn validate(plan: &Path, extra: &[&str]) -> Output {
+    bt().arg("validate")
+        .arg(plan)
+        .args(["--format", "json"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_browser_flow_without_an_install_names_the_fix_before_it_starts() {
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-preflight");
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let empty = dir.join("empty-install");
+    let output = bt()
+        .args(["validate"])
+        .arg(&plan)
+        .env("BT_BROWSER_DIR", &empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("bt browser install"), "{stderr}");
+    assert!(stderr.contains("--browser-endpoint"), "{stderr}");
+    assert!(stderr.contains(&empty.display().to_string()), "{stderr}");
+    // Nothing was stored for a run that did not start.
+    let output = bt()
+        .args(["run"])
+        .arg(&plan)
+        .args(["--test", "load"])
+        .env("BT_BROWSER_DIR", &empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!dir.join("results").exists());
+    // `bt check` needs no install.
+    let output = bt()
+        .arg("check")
+        .arg(&plan)
+        .env("BT_BROWSER_DIR", &empty)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    // A protocol flow needs none either.
+    std::fs::write(
+        dir.join("flows/main.ts"),
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => { await vu.get('/'); });\n",
+    )
+    .unwrap();
+    let output = bt()
+        .arg("validate")
+        .arg(&plan)
+        .env("BT_BROWSER_DIR", &empty)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-preflight-node");
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    // An install with only the headless shell.
+    let root = dir.join("install");
+    let package = root.join(format!("playwright-{}/package", bt_engine::PLAYWRIGHT));
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        format!(
+            r#"{{"version":"{}","engines":{{"node":">=18"}}}}"#,
+            bt_engine::PLAYWRIGHT
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("browsers.json"),
+        r#"{"browsers":[{"name":"chromium","revision":"1"},{"name":"chromium-headless-shell","revision":"1"}]}"#,
+    )
+    .unwrap();
+    let shell = root.join("ms-playwright/chromium_headless_shell-1");
+    std::fs::create_dir_all(&shell).unwrap();
+    std::fs::write(shell.join("INSTALLATION_COMPLETE"), "").unwrap();
+    let validate = |envs: &[(&str, &Path)], extra: &[&str]| {
+        let output = bt()
+            .arg("validate")
+            .arg(&plan)
+            .args(extra)
+            .env("BT_BROWSER_DIR", &root)
+            .envs(envs.iter().map(|(k, v)| (*k, *v)))
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let stderr = validate(
+        &[("PATH", &dir.join("no-bin")), ("BT_NODE", Path::new(""))],
+        &[],
+    );
+    assert!(
+        stderr.contains("Node.js was not found") && stderr.contains("BT_NODE"),
+        "{stderr}"
+    );
+    let old = dir.join("old-node");
+    std::fs::write(&old, "#!/bin/sh\necho v16.0.0\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let stderr = validate(&[("BT_NODE", &old)], &[]);
+    assert!(
+        stderr.contains("too old") && stderr.contains(">=18"),
+        "{stderr}"
+    );
+    let stderr = validate(&[("BT_NODE", &old)], &["--headed"]);
+    assert!(stderr.contains("--headed needs full Chromium"), "{stderr}");
+    // Status says the same, and fails.
+    let output = bt()
+        .args(["browser", "status", "--format", "json"])
+        .env("BT_BROWSER_DIR", &root)
+        .env("BT_NODE", &old)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["playwright"], bt_engine::PLAYWRIGHT);
+    assert_eq!(status["ready"], false);
+    assert!(
+        status["node"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("too old"),
+        "{status}"
+    );
+    assert_eq!(
+        status["browsers"]["chromium-headless-shell"]["installed"],
+        true
+    );
+    assert_eq!(status["browsers"]["chromium"]["installed"], false);
+}
+
+#[test]
+fn without_bt_browser_dir_both_folders_and_both_ways_to_install_are_named() {
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-preflight-folders");
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let output = bt()
+        .arg("validate")
+        .arg(&plan)
+        .env_remove("BT_BROWSER_DIR")
+        .env("HOME", dir.join("home"))
+        .env("BT_SYSTEM_BROWSER_DIR", dir.join("system"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for part in [
+        dir.join("home/.bt/browser").display().to_string(),
+        dir.join("system").display().to_string(),
+        "`bt browser install`".into(),
+        "--system".into(),
+    ] {
+        assert!(stderr.contains(&part), "{part}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_for_all_users_without_the_rights_says_what_to_do() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root may write anywhere");
+        return;
+    }
+    let dir = TestDir::new("browser-system-refused");
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let system = locked.join("BreakTest/browser");
+    let output = bt()
+        .args(["browser", "install", "--system", "--headless-only"])
+        .env("BT_SYSTEM_BROWSER_DIR", &system)
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&system.display().to_string())
+            && stderr.contains("machine-wide")
+            && stderr.contains("sudo bt browser install --system")
+            && stderr.contains("without --system"),
+        "{stderr}"
+    );
+    assert!(!system.exists());
+}
+
+/// Copies the folder `from` to `to`, files and folders, keeping execute bits.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A packaged bt: a copy of the built one with Node and playwright-core in `runtime/`
+/// beside it, no Node on its PATH and an empty user folder, installs the headless shell for
+/// all users (once: the machine-wide folder is kept in Cargo's test folder) and validates a
+/// browser flow with what it has.
+#[cfg(unix)]
+#[test]
+fn a_bundled_runtime_needs_no_node_on_path_and_installs_only_the_browser() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("BT_TEST_BROWSER").as_deref() != Ok("1") {
+        eprintln!("skipped, set BT_TEST_BROWSER=1 to run it with a real browser");
+        return;
+    }
+    // What to bundle: the Node and the downloaded package of this machine.
+    let status = bt()
+        .args(["browser", "status", "--no-probe", "--format", "json"])
+        .output()
+        .unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let (Some(node), true) = (
+        status["node"]["path"].as_str(),
+        status["package"]["installed"] == true,
+    ) else {
+        eprintln!("skipped, needs Node and a downloaded playwright-core (`bt browser install`)");
+        return;
+    };
+    let package = PathBuf::from(status["package"]["path"].as_str().unwrap());
+    let dir = TestDir::new("browser-bundled");
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("runtime/node/bin")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_bt"), app.join("bt")).unwrap();
+    let bundled_node = app.join("runtime/node/bin/node");
+    std::fs::copy(std::fs::canonicalize(node).unwrap(), &bundled_node).unwrap();
+    std::fs::set_permissions(&bundled_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    copy_tree(&package, &app.join("runtime/playwright-core"));
+    // Only the system's own tools on PATH, none of which is Node.
+    let path = "/usr/bin:/bin:/usr/sbin:/sbin";
+    assert!(
+        path.split(':')
+            .all(|dir| !Path::new(dir).join("node").exists()),
+        "a Node in {path}"
+    );
+    let system = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bundled-system-browser");
+    let packaged = || {
+        let mut command = Command::new(app.join("bt"));
+        command
+            .env("PATH", path)
+            .env_remove("BT_NODE")
+            .env_remove("BT_BROWSER_DIR")
+            .env("HOME", dir.join("home"))
+            .env("BT_SYSTEM_BROWSER_DIR", &system);
+        command
+    };
+    let output = packaged()
+        .args(["browser", "install", "--system", "--headless-only"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("bundled with bt"), "{said}");
+    assert!(said.contains("  Headless shell"), "{said}");
+    assert!(!said.contains("\n  Chromium"), "{said}");
+    // No package was downloaded: the bundled one serves.
+    assert!(
+        !system
+            .join(format!("playwright-{}/package", bt_engine::PLAYWRIGHT))
+            .exists()
+    );
+    // Again: nothing left to download.
+    let output = packaged()
+        .args(["browser", "install", "--system", "--headless-only"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("already there"),
+        "{}",
+        describe(&output)
+    );
+    // What --system wrote can be read and run by other users.
+    let record = system.join(format!(
+        "playwright-{}/installed.json",
+        bt_engine::PLAYWRIGHT
+    ));
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(mode(&record) & 0o004, 0o004, "{:o}", mode(&record));
+    assert_eq!(mode(&system) & 0o005, 0o005, "{:o}", mode(&system));
+    let output = packaged()
+        .args(["browser", "status", "--format", "json"])
+        .output()
+        .unwrap();
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{status:#}");
+    assert_eq!(status["node"]["source"], "bundled", "{status:#}");
+    assert_eq!(status["package"]["source"], "bundled", "{status:#}");
+    assert_eq!(
+        status["browsers"]["chromium-headless-shell"]["folder"], "system",
+        "{status:#}"
+    );
+    assert_eq!(status["probe"]["ok"], true, "{status:#}");
+    // A validation drives the browser with all of it.
+    let site = site();
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => {
+    await page.goto('/');
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+  });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = packaged()
+        .arg("validate")
+        .arg(&plan)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        row(&summary(&output), "Open"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+}
+
+#[test]
+fn a_validation_and_a_run_drive_the_browser_bt_starts() {
+    if !browser_installed("a_validation_and_a_run_drive_the_browser_bt_starts") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-journey");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => {
+    await page.goto('/');
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+  });"#,
+        "{ flow: main, stages: [{ users: 2 }], loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "phase" && e["message"] == "Starting the browser…"),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(
+        row(&summary(&output), "Open"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        row(&summary(&output), "Open"),
+        (2, 0),
+        "{}",
+        describe(&output)
+    );
+    // Two users per browser: two browsers for two users at one.
+    let output = run(&plan, &["--users-per-browser", "1"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        lines(&output)
+            .iter()
+            .any(|e| e["type"] == "phase" && e["message"] == "Starting 2 browsers…"),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(
+        row(&summary(&output), "Open"),
+        (2, 0),
+        "{}",
+        describe(&output)
+    );
+}
+
+#[test]
+fn users_have_their_own_cookies_and_storage() {
+    if !browser_installed("users_have_their_own_cookies_and_storage") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-users");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Sign in', () => page.goto(`/login?u=${vu.id}`));
+  // The other user signs in meanwhile.
+  await page.waitForTimeout(500);
+  await vu.transaction('Who', async () => {
+    await page.goto('/whoami');
+    const who = await page.locator('#who').textContent();
+    if (who !== String(vu.id)) throw new Error(`cookie of user ${who}, I am ${vu.id}`);
+    const stored = await page.evaluate(() => localStorage.getItem('u'));
+    if (stored !== String(vu.id)) throw new Error(`storage of user ${stored}, I am ${vu.id}`);
+  });"#,
+        "{ flow: main, stages: [{ users: 2 }], loops: 1 }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Who"), (2, 0), "{}", describe(&output));
+    let cookies: Vec<String> = site
+        .requests()
+        .iter()
+        .filter(|r| r.target == "/whoami")
+        .map(user_cookie)
+        .collect();
+    assert_eq!(cookies.len(), 2);
+    assert_ne!(cookies[0], cookies[1]);
+}
+
+#[test]
+fn a_returning_user_keeps_its_cookies_and_a_new_one_does_not() {
+    if !browser_installed("a_returning_user_keeps_its_cookies_and_a_new_one_does_not") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-returning");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/whoami');
+  const who = await page.locator('#who').textContent();
+  if (who === 'none') {
+    await vu.transaction('First visit', () => page.goto(`/login?u=${vu.id}`));
+  } else {
+    await vu.transaction('Returning', async () => {
+      if (who !== String(vu.id)) throw new Error(`cookie of user ${who}, I am ${vu.id}`);
+    });
+  }"#;
+    let plan = project(
+        &dir,
+        &site,
+        body,
+        "{ flow: main, loops: 3, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let returning = summary(&output);
+    assert_eq!(
+        row(&returning, "First visit"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(
+        row(&returning, "Returning"),
+        (2, 0),
+        "{}",
+        describe(&output)
+    );
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 3 }");
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let fresh = summary(&output);
+    assert_eq!(row(&fresh, "First visit"), (3, 0), "{}", describe(&output));
+    assert_eq!(row(&fresh, "Returning"), (0, 0), "{}", describe(&output));
+}
+
+#[test]
+fn a_flow_uploads_a_file() {
+    if !browser_installed("a_flow_uploads_a_file") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-upload");
+    std::fs::write(dir.join("avatar.txt"), "hello").unwrap();
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Upload bytes', async () => {
+    await page.goto('/upload');
+    await page.getByLabel('Avatar').setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: new TextEncoder().encode('hello') });
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByText('avatar.png hello').waitFor();
+  });
+  await vu.transaction('Upload file', async () => {
+    await page.goto('/upload');
+    await page.getByLabel('Avatar').setInputFiles('avatar.txt');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByText('avatar.txt hello').waitFor();
+  });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(
+        row(&summary, "Upload bytes"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(
+        row(&summary, "Upload file"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+}
+
+/// Every process below `pid`, by `ps`.
+#[cfg(unix)]
+fn descendants(pid: u32) -> Vec<(u32, String)> {
+    let listing = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    let rows: Vec<(u32, u32, String)> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            Some((pid, ppid, parts.collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    let mut found = vec![pid];
+    let mut out = Vec::new();
+    while let Some(parent) = found.pop() {
+        for (pid, ppid, command) in &rows {
+            if *ppid == parent {
+                found.push(*pid);
+                out.push((*pid, command.clone()));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| {
+            let stat = String::from_utf8_lossy(&o.stdout);
+            !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+        })
+}
+
+/// Starts `bt validate --control` of a flow that keeps its page busy, and waits until the
+/// browser runs: bt, and the processes of its browser.
+#[cfg(unix)]
+#[allow(clippy::zombie_processes)] // The caller kills it and waits.
+fn validating(dir: &TestDir, site: &HttpServer) -> (std::process::Child, Vec<(u32, String)>) {
+    let plan = project(
+        dir,
+        site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Busy', async () => {
+    await page.goto('/');
+    await page.waitForTimeout(60000);
+  });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let mut child = bt()
+        .arg("validate")
+        .arg(&plan)
+        .args(["--control", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let below = descendants(child.id());
+        let renderer = below.iter().any(|(_, c)| c.contains("--type=renderer"));
+        if renderer && site.requests().iter().any(|r| r.target == "/") {
+            // The renderers of the page are there; take the list once more.
+            std::thread::sleep(Duration::from_millis(300));
+            let processes = descendants(child.id());
+            return (child, processes);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the browser did not start: {below:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(unix)]
+fn assert_all_gone(processes: &[(u32, String)]) {
+    assert!(
+        processes.iter().any(|(_, c)| c.contains("ms-playwright")),
+        "no browser among {processes:?}"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let left: Vec<_> = processes.iter().filter(|(pid, _)| alive(*pid)).collect();
+    assert!(left.is_empty(), "still running 3 s after bt: {left:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn killing_bt_leaves_no_browser_behind() {
+    if !browser_installed("killing_bt_leaves_no_browser_behind") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-orphans");
+    let (mut child, processes) = validating(&dir, &site);
+    unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+    let _ = child.wait();
+    assert_all_gone(&processes);
+}
+
+/// Studio stops a validation by writing `stop`, and kills bt 200 ms later.
+#[cfg(unix)]
+#[test]
+fn studios_stop_leaves_no_browser_behind() {
+    if !browser_installed("studios_stop_leaves_no_browser_behind") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-studio-stop");
+    let (mut child, processes) = validating(&dir, &site);
+    child.stdin.as_mut().unwrap().write_all(b"stop\n").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+    let _ = child.wait();
+    assert_all_gone(&processes);
+}
+
+/// A browser that dies during a run stops it with a run error.
+#[cfg(unix)]
+#[test]
+fn a_browser_that_dies_stops_the_run() {
+    if !browser_installed("a_browser_that_dies_stops_the_run") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-dies");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', () => page.goto('/'));"#,
+        "{ flow: main, stages: [{ users: 2 }], pacing: '200ms' }",
+    );
+    let mut child = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--no-db", "--format", "json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let browser = loop {
+        let main = descendants(child.id()).into_iter().find(|(_, c)| {
+            c.contains("ms-playwright")
+                && !c.contains("--type=")
+                && c.contains("--remote-debugging-pipe")
+        });
+        if let Some((pid, _)) = main
+            && site.requests().len() > 2
+        {
+            break pid;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the browser did not start");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let killed = Instant::now();
+    unsafe { libc::kill(browser as i32, libc::SIGKILL) };
+    let output = child.wait_with_output().unwrap();
+    assert!(killed.elapsed() < Duration::from_secs(20));
+    assert!(!output.status.success(), "{}", describe(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("stopped during the run"),
+        "{}",
+        describe(&output)
+    );
+    assert!(
+        summary(&output)["failure"]
+            .as_str()
+            .unwrap()
+            .contains("the browser exited"),
+        "{}",
+        describe(&output)
+    );
+}
+
+/// The shop journey: a page with its subresources, the same page again through a redirect
+/// (its cacheable files now from the memory cache: no requests), and a page that answers 500.
+const SHOP: &str = r#"  const page = await vu.page();
+  await vu.transaction('Shop', async () => {
+    await page.goto('/shop');
+    await page.waitForFunction(() => document.title === 'items');
+  });
+  await vu.transaction('Again', async () => {
+    await page.goto('/hop');
+    await page.waitForFunction(() => document.title === 'items');
+  });
+  await vu.transaction('Broken', () => page.goto('/broken'));"#;
+
+/// Request samples of a run's summary: (name, count, errors).
+fn request_rows(summary: &Value) -> Vec<(String, u64, u64)> {
+    let mut rows: Vec<(String, u64, u64)> = summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "request")
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().to_owned(),
+                row["count"].as_u64().unwrap(),
+                row["errors"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn every_request_the_browser_sends_is_a_request_sample() {
+    if !browser_installed("every_request_the_browser_sends_is_a_request_sample") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-requests");
+    let plan = project(&dir, &site, SHOP, "{ flow: main, loops: 1 }");
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    let rows = request_rows(&summary);
+    // As many samples as the site saw requests: the data: image and the cache hits of the
+    // second visit are none.
+    let seen = site.requests();
+    let samples: u64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(
+        samples as usize,
+        seen.len(),
+        "{rows:?}\n{}",
+        describe(&output)
+    );
+    // Summed over the transactions the name was recorded in.
+    let count = |name: &str| {
+        rows.iter()
+            .filter(|r| r.0 == name)
+            .fold(None, |sum: Option<(u64, u64)>, r| {
+                let (c, e) = sum.unwrap_or_default();
+                Some((c + r.1, e + r.2))
+            })
+    };
+    assert_eq!(count("GET /shop"), Some((2, 0)), "{rows:?}");
+    assert_eq!(count("GET /shop.css"), Some((1, 0)), "{rows:?}");
+    assert_eq!(count("GET /shop.js"), Some((1, 0)), "{rows:?}");
+    assert_eq!(count("GET /pixel.png"), Some((1, 0)), "{rows:?}");
+    assert_eq!(count("GET /api/items"), Some((2, 0)), "{rows:?}");
+    assert_eq!(count("GET /hop"), Some((1, 0)), "{rows:?}");
+    // A missing image fails its sample, not its transaction; a 500 document fails both.
+    assert_eq!(count("GET /nope.png"), Some((2, 2)), "{rows:?}");
+    assert_eq!(count("GET /broken"), Some((1, 1)), "{rows:?}");
+    assert_eq!(row(&summary, "Shop"), (1, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Again"), (1, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Broken"), (1, 1), "{}", describe(&output));
+
+    // capture: false records the transactions only.
+    let quiet = project(&dir, &site, SHOP, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&quiet).unwrap().replace(
+        "default: true,",
+        "default: true, browser: { capture: false },",
+    );
+    std::fs::write(&quiet, config).unwrap();
+    let output = run(&quiet, &[]);
+    let quiet = self::summary(&output);
+    assert!(request_rows(&quiet).is_empty(), "{}", describe(&output));
+    assert_eq!(row(&quiet, "Shop"), (1, 0), "{}", describe(&output));
+}
+
+#[test]
+fn a_returning_user_gets_cacheable_files_once() {
+    if !browser_installed("a_returning_user_gets_cacheable_files_once") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-cache");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Visit', async () => {
+    await page.goto('/shop');
+    await page.waitForFunction(() => document.title === 'items');
+  });"#,
+        "{ flow: main, loops: 2, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    let rows = request_rows(&summary);
+    let samples: u64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(samples as usize, site.requests().len(), "{rows:?}");
+    let count = |name: &str| rows.iter().find(|r| r.0 == name).map(|r| r.1);
+    assert_eq!(count("GET /shop"), Some(2), "{rows:?}");
+    assert_eq!(count("GET /shop.css"), Some(1), "{rows:?}");
+    assert_eq!(count("GET /pixel.png"), Some(1), "{rows:?}");
+    assert_eq!(row(&summary, "Visit"), (2, 0), "{}", describe(&output));
+}
+
+#[test]
+fn validation_shows_each_browser_request_with_its_exchange_and_phases() {
+    if !browser_installed("validation_shows_each_browser_request_with_its_exchange_and_phases") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-requests");
+    let plan = project(&dir, &site, SHOP, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let samples: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+        .collect();
+    let transactions: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "transaction")
+        .collect();
+    let tx = |name: &str| {
+        *transactions
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no transaction {name}: {}", describe(&output)))
+    };
+    let find = |name: &str, transaction: &str| {
+        samples
+            .iter()
+            .find(|s| s["name"] == name && s["transaction"] == transaction)
+            .copied()
+            .unwrap_or_else(|| panic!("no {name} in {transaction}: {}", describe(&output)))
+    };
+    let mut skew = Vec::new();
+    for sample in &samples {
+        let transaction = sample["transaction"].as_str().expect("in a transaction");
+        assert!(
+            ["Shop", "Again", "Broken"].contains(&transaction),
+            "{sample:#}"
+        );
+        assert!(sample["resourceType"].is_string(), "{sample:#}");
+        assert!(sample["method"] == "GET", "{sample:#}");
+        assert!(sample["startMs"].is_number() && sample["responseStats"].is_object());
+        assert!(
+            sample["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("http://127.0.0.1:")
+        );
+        assert!(
+            sample["requestHeaders"]
+                .as_str()
+                .unwrap()
+                .contains("User-Agent: ")
+        );
+        assert!(
+            sample["responseHeaders"]
+                .as_str()
+                .unwrap()
+                .starts_with("HTTP/1.1 ")
+        );
+        assert_eq!(sample["protocol"], "HTTP/1.1");
+        // The phases add up to no more than the sample's time.
+        let stats = &sample["responseStats"];
+        let phases: f64 = [
+            "dnsMs",
+            "connectionMs",
+            "sslMs",
+            "gapMs",
+            "waitMs",
+            "receiveMs",
+        ]
+        .iter()
+        .map(|k| stats[k].as_f64().unwrap_or(0.0))
+        .sum();
+        let ms = sample["ms"].as_f64().unwrap();
+        assert!(phases <= ms + 0.01, "phases {phases} > {ms}: {sample:#}");
+        // Within its transaction on bt's clock, give or take the clocks' skew.
+        let start = sample["startMs"].as_f64().unwrap();
+        let tx_start = tx(transaction)["startMs"].as_f64().unwrap();
+        assert_eq!(sample["transactionStartMs"].as_f64().unwrap(), tx_start);
+        skew.push(start - tx_start);
+        assert!(
+            start >= tx_start - 5.0,
+            "starts {} ms before its transaction: {sample:#}",
+            tx_start - start
+        );
+    }
+    eprintln!(
+        "request start minus transaction start, ms: min {:.3}, max {:.3}",
+        skew.iter().cloned().fold(f64::INFINITY, f64::min),
+        skew.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+    );
+    // A text body, an image, a redirect hop, a failed subresource and document.
+    let css = find("GET /shop.css", "Shop");
+    assert_eq!(css["responseBody"], "h1 { color: teal }");
+    assert_eq!(css["resourceType"], "stylesheet");
+    let image = find("GET /pixel.png", "Shop");
+    assert_eq!(image["responseImage"]["mimeType"], "image/png");
+    assert_eq!(image["responseImage"]["size"], PIXEL.len());
+    assert!(image["responseImage"]["base64"].is_string());
+    assert!(image["responseBody"].is_null());
+    assert_eq!(find("GET /shop", "Shop")["resourceType"], "document");
+    assert_eq!(find("GET /api/items", "Shop")["resourceType"], "fetch");
+    assert_eq!(
+        find("GET /api/items", "Shop")["responseBody"],
+        "{\"title\":\"items\"}"
+    );
+    assert_eq!(find("GET /hop", "Again")["status"], 302);
+    assert_eq!(find("GET /shop", "Again")["status"], 200);
+    let missing = find("GET /nope.png", "Shop");
+    assert_eq!(
+        (missing["ok"].as_bool(), missing["status"].as_u64()),
+        (Some(false), Some(404))
+    );
+    assert_eq!(find("GET /broken", "Broken")["ok"], false);
+    assert_eq!(tx("Shop")["ok"], true);
+    assert_eq!(tx("Broken")["ok"], false);
+    // The second visit's cacheable files came from the memory cache: no requests, so no
+    // samples, in a validation as in a run.
+    for name in ["GET /shop.css", "GET /shop.js", "GET /pixel.png"] {
+        assert!(
+            !samples
+                .iter()
+                .any(|s| s["name"] == name && s["transaction"] == "Again"),
+            "{name}: {}",
+            describe(&output)
+        );
+    }
+    assert!(samples.iter().all(|s| s.get("cache").is_none()));
+    let summary = summary(&output);
+    let counted: u64 = request_rows(&summary).iter().map(|r| r.1).sum();
+    assert_eq!(
+        counted as usize,
+        site.requests().len(),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(counted as usize, samples.len());
+}
+
+#[test]
+fn a_revalidated_resource_is_a_304_sample_with_the_wire_headers() {
+    if !browser_installed("a_revalidated_resource_is_a_304_sample_with_the_wire_headers") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-revalidate");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('First', () => page.goto('/fresh'));
+  await vu.transaction('Second', () => page.goto('/fresh'));"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let css: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["name"] == "GET /fresh.css")
+        .collect();
+    assert_eq!(css.len(), 2, "{}", describe(&output));
+    let (first, second) = (css[0], css[1]);
+    assert_eq!(first["transaction"], "First");
+    assert_eq!(first["status"], 200);
+    assert_eq!(first["responseBody"], "h1 { color: navy }");
+    assert_eq!(second["transaction"], "Second");
+    eprintln!("the 304 sample: {second:#}");
+    // The exchange that went over the wire: the conditional request and the 304, with its
+    // own headers, not the cached response Chromium completed it with.
+    assert_eq!(second["status"], 304, "{second:#}");
+    assert_eq!(second["ok"], true);
+    assert!(second["error"].is_null());
+    let response = second["responseHeaders"].as_str().unwrap();
+    // The reason phrase as the server sent it (this one says `Status`).
+    assert!(response.starts_with("HTTP/1.1 304 "), "{response}");
+    assert!(
+        response.contains("X-Wire: 304") && !response.contains("X-Wire: 200"),
+        "{response}"
+    );
+    assert!(
+        second["requestHeaders"]
+            .as_str()
+            .unwrap()
+            .contains("If-None-Match: \"fresh-1\""),
+        "{second:#}"
+    );
+    // No body went over the wire, and the cached one is not shown.
+    assert!(second["responseBody"].is_null(), "{second:#}");
+    assert!(
+        second["responseBodyUnavailable"]
+            .as_str()
+            .unwrap()
+            .contains("304 Not Modified"),
+        "{second:#}"
+    );
+    let stats = &second["responseStats"];
+    assert_eq!(stats["encodedBytes"], 0);
+    assert_eq!(stats["decodedBytes"], 0);
+    assert!(second["received"].as_u64().unwrap() > 0);
+    assert!(second["ms"].as_f64().unwrap() > 0.0);
+
+    // A run counts it as a successful sample, like the site saw it.
+    let output = run(&plan, &[]);
+    let rows = request_rows(&summary(&output));
+    let css: Vec<_> = rows.iter().filter(|r| r.0 == "GET /fresh.css").collect();
+    assert_eq!(
+        css.iter()
+            .map(|r| (r.1, r.2))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+        (2, 0),
+        "{rows:?}"
+    );
+    let samples: u64 = rows.iter().map(|r| r.1).sum();
+    // Both runs' requests: the validation's and the run's.
+    assert_eq!(samples as usize * 2, site.requests().len(), "{rows:?}");
+}
+
+/// The rows of `table` of the latest run saved beside `plan`, read from the local results
+/// store as Studio reads it; with the columns the store names.
+fn stored(plan: &Path, table: &str) -> (Vec<String>, Vec<Vec<Value>>) {
+    const PG_EPOCH_US: i64 = 946_684_800_000_000;
+    let root = bt_results::directory(plan);
+    let runs = bt_results::list(&root).unwrap();
+    let run = runs.first().expect("a saved run");
+    let start = run.started_ms().unwrap() * 1000 - PG_EPOCH_US - 60_000_000;
+    let end = run.ended_ms().unwrap() * 1000 - PG_EPOCH_US + 60_000_000;
+    let db = bt_local_db::Embedded::open(&root, "test-reader".into(), true).unwrap();
+    let answer = db
+        .admin(
+            &format!("/runs/{}/query", run.id()),
+            &serde_json::json!({"table": table, "start_us": start, "end_us": end}),
+        )
+        .unwrap();
+    let columns = answer["columns"]
+        .as_array()
+        .map(|c| {
+            c.iter()
+                .map(|c| c.as_str().unwrap_or("").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows = answer["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{table}: {answer}"))
+        .iter()
+        .map(|row| row.as_array().unwrap().clone())
+        .collect();
+    (columns, rows)
+}
+
+/// A step that times out, in a run: one failed transaction, an error row with the message
+/// and the page's URL, and the page's screenshot, which the error row names by the SHA-256
+/// of its base64 text. The screenshot is no part of the transaction's duration.
+#[test]
+fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
+    if !browser_installed("a_failed_step_stores_its_error_and_a_screenshot_of_the_page") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-error-screenshot");
+    let body = r#"  const page = await vu.page();
+  await vu.transaction('Home', async () => {
+    await page.goto('/');
+    await page.click('#missing', { timeout: 1000 });
+  });"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        row(&summary(&output), "Home"),
+        (1, 1),
+        "{}",
+        describe(&output)
+    );
+    let (columns, errors) = stored(&plan, "requests_error");
+    assert_eq!(errors.len(), 1, "{columns:?} {errors:#?}");
+    let error = &errors[0];
+    eprintln!("requests_error {columns:?}");
+    eprintln!("requests_error {}", Value::Array(error.clone()));
+    assert_eq!(error[4], "Home");
+    let reason = error[5].as_str().unwrap();
+    assert!(reason.contains("Timeout 1000ms exceeded"), "{reason}");
+    assert_eq!(
+        error[9].as_str(),
+        Some(format!("{}/", site.base_url()).as_str())
+    );
+    let message = error[11].as_str().unwrap();
+    assert!(
+        message.starts_with(reason) && message.contains("#missing"),
+        "{message}"
+    );
+    assert!(!message.contains('\u{1b}'), "{message:?}");
+    let hash = error[14].as_str().unwrap();
+    let (columns, shots) = stored(&plan, "browser_screenshots");
+    assert_eq!(shots.len(), 1, "{columns:?}");
+    let shot = &shots[0];
+    let at = |name: &str| columns.iter().position(|c| c == name).unwrap();
+    let data = shot[at("data")].as_str().unwrap();
+    assert_eq!(shot[at("screenshot_hash")], hash);
+    assert_eq!(shot[at("mime_type")], "image/png");
+    use sha2::Digest;
+    let digest: String = sha2::Sha256::digest(data.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, hash);
+    eprintln!(
+        "browser_screenshots {columns:?}: hash {hash}, {} base64 bytes",
+        data.len()
+    );
+    use base64::Engine;
+    let image = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(image));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (1280, 720));
+    // The transaction's own row: failed, about the one-second step, the screenshot after it.
+    let (columns, transactions) = stored(&plan, "transactions");
+    let home: Vec<_> = transactions
+        .iter()
+        .filter(|r| r.contains(&Value::from("Home")))
+        .collect();
+    assert_eq!(home.len(), 1, "{columns:?} {transactions:#?}");
+    let ms = home[0][columns.iter().position(|c| c == "response_time").unwrap()]
+        .as_i64()
+        .unwrap();
+    assert!((1000..3000).contains(&ms), "{ms} ms");
+}
+
+/// With `screenshots.onError: false` the error row stays, naming no screenshot.
+#[test]
+fn screenshots_on_error_false_stores_the_error_without_one() {
+    if !browser_installed("screenshots_on_error_false_stores_the_error_without_one") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-error-no-screenshot");
+    let body = r#"  const page = await vu.page();
+  await vu.transaction('Home', async () => {
+    await page.goto('/');
+    await page.click('#missing', { timeout: 500 });
+  });"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&plan).unwrap().replace(
+        "default: true,",
+        "default: true, browser: { screenshots: { onError: false } },",
+    );
+    std::fs::write(&plan, config).unwrap();
+    let output = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        row(&summary(&output), "Home"),
+        (1, 1),
+        "{}",
+        describe(&output)
+    );
+    let (_, errors) = stored(&plan, "requests_error");
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0][14], "null");
+    assert!(stored(&plan, "browser_screenshots").1.is_empty());
+}
+
+/// Width and height of a JPEG from its start of frame, after checking it starts and ends as
+/// one does.
+fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
+    assert!(bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]));
+    let mut at = 2;
+    loop {
+        assert_eq!(bytes[at], 0xff);
+        let marker = bytes[at + 1];
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+            let be = |i: usize| u32::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            return (be(at + 7), be(at + 5));
+        }
+        at += 2 + length;
+    }
+}
+
+/// In a validation run each transaction that used the browser carries a JPEG of the page,
+/// of the viewport's size, taken after its end; one that did not carries none.
+#[test]
+fn validation_events_carry_a_screenshot_of_each_browser_transaction() {
+    if !browser_installed("validation_events_carry_a_screenshot_of_each_browser_transaction") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-screenshots");
+    // `Busy` keeps the page's main thread busy for 1.5 s as it ends, so its screenshot waits
+    // for it; the custom sample measures the transaction with its screenshot.
+    let body = r#"  const page = await vu.page();
+  await vu.transaction('Home', async () => {
+    await vu.transaction('Open', () => page.goto('/'));
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+  });
+  const started = Date.now();
+  await vu.transaction('Busy', async () => {
+    await page.evaluate(() => { setTimeout(() => { const end = Date.now() + 1500; while (Date.now() < end) {} }, 50); });
+    await page.waitForTimeout(200);
+  });
+  vu.sample('Busy with its screenshot', Date.now() - started);
+  await vu.transaction('Idle', () => vu.sleep('10ms'));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let sample = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    use base64::Engine;
+    for name in ["Home", "Open", "Busy"] {
+        let event = sample(name);
+        let shot = &event["screenshot"];
+        assert_eq!(shot["mimeType"], "image/jpeg", "{name}: {event:#}");
+        assert_eq!(
+            (shot["width"].as_u64(), shot["height"].as_u64()),
+            (Some(1280), Some(720))
+        );
+        let image = base64::engine::general_purpose::STANDARD
+            .decode(shot["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shot["size"].as_u64(), Some(image.len() as u64));
+        assert_eq!(jpeg_size(&image), (1280, 720));
+        let mut printed = event.clone();
+        printed["screenshot"]["base64"] =
+            format!("<{} base64 bytes>", shot["base64"].as_str().unwrap().len()).into();
+        eprintln!("{name}: {printed}");
+    }
+    assert!(
+        sample("Idle").get("screenshot").is_none(),
+        "{:#}",
+        sample("Idle")
+    );
+    let busy = sample("Busy")["ms"].as_f64().unwrap();
+    let with_screenshot = sample("Busy with its screenshot")["ms"].as_f64().unwrap();
+    eprintln!("Busy {busy} ms, with its screenshot {with_screenshot} ms");
+    assert!((200.0..1000.0).contains(&busy), "Busy took {busy} ms");
+    assert!(
+        with_screenshot >= 1200.0,
+        "the screenshot did not wait: {with_screenshot} ms"
+    );
+}
+
+/// `bt validate --control --format json` of `plan`, its JSON lines read on another thread as
+/// they come.
+fn controlled(plan: &Path) -> (std::process::Child, std::sync::mpsc::Receiver<Value>) {
+    let mut child = bt()
+        .arg("validate")
+        .arg(plan)
+        .args(["--control", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(plan.with_file_name("stderr.txt")).unwrap())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Ok(event) = serde_json::from_str::<Value>(&line)
+                && tx.send(event).is_err()
+            {
+                return;
+            }
+        }
+    });
+    (child, rx)
+}
+
+/// The events up to the first one that `until` takes, which is the last; panics after `wait`.
+fn events_until(
+    events: &std::sync::mpsc::Receiver<Value>,
+    wait: Duration,
+    until: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    let deadline = Instant::now() + wait;
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(event) => {
+                let last = until(&event);
+                seen.push(event);
+                if last {
+                    return seen;
+                }
+            }
+            Err(_) => panic!("not within {wait:?}: {seen:#?}"),
+        }
+    }
+}
+
+fn control(child: &mut std::process::Child, line: &str) {
+    let stdin = child.stdin.as_mut().unwrap();
+    stdin.write_all(format!("{line}\n").as_bytes()).unwrap();
+    stdin.flush().unwrap();
+}
+
+/// A protocol validation with `--control` takes `pause` and `resume`: it says so, says where
+/// the flow holds (before its next transaction), and completes after the resume.
+#[test]
+fn a_validation_pauses_and_resumes_on_its_control_lines() {
+    let site = site();
+    let dir = TestDir::new("validate-pause");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  await vu.transaction('A', async () => { await vu.get('/'); });
+  await vu.transaction('B', async () => { await vu.get('/'); });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let (mut child, events) = controlled(&plan);
+    control(&mut child, "pause");
+    let seen = events_until(&events, Duration::from_secs(30), |e| e["type"] == "held");
+    assert!(seen.iter().any(|e| e["type"] == "paused"), "{seen:#?}");
+    let held = seen.last().unwrap();
+    assert_eq!(held["at"], "transaction", "{held}");
+    assert_eq!(held["name"], "A", "{held}");
+    assert_eq!(held["flowName"], "main", "{held}");
+    // Held: nothing more comes while paused.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(events.try_recv().is_err(), "the flow went on while paused");
+    control(&mut child, "resume");
+    let rest = events_until(&events, Duration::from_secs(30), |e| e["type"] == "summary");
+    assert_eq!(rest[0]["type"], "resumed", "{rest:#?}");
+    let names: Vec<_> = rest
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "transaction")
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["A", "B"]);
+    assert!(child.wait().unwrap().success());
+}
+
+/// A headed or headless validation paused between two browser transactions resumes and
+/// completes; the time paused is no part of a transaction. The page-load marks of a
+/// navigation come in order, inside its transaction.
+#[test]
+fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
+    if !browser_installed(
+        "a_browser_validation_pauses_between_transactions_and_marks_its_page_loads",
+    ) {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-pause");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Shop', () => page.goto('/shop'));
+  await vu.transaction('Home', () => page.goto('/'));"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let (mut child, events) = controlled(&plan);
+    let before = events_until(&events, Duration::from_secs(60), |e| {
+        e["type"] == "sample" && e["name"] == "Shop"
+    });
+    control(&mut child, "pause");
+    let held = events_until(&events, Duration::from_secs(10), |e| e["type"] == "held");
+    eprintln!("held: {}", held.last().unwrap());
+    let paused = Instant::now();
+    std::thread::sleep(Duration::from_millis(1500));
+    let during: Vec<Value> = events.try_iter().collect();
+    assert!(
+        !during.iter().any(|e| e["name"] == "Home"),
+        "Home ran while paused: {during:#?}"
+    );
+    control(&mut child, "resume");
+    let mut rest = during;
+    rest.extend(events_until(&events, Duration::from_secs(60), |e| {
+        e["type"] == "summary"
+    }));
+    assert!(paused.elapsed() >= Duration::from_millis(1500));
+    // The shop's missing image fails its request, and so the validation.
+    let status = child.wait().unwrap();
+    let log = std::fs::read_to_string(plan.with_file_name("stderr.txt")).unwrap_or_default();
+    assert_eq!(status.code(), Some(1), "{log}");
+    let all: Vec<&Value> = before.iter().chain(&held).chain(&rest).collect();
+    let tx = |name: &str| {
+        *all.iter()
+            .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {all:#?}"))
+    };
+    let home = tx("Home")["ms"].as_f64().unwrap();
+    assert!(home < 1500.0, "the pause counted in Home: {home} ms");
+    let shop = tx("Shop");
+    let marks: Vec<&&Value> = all
+        .iter()
+        .filter(|e| e["type"] == "browserMark" && e["transactionId"] == shop["transactionId"])
+        .collect();
+    eprintln!("Shop {shop:#}\nmarks {marks:#?}");
+    let at = |name: &str| {
+        marks
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} mark: {marks:#?}"))["startMs"]
+            .as_f64()
+            .unwrap()
+    };
+    let (start, ms) = (
+        shop["startMs"].as_f64().unwrap(),
+        shop["ms"].as_f64().unwrap(),
+    );
+    let (ready, load) = (at("domContentLoaded"), at("load"));
+    assert!(ready <= load, "{ready} > {load}");
+    assert!(
+        ready >= start - 5.0 && load <= start + ms + 5.0,
+        "{ready} {load} outside {start} + {ms}"
+    );
+}
+
+/// The ticks of a run's events.
+fn resource_ticks(output: &Output) -> Vec<Value> {
+    lines(output)
+        .into_iter()
+        .filter(|event| event["type"] == "tick" && event.get("resources").is_some())
+        .collect()
+}
+
+/// The platform's name for the browsers' memory figure.
+const BROWSER_MEMORY: &str = if cfg!(target_os = "linux") {
+    "browser_pss_bytes"
+} else if cfg!(target_os = "macos") {
+    "browser_footprint_bytes"
+} else {
+    "browser_rss_bytes"
+};
+
+#[test]
+fn a_run_measures_the_browsers_bt_starts_and_not_one_elsewhere() {
+    if !browser_installed("a_run_measures_the_browsers_bt_starts_and_not_one_elsewhere") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-resources");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', () => page.goto('/'));
+  await vu.sleep('400ms');"#,
+        "{ flow: main, stages: [{ users: 2 }], loops: 8 }",
+    );
+    // Stored too: the run is saved in the project's results.
+    let output = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--format", "json"])
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let ticks = resource_ticks(&output);
+    assert!(ticks.len() >= 2, "{}", describe(&output));
+    assert!(ticks.iter().all(|t| t["browserResources"] == "measured"));
+    let last = &ticks.last().unwrap()["resources"];
+    // One Chromium with its helpers and the Node launcher.
+    let memory = last[BROWSER_MEMORY]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{last}"));
+    assert!(memory > 50e6, "{last}");
+    assert!(last["browser_processes"].as_f64().unwrap() >= 3.0, "{last}");
+    let cpu: Vec<f64> = ticks
+        .iter()
+        .filter_map(|t| t["resources"]["browser_cpu_percent"].as_f64())
+        .collect();
+    assert!(!cpu.is_empty() && cpu.iter().all(|c| *c >= 0.0), "{cpu:?}");
+    assert!(cpu.iter().any(|c| *c > 0.0), "{cpu:?}");
+    assert_eq!(summary(&output)["browserResources"], "measured");
+    let id = lines(&output)
+        .into_iter()
+        .find(|e| e["type"] == "savedRun")
+        .and_then(|e| e["id"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no saved run:\n{}", describe(&output)));
+    let saved: Value = serde_json::from_str(
+        bt_results::dashboard(&dir.join("results"), &id)
+            .unwrap()
+            .json(),
+    )
+    .unwrap();
+    assert_eq!(saved["summary"]["browserResources"], "measured");
+    for key in ["browser_cpu_percent", BROWSER_MEMORY, "browser_processes"] {
+        assert!(
+            saved["ticks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["resources"][key].is_number()),
+            "saved run misses {key}"
+        );
+    }
+
+    // The same flow on a browser server bt did not start for this run.
+    let mut serve = bt()
+        .args(["browser", "serve", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(serve.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    let served: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    let endpoint = served["endpoints"][0].as_str().unwrap().to_owned();
+    let output = run(&plan, &["--browser-endpoint", &endpoint]);
+    drop(serve.stdin.take());
+    let _ = serve.wait();
+    assert!(output.status.success(), "{}", describe(&output));
+    let ticks = resource_ticks(&output);
+    assert!(!ticks.is_empty(), "{}", describe(&output));
+    for tick in &ticks {
+        assert_eq!(tick["browserResources"], "external", "{tick}");
+        let resources = tick["resources"].as_object().unwrap();
+        assert!(
+            resources.contains_key("generator_cpu_percent")
+                || resources.contains_key("generator_rss_bytes"),
+            "{tick}"
+        );
+        assert!(
+            !resources.keys().any(|k| k.starts_with("browser_")),
+            "{tick}"
+        );
+    }
+    assert_eq!(summary(&output)["browserResources"], "external");
+}
+
+/// The summary rows of `kind` named `name`: (transaction, count, average ms).
+fn rows_of(summary: &Value, kind: &str, name: &str) -> Vec<(String, u64, f64)> {
+    summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == kind && r["name"] == name)
+        .map(|r| {
+            (
+                r["parent"].as_str().unwrap_or("").to_owned(),
+                r["count"].as_u64().unwrap(),
+                r["avgMs"].as_f64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
+    if !browser_installed("page_loads_give_their_metrics_as_custom_samples_of_their_transaction") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-page-metrics");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => { await page.goto('/metrics'); await page.waitForTimeout(600); });
+  await vu.transaction('Click', () => page.click('#slow'));
+  await vu.transaction('Next', () => page.goto('/'));"#,
+        "{ flow: main, stages: [{ users: 1 }], loops: 1 }",
+    );
+    // Every metric, INP included.
+    let text = std::fs::read_to_string(&plan).unwrap().replace(
+        "http: {",
+        "browser: { metrics: ['FCP', 'LCP', 'CLS', 'INP', 'DOMContentLoaded', 'Load'] }, http: {",
+    );
+    std::fs::write(&plan, text).unwrap();
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    let one = |name: &str, tx: &str| {
+        let found = rows_of(&summary, "custom", name);
+        let row = found
+            .iter()
+            .find(|r| r.0 == tx)
+            .unwrap_or_else(|| panic!("no {name} of {tx}: {}", describe(&output)));
+        assert_eq!(row.1, 1, "{name} of {tx} once");
+        row.2
+    };
+    let open = rows_of(&summary, "transaction", "Open")[0].2;
+    let fcp = one("FCP", "Open");
+    assert!(fcp > 0.0 && fcp < open, "FCP {fcp} of {open}");
+    assert!(fcp <= one("LCP", "Open"));
+    assert!(one("DOMContentLoaded", "Open") <= one("Load", "Open"));
+    // A score times 1000: the page shifted.
+    assert!(one("CLS", "Open") > 0.0);
+    // The click took 60 ms or more until the next paint.
+    assert!(one("INP", "Click") >= 56.0);
+    // The next page load: its own metrics, under its own transaction; no interaction on it.
+    one("FCP", "Next");
+    one("CLS", "Next");
+    assert!(rows_of(&summary, "custom", "INP").len() == 1);
+    // None of them is a request: the requests are the two documents.
+    let requests: u64 = summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "request")
+        .map(|r| r["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(summary["requests"].as_u64().unwrap(), requests);
+    assert_eq!(requests, 2, "{}", describe(&output));
+
+    // A validation shows them with their values in their events.
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let open = events
+        .iter()
+        .find(|e| e["kind"] == "transaction" && e["name"] == "Open")
+        .unwrap();
+    let cls = events
+        .iter()
+        .find(|e| {
+            e["kind"] == "custom"
+                && e["name"] == "CLS"
+                && e["transactionId"] == open["transactionId"]
+        })
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    assert_eq!(cls["pageMetric"]["unit"], "score");
+    let score = cls["pageMetric"]["value"].as_f64().unwrap();
+    assert!(score > 0.0 && score < 1.0, "{score}");
+    let lcp = events
+        .iter()
+        .find(|e| e["kind"] == "custom" && e["name"] == "LCP")
+        .unwrap();
+    assert!(lcp["pageMetric"]["element"].is_string(), "{lcp}");
+}
+
+/// Page metrics recorded late (LCP and CLS when the next page commits or the iteration ends),
+/// by many users at once, are accepted by the results store: none is older than a row the
+/// worker already handed over.
+#[test]
+fn many_users_page_metrics_are_accepted_by_the_results_store() {
+    if !browser_installed("many_users_page_metrics_are_accepted_by_the_results_store") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-page-metrics-store");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => { await page.goto('/metrics'); await page.waitForTimeout(250); });
+  await vu.transaction('Next', () => page.goto('/shop'));
+  await vu.sleep('100ms');"#,
+        "{ flow: main, stages: [{ users: 20 }], loops: 4 }",
+    );
+    let output = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--format", "json"])
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(!stderr.contains("rejected"), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Open"), (80, 0), "{}", describe(&output));
+    assert_eq!(
+        rows_of(&summary, "custom", "LCP")
+            .iter()
+            .map(|r| r.1)
+            .sum::<u64>(),
+        160
+    );
+}

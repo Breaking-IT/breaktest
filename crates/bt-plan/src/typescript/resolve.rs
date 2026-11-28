@@ -168,10 +168,14 @@ impl Project {
                 }
                 flow["onError"] = json!(policy);
             }
-            for key in ["profile", "overrides", "newUserEachIteration"] {
+            for key in ["profile", "overrides", "newUserEachIteration", "browser"] {
                 if let Some(value) = options.get(key) {
                     flow[key] = value.clone();
                 }
+            }
+            // Written in the options, `browser` stands; else the code decides.
+            if options.get("browser").is_none() && self.uses_browser(module) {
+                flow["browser"] = json!(true);
             }
             flow_sources.insert(format!("{module}#{export}"), id.clone());
             flows.insert(id, flow);

@@ -2,7 +2,7 @@
 //! a project's files, then its configuration evaluated (in V8, by `bt-engine`) and resolved to
 //! plan data. Flow bodies never run. Studio has no V8 of its own: it asks a `bt check-server`
 //! process it keeps running ([`serve`]).
-use bt_plan::check_server::{Reply, Request};
+use bt_plan::check_server::{BrowserUse, Reply, Request};
 use bt_plan::{Buffers, Diagnostic, Loaded, Severity};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,11 +67,48 @@ pub fn project(
 
 /// Every diagnostic of the project at `path`, static and of its evaluated configuration.
 pub fn diagnostics(path: &Path, buffers: Buffers) -> Vec<Diagnostic> {
+    checked(path, buffers).0
+}
+
+/// [`diagnostics`], and which flows and tests use a browser when the configuration resolved
+/// and has a browser flow.
+pub fn checked(path: &Path, buffers: Buffers) -> (Vec<Diagnostic>, Option<BrowserUse>) {
     let (mut checked, resolved) = project(path, buffers, &BTreeMap::new());
+    let mut browser = None;
     if let Some(resolved) = resolved {
+        browser = resolved
+            .plan
+            .as_ref()
+            .map(browser_use)
+            .filter(|used| !used.flows.is_empty());
         checked.diagnostics.extend(resolved.diagnostics);
     }
-    checked.diagnostics
+    (checked.diagnostics, browser)
+}
+
+/// The flows that drive a browser (`browser: true`, set by the compiler), and the tests whose
+/// workloads, setup or teardown run one.
+pub fn browser_use(plan: &bt_plan::model::Plan) -> BrowserUse {
+    let flows: Vec<String> = plan
+        .flows
+        .iter()
+        .filter(|(_, flow)| flow.browser == Some(true))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let tests = plan
+        .tests
+        .iter()
+        .filter(|(_, test)| {
+            test.flows
+                .iter()
+                .map(|w| &w.flow)
+                .chain(&test.setup)
+                .chain(&test.teardown)
+                .any(|id| flows.contains(id))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    BrowserUse { flows, tests }
 }
 
 /// The names of the tests the configuration at `path` resolves to, in its order; else the
@@ -104,7 +141,13 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()>
                 Ok(tests) => Reply::tests(tests),
                 Err(error) => Reply::error(error),
             },
-            Ok(request) => Reply::diagnostics(diagnostics(&request.plan, request.buffers)),
+            Ok(request) => {
+                let (diagnostics, browser) = checked(&request.plan, request.buffers);
+                Reply {
+                    browser,
+                    ..Reply::diagnostics(diagnostics)
+                }
+            }
         };
         serde_json::to_writer(&mut output, &reply)?;
         output.write_all(b"\n")?;

@@ -152,6 +152,7 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
             "breaktest.d.ts",
             "vars.d.ts",
             "native.d.ts",
+            "playwright.d.ts",
         ] {
             assert!(root.join(project).join(file).is_file(), "{project}/{file}");
         }

@@ -148,6 +148,15 @@ validation), `vu.retry({times, wait}, async () => {...})` → `{ok, value|error}
 the iteration), `continue`, `stopUser`, `stopTest`. `csv(path)` from "breaktest" reads a data file:
 `const rows = csv("data/users.csv"); const row = rows.next(vu);`.
 
+## Browser flows
+`await vu.page()` is the user's own real-browser Playwright `Page` (1.58 API: `goto`, locators, `fill`,
+`click`, `waitForURL`); `vu.browserContext()` and `vu.browser()` give its context and browser. Use it
+in the flow, `vu.parallel` branches, setup and teardown, never in `vu.background`. Wrap steps in
+`vu.transaction`; use `vu.sleep` for think time. The browser's own requests are not request samples.
+A run needs a Playwright browser server: `--browser-endpoint ws://…` or `BT_BROWSER_ENDPOINT`
+(validate reads the variable); `bt check` needs none. Browser settings: `profiles.<p>.browser`,
+`overrides.browser`. Ask the user for the endpoint rather than inventing one.
+
 ## Repair recipe for a recorded flow
 1. validate → run_status. No failures? Still run recorded_compare: a 200 login page instead of
    the recorded 302 is a silent failure; add a `check` that would catch it.

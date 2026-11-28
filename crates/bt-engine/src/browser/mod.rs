@@ -1,0 +1,186 @@
+//! Browser flows: Playwright's client runs in the flow's isolate and drives a browser through
+//! a Playwright browser server (`chromium.launchServer`), one WebSocket and one browser context
+//! per user.
+//!
+//! Nothing here is used unless the run has a browser flow: then [`Config`] holds the run's
+//! endpoints, each user of such a run gets a [`Session`], and the engine loads the glue
+//! (`script/browser.js`) and [`CLIENT`]. Without an endpoint given, the run starts its own
+//! browser servers from a [`Launch`] ([`server`]).
+
+mod connection;
+mod probe;
+mod server;
+mod version;
+
+pub use connection::Session;
+pub use probe::probe;
+pub(crate) use server::browsers_for;
+pub use server::{Launch, READY_TIMEOUT, Servers};
+pub use version::{PLAYWRIGHT, PLAYWRIGHT_INTEGRITY, PLAYWRIGHT_TARBALL};
+
+use bt_plan::model::BrowserSettings;
+
+/// The Playwright client bundle, built by `tools/playwright-client/build.sh`.
+pub const CLIENT: &str = include_str!("playwright-client.js");
+
+/// What the browser flows of a run connect to and how their contexts start.
+pub struct Config {
+    /// Browser server endpoints; a user takes `user id % count`.
+    pub endpoints: Vec<url::Url>,
+    /// `--insecure`: the browser accepts any certificate too.
+    pub ignore_https_errors: bool,
+}
+
+impl Config {
+    /// Reads `--browser-endpoint` values, each a `ws://` or `wss://` URL or a comma list.
+    pub fn new(endpoints: &[String], ignore_https_errors: bool) -> Result<Config, String> {
+        let endpoints = endpoints
+            .iter()
+            .flat_map(|list| list.split(','))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|endpoint| {
+                let url = url::Url::parse(endpoint)
+                    .map_err(|e| format!("browser endpoint {endpoint}: {e}"))?;
+                if !matches!(url.scheme(), "ws" | "wss") || url.host_str().is_none() {
+                    return Err(format!(
+                        "browser endpoint {endpoint}: expected a ws:// or wss:// URL, as a Playwright browser server prints it"
+                    ));
+                }
+                Ok(url)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Config {
+            endpoints,
+            ignore_https_errors,
+        })
+    }
+
+    pub(crate) fn endpoint(&self, user: u64) -> Option<&url::Url> {
+        (!self.endpoints.is_empty())
+            .then(|| &self.endpoints[(user % self.endpoints.len() as u64) as usize])
+    }
+
+    /// What the glue starts a user's context with, as JSON: the `newContext` options of the
+    /// flow's settings as `context`, and its default timeouts in milliseconds.
+    pub(crate) fn context_options(&self, settings: &BrowserSettings) -> String {
+        let mut context = serde_json::to_value(&settings.context)
+            .ok()
+            .and_then(|value| match value {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(viewport) = &settings.viewport {
+            context.insert(
+                "viewport".into(),
+                serde_json::json!({ "width": viewport.width, "height": viewport.height }),
+            );
+        }
+        context.insert(
+            "ignoreHTTPSErrors".into(),
+            (self.ignore_https_errors || settings.context.ignore_https_errors == Some(true)).into(),
+        );
+        // A zero timeout means none to Playwright: a positive one is at least a millisecond.
+        let ms = |d: Option<bt_plan::duration::Dur>| {
+            d.map(|d| u64::try_from(d.0.as_millis()).unwrap_or(u64::MAX).max(1))
+        };
+        let mut options = serde_json::json!({ "context": context });
+        for (key, value) in [
+            ("timeout", ms(settings.timeout)),
+            ("navigationTimeout", ms(settings.navigation_timeout)),
+        ] {
+            if let Some(value) = value {
+                options[key] = value.into();
+            }
+        }
+        options.to_string()
+    }
+}
+
+/// Milliseconds on a monotonic clock, for the client's `performance.now()`.
+pub fn now_ms() -> f64 {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    /// The embedded bundle is the pinned version's, unchanged since it was built.
+    #[test]
+    fn the_client_bundle_matches_its_header() {
+        let mut lines = CLIENT.lines();
+        let first = lines.next().unwrap();
+        assert_eq!(
+            first,
+            format!(
+                "// Playwright {PLAYWRIGHT} client for bt's browser flows. Generated; do not edit."
+            )
+        );
+        let header: Vec<&str> = CLIENT.lines().take_while(|l| l.starts_with("//")).collect();
+        let sum = header
+            .iter()
+            .find_map(|l| l.strip_prefix("// sha256 of the rest of this file: "))
+            .expect("checksum line");
+        let start: usize = header.iter().map(|l| l.len() + 1).sum();
+        let digest = sha2::Sha256::digest(&CLIENT.as_bytes()[start..]);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, sum, "the bundle changed after it was built");
+        assert!(CLIENT.contains("Licensed under the Apache License, Version 2.0"));
+    }
+
+    /// The flow types (`packages/breaktest/playwright.d.ts`) are the pinned version's, unchanged
+    /// since tools/playwright-client/build-types.js wrote them.
+    #[test]
+    fn the_flow_types_match_their_header() {
+        const TYPES: &str = include_str!("../../../../packages/breaktest/playwright.d.ts");
+        assert_eq!(
+            TYPES.lines().next().unwrap(),
+            format!(
+                "// Playwright {PLAYWRIGHT} types for bt's browser flows. Generated; do not edit."
+            )
+        );
+        let header: Vec<&str> = TYPES.lines().take_while(|l| l.starts_with("//")).collect();
+        assert!(
+            header.contains(&format!("// Built by tools/playwright-client/build-types.js from playwright-core {PLAYWRIGHT}").as_str()),
+            "{header:?}"
+        );
+        let sum = header
+            .iter()
+            .find_map(|l| l.strip_prefix("// sha256 of the rest of this file: "))
+            .expect("checksum line");
+        let start: usize = header.iter().map(|l| l.len() + 1).sum();
+        let digest = sha2::Sha256::digest(&TYPES.as_bytes()[start..]);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, sum, "playwright.d.ts changed after it was generated");
+        assert!(TYPES.contains(&format!(
+            " * Playwright {PLAYWRIGHT}\n * Copyright (c) Microsoft Corporation."
+        )));
+        assert!(TYPES.contains("Licensed under the Apache License, Version 2.0"));
+    }
+
+    #[test]
+    fn endpoints_are_split_checked_and_shared_by_user_id() {
+        let config = Config::new(
+            &[
+                "ws://127.0.0.1:1/a, ws://127.0.0.1:2/b".into(),
+                "wss://h/c".into(),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(config.endpoints.len(), 3);
+        assert_eq!(config.endpoint(4).unwrap().as_str(), "ws://127.0.0.1:2/b");
+        for wrong in ["http://127.0.0.1:1/", "127.0.0.1:1", "not a url"] {
+            assert!(Config::new(&[wrong.into()], false).is_err(), "{wrong}");
+        }
+        assert!(Config::new(&[], false).unwrap().endpoint(0).is_none());
+    }
+}

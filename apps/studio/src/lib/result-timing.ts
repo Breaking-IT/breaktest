@@ -17,7 +17,7 @@ export function phases(sample: Sample): Phase[] {
 
 /** The requests of one transaction (or the requests outside any) on a shared time axis.
  * `flowStart` marks the first group of a flow. */
-export type WaterfallGroup = { id: string; flow: string; flowOrder?:number; flowStart?: boolean; name: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
+export type WaterfallGroup = { id: string; flow: string; flowOrder?:number; flowStart?: boolean; name: string; transactionId?: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
 
 /** Orders a group's requests and works out its time axis. */
 function settle(group: WaterfallGroup) {
@@ -46,13 +46,16 @@ export class WaterfallBuilder {
   private order = new Map<string, number>();
   private ordered: WaterfallGroup[] = [];
   private active = new Map<string, number>();
+  /** Transactions whose own result came, by transaction id: a browser request that finishes
+   * after its transaction still goes in its group. */
+  private ended = new Map<string, number>();
   private groups: WaterfallGroup[] = [];
 
   sync(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
     // Another list, or one that lost items, is another run.
     if (samples !== this.source || samples.length < this.count) {
       this.source = samples; this.count = 0; this.flow = ''; this.flowIndex = 0; this.order.clear(); this.ordered = [];
-      this.active.clear(); this.groups = [];
+      this.active.clear(); this.ended.clear(); this.groups = [];
     }
     const length = samples.length;
     if (length === this.count) return this.ordered;
@@ -63,10 +66,10 @@ export class WaterfallBuilder {
       if ('flow' in item) { this.flow = item.flow; this.flowIndex++; continue; }
       const flowKey = item.flowId ?? String(this.flowIndex);
       const key = `${flowKey}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : item.kind === 'custom' ? 'ungrouped-custom' : 'ungrouped')}`;
-      let index = this.active.get(key);
+      let index = this.active.get(key) ?? (item.kind !== 'transaction' && item.transactionId != null ? this.ended.get(key) : undefined);
       if (index === undefined) {
         index = groups.length;
-        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? (item.kind === 'custom' ? 'Custom samples' : 'Requests'), requests: [], start: 0, span: 1, timed: true });
+        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? (item.kind === 'custom' ? 'Custom samples' : 'Requests'), transactionId: item.transactionId ?? undefined, requests: [], start: 0, span: 1, timed: true });
         if (!this.order.has(flowKey)) this.order.set(flowKey,this.order.size);
         this.active.set(key, index);
         touched.add(index);
@@ -75,7 +78,10 @@ export class WaterfallBuilder {
         touched.add(index);
       }
       const group = groups[index];
-      if (item.kind === 'transaction') { group.transaction = item; this.active.delete(key); }
+      if (item.kind === 'transaction') {
+        group.transaction = item; this.active.delete(key);
+        if (item.transactionId != null) this.ended.set(key, index);
+      }
       else group.requests.push(item);
     }
     this.count = length;
@@ -87,4 +93,61 @@ export class WaterfallBuilder {
 
 export function waterfalls(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
   return new WaterfallBuilder().sync(samples);
+}
+
+/** A page-load mark as the waterfall draws it; `value`: its time from the navigation's start
+ * (a page metric's value), when known. */
+export type Mark = { transactionId: string; name: string; startMs: number; value?: number };
+/** The page metric that gives a mark's value. */
+const METRIC_OF: Record<string, string> = { domContentLoaded: 'DOMContentLoaded', load: 'Load', FCP: 'FCP', LCP: 'LCP' };
+export const MARKS: Record<string, { label: string; short: string; color: string }> = {
+  domContentLoaded: { label: 'DOMContentLoaded', short: 'DCL', color: '#6366f1' },
+  load: { label: 'Load', short: 'Load', color: '#ef4444' },
+  FCP: { label: 'First contentful paint', short: 'FCP', color: '#10b981' },
+  LCP: { label: 'Largest contentful paint', short: 'LCP', color: '#f59e0b' },
+};
+/** The marks of each transaction, by its id, in the order they came. */
+export function marksByTransaction(marks: readonly Mark[]): Map<string, Mark[]> {
+  const byId = new Map<string, Mark[]>();
+  for (const mark of marks) {
+    const list = byId.get(mark.transactionId);
+    if (list) list.push(mark); else byId.set(mark.transactionId, [mark]);
+  }
+  return byId;
+}
+/** A group's marks on its time axis, in time order: milliseconds after its start, where in percent, and the
+ * value from the navigation's start: the mark's own, else the page metric of that name in
+ * `metrics` (the n-th of a name for its n-th mark, one per page load). */
+export function groupMarks(group: WaterfallGroup, byTransaction: Map<string, Mark[]>, metrics: readonly { transactionId: string | null; name: string; value: number }[] = []): { name: string; label: string; short: string; color: string; ms: number; at: number; value?: number; title: string }[] {
+  const marks = group.transactionId ? byTransaction.get(group.transactionId) : undefined;
+  if (!marks || !group.timed) return [];
+  const seen = new Map<string, number>();
+  return marks.map((mark) => {
+    const ms = Math.max(0, mark.startMs - group.start);
+    const known = MARKS[mark.name] ?? { label: mark.name, short: mark.name, color: '#94a3b8' };
+    const nth = seen.get(mark.name) ?? 0;
+    seen.set(mark.name, nth + 1);
+    const value = mark.value ?? metrics.filter((m) => m.transactionId === group.transactionId && m.name === METRIC_OF[mark.name])[nth]?.value;
+    const shown = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} s` : `${Math.round(n)} ms`);
+    const title = value !== undefined ? `${known.label}: ${shown(value)} after the navigation started` : `${known.label} at +${shown(ms)}`;
+    return { name: mark.name, label: known.label, short: known.short, color: known.color, ms, at: Math.min(100, (ms / Math.max(1, group.span)) * 100), value, title };
+  }).sort((a, b) => a.ms - b.ms);
+}
+
+/** Short names of Chromium's resource types, for the list's badge. */
+const TYPES: Record<string, string> = { document: 'doc', stylesheet: 'css', script: 'js', image: 'img', font: 'font', xhr: 'xhr', fetch: 'fetch', media: 'media', websocket: 'ws', manifest: 'mfst', eventsource: 'sse', ping: 'ping', preflight: 'pre', other: 'other' };
+export function typeBadge(type: string): string {
+  return TYPES[type] ?? type.slice(0, 5);
+}
+
+/** A request's name in three parts, for a row that cuts it in the middle: its method, which
+ * stays; the host and the start of the path, which give way first; and the last segment,
+ * which stays readable as long as it can. A name that is no `METHOD path` is one part. */
+export function splitName(name: string): [string, string, string] {
+  const space = name.indexOf(' ');
+  const method = space > 0 && /^[A-Z]+$/.test(name.slice(0, space)) ? name.slice(0, space + 1) : '';
+  const rest = name.slice(method.length);
+  const slash = rest.lastIndexOf('/');
+  if (slash < 0 || slash === rest.length - 1 || rest.length - slash > 48) return [method, rest, ''];
+  return [method, rest.slice(0, slash + 1), rest.slice(slash + 1)];
 }

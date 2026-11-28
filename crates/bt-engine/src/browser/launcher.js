@@ -1,0 +1,66 @@
+'use strict';
+// bt's browser launcher: one Node process, one Playwright browser server. bt runs it with
+// `node -e <this file> <config>`, config being JSON:
+//   {"package": <playwright-core dir>, "headed": bool, "host": "127.0.0.1", "port": 0, "parent": <bt's pid>}
+//
+// It prints one JSON line on stdout: {"endpoint": "ws://…"} once the browser is up, or
+// {"error": "…"} when it cannot start (then exits 1). Should the browser close by itself
+// later, it prints {"closed": "…"} and exits 2. It closes the browser and exits when its stdin
+// closes (bt has gone or is done), on SIGINT, SIGTERM or SIGHUP, and when bt's process is gone.
+const config = JSON.parse(process.argv[process.argv.length - 1]);
+const say = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+const plain = (error) => String((error && error.message) || error).replace(/\x1b\[[0-9;]*m/g, '');
+
+let server = null;
+let closing = false;
+function shutdown(code) {
+  if (closing) return;
+  closing = true;
+  // A browser that does not close in time is killed.
+  setTimeout(() => {
+    try { if (server) server.kill(); } catch {}
+    process.exit(code);
+  }, 5000);
+  Promise.resolve(server && server.close()).catch(() => {}).then(() => process.exit(code));
+}
+
+process.stdin.on('end', () => shutdown(0));
+process.stdin.on('error', () => shutdown(0));
+process.stdin.resume();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => shutdown(0));
+// The last layer: bt is gone without its stdin closing on us (reparented, or the pid is free).
+setInterval(() => {
+  let gone = process.platform !== 'win32' && process.ppid !== config.parent;
+  try { process.kill(config.parent, 0); } catch (error) { gone = gone || error.code === 'ESRCH'; }
+  if (gone) shutdown(0);
+}, 1000);
+
+(async () => {
+  const { chromium } = require(config.package);
+  // Headless runs Playwright's default headless build, the headless shell; headed full Chromium.
+  const launched = await chromium.launchServer({
+    headless: !config.headed,
+    host: config.host,
+    port: config.port,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  });
+  server = launched;
+  server.on('close', (code, signal) => {
+    if (closing) return;
+    say({ closed: `the browser exited (${signal ? 'signal ' + signal : 'exit code ' + code})` });
+    process.exit(2);
+  });
+  // Stopped while the browser started: it closes now.
+  if (closing) {
+    launched.close().catch(() => {}).then(() => process.exit(0));
+    return;
+  }
+  say({ endpoint: server.wsEndpoint() });
+})().catch((error) => {
+  if (closing) return;
+  closing = true;
+  say({ error: plain(error) });
+  process.exit(1);
+});

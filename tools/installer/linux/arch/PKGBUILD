@@ -1,0 +1,54 @@
+# The Arch Linux package of BreakTest Studio and bt (also for Arch-based systems such as
+# Omarchy). It packs the tree build-linux.sh staged, the same files as the .deb and .rpm:
+# BT_STAGE names it (makepkg-in-container.sh), BT_VERSION the version.
+#
+# depends: Studio's WebKitGTK and GTK, what bt and Node link to, and the libraries of
+# Playwright's Chromium: Playwright's own list (playwright-core's nativeDeps, Debian names),
+# by library, mapped to the Arch packages that hold those files (pacman -F). Fonts and Xvfb,
+# which only some pages and headed runs need, are optdepends.
+pkgname=breaktest
+pkgver="${BT_VERSION:-0.0.0}"
+pkgrel=1
+pkgdesc="Load and browser test tool: BreakTest Studio and the bt command line"
+arch=(x86_64)
+url="https://github.com/Breaking-IT/breaktest-rs"
+license=(LicenseRef-BreakTest-Beta)
+depends=(
+  # Studio
+  webkit2gtk-4.1 gtk3 libsoup3 gdk-pixbuf2 hicolor-icon-theme
+  # bt, Node
+  glibc libgcc libstdc++ zlib
+  # Playwright's Chromium: library (Debian package) -> Arch package
+  alsa-lib       # libasound.so.2 (libasound2)
+  at-spi2-core   # libatk-1.0, libatk-bridge-2.0, libatspi (libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0)
+  cairo          # libcairo.so.2 (libcairo2)
+  libcups        # libcups.so.2 (libcups2)
+  dbus           # libdbus-1.so.3 (libdbus-1-3)
+  libdrm         # libdrm.so.2 (libdrm2)
+  mesa           # libgbm.so.1 (libgbm1)
+  glib2          # libglib, libgio, libgobject, libgmodule (libglib2.0-0)
+  nspr           # libnspr4.so (libnspr4)
+  nss            # libnss3, libnssutil3, libsmime3 (libnss3)
+  pango          # libpango-1.0.so.0 (libpango-1.0-0)
+  wayland        # libwayland-client.so.0 (libwayland-client0)
+  libx11 libxcb libxcomposite libxdamage libxext libxfixes libxkbcommon libxrandr
+  fontconfig freetype2
+)
+optdepends=(
+  'ttf-liberation: fonts pages expect (fonts-liberation)'
+  'noto-fonts-emoji: colour emoji (fonts-noto-color-emoji)'
+  'noto-fonts-cjk: Chinese, Japanese and Korean text (fonts-wqy-zenhei, fonts-ipafont-gothic)'
+  'xorg-server-xvfb: headed runs without a display (xvfb)'
+)
+options=(!strip !debug !emptydirs)
+install=breaktest.install
+
+package() {
+  [ -n "${BT_STAGE:-}" ] && [ -d "$BT_STAGE/root/usr/lib/breaktest" ] || {
+    echo "BT_STAGE does not name a staged tree" >&2
+    return 1
+  }
+  cp -a "$BT_STAGE/root/." "$pkgdir/"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  cp -a "$BT_STAGE/licenses/." "$pkgdir/usr/share/licenses/$pkgname/"
+}

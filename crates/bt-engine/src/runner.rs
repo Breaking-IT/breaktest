@@ -14,10 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod browser_processes;
 mod reporter;
 mod worker;
 
-use reporter::Reporter;
+use reporter::{Browsers, Reporter};
 use worker::Worker;
 
 /// How to run a test. Start from [`Options::new`] (or `Default`) and set what differs;
@@ -46,6 +47,14 @@ pub struct Options {
     /// Also print what only the Studio shows: the clock a run started on, and per-range
     /// details in the final tick. Needs `events`.
     pub run_details: bool,
+    /// Playwright browser server endpoints (`ws://…`), or comma lists of them, for the
+    /// browser flows of the run. A run with a browser flow needs these or `browser_launch`.
+    pub browser_endpoints: Vec<String>,
+    /// How to start browser servers for a run with a browser flow and no endpoints: they
+    /// start before any user and stop when the run ends.
+    pub browser_launch: Option<crate::browser::Launch>,
+    /// A validation's pause switch (`pause` and `resume` control lines); a load run has none.
+    pub pause: Option<Arc<crate::Pause>>,
 }
 
 impl Options {
@@ -88,6 +97,97 @@ impl Options {
         self.run_details = run_details;
         self
     }
+    pub fn browser_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.browser_endpoints.push(endpoint.into());
+        self
+    }
+    pub fn browser_launch(mut self, launch: crate::browser::Launch) -> Self {
+        self.browser_launch = Some(launch);
+        self
+    }
+    pub fn pause(mut self, pause: Arc<crate::Pause>) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+}
+
+/// The browser servers a run started, and why one stopped during it.
+struct ManagedBrowsers {
+    servers: crate::browser::Servers,
+    died: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// The browser servers of a run whose flows include a browser flow, each checked to take a
+/// connection from this Playwright version: the endpoints given, or else servers started
+/// from `options.browser_launch`, which stop the run when one exits during it. None for a
+/// run without a browser flow.
+fn browser_config(
+    program: &Program,
+    test: &LoadTest,
+    options: &Options,
+    stop: &Arc<AtomicBool>,
+) -> Result<Option<(Arc<crate::browser::Config>, Option<ManagedBrowsers>)>, EngineError> {
+    let Some(flow) = test
+        .workloads
+        .iter()
+        .map(|w| &w.flow)
+        .chain(&test.setup)
+        .chain(&test.teardown)
+        .find(|id| program.flows.get(*id).is_some_and(|f| f.browser))
+    else {
+        return Ok(None);
+    };
+    let mut config = crate::browser::Config::new(&options.browser_endpoints, options.insecure)
+        .map_err(EngineError::Setup)?;
+    let mut managed = None;
+    if config.endpoints.is_empty() {
+        let Some(launch) = &options.browser_launch else {
+            return Err(EngineError::Setup(format!(
+                "flow `{flow}` drives a browser: run `bt browser install`, or pass --browser-endpoint with the ws:// endpoint of a Playwright {} browser server",
+                crate::browser::PLAYWRIGHT
+            )));
+        };
+        let (count, warnings) =
+            crate::browser::browsers_for(program, test, options.validate, launch.users_per_browser);
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        let message = match count {
+            1 => "Starting the browser…".to_owned(),
+            n => format!("Starting {n} browsers…"),
+        };
+        if options.events {
+            println!(
+                "{}",
+                serde_json::json!({"type": "phase", "message": message})
+            );
+        } else if options.validate || !options.quiet {
+            eprintln!("{message}");
+        }
+        let died = Arc::new(std::sync::Mutex::new(None::<String>));
+        let on_exit = {
+            let (died, stop) = (died.clone(), stop.clone());
+            Arc::new(move |message: String| {
+                died.lock().unwrap().get_or_insert(message);
+                stop.store(true, Ordering::Release);
+            })
+        };
+        let servers =
+            crate::browser::Servers::start(launch, count, on_exit).map_err(EngineError::Setup)?;
+        config.endpoints = servers.endpoints();
+        crate::startup::phase("browsers started");
+        managed = Some(ManagedBrowsers { servers, died });
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| EngineError::Setup(format!("cannot start a runtime: {e}")))?;
+    runtime
+        .block_on(futures_util::future::try_join_all(
+            config.endpoints.iter().map(crate::browser::probe),
+        ))
+        .map_err(EngineError::Setup)?;
+    Ok(Some((Arc::new(config), managed)))
 }
 
 /// What one worker thread has to start. Times count from the workload's start.
@@ -392,8 +492,14 @@ pub fn run_controlled(
         .stop
         .clone()
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-    let script_runtime = (!program.scripts.is_empty())
-        .then(|| crate::script::Runtime::for_run(&program.script_dir, stop.clone()));
+    // Started browsers stop when this function returns, also on an early error.
+    let (browser, mut managed) = match browser_config(&program, test, options, &stop)? {
+        Some((config, managed)) => (Some(config), managed),
+        None => (None, None),
+    };
+    let script_runtime = (!program.scripts.is_empty()).then(|| {
+        crate::script::Runtime::for_run(&program.script_dir, stop.clone(), browser.clone())
+    });
     // Compile every script up front, so a mistake is reported before any load starts. This
     // engine runs setup and teardown; the worker threads start from its compiled code.
     let mut checked = match &script_runtime {
@@ -543,6 +649,11 @@ pub fn run_controlled(
                 range_details,
                 precision,
                 run_started,
+                browsers: match (&browser, &managed) {
+                    (None, _) => Browsers::None,
+                    (Some(_), None) => Browsers::External,
+                    (Some(_), Some(managed)) => Browsers::Managed(managed.servers.pids()),
+                },
             }
             .spawn(),
         )
@@ -580,6 +691,7 @@ pub fn run_controlled(
         let worker = Worker {
             script_stop: script_stop.clone(),
             run_stop: crate::exec::RunStop::new(stop.clone()),
+            pause: options.pause.clone().filter(|_| options.validate),
             program: program.clone(),
             tls: tls.clone(),
             dns: Dns::default(),
@@ -590,6 +702,7 @@ pub fn run_controlled(
             test: test_name.clone(),
             validation_test: validation_test.clone(),
             scripts,
+            browser: browser.clone(),
             users: next_user.clone(),
             gates: None,
             limits: limits.clone(),
@@ -642,6 +755,8 @@ pub fn run_controlled(
             );
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
+            let browser = browser.clone();
+            let pause = options.pause.clone().filter(|_| options.validate);
             std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
                 let recorder = Rc::new(RefCell::new(Recorder::new(
@@ -685,6 +800,7 @@ pub fn run_controlled(
                 let worker = Rc::new(Worker {
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
+                    pause,
                     program,
                     tls,
                     dns: Dns::default(),
@@ -695,6 +811,7 @@ pub fn run_controlled(
                     test: test_name,
                     validation_test,
                     scripts,
+                    browser,
                     users: next_user,
                     gates,
                     limits,
@@ -838,6 +955,11 @@ pub fn run_controlled(
         let _ = report.send(Report::Finished);
         handle.join()
     });
+    // Every user has ended, and the last tick has measured the browsers: they can go.
+    if let Some(managed) = &mut managed {
+        managed.servers.stop();
+        failures.extend(managed.died.lock().unwrap().take());
+    }
     let mut written = None;
     let mut csv_written = None;
     // Every worker has handed over its last batch, and the reporter has sent its last count.
@@ -907,6 +1029,11 @@ pub fn run_controlled(
         dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
         time_to_first_byte: crate::startup::time_to_first_byte(),
         startup_phases: crate::startup::phases(),
+        browser_resources: match (&browser, &managed) {
+            (None, _) => None,
+            (Some(_), None) => Some("external"),
+            (Some(_), Some(_)) => Some("measured"),
+        },
     })
 }
 

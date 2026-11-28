@@ -1,0 +1,535 @@
+//! The browser servers bt starts itself: one Node process per browser, running the embedded
+//! launcher (`launcher.js`) on an installed `playwright-core`, which starts the browser with
+//! `chromium.launchServer` and prints its endpoint.
+//!
+//! None outlives bt. Each launcher closes its browser and exits when its stdin closes, which
+//! happens when bt exits in any way, also when it is killed; it also exits when bt's pid is
+//! gone. It runs in its own process group (a console group on Windows), so a terminal's Ctrl+C
+//! reaches only bt, which stops the run in order and then the launchers. On Linux the kernel
+//! sends it SIGTERM when the thread that started it ends (`PR_SET_PDEATHSIG`); on Windows it
+//! runs in a job object that is killed when bt's handle to it closes. The browser itself is
+//! Playwright's to stop: it closes it, and Chromium exits when its pipe to Node closes.
+//!
+//! A launcher that exits while it is not being stopped is reported once to the callback given
+//! to [`Servers::start`]; the run takes that as a run error and stops.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// The launcher, run with `node -e`.
+const LAUNCHER: &str = include_str!("launcher.js");
+/// How long a browser may take to start.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a launcher may take to close its browser before it is killed.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The lines of a launcher's standard error kept for a message.
+const STDERR_LINES: usize = 20;
+
+/// How bt starts the browsers of a run, `bt browser status` and `bt browser serve`.
+#[derive(Clone, Debug)]
+pub struct Launch {
+    /// The Node executable.
+    pub node: PathBuf,
+    /// The `playwright-core` package folder, of version [`super::PLAYWRIGHT`].
+    pub package: PathBuf,
+    /// Where its browsers are installed (`PLAYWRIGHT_BROWSERS_PATH`); Playwright's default
+    /// when absent.
+    pub browsers: Option<PathBuf>,
+    /// Full Chromium with a window, instead of the headless shell.
+    pub headed: bool,
+    /// Users sharing one browser; a run starts `ceil(browser users / this)` browsers.
+    pub users_per_browser: u32,
+    /// The address the servers listen on: loopback for a run.
+    pub host: String,
+    /// The port of the first server, the next one up for each further one; 0 for any.
+    pub port: u16,
+}
+
+impl Launch {
+    pub fn new(node: impl Into<PathBuf>, package: impl Into<PathBuf>) -> Launch {
+        Launch {
+            node: node.into(),
+            package: package.into(),
+            browsers: None,
+            headed: false,
+            users_per_browser: 50,
+            host: "127.0.0.1".into(),
+            port: 0,
+        }
+    }
+}
+
+/// Running browser servers. Dropping them stops them.
+pub struct Servers {
+    servers: Vec<Server>,
+}
+
+struct Server {
+    child: Arc<Mutex<Child>>,
+    stdin: Option<ChildStdin>,
+    endpoint: Option<url::Url>,
+    stopping: Arc<AtomicBool>,
+    /// Disconnects when the launcher has exited.
+    exited: mpsc::Receiver<()>,
+    #[cfg(windows)]
+    _job: Option<job::Job>,
+}
+
+/// What a launcher's supervisor thread hands to [`Servers::start`].
+enum Started {
+    Ready(url::Url),
+    Failed(String),
+}
+
+impl Servers {
+    /// Starts `count` browser servers and waits until each prints its endpoint, at most
+    /// [`READY_TIMEOUT`]. `on_exit` is called, from another thread, with what happened when a
+    /// server exits before [`Servers::stop`].
+    pub fn start(
+        launch: &Launch,
+        count: usize,
+        on_exit: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Servers, String> {
+        let mut servers = Servers {
+            servers: Vec::new(),
+        };
+        let mut pending = Vec::new();
+        for index in 0..count {
+            let port = match launch.port {
+                0 => 0,
+                port => u16::try_from(usize::from(port) + index)
+                    .map_err(|_| format!("port {port}: too high for {count} servers"))?,
+            };
+            let (server, ready) = spawn(launch, port, index, count, on_exit.clone())?;
+            // Kept from here on, so that stopping covers it.
+            servers.servers.push(server);
+            pending.push(ready);
+        }
+        // Started side by side; the timeout counts for all of them together.
+        let deadline = Instant::now() + READY_TIMEOUT;
+        for (index, ready) in pending.into_iter().enumerate() {
+            match ready.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Started::Ready(endpoint)) => servers.servers[index].endpoint = Some(endpoint),
+                Ok(Started::Failed(message)) => return Err(message),
+                Err(_) => {
+                    return Err(format!(
+                        "{} did not start within {}s",
+                        name(index, count),
+                        READY_TIMEOUT.as_secs()
+                    ));
+                }
+            }
+        }
+        Ok(servers)
+    }
+
+    /// The servers' WebSocket endpoints, in order.
+    pub fn endpoints(&self) -> Vec<url::Url> {
+        self.servers
+            .iter()
+            .filter_map(|s| s.endpoint.clone())
+            .collect()
+    }
+
+    /// The launchers' process ids: the browsers and their helper processes run below them.
+    pub fn pids(&self) -> Vec<u32> {
+        self.servers
+            .iter()
+            .map(|s| s.child.lock().unwrap().id())
+            .collect()
+    }
+
+    /// Connects to every server once, as a user would, and closes the connection.
+    pub fn probe(&self) -> Result<(), String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("cannot start a runtime: {e}"))?;
+        let endpoints = self.endpoints();
+        runtime.block_on(futures_util::future::try_join_all(
+            endpoints.iter().map(super::probe),
+        ))?;
+        Ok(())
+    }
+
+    /// Stops every server: closes its stdin, so it closes its browser and exits, and kills
+    /// one that has not exited after [`STOP_TIMEOUT`]. Nothing is reported to `on_exit`.
+    pub fn stop(&mut self) {
+        for server in &mut self.servers {
+            server.stopping.store(true, Ordering::Release);
+            drop(server.stdin.take());
+        }
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        for server in self.servers.drain(..) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Err(mpsc::RecvTimeoutError::Timeout) = server.exited.recv_timeout(left) {
+                let mut child = server.child.lock().unwrap();
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+impl Drop for Servers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// "browser server 2 of 3", or "the browser server" for the only one.
+fn name(index: usize, count: usize) -> String {
+    if count > 1 {
+        format!("browser server {} of {count}", index + 1)
+    } else {
+        "the browser server".into()
+    }
+}
+
+/// Starts one launcher, with a thread that reads its standard output and waits for it, and
+/// one that keeps the end of its standard error.
+fn spawn(
+    launch: &Launch,
+    port: u16,
+    index: usize,
+    count: usize,
+    on_exit: Arc<dyn Fn(String) + Send + Sync>,
+) -> Result<(Server, mpsc::Receiver<Started>), String> {
+    let config = serde_json::json!({
+        "package": launch.package,
+        "headed": launch.headed,
+        "host": launch.host,
+        "port": port,
+        "parent": std::process::id(),
+    });
+    let mut command = Command::new(&launch.node);
+    command
+        .arg("-e")
+        .arg(LAUNCHER)
+        .arg(config.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(browsers) = &launch.browsers {
+        command.env("PLAYWRIGHT_BROWSERS_PATH", browsers);
+    }
+    detach(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start Node ({}): {e}", launch.node.display()))?;
+    #[cfg(windows)]
+    let job = job::Job::kill_on_close(&child);
+    let stdin = child.stdin.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
+    let child = Arc::new(Mutex::new(child));
+    let tail = Arc::new(Mutex::new(VecDeque::new()));
+    let stderr_read = {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut tail = tail.lock().unwrap();
+                if tail.len() == STDERR_LINES {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+        })
+    };
+    let (ready_to, ready) = mpsc::channel();
+    let (exited_to, exited) = mpsc::channel::<()>();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (supervised, stopped) = (child.clone(), stopping.clone());
+    let prefix = name(index, count);
+    std::thread::spawn(move || {
+        let mut started = false;
+        let mut reason = None;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if let Some(endpoint) = message["endpoint"].as_str()
+                && !started
+            {
+                started = true;
+                let _ = ready_to.send(match url::Url::parse(endpoint) {
+                    Ok(url) => Started::Ready(url),
+                    Err(e) => {
+                        Started::Failed(format!("{prefix} printed a bad endpoint {endpoint}: {e}"))
+                    }
+                });
+            } else if let Some(error) = message["error"].as_str() {
+                reason = Some(error.to_owned());
+            } else if let Some(closed) = message["closed"].as_str() {
+                reason = Some(closed.to_owned());
+            }
+        }
+        // Standard output is closed: the launcher is exiting.
+        let status = loop {
+            match supervised.lock().unwrap().try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // Standard error closes with the launcher too.
+        let _ = stderr_read.join();
+        let reason = reason.unwrap_or_else(|| {
+            let tail = tail.lock().unwrap();
+            let status = status.map_or("".into(), |s| format!(" ({s})"));
+            match tail.is_empty() {
+                true => format!("the launcher exited{status}"),
+                false => format!(
+                    "the launcher exited{status}:\n{}",
+                    tail.iter().cloned().collect::<Vec<_>>().join("\n")
+                ),
+            }
+        });
+        if !started {
+            let _ = ready_to.send(Started::Failed(format!(
+                "{prefix} could not start: {reason}"
+            )));
+        } else if !stopped.load(Ordering::Acquire) {
+            on_exit(format!("{prefix} stopped during the run: {reason}"));
+        }
+        drop(exited_to);
+    });
+    let server = Server {
+        child,
+        stdin: Some(stdin),
+        endpoint: None,
+        stopping,
+        exited,
+        #[cfg(windows)]
+        _job: job,
+    };
+    Ok((server, ready))
+}
+
+/// Keeps terminal signals away from the launcher and ties it to bt's lifetime where the
+/// system can.
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id() as libc::pid_t;
+        // Runs in the child between fork and exec: only async-signal-safe calls.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // bt exited before the call took effect.
+                if libc::getppid() != parent {
+                    libc::_exit(0);
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn detach(_: &mut Command) {}
+
+/// A job object that kills its processes, the launcher and the browser it starts, when bt's
+/// handle to it closes: when [`Servers`] drops it, or when bt exits in any way.
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    pub(super) struct Job(HANDLE);
+
+    // The handle is only closed, from whichever thread drops it.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        /// None when the system refuses; stdin closing then still stops the launcher.
+        pub(super) fn kill_on_close(child: &std::process::Child) -> Option<Job> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Job(handle);
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) == 0
+                {
+                    return None;
+                }
+                Some(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// How many browsers a run starts, and a warning for each open workload whose users have no
+/// bound. A validation uses one. Otherwise the browser users are the peak users of the
+/// workloads whose flow is a browser flow (summed, or the largest in a sequence, and at most
+/// the test's `maxUsers`), at least one for a browser flow in setup or teardown.
+pub(crate) fn browsers_for(
+    program: &crate::program::Program,
+    test: &crate::program::LoadTest,
+    validate: bool,
+    users_per_browser: u32,
+) -> (usize, Vec<String>) {
+    use crate::program::Shape;
+    if validate {
+        return (1, Vec::new());
+    }
+    let per_browser = u64::from(users_per_browser.max(1));
+    let browser = |flow: &String| program.flows.get(flow).is_some_and(|f| f.browser);
+    let mut warnings = Vec::new();
+    let peaks = test.workloads.iter().filter(|w| browser(&w.flow)).map(|w| {
+        let bound = w.max_users.or(test.max_users).map(u64::from);
+        match &w.shape {
+            Shape::Closed { users, .. } => {
+                let peak = u64::from(crate::program::peak(users));
+                bound.map_or(peak, |bound| peak.min(bound))
+            }
+            Shape::Open { .. } => bound.unwrap_or_else(|| {
+                warnings.push(format!(
+                    "workload `{}` is open and has no maxUsers: it gets one browser for up to {per_browser} users at once; set maxUsers to size the browsers",
+                    w.name
+                ));
+                per_browser
+            }),
+        }
+    });
+    let mut users = if test.sequence {
+        peaks.max().unwrap_or(0)
+    } else {
+        peaks.sum()
+    };
+    if let Some(max) = test.max_users {
+        users = users.min(u64::from(max));
+    }
+    let lifecycle = test.setup.iter().chain(&test.teardown).any(browser);
+    let users = users.max(u64::from(lifecycle)).max(1);
+    (users.div_ceil(per_browser) as usize, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    /// Browsers for test `t` of a plan with browser flow `web` and protocol flow `api`.
+    fn browsers(test: Value, per_browser: u32) -> (usize, Vec<String>) {
+        let dir = bt_test_support::TestDir::new("browser-count");
+        let flow = |browser: bool| {
+            let mut flow =
+                bt_plan::json::script_flow(&bt_plan::json::flow_script("await vu.sleep('1ms');"));
+            flow["browser"] = browser.into();
+            flow
+        };
+        let plan = json!({
+            "version": 3,
+            "name": "count",
+            "flows": {"web": flow(true), "api": flow(false)},
+            "tests": {"t": test},
+        });
+        let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+        let program =
+            crate::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}: {:?}", loaded.diagnostics));
+        super::browsers_for(&program, &program.tests["t"], false, per_browser)
+    }
+
+    #[test]
+    fn browsers_cover_the_peak_browser_users() {
+        let closed = |flow: &str, users: u32| json!({"flow": flow, "stages": [{"users": users}]});
+        let test = |flows: Value| json!({"duration": "1m", "flows": flows});
+        assert_eq!(browsers(test(json!([closed("web", 1)])), 50).0, 1);
+        assert_eq!(browsers(test(json!([closed("web", 50)])), 50).0, 1);
+        assert_eq!(browsers(test(json!([closed("web", 51)])), 50).0, 2);
+        // Protocol users need no browser; two browser workloads add up.
+        assert_eq!(
+            browsers(
+                test(json!([
+                    closed("web", 30),
+                    closed("api", 500),
+                    closed("web", 30)
+                ])),
+                50
+            )
+            .0,
+            2
+        );
+        assert_eq!(browsers(test(json!([closed("web", 7)])), 2).0, 4);
+        // The peak, not every user ever started: ramping down and up again.
+        let wave = json!({"flow": "web", "stages": [{"users": 40}, {"users": 0}, {"users": 40}]});
+        assert_eq!(browsers(test(json!([wave])), 50).0, 1);
+        // Bounded by maxUsers, of the workload or the test.
+        assert_eq!(
+            browsers(
+                test(json!([{"flow": "web", "stages": [{"users": 200}], "maxUsers": 60}])),
+                50
+            )
+            .0,
+            2
+        );
+        let mut bounded = test(json!([closed("web", 100), closed("web", 100)]));
+        bounded["maxUsers"] = 75.into();
+        assert_eq!(browsers(bounded, 50).0, 2);
+        // A sequence runs one workload at a time.
+        let mut sequence = test(json!([closed("web", 50), closed("web", 50)]));
+        sequence["order"] = "sequence".into();
+        assert_eq!(browsers(sequence, 50).0, 1);
+        // Only setup drives a browser.
+        let mut setup = test(json!([closed("api", 10)]));
+        setup["setup"] = json!(["web"]);
+        assert_eq!(browsers(setup, 50).0, 1);
+    }
+
+    #[test]
+    fn an_open_workload_without_a_bound_gets_one_browser_and_a_warning() {
+        let open = |extra: Value| {
+            let mut workload = json!({"flow": "web", "model": "open", "stages": [{"rate": "5/s"}]});
+            for (key, value) in extra.as_object().unwrap() {
+                workload[key] = value.clone();
+            }
+            json!({"duration": "1m", "flows": [workload]})
+        };
+        let (count, warnings) = browsers(open(json!({})), 50);
+        assert_eq!(count, 1);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("maxUsers"), "{warnings:?}");
+        let (count, warnings) = browsers(open(json!({"maxUsers": 120})), 50);
+        assert_eq!((count, warnings.len()), (3, 0));
+    }
+}

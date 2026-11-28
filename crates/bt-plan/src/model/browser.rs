@@ -1,0 +1,336 @@
+//! Browser settings of a profile, and what a flow overrides of them: how the page of a
+//! browser flow looks and how long its calls may take.
+
+use super::*;
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserSettings {
+    /// Size of the page in pixels. Playwright's default (1280×720) when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<BrowserViewport>,
+    /// Default time limit of page actions such as `click` and `fill`. Playwright's 30 s when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Dur>,
+    /// Default time limit of navigations such as `goto` and `reload`. `timeout` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_timeout: Option<Dur>,
+    /// Record every request the browser sends as a request sample, through a Chrome DevTools
+    /// session per page (Chromium only). Default true; false records only transactions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<bool>,
+    /// Page metrics to record as custom samples under their transaction: a list of `FCP`,
+    /// `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but
+    /// `INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's
+    /// override replaces the list whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<BrowserMetrics>,
+    /// Screenshots of the page: of a failed transaction in a run, for its error in the results
+    /// store.
+    #[serde(default, skip_serializing_if = "BrowserScreenshots::is_empty")]
+    pub screenshots: BrowserScreenshots,
+    /// Options of the browser context each user gets: a subset of Playwright's
+    /// `browser.newContext()` options.
+    #[serde(default, skip_serializing_if = "ContextSettings::is_empty")]
+    pub context: ContextSettings,
+}
+
+/// The page metrics a browser flow can record, in the order results list them.
+pub const PAGE_METRICS: [&str; 6] = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
+/// What `metrics: true` (and no setting) records: all but INP, the only one that runs a script
+/// in the page and turns on the DevTools `Runtime` domain (measured: about 0.2 ms of bt's CPU
+/// per page load on its own).
+pub const DEFAULT_PAGE_METRICS: [&str; 5] = ["FCP", "LCP", "CLS", "DOMContentLoaded", "Load"];
+
+/// Which page metrics to record: `true` (the default set), `false`, or a list of names.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged, try_from = "RawBrowserMetrics")]
+pub enum BrowserMetrics {
+    Default(bool),
+    Only(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawBrowserMetrics {
+    Default(bool),
+    Only(Vec<String>),
+}
+
+impl TryFrom<RawBrowserMetrics> for BrowserMetrics {
+    type Error = String;
+    fn try_from(raw: RawBrowserMetrics) -> Result<Self, String> {
+        match raw {
+            RawBrowserMetrics::Default(on) => Ok(BrowserMetrics::Default(on)),
+            RawBrowserMetrics::Only(names) => {
+                if let Some(unknown) = names.iter().find(|n| !PAGE_METRICS.contains(&n.as_str())) {
+                    return Err(format!(
+                        "unknown page metric `{unknown}`; valid ones are {}",
+                        PAGE_METRICS.join(", ")
+                    ));
+                }
+                Ok(BrowserMetrics::Only(names))
+            }
+        }
+    }
+}
+
+impl BrowserMetrics {
+    /// The metrics selected, in [`PAGE_METRICS`] order.
+    pub fn selected(&self) -> Vec<&'static str> {
+        match self {
+            BrowserMetrics::Default(true) => DEFAULT_PAGE_METRICS.to_vec(),
+            BrowserMetrics::Default(false) => Vec::new(),
+            BrowserMetrics::Only(names) => PAGE_METRICS
+                .into_iter()
+                .filter(|m| names.iter().any(|n| n == m))
+                .collect(),
+        }
+    }
+}
+
+impl JsonSchema for BrowserMetrics {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BrowserMetrics".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                {"type": "boolean"},
+                {"type": "array", "items": {"type": "string", "enum": PAGE_METRICS}, "uniqueItems": true},
+            ]
+        })
+    }
+}
+
+/// Screenshots of the page of a failed transaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserScreenshots {
+    /// Take one when a transaction that used the browser fails, for its error in the results
+    /// store. Default true. Taken only when the run stores error details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_error: Option<bool>,
+    /// Image format. Default `png`.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub image_type: Option<BrowserScreenshotType>,
+    /// JPEG quality, from 1 to 100. Only for `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum BrowserScreenshotType {
+    #[serde(rename = "png")]
+    Png,
+    #[serde(rename = "jpeg")]
+    Jpeg,
+}
+
+impl BrowserScreenshots {
+    pub fn is_empty(&self) -> bool {
+        *self == BrowserScreenshots::default()
+    }
+
+    /// These settings on top of `base`, field by field.
+    pub fn over(&self, base: &BrowserScreenshots) -> BrowserScreenshots {
+        BrowserScreenshots {
+            on_error: self.on_error.or(base.on_error),
+            image_type: self.image_type.or(base.image_type),
+            quality: self.quality.or(base.quality),
+        }
+    }
+}
+
+/// Size of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserViewport {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+/// Options of a user's browser context. Each is Playwright's option of the same name.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextSettings {
+    /// Locale of the page, for example `nl-NL`. Sets `navigator.language` and the
+    /// `Accept-Language` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    /// Time zone of the page, for example `Europe/Amsterdam`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone_id: Option<String>,
+    /// User agent the page sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Headers the page sends with every request.
+    #[serde(
+        default,
+        rename = "extraHTTPHeaders",
+        skip_serializing_if = "Map::is_empty"
+    )]
+    pub extra_http_headers: Map<String>,
+    /// Accept invalid certificates. A run with `--insecure` does so whatever this says.
+    #[serde(
+        default,
+        rename = "ignoreHTTPSErrors",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ignore_https_errors: Option<bool>,
+    /// Run the page's JavaScript. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_script_enabled: Option<bool>,
+    /// Device pixel ratio of the page. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_scale_factor: Option<f64>,
+    /// Emulate a mobile device: the `meta viewport` tag is honoured. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_mobile: Option<bool>,
+    /// The page supports touch events. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_touch: Option<bool>,
+    /// Value of the `prefers-color-scheme` media feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<BrowserColorScheme>,
+    /// Value of the `prefers-reduced-motion` media feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduced_motion: Option<BrowserReducedMotion>,
+    /// Position the page reports. Needs the `geolocation` permission to be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geolocation: Option<BrowserGeolocation>,
+    /// Permissions granted to the page, for example `geolocation` or `notifications`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    /// Start with the network offline. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<bool>,
+    /// Credentials for HTTP authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_credentials: Option<BrowserCredentials>,
+    /// Bypass the Content-Security-Policy of pages. Default false.
+    #[serde(default, rename = "bypassCSP", skip_serializing_if = "Option::is_none")]
+    pub bypass_csp: Option<bool>,
+    /// `block` keeps service workers from registering. Default `allow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_workers: Option<BrowserServiceWorkers>,
+    /// Base for relative URLs given to `page.goto()` and similar calls. Defaults to the
+    /// profile's `http.baseUrl`.
+    #[serde(default, rename = "baseURL", skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum BrowserColorScheme {
+    #[serde(rename = "light")]
+    Light,
+    #[serde(rename = "dark")]
+    Dark,
+    #[serde(rename = "no-preference")]
+    NoPreference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum BrowserReducedMotion {
+    #[serde(rename = "reduce")]
+    Reduce,
+    #[serde(rename = "no-preference")]
+    NoPreference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum BrowserServiceWorkers {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "block")]
+    Block,
+}
+
+/// A position on Earth.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserGeolocation {
+    /// Degrees north, from -90 to 90.
+    pub latitude: f64,
+    /// Degrees east, from -180 to 180.
+    pub longitude: f64,
+    /// Accuracy in meters, at least 0. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
+}
+
+/// Credentials for HTTP authentication.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserCredentials {
+    /// Username sent to servers that ask for it.
+    pub username: String,
+    /// Password sent to servers that ask for it.
+    pub password: String,
+}
+
+impl ContextSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == ContextSettings::default()
+    }
+
+    /// These options on top of `base`: what is set here wins, field by field.
+    pub fn over(&self, base: &ContextSettings) -> ContextSettings {
+        ContextSettings {
+            locale: self.locale.clone().or_else(|| base.locale.clone()),
+            timezone_id: self
+                .timezone_id
+                .clone()
+                .or_else(|| base.timezone_id.clone()),
+            user_agent: self.user_agent.clone().or_else(|| base.user_agent.clone()),
+            extra_http_headers: if self.extra_http_headers.is_empty() {
+                base.extra_http_headers.clone()
+            } else {
+                self.extra_http_headers.clone()
+            },
+            ignore_https_errors: self.ignore_https_errors.or(base.ignore_https_errors),
+            java_script_enabled: self.java_script_enabled.or(base.java_script_enabled),
+            device_scale_factor: self.device_scale_factor.or(base.device_scale_factor),
+            is_mobile: self.is_mobile.or(base.is_mobile),
+            has_touch: self.has_touch.or(base.has_touch),
+            color_scheme: self.color_scheme.or(base.color_scheme),
+            reduced_motion: self.reduced_motion.or(base.reduced_motion),
+            geolocation: self.geolocation.or(base.geolocation),
+            permissions: if self.permissions.is_empty() {
+                base.permissions.clone()
+            } else {
+                self.permissions.clone()
+            },
+            offline: self.offline.or(base.offline),
+            http_credentials: self
+                .http_credentials
+                .clone()
+                .or_else(|| base.http_credentials.clone()),
+            bypass_csp: self.bypass_csp.or(base.bypass_csp),
+            service_workers: self.service_workers.or(base.service_workers),
+            base_url: self.base_url.clone().or_else(|| base.base_url.clone()),
+        }
+    }
+}
+
+impl BrowserSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == BrowserSettings::default()
+    }
+
+    /// These settings on top of `base`: what is set here wins, `context` merges by field.
+    pub fn over(&self, base: &BrowserSettings) -> BrowserSettings {
+        BrowserSettings {
+            viewport: self.viewport.or(base.viewport),
+            timeout: self.timeout.or(base.timeout),
+            navigation_timeout: self.navigation_timeout.or(base.navigation_timeout),
+            capture: self.capture.or(base.capture),
+            metrics: self.metrics.clone().or_else(|| base.metrics.clone()),
+            screenshots: self.screenshots.over(&base.screenshots),
+            context: self.context.over(&base.context),
+        }
+    }
+}

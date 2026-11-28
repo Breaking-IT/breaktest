@@ -59,6 +59,7 @@ impl SocketSample<'_, '_> {
         let detail = url.as_ref().map(|url| bt_sink::ErrorDetail {
             url,
             protocol: self.protocol,
+            screenshot: None,
             message: error.unwrap_or(""),
             assertions: "",
             request_headers: wire.map_or("", |w| w.request.as_str()),

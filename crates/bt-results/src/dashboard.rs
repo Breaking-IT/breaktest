@@ -215,6 +215,9 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     ) {
         dashboard["summary"]["logicalCpus"] = hardware["statistics"]["totals"]["total_cpu"].clone();
     }
+    if let Some(state) = metadata["browserResources"].as_str() {
+        dashboard["summary"]["browserResources"] = state.into();
+    }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
     if compact {
@@ -592,7 +595,8 @@ fn chart_ticks(
             right,
             json!({
                 "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest-rs",
-                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes"]}
+                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                    "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
             }),
         )?;
         for row in rows(&metrics)? {

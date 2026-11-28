@@ -11,16 +11,22 @@
 
 import type { EngineEvent, Sample, Summary } from "./backend.ts";
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
+import type { PageMetric } from "./page-metrics.ts";
 
 export type ValidationOptions = {
   /** Carry on after a failed request, or stop at the first one. */
   onError: "continue" | "stop";
   /** Wait as the plan says (think steps, delays, pacing); off, a validation runs without waits. */
   thinkTime: boolean;
+  /** Browser flows show the browser's window (`bt validate --headed`); off, it runs headless. */
+  headed: boolean;
 };
 export type ValidationItem = Sample | { flow: string };
 /** A line of the engine's log, in the order it came between the engine's events. */
 export type LogEvent = { type: "log"; line: string };
+/** A page-load mark of a browser transaction, on the clock of the samples' `startMs`: the
+ * engine's `domContentLoaded` and `load`, and the `FCP` and `LCP` of its page metrics. */
+export type BrowserMark = { transactionId: string; name: string; startMs: number; value?: number };
 
 export type ValidationState = {
   /** Counts the runs shown; 0 while there is nothing to show. */
@@ -52,6 +58,14 @@ export type ValidationState = {
   notice: string;
   /** The plan was edited after the run shown started: its results are of the plan before. */
   stale: boolean;
+  /** The engine paused the validation (`paused`, until `resumed`). */
+  paused: boolean;
+  /** Where the paused flow holds, as the engine said (`held`); empty until it holds. */
+  held: string;
+  /** Page-load marks of browser transactions, in the order they came. */
+  marks: BrowserMark[];
+  /** Page metrics of browser transactions (FCP, LCP, CLS, INP, …), in the order they came. */
+  metrics: PageMetric[];
 };
 
 export type Action =
@@ -66,12 +80,19 @@ export type Action =
 
 export const MAX_LOG_LINES = 500;
 
-export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false };
+export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false }): ValidationState {
+  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
+}
+
+/** Where a paused flow holds, in words: from the engine's `held` event. */
+export function heldText(event: { at?: string; name?: string | null; flowName?: string }): string {
+  const name = event.name ? ` “${event.name}”` : "";
+  const where = event.at === "transaction" ? `before transaction${name}` : event.at === "sleep" ? "before a sleep" : event.at === "browser" ? `before browser call${event.name ? ` ${event.name}` : ""}` : "at the next step";
+  return event.flowName ? `${event.flowName}: ${where}` : where;
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.logs = []; state.summary = null;
+  state.pending = []; state.samples = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.paused = false; state.held = "";
   state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = ""; state.stale = false;
 }
 
@@ -84,12 +105,24 @@ function count(state: ValidationState) {
   }
 }
 
+/** A page metric's sample: a value of its transaction, not a row of its waterfall. FCP and LCP
+ * are also marks on its time axis, at the navigation's start plus the time. */
+function addMetric(state: ValidationState, sample: Sample) {
+  const shown = sample.pageMetric!;
+  const start = shown.navigationStartMs;
+  const metric: PageMetric = { transactionId: sample.transactionId ?? null, name: sample.name, value: shown.value, unit: shown.unit, startMs: start ?? sample.startMs ?? 0, url: shown.url ?? null, element: shown.element ?? null };
+  state.metrics.push(metric);
+  if (metric.unit === "ms" && (metric.name === "FCP" || metric.name === "LCP") && metric.transactionId && start != null)
+    state.marks.push({ transactionId: metric.transactionId, name: metric.name, startMs: start + metric.value, value: metric.value });
+}
+
 function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
   switch (event.type) {
     case "phase": state.phase = event.message; break;
     case "requestStart": state.pending.push(event.name); break;
     case "flow": state.samples.push({ flow: event.name }); break;
     case "sample":
+      if (event.pageMetric) { addMetric(state, event); break; }
       state.samples.push(event);
       if (event.kind !== "transaction" && !event.ok) state.failed++;
       if (event.kind === "request") {
@@ -99,6 +132,10 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
       }
       break;
     case "tick": state.seconds = event.seconds; break;
+    case "paused": state.paused = true; state.held = ""; break;
+    case "resumed": state.paused = false; state.held = ""; break;
+    case "held": if (state.paused) state.held = heldText(event); break;
+    case "browserMark": state.marks.push({ transactionId: event.transactionId, name: event.name, startMs: event.startMs }); break;
     case "summary": state.summary = event; state.seconds = event.seconds; break;
     case "log":
       state.logs.push(event.line);
@@ -130,13 +167,19 @@ export function applyAction(state: ValidationState, action: Action): void {
       for (const event of action.events) applyEvent(state, event);
       break;
     case "exit":
-      state.running = false; state.stopped = state.stopping; state.stopping = false; state.exitCode = action.code; state.pending = [];
+      state.running = false; state.stopped = state.stopping; state.stopping = false; state.exitCode = action.code; state.pending = []; state.paused = false; state.held = "";
       break;
     case "replace":
       // The same run reported again keeps its number: the list keeps what was expanded.
       if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
-      state.agent = true; state.stopping = false; state.pending = []; state.notice = "";
-      state.samples = action.samples; state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
+      state.agent = true; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
+      state.metrics = []; state.marks = state.marks.filter(m => m.name !== "FCP" && m.name !== "LCP");
+      state.samples = action.samples.filter(item => {
+        if (!("kind" in item) || !item.pageMetric) return true;
+        addMetric(state, item);
+        return false;
+      });
+      state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
       state.seconds = action.summary?.seconds ?? 0;
       count(state);
@@ -153,7 +196,7 @@ export function applyAction(state: ValidationState, action: Action): void {
 export function statusText(run: ValidationState): string {
   if (run.run === 0) return "";
   const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
-  if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
+  if (run.running) return `${run.stopping ? "Stopping" : run.paused ? "Paused" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
   return `${run.failed ? "Failed" : run.stopped ? "Stopped" : run.exitCode === 0 ? "Passed" : "Ended"} · ${counts}`;
 }
 
@@ -207,6 +250,13 @@ export type LightSample = Sample & { light: true };
 export const isLight = (sample: Sample): sample is LightSample => (sample as { light?: unknown }).light === true;
 
 const round = (value: number) => Math.round(value * 1000) / 1000;
+
+/** The Pause/Resume button of a running validation: what it says and sends. Only a run of
+ * the window's own engine (not the chat's) can be paused, and not while it stops. */
+export function pauseControl(state: Pick<ValidationState, "running" | "stopping" | "agent" | "paused">): { label: "Pause" | "Resume"; command: ViewCommand; disabled: boolean } | null {
+  if (!state.running || state.agent) return null;
+  return state.paused ? { label: "Resume", command: { type: "resume" }, disabled: state.stopping } : { label: "Pause", command: { type: "pause" }, disabled: state.stopping };
+}
 /** The timing phases the waterfall draws; those that took no time are left out. */
 const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs"] as const;
 
@@ -219,6 +269,12 @@ export function lightSample(sample: Sample): LightSample {
   if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);
   if (sample.transactionId != null) row.transactionId = sample.transactionId;
   if (sample.transaction != null) row.transaction = sample.transaction;
+  // What the list marks on a row: a browser request's type, a transaction's screenshot (its
+  // image comes with the details).
+  if (sample.resourceType) row.resourceType = sample.resourceType;
+  if (sample.screenshot) row.shot = true;
+  // A page metric is no row: the detached window keeps it as its own copy does.
+  if (sample.pageMetric) row.pageMetric = sample.pageMetric;
   const stats = sample.responseStats;
   if (stats) {
     const timing: Record<string, number> = {};
@@ -269,6 +325,9 @@ export type ViewCommand =
   | { type: "target"; value: string }
   | { type: "start" }
   | { type: "stop" }
+  /** Hold a running validation at its next step, and go on (`bt validate --control`). */
+  | { type: "pause" }
+  | { type: "resume" }
   | { type: "options"; options: ValidationOptions }
   /** Show the request at this place in `samples` in the editor. */
   | { type: "navigate"; index: number };
@@ -583,7 +642,7 @@ export class PendingEdits {
 }
 
 export function isOptions(value: unknown): value is ValidationOptions {
-  return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean";
+  return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean" && typeof value.headed === "boolean";
 }
 
 /** A well-formed command from the wire: one that says its session. */
@@ -591,7 +650,7 @@ export function isCommand(value: unknown): value is WireCommand {
   if (!isObject(value) || !(value.session === null || Number.isInteger(value.session))) return false;
   const place = (at: unknown) => Number.isInteger(at) && (at as number) >= 0;
   switch (value.type) {
-    case "bye": case "start": case "stop": return true;
+    case "bye": case "start": case "stop": case "pause": case "resume": return true;
     case "hello": return typeof value.client === "string" && Number.isInteger(value.have);
     case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
@@ -612,14 +671,15 @@ export function onErrorPolicy(options: ValidationOptions): ValidationOptions["on
 
 type Store = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
-export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time" };
-/** Continue on error and no think time, unless chosen otherwise before. */
+export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed" };
+/** Continue on error, no think time and a headless browser, unless chosen otherwise before. */
 export function readOptions(store: Store): ValidationOptions {
-  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on" };
+  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on" };
 }
 export function storeOptions(store: Store, options: ValidationOptions): void {
   store.setItem(OPTION_KEYS.onError, options.onError);
   store.setItem(OPTION_KEYS.thinkTime, options.thinkTime ? "on" : "off");
+  store.setItem(OPTION_KEYS.headed, options.headed ? "on" : "off");
 }
 
 /** How the window shows the results: the list beside the details or above them, and whether

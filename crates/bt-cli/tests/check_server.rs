@@ -171,3 +171,34 @@ fn the_server_gives_the_diagnostics_of_the_check_itself_edit_after_edit() {
     drop(server.input);
     assert!(server.child.wait().unwrap().success());
 }
+
+#[test]
+fn a_check_says_which_flows_and_tests_drive_a_browser() {
+    let dir = TestDir::new("cli-check-server-browser");
+    let (plan, _) = project(&dir);
+    let shop = dir.join("flows/shop.ts");
+    std::fs::write(
+        &shop,
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'Shop' }, async (vu) => {\n  const page = await vu.page();\n  await page.goto('/');\n});\n",
+    )
+    .unwrap();
+    let config = config("local")
+        .replace(
+            "import browse from './flows/browse';",
+            "import browse from './flows/browse';\nimport shop from './flows/shop';",
+        )
+        .replace(
+            "flows: [{ flow: browse, loops: 1 }]",
+            "flows: [{ flow: browse, loops: 1 }, { flow: shop, loops: 1 }]",
+        );
+    let mut server = Server::start();
+    let reply: Reply<serde_json::Value> =
+        serde_json::from_str(&server.ask(&plan, &[(&plan, &config)], false)).unwrap();
+    let browser = reply.browser.expect("browser use");
+    assert_eq!(browser.flows, ["flows/shop.ts#default"]);
+    assert_eq!(browser.tests, ["smoke"]);
+    // Without a browser flow there is none to report.
+    let reply: Reply<serde_json::Value> =
+        serde_json::from_str(&server.ask(&plan, &[], false)).unwrap();
+    assert!(reply.browser.is_none());
+}

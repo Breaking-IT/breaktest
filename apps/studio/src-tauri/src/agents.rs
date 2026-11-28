@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
-    sync::LazyLock,
+    sync::{LazyLock, OnceLock},
 };
 
 #[derive(Deserialize)]
@@ -102,6 +102,50 @@ static AGENT_PATH: LazyLock<OsString> = LazyLock::new(|| {
     inherited
 });
 
+/// The first runnable `name` in the directories of `path`.
+fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| runnable(candidate))
+}
+
+/// Node for the engine's browser flows, found on the PATH of the user's login shell: Studio
+/// opened from Finder has only the system's PATH, and the `bt` it starts would not find it.
+static NODE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Looks for Node on a thread of its own: the login shell can take seconds.
+pub fn find_node_soon() {
+    std::thread::spawn(|| {
+        NODE.get_or_init(|| find_in(&AGENT_PATH, if cfg!(windows) { "node.exe" } else { "node" }));
+    });
+}
+
+/// What Node the engine is offered: none when the user's environment sets `BT_NODE` (`set`),
+/// and none until the lookup has finished, so a start never waits for it (bt then looks on its
+/// PATH).
+pub fn node_for_engine(set: Option<&std::ffi::OsStr>) -> Option<&'static Path> {
+    if set.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    NODE.get()?.as_deref()
+}
+
+/// Offers the engine the Node found for browser flows: its folder goes first on the engine's
+/// PATH. Not as `BT_NODE`, which bt prefers to everything: a packaged bt uses the Node it ships
+/// with before any on PATH, and the user's own `BT_NODE` still wins.
+pub fn offer_node(command: &mut Command) {
+    let Some(dir) = node_for_engine(std::env::var_os("BT_NODE").as_deref()).and_then(Path::parent)
+    else {
+        return;
+    };
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&inherited));
+    if let Ok(path) = std::env::join_paths(dirs) {
+        command.env("PATH", path);
+    }
+}
+
 pub fn command(executable: &Path) -> Command {
     let mut command = Command::new(executable);
     command.env("PATH", &*AGENT_PATH);
@@ -131,6 +175,55 @@ impl Agent {
             }
         }
         None
+    }
+}
+
+#[cfg(all(test, unix))]
+mod node_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn node_is_the_first_runnable_one_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("node"), "#!/bin/sh\n").unwrap();
+        }
+        // Not executable: passed over.
+        std::fs::set_permissions(first.join("node"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(second.join("node"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let path = std::env::join_paths([
+            "relative".into(),
+            dir.path().join("none"),
+            first.clone(),
+            second.clone(),
+        ])
+        .unwrap();
+        assert_eq!(find_in(&path, "node"), Some(second.join("node")));
+        assert_eq!(
+            find_in(&std::env::join_paths([first]).unwrap(), "node"),
+            None
+        );
+        assert_eq!(find_in(std::ffi::OsStr::new(""), "node"), None);
+    }
+
+    #[test]
+    fn the_users_own_bt_node_wins() {
+        // Whatever the lookup found, a BT_NODE of the user's environment is left as it is.
+        assert_eq!(
+            node_for_engine(Some(std::ffi::OsStr::new("/opt/node/bin/node"))),
+            None
+        );
+        // An empty one counts as unset: then what the lookup found, which is the same as
+        // without one.
+        assert_eq!(
+            node_for_engine(Some(std::ffi::OsStr::new(""))),
+            node_for_engine(None)
+        );
     }
 }
 

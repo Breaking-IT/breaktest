@@ -564,6 +564,81 @@ export default flow({{ name: "f" }}, async (vu) => {{
     }
 }
 
+/// `bt init-types` writes the Playwright types next to the API, and the real compiler checks a
+/// browser flow with them (the DOM library loaded, as the generated tsconfig.json leaves `lib`
+/// unset) and rejects a misspelt page method.
+#[test]
+fn init_types_lets_the_compiler_check_a_browser_flow() {
+    let f = Fixture::new();
+    let flow = |call: &str| {
+        format!(
+            r#"import {{ flow }} from "breaktest";
+import type {{ Playwright }} from "breaktest";
+
+async function search(page: Playwright.Page, term: string): Promise<number> {{
+    await page.getByRole("searchbox").fill(term);
+    await page.getByRole("button", {{ name: "Search" }}).click();
+    await page.waitForURL(url => url.pathname === "/results");
+    return page.locator(".result").count();
+}}
+
+export default flow({{ name: "f" }}, async (vu) => {{
+    const page = await vu.page();
+    page.on("response", response => {{ if (response.status() >= 500) log.warn(response.url()); }});
+    await page.{call}("/");
+    const found: number = await search(page, "shoes");
+    await page.locator("input[type=file]").setInputFiles({{ name: "a.txt", mimeType: "text/plain", buffer: new Uint8Array([1]) }});
+    const cookies = await (await vu.browserContext()).cookies();
+    const title = await page.evaluate(() => document.title);
+    if (found === 0 || !cookies.length || !title) throw new Error("nothing found");
+}});
+"#
+        )
+    };
+    f.write("flow.ts", &flow("goto"));
+    let output = f.bt(&["init-types", "."]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let types = std::fs::read_to_string(f.dir.join("playwright.d.ts")).unwrap();
+    assert!(types.contains("export namespace Playwright {"));
+    let output = f.bt(&["check", "flow.ts"]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/studio/node_modules/typescript");
+    if !tsc.is_dir() {
+        eprintln!("apps/studio/node_modules/typescript is missing: the compiler check is skipped");
+        return;
+    }
+    std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+    let output = f.bt(&["check", "--typecheck", "flow.ts"]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    f.write("flow.ts", &flow("gotoo"));
+    let output = f.bt(&["check", "--typecheck", "flow.ts"]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success() && text.contains("Property 'gotoo' does not exist on type 'Page'"),
+        "{text}"
+    );
+}
+
 /// A JMX with a JSR223 sampler and pre- and post-processor scripts imports into a project that
 /// runs: the untranslated sampler fails as a transaction named after it, with an error that says
 /// what to translate, and the rest of the flow runs, the requests around the scripts included.
@@ -967,7 +1042,7 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
 fn examples_and_guide_projects_pass_check() {
     let f = Fixture::new();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for folder in ["shop", "benchmark-rust", "uploads", "typescript"] {
+    for folder in ["shop", "benchmark-rust", "uploads", "typescript", "browser"] {
         let out = f.bt(&["check", root.join(folder).to_str().unwrap()]);
         assert!(out.status.success(), "{folder}: {}", stderr_of(&out));
     }
@@ -1162,4 +1237,112 @@ export default function() {
     assert_eq!(requests[2].body, b"batch");
     assert_eq!(requests[2].header("X-Batch"), Some("yes"));
     assert_eq!(requests[3].header("cookie"), None);
+}
+/// A flow that calls `vu.page()` is a browser flow: without a browser server it fails before
+/// anything runs or is stored, and `bt check` needs none.
+#[test]
+fn browser_flows_need_a_browser_before_anything_runs() {
+    let f = Fixture::new();
+    f.write("flows/shop.ts", "import {flow} from 'breaktest'; export default flow({name:'Shop'}, async vu => { const page = await vu.page(); await page.goto('/'); });");
+    f.write("breaktest.config.ts", "import {defineProject} from 'breaktest'; import shop from './flows/shop'; export default defineProject({tests:{smoke:{duration:'3s',flows:[{flow:shop,loops:1}]}}});");
+    assert!(f.bt(&["check", "."]).status.success());
+    for args in [
+        &["run", ".", "--test", "smoke"][..],
+        &["validate", ".", "--test", "smoke"],
+        &["validate", "."],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .current_dir(&f.dir)
+            .env_remove("BT_BROWSER_ENDPOINT")
+            // No browser installed there.
+            .env("BT_BROWSER_DIR", f.dir.join("no-browser"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("drives a browser, and the browser is not installed")
+                && stderr.contains("run `bt browser install`")
+                && stderr.contains("Or pass --browser-endpoint"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!f.dir.join("results").exists(), "a run was stored");
+    let refused = f.bt(&["validate", ".", "--browser-endpoint", "ws://127.0.0.1:9/"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("browser server ws://127.0.0.1:9/"));
+}
+
+#[test]
+fn check_accepts_browser_settings_and_reports_their_mistakes() {
+    let f = Fixture::new();
+    let project = |profile_browser: &str, override_browser: &str| {
+        format!(
+            "import {{flow,defineProject}} from 'breaktest';\nexport const main = flow({{name:'Browse',browser:true,overrides:{{browser:{override_browser}}}}}, async vu => {{ await vu.sleep('1ms'); }});\nexport default defineProject({{profiles:{{x:{{http:{{baseUrl:'http://localhost'}},browser:{profile_browser}}}}},tests:{{smoke:{{duration:'5s',profile:'x',flows:[{{flow:main,loops:1}}]}}}}}});\n"
+        )
+    };
+    let report = |f: &Fixture| -> (bool, serde_json::Value) {
+        let checked = f.bt(&["--format", "json", "check", "."]);
+        (
+            checked.status.success(),
+            serde_json::from_slice(&checked.stdout).unwrap(),
+        )
+    };
+    f.write(
+        "breaktest.config.ts",
+        &project(
+            "{viewport:{width:1024,height:768},timeout:'10s',navigationTimeout:'45s',context:{locale:'nl-NL',colorScheme:'dark',geolocation:{latitude:52,longitude:4},extraHTTPHeaders:{'x-a':'1'},httpCredentials:{username:'u',password:'p'},serviceWorkers:'block'}}",
+            "{timeout:'2s',context:{locale:'de-DE',baseURL:'http://localhost/app/'}}",
+        ),
+    );
+    let (ok, checked) = report(&f);
+    assert!(ok && checked["errors"] == 0, "{checked}");
+
+    // A mistyped key is reported where it is, as in every other setting; the configuration
+    // resolves to the first one.
+    for (profile, overrides, key, path) in [
+        (
+            "{viewprt:{width:1,height:1}}",
+            "{}",
+            "viewprt",
+            "profiles.x.browser.viewprt",
+        ),
+        (
+            "{}",
+            "{context:{localee:'nl'}}",
+            "localee",
+            "flows.main.overrides.browser.context.localee",
+        ),
+    ] {
+        f.write("breaktest.config.ts", &project(profile, overrides));
+        let (ok, checked) = report(&f);
+        assert!(!ok, "{checked}");
+        let found = &checked["diagnostics"][0];
+        assert_eq!(found["code"], "ts-config", "{checked}");
+        assert!(
+            found["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("unknown field `{key}`")),
+            "{checked}"
+        );
+        assert!(
+            found["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(".{key}")),
+            "{checked} {path}"
+        );
+    }
+
+    // A value out of range is a model diagnostic.
+    f.write(
+        "breaktest.config.ts",
+        &project("{viewport:{width:0,height:720}}", "{timeout:'0s'}"),
+    );
+    let (ok, checked) = report(&f);
+    assert!(!ok, "{checked}");
+    let text = checked.to_string();
+    assert!(text.contains("viewport width must be at least 1"), "{text}");
+    assert!(text.contains("timeout must be longer than zero"), "{text}");
 }

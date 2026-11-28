@@ -42,6 +42,18 @@ impl Compiler<'_> {
             .trim_end_matches('/')
             .to_owned();
         let template = self.template()?;
+        // The browser settings of the flow; its context's base URL is the profile's unless
+        // set, which a templated one cannot be.
+        let mut browser = self.contexts[self.context].settings.browser.clone();
+        if browser.context.base_url.is_none() {
+            browser.context.base_url = self.contexts[self.context]
+                .settings
+                .http
+                .base_url
+                .clone()
+                .filter(|url| !url.contains("${"));
+        }
+        let browser = std::sync::Arc::new(browser);
         let name: std::sync::Arc<str> = flow.name.as_deref().unwrap_or(id).into();
         let phase = |phase: Phase| JsFlow {
             id: NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -50,6 +62,7 @@ impl Compiler<'_> {
             phase,
             template: template.clone(),
             base: base.clone(),
+            browser: browser.clone(),
             slots: Default::default(),
         };
         Some([
@@ -94,6 +107,8 @@ pub struct JsFlow {
     /// sends copies it and changes the URL, name, headers, extractors and checks.
     pub template: Request,
     pub base: String,
+    /// What the flow's browser context starts with.
+    pub browser: std::sync::Arc<m::BrowserSettings>,
     /// Variable slots for extracted values, after the plan's own.
     pub slots: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }

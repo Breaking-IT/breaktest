@@ -272,3 +272,265 @@ fn profile_file_problems_point_at_the_entry() {
     );
     assert_eq!(found.len(), 9, "{found:#?}");
 }
+
+/// A plan with one profile `p` and flow `main`, with these browser settings.
+fn browser_plan(profile: Value, overrides: Value) -> Value {
+    let mut plan = profile_plan(json!({"p": {"browser": profile}}));
+    plan["flows"]["main"]["overrides"] = json!({"browser": overrides});
+    plan
+}
+
+#[test]
+fn a_flows_browser_overrides_replace_the_profiles_settings_field_by_field() {
+    let dir = bt_test_support::TestDir::new("check-browser-merge");
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(
+            json!({
+                "viewport": {"width": 800, "height": 600}, "timeout": "5s", "navigationTimeout": "1m",
+                "context": {"locale": "nl-NL", "isMobile": true, "extraHTTPHeaders": {"a": "1"}, "permissions": ["geolocation"]},
+            }),
+            json!({
+                "timeout": "2s",
+                "context": {"locale": "de-DE", "extraHTTPHeaders": {"b": "2"}, "colorScheme": "dark"},
+            }),
+        ),
+    );
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let plan = loaded.plan.unwrap();
+    let flow = &plan.flows["main"];
+    let profile = plan.effective(Some("p"), None).browser;
+    let effective = plan.effective(Some("p"), Some(flow)).browser;
+    assert_eq!(profile.timeout.unwrap().0.as_secs(), 5);
+    assert_eq!(effective.timeout.unwrap().0.as_secs(), 2);
+    // Not overridden: the profile's.
+    assert_eq!(effective.viewport, profile.viewport);
+    assert_eq!(effective.navigation_timeout, profile.navigation_timeout);
+    assert_eq!(effective.context.is_mobile, Some(true));
+    assert_eq!(effective.context.permissions, ["geolocation"]);
+    // Overridden or added.
+    assert_eq!(effective.context.locale.as_deref(), Some("de-DE"));
+    assert!(effective.context.color_scheme.is_some());
+    // A map is replaced as a whole, like any other field.
+    assert_eq!(
+        effective
+            .context
+            .extra_http_headers
+            .keys()
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    // The profile alone is unchanged by an override of another flow.
+    assert_eq!(profile.context.locale.as_deref(), Some("nl-NL"));
+}
+
+#[test]
+fn request_capture_is_on_unless_a_profile_or_flow_turns_it_off() {
+    let dir = bt_test_support::TestDir::new("check-browser-capture");
+    let effective = |profile: Value, overrides: Value| {
+        let loaded = from_json(&dir.join("plan.json"), &browser_plan(profile, overrides));
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        let plan = loaded.plan.unwrap();
+        let flow = &plan.flows["main"];
+        plan.effective(Some("p"), Some(flow)).browser.capture
+    };
+    assert_eq!(effective(json!({}), json!({})), None);
+    assert_eq!(effective(json!({"capture": false}), json!({})), Some(false));
+    assert_eq!(
+        effective(json!({"capture": false}), json!({"capture": true})),
+        Some(true)
+    );
+    assert_eq!(effective(json!({}), json!({"capture": false})), Some(false));
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(json!({"capture": "no"}), json!({})),
+    );
+    assert!(loaded.has_errors(), "a capture that is not a boolean");
+    let schema = bt_plan::schema().to_string();
+    assert!(schema.contains("\"capture\""), "the schema lacks capture");
+}
+
+#[test]
+fn screenshot_settings_merge_by_field_and_check_their_quality() {
+    use bt_plan::model::{BrowserScreenshotType, BrowserScreenshots};
+    let dir = bt_test_support::TestDir::new("check-browser-screenshots");
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(
+            json!({"screenshots": {"type": "jpeg", "quality": 60}}),
+            json!({"screenshots": {"onError": false}}),
+        ),
+    );
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let plan = loaded.plan.unwrap();
+    let flow = &plan.flows["main"];
+    assert_eq!(
+        plan.effective(Some("p"), Some(flow)).browser.screenshots,
+        BrowserScreenshots {
+            on_error: Some(false),
+            image_type: Some(BrowserScreenshotType::Jpeg),
+            quality: Some(60),
+        }
+    );
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(
+            json!({"screenshots": {"type": "jpeg", "quality": 0}}),
+            json!({"screenshots": {"type": "png", "quality": 50}}),
+        ),
+    );
+    let mut found: Vec<(&str, String)> = loaded
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.path.clone()))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            (
+                "screenshot-quality",
+                "flows.main.overrides.browser.screenshots.quality".into()
+            ),
+            (
+                "screenshot-quality",
+                "profiles.p.browser.screenshots.quality".into()
+            ),
+        ],
+        "{found:?}"
+    );
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(json!({"screenshots": {"type": "gif"}}), json!({})),
+    );
+    assert!(
+        loaded.has_errors(),
+        "a screenshot type that is neither png nor jpeg"
+    );
+}
+
+#[test]
+fn browser_settings_reject_unknown_keys() {
+    let dir = bt_test_support::TestDir::new("check-browser-keys");
+    for (profile, overrides, key) in [
+        (json!({"viewprt": {}}), json!({}), "viewprt"),
+        (json!({"context": {"locle": "nl"}}), json!({}), "locle"),
+        (json!({}), json!({"timeout": "1s", "record": {}}), "record"),
+        (
+            json!({"viewport": {"width": 1, "height": 1, "depth": 1}}),
+            json!({}),
+            "depth",
+        ),
+    ] {
+        let loaded = from_json(&dir.join("plan.json"), &browser_plan(profile, overrides));
+        let found: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
+        assert!(
+            found
+                .iter()
+                .any(|d| d.contains(&format!("unknown key `{key}`"))),
+            "{key}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn browser_settings_out_of_range_are_errors_with_their_place() {
+    let dir = bt_test_support::TestDir::new("check-browser-values");
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(
+            json!({
+                "viewport": {"width": 0, "height": 0},
+                "timeout": "0s",
+                "context": {
+                    "deviceScaleFactor": 0,
+                    "geolocation": {"latitude": 91, "longitude": -181, "accuracy": -1},
+                },
+            }),
+            json!({"navigationTimeout": 0, "viewport": {"width": 1, "height": 0}}),
+        ),
+    );
+    let found: Vec<(&str, String)> = loaded
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.path.clone()))
+        .collect();
+    for (code, path) in [
+        ("viewport", "profiles.p.browser.viewport.width"),
+        ("viewport", "profiles.p.browser.viewport.height"),
+        ("browser-timeout", "profiles.p.browser.timeout"),
+        (
+            "device-scale-factor",
+            "profiles.p.browser.context.deviceScaleFactor",
+        ),
+        (
+            "geolocation",
+            "profiles.p.browser.context.geolocation.latitude",
+        ),
+        (
+            "geolocation",
+            "profiles.p.browser.context.geolocation.longitude",
+        ),
+        (
+            "geolocation",
+            "profiles.p.browser.context.geolocation.accuracy",
+        ),
+        (
+            "browser-timeout",
+            "flows.main.overrides.browser.navigationTimeout",
+        ),
+        ("viewport", "flows.main.overrides.browser.viewport.height"),
+    ] {
+        assert!(
+            found.iter().any(|(c, p)| *c == code && p == path),
+            "missing {code} at {path}: {found:?}"
+        );
+    }
+    assert_eq!(found.len(), 9, "{found:?}");
+}
+
+#[test]
+fn page_metrics_are_a_selection_of_known_names() {
+    let with = |metrics: Value| {
+        let mut plan = profile_plan(json!({"local": {"browser": {"metrics": metrics}}}));
+        plan["flows"]["main"]["browser"] = json!(true);
+        bt_plan::json::decode::<bt_plan::model::Plan>(&plan)
+    };
+    for ok in [
+        json!(true),
+        json!(false),
+        json!([]),
+        json!(["FCP", "LCP", "CLS"]),
+    ] {
+        assert!(
+            with(ok.clone()).is_ok(),
+            "{ok}: {:?}",
+            with(ok.clone()).err()
+        );
+    }
+    let error = with(json!(["FCP", "TTI"])).unwrap_err();
+    assert!(
+        error.contains(
+            "unknown page metric `TTI`; valid ones are FCP, LCP, CLS, INP, DOMContentLoaded, Load"
+        ),
+        "{error}"
+    );
+    let selected = |metrics: Value| {
+        serde_json::from_value::<bt_plan::model::BrowserMetrics>(metrics)
+            .unwrap()
+            .selected()
+    };
+    assert_eq!(selected(json!(["CLS", "FCP"])), ["FCP", "CLS"]);
+    assert!(selected(json!(false)).is_empty());
+    assert_eq!(selected(json!(true)), bt_plan::model::DEFAULT_PAGE_METRICS);
+    // A flow's override replaces the profile's list whole.
+    let base = bt_plan::model::BrowserSettings {
+        metrics: Some(serde_json::from_value(json!(["FCP", "LCP"])).unwrap()),
+        ..Default::default()
+    };
+    let over = bt_plan::model::BrowserSettings {
+        metrics: Some(serde_json::from_value(json!(["CLS"])).unwrap()),
+        ..Default::default()
+    };
+    assert_eq!(over.over(&base).metrics.unwrap().selected(), ["CLS"]);
+}

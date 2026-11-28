@@ -7,8 +7,8 @@
   import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, niceStep, throughputInBits, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {chartCursor,title,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
+  let {chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; note?:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
@@ -314,6 +314,7 @@
       </label>
     {/if}
     {#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs{comparisonDigits ? "" : " and result tables"}">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
+  {#if note}<p class="note dim">{note}</p>{/if}
   {#if times.length && rows.length}
     <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
       {#each axes as {unit, scale},i}
@@ -403,7 +404,7 @@
     </tr></thead><tbody>
       {#each sortedPairs as [name,pair] (name)}
         <tr class:muted={!visible(name)}><td><button class="series" aria-pressed={visible(name)}
-          title="Click to isolate. Shift-click to toggle. Double-click to show all."
+          title={((pair[0] ?? pair[1])?.description ? (pair[0] ?? pair[1])!.description+" · " : "")+"Click to isolate. Shift-click to toggle. Double-click to show all."}
           onclick={e=>select(name,e.shiftKey)} ondblclick={()=>selected=null}>
           <i style:--series-color={(pair[0] ?? pair[1])?.color}></i><span class="metric-label">{name}</span>
         </button></td>
@@ -415,7 +416,7 @@
       {#each sortedRows as row (row.name)}
         <!-- svelte-ignore a11y_click_events_have_key_events (the series button handles keyboard activation) -->
         <tr ondblclick={()=>selected=null} class:muted={!visible(group(row))} onclick={e=>select(row.name,e.shiftKey)}>
-          <td><button class="series" aria-pressed={visible(group(row))} title={row.name+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
+          <td><button class="series" aria-pressed={visible(group(row))} title={row.name+(row.description ? " · "+row.description : "")+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
             if(e.shiftKey && (e.key==="Enter" || e.key===" ")) { e.preventDefault();select(row.name,true); }
           }}><i class:dashed={row.comparison?.side === 1 && row.unit !== "errors"} style:--series-color={row.color}></i><span class="metric-label">{row.name}</span>{#if units.length>1}<small>({unitLabel(row.unit)})</small>{/if}</button></td>
           {#if showMin}<td>{row.unit === "errors" ? "" : metric(row.min,row.unit)}</td>{/if}
@@ -440,6 +441,7 @@
   .crosshair text{fill:var(--text)}
   .plot{position:relative;aspect-ratio:580/184;min-height:126px}
   .empty-plot{padding:8px 0 2px;font-size:12px}
+  .note{margin:4px 0 0;font-size:11px}
   figure:has(.empty-plot){align-self:start}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}

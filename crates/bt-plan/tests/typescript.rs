@@ -647,3 +647,60 @@ export default flow({}, async vu => {
     assert!(code.contains("\"once\" }, \"readOnce\")"), "{code}");
     assert!(code.contains("\"keep\" })"), "{code}");
 }
+/// A flow whose code calls `page`, `browserContext` or `browser` on its virtual user, in its
+/// module or one it imports, is a browser flow; the `browser` option, when written, stands.
+#[test]
+fn browser_flows_are_found_from_their_code() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        r#"import {defineProject} from 'breaktest';
+import direct from './flows/direct';
+import helped from './flows/helped';
+import http from './flows/http';
+import declined from './flows/declined';
+import declared from './flows/declared';
+import named from './flows/named';
+export default defineProject({tests:{all:{duration:'1s',flows:[direct,helped,http,declined,declared,named].map(flow=>({flow,loops:1}))}}});"#,
+    );
+    f.write("flows/direct.ts", "import {flow} from 'breaktest'; export default flow({name:'Direct'}, async vu => { const page = await vu.page(); await page.goto('/'); });");
+    f.write("flows/helped.ts", "import {flow} from 'breaktest'; import {open} from '../steps/browser'; export default flow({name:'Helped'}, async vu => { await open(vu); });");
+    f.write("steps/browser.ts", "import type {VU} from 'breaktest'; export async function open(vu: VU) { const context = await vu.browserContext(); return context; }");
+    // An object that is not a virtual user is no browser flow.
+    f.write("flows/http.ts", "import {flow} from 'breaktest'; const tab = {page: async () => 1}; export default flow({name:'Http'}, async vu => { await tab.page(); await vu.get('/'); });");
+    f.write("flows/declined.ts", "import {flow} from 'breaktest'; export default flow({name:'Declined', browser: false}, async vu => { await vu.browser(); });");
+    f.write("flows/declared.ts", "import {flow} from 'breaktest'; const drive = (v: any) => v.page(); export default flow({name:'Declared', browser: true}, async vu => { await drive(vu); });");
+    f.write("flows/named.ts", "import {flow} from 'breaktest'; async function body(user) { const alias = user; await alias.page(); } export default flow({name:'Named'}, body);");
+    let project = typescript::prepare(&f.0).unwrap();
+    let loaded = project.resolve(&evaluate(&project)).unwrap();
+    let plan = loaded.plan.unwrap();
+    let browser = |id: &str| plan.flows[&format!("flows/{id}.ts#default")].browser;
+    assert_eq!(browser("direct"), Some(true));
+    assert_eq!(browser("helped"), Some(true));
+    assert_eq!(browser("http"), None);
+    assert_eq!(browser("declined"), Some(false));
+    assert_eq!(browser("declared"), Some(true));
+    assert_eq!(browser("named"), Some(true));
+    assert!(project.uses_browser("flows/helped.ts"));
+    assert!(!project.uses_browser("flows/http.ts"));
+}
+#[test]
+fn the_browser_flow_option_is_a_boolean() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        "import {defineProject, flow} from 'breaktest'; const main = flow({name:'Main', browser: 'yes'} as any, async vu => {}); export default defineProject({tests:{t:{duration:'1s',flows:[{flow:main,loops:1}]}}});",
+    );
+    let project = typescript::prepare(&f.0).unwrap();
+    let script = format!(
+        "process.stdout.write(eval({}));",
+        serde_json::to_string(&project.evaluation_script()).unwrap()
+    );
+    let result = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("flow browser must be true or false"));
+}

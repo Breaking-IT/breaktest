@@ -1,0 +1,7 @@
+#!/bin/bash
+# Postinstall of the "Browser support" choice (a package without payload): Chromium's
+# headless shell for all users, downloaded by the bt just installed with its bundled Node.
+# Never fails the installation (see common.sh).
+. "$(dirname "$0")/common.sh"
+install_browser "Browser support (Chromium headless shell)" --headless-only
+exit 0

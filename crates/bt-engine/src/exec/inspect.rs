@@ -76,6 +76,11 @@ impl Inspect {
     pub(crate) fn take(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
         self.shown.take()
     }
+
+    /// What the next request event carries: for a browser request, which has no variables.
+    pub(super) fn show(&self, shown: serde_json::Map<String, serde_json::Value>) {
+        self.shown.set(Some(shown));
+    }
 }
 
 impl User<'_> {

@@ -200,6 +200,17 @@ During a load run, Studio Stop (or `stop` on control stdin) ends sleeps and rate
 waits immediately. Requests already in flight finish under their request timeouts. The
 engine records their results, skips subsequent flow and teardown steps, and flushes output.
 
+A validation also takes `pause` and `resume` on control stdin (a load run ignores them). While
+paused, the op loop holds every operation from the first transaction start or sleep it meets
+on, in order (the browser pump's wait excepted), and a browser session holds the messages its
+client sends; operations and calls already dispatched complete and are recorded. On resume
+the held messages are sent and the held operations run in order, and the span from the first
+hold to the resume is excluded from every transaction open in the scope (the same exclusion
+spans the browser glue uses for body and screenshot waits). The glue's clock
+(`__browserNow`) stands still while paused, so no client timer expires. Stop while paused drops
+the flow as it does otherwise. The engine prints `paused`, `resumed` and, once per pause and
+flow scope, `held` (where the flow holds).
+
 Cancellation before native request dispatch produces an execution cancellation diagnostic,
 not an HTTP sample for unsent work. Once dispatched, cancellation finalizes one failed request
 with a cancellation diagnostic and the elapsed native time, except when the test is ending: a
@@ -364,6 +375,195 @@ user's mutable current iteration.
 
 Background work started in retry has its own branch scope and reporting, matching current Rust
 rather than inheriting a stale attempt. It must not use closed attempt handles.
+
+## Browser sessions
+
+A flow that calls `vu.page()`, `vu.browserContext()` or `vu.browser()` drives a Playwright
+browser server. Playwright's own client runs in the worker's isolate; the engine owns the
+WebSocket. The rules below are what the implementation follows.
+
+- **One session per user.** A user has one session: one connection to its endpoint (user id
+  modulo the endpoint count), one browser context and one page, all made on first use.
+  Parallel branches asking at once share what is being made. The session belongs to the user
+  object: with `newUserEachIteration: true` every iteration has a new user and so a new session;
+  with `false` the session, its context and its page live until the user ends. A context or
+  page the flow creates itself is the flow's to close; the session never closes it.
+- **Where.** The calls are allowed in the flow body, in `vu.parallel` branches, and in setup and
+  teardown, which are scopes of the user's main branch. In `vu.background` (and on a child `vu`)
+  they reject with a `TypeError`. A call needs an open flow scope and rejects otherwise. A run without a browser flow has no session and the calls
+  reject with a `TypeError` naming the `browser` flow option.
+- **The message pump belongs to the scope.** While a scope is open and the session has a
+  connection or a timer, the main branch keeps one pending browser wait that wakes for queued
+  messages, the earliest timer or a closed connection, dispatches a bounded batch in arrival
+  order, runs the due timers and waits again. It is owned by the scope, not by the transaction,
+  retry attempt or branch that started it, and nothing awaits it. At scope close the engine
+  drops the wait, never settles it, and the glue clears the session's timers. A promise of
+  Playwright work still pending then never settles.
+- **Timers are private.** The client's `setTimeout`, `clearTimeout` and clock are not globals of
+  the flow. Its timers are kept per session and run only from the pump, so nothing of one
+  iteration runs in the next.
+- **Messages between iterations stay queued.** Frames that arrive while no scope is open are
+  kept, in order, and dispatched by the next browser call. The queue is bounded: past 64 MiB
+  unread inbound or 16 MiB unsent outbound the session breaks, as below. A queue under its bound
+  takes one more message of any size, up to 128 MiB, so one large upload or screenshot fits.
+- **A broken or closed session fails every later call with the cause.** A closed connection
+  (the server closed it, a write failed, a bound was passed, the heartbeat expired) is taken
+  after the messages already read are dispatched; calls still waiting then reject with the
+  cause, and so does every later call and send. A session is not reconnected.
+- **Liveness is a heartbeat.** The engine pings every 5 s. A connection that delivers no frame
+  for 15 s (a pong counts) is closed with the reason that the server did not answer. Reading
+  continues while a large frame is written.
+- **Stuck diagnosis.** While a connection is open and the main branch waits only on the browser
+  pump, the flow is not diagnosed as one that awaits an operation that cannot complete: the
+  connection, a timer or the heartbeat will wake it.
+- **Stop.** Once a stop is latched (`vu.stop`, an error policy, the end of the test) a browser
+  wait is no longer waited on. A pending browser wait ends with the stop as the scope outcome,
+  not with a stuck-flow diagnostic. Opening the connection after the stop is latched is
+  refused with `ScopeClosedError`.
+- **Page metrics.** With capture on and `browser.metrics` selecting any, each page's DevTools
+  session also follows its page loads (`script/browser-metrics.js`). A page load starts with a
+  main-frame document request (its first redirect hop) and commits with that document
+  (`Page.frameNavigated` or its first lifecycle event). It belongs to the frame owning that
+  request when it started, exactly as the request sample does: the open leaf transaction or
+  retry attempt, the deepest common ancestor of several, or none. An interaction belongs to the
+  frame owning it when its `pointerdown` or `keydown` reached the page. FCP, DOMContentLoaded
+  and Load are handed to the engine as they arrive; LCP, CLS and the INP per owning transaction
+  when the load is finalised: at the commit of the page's next document, at the page's close,
+  or when the scope ends, whichever is first, once. The scope's end finalises every measured
+  page synchronously from the engine after the flow's last operation, on every path out of the
+  scope (a normal end, an error, a stop of the user or the test), before its still-open
+  transactions are published; the flow's own end first waits up to 500 ms for selected lifecycle
+  metrics (FCP, DOMContentLoaded, Load) a committed page load has not reported yet, and a transaction's end up to 150 ms (not counted in its time) for the
+  entry of an interaction it started. Metrics of a page load or interaction of an earlier scope
+  are not recorded in a later one. They are custom samples: under the open transaction, or the
+  ended one keeping its name; inside a retry attempt they are held and dropped with it like its
+  other samples (`report: "last"`); they add nothing to the transaction's counters. A sample's
+  end time is when the engine records it (the clock of results stores only moves forward); a
+  validation event carries the navigation's start (`pageMetric.navigationStartMs`) to place
+  the time on the waterfall.
+- **Settings.** The browser settings of a flow (the profile's, with the flow's overrides, and
+  the profile's `http.baseUrl` as `baseURL` unless it is templated) are given to the session
+  when the flow's scope is entered; the context is made from them on its first use.
+  Browser settings are not templated.
+- **Who starts the browser.** A run with a browser flow in its workloads, setup or teardown
+  uses the endpoints given (`--browser-endpoint`), and starts nothing. Without one it starts
+  `ceil(browser users / usersPerBrowser)` browser servers itself before any user starts (one
+  for a validation), where browser users are the peak users of the workloads whose flow is a
+  browser flow (summed, the largest in a sequence, at most the test's `maxUsers`), and an open
+  workload without `maxUsers` counts as one browser. Each is a Node process running
+  `chromium.launchServer` on loopback from the installed `playwright-core`; it is started from
+  the run's coordinator after compiling, and must print its endpoint within 60 s.
+- **Who stops it.** The run stops the servers it started after every user, setup and teardown
+  has ended. None outlives bt: a server exits when its standard input closes (bt exited in
+  any way), when bt's process is gone, on Linux on `PR_SET_PDEATHSIG`, and on Windows when bt's
+  job object closes; it runs in its own process group, so a terminal's Ctrl+C reaches only bt,
+  which stops the run in order first.
+- **A server that dies stops the run.** A server bt started that exits during the run is a run
+  error: the test stops in order, as with a stop, and the summary's failure says which server
+  and why. It is not restarted. A page that crashes fails only its iteration.
+- **Endpoints are probed before any user starts.** Each endpoint, given or started, is checked
+  with the WebSocket upgrade a user makes, naming bt's Playwright version, and an unreachable
+  server, a refusal or a version mismatch fails the run with what the server said.
+- **Requests are request samples.** With `browser.capture` true (the default) the glue attaches
+  one Chrome DevTools session to every page of the user's contexts (its own and those made
+  with `vu.browser().newContext()`) and enables the Network domain there, nothing else: this
+  needs Chromium. A page from `newPage` is attached before `newPage` returns; a page the page
+  opens itself is attached when Playwright reports it, so its first requests can be missed.
+  Each request of such a page is one `Kind::Request` sample per redirect hop, named
+  `METHOD path` on the origin of the page's main document (from when that document is
+  requested) and `METHOD host/path` elsewhere, without the query. Its time runs from
+  `ResourceTiming.requestTime` to `loadingFinished` (or the next hop, or `loadingFailed`), with
+  `ResponseStats` phases from `ResourceTiming`; received bytes are `encodedDataLength`, sent
+  bytes an HTTP/1.1 estimate. Its start is placed on the engine's clock through Chromium's
+  `wallTime` for the request: exact to the clocks' difference when the browser runs on the
+  same machine, off by the machines' clock difference otherwise.
+- **Only requests sent over the network are samples**, in runs and in validations alike.
+  What went over the wire is what Chromium reports raw headers for
+  (`requestWillBeSentExtraInfo`, `responseReceivedExtraInfo`). A response flagged
+  `requestServedFromCache`, `fromDiskCache`, `fromPrefetchCache` or `fromServiceWorker` without
+  raw headers is no request and produces nothing, no event included; one with raw headers (a
+  range completed over the network) is a sample. A URL other than http or https and a request
+  cancelled or blocked before a response are not samples either.
+- **Revalidation.** A conditional request the server answers with 304 is a sample: status,
+  headers and reason phrase are those of `responseReceivedExtraInfo` (Chromium's
+  `responseReceived` may present the cached response, status 200 and its headers); timing is
+  the exchange's `ResourceTiming`; received bytes are `loadingFinished.encodedDataLength`
+  (headers only), and encoded and decoded body bytes are 0. Its body is not fetched; inspection
+  notes it as unavailable. A response whose `hasExtraInfo` (a redirect hop's
+  `redirectHasExtraInfo`) promises raw headers that have not arrived when it finishes is
+  recorded when they arrive; raw headers are matched to a request's responses in order. A
+  request that fails does not wait for them.
+- **Attribution.** A request belongs to what is open on the user's main branch when its
+  `requestWillBeSent` is dispatched. Transactions and retry attempts opened by the user (not in
+  `vu.background`) are frames; the request takes the single open frame without open children,
+  or, with several (`vu.parallel`), their deepest common ancestor, and from that frame its
+  transaction and attempt. With no frame open it has no transaction. A request that finishes
+  after its transaction ended is recorded with that transaction's name and identity and adds
+  nothing to it; one that finishes in a later scope of the user has no transaction and no
+  attempt.
+- **Failures.** A status of 400 or more or a network error fails the sample. It fails no
+  transaction, unless the request is the page's main-frame document: then the open
+  transaction it belongs to fails, and the scope's error policy applies as for a failed
+  request, decided as the record reaches the engine. A policy that ends the scope closes it,
+  so the flow stops at its next operation and a pending browser call stays pending until the
+  stop ends it; nothing is thrown into the flow. In a retry attempt the attempt fails instead
+  (and the policy does not apply).
+- **Retries.** A sample is recorded in the attempt scope of the attempt it belongs to, so
+  `report: "last"` holds it and drops it with its attempt; one that finishes after a dropped
+  attempt ended is dropped too, and one that finishes after a kept attempt ended is recorded
+  without an attempt number.
+- **Inspection and bodies.** A validation run that prints events, and a failed request when a
+  sink keeps error details, carry the request and response headers (the wire headers Chromium
+  reports, else the page's), the request body as Chromium gives it (up to 64 KiB), the response
+  body (`Network.getResponseBody`: text up to the body limit in validation and 64 KiB otherwise,
+  an image as `responseImage` in validation, other binaries noted), `method`, `resourceType` and
+  the URL. The body is asked for after `loadingFinished`, from the pump, with a 2 s limit. A
+  transaction whose requests still wait for a body takes its end time when its body returns
+  (`__browserTxMark`), then waits for them before it is recorded; so does a retry attempt, and
+  the flow scope waits for the rest before it ends. A body that does not arrive is noted
+  unavailable. Chromium keeps no bodies for DevTools in a run without error details.
+- **A failed browser transaction is a failed transaction with an error detail.** A
+  transaction's frame is used once a browser call (a Playwright message, `vu.page()` and its
+  relatives) is made in it or in a frame inside it. When a used transaction fails of its own
+  (its body threw an error not yet reported in the scope), or a main document failed in it,
+  it reports one error as it ends: the message without ANSI codes (a failed document's is
+  `NAME: error`, and wins over a later throw, which then counts as reported), the page's URL (the
+  document's for a failed document) and a screenshot. The sample is an ordinary
+  `Kind::Transaction` sample, failed, with no error text of its own; its `ErrorDetail` has
+  `protocol: "browser"`, which is what marks it: only such a detail on a failed transaction
+  makes a sink write more than the transaction's row. An error object (or primitive value) is
+  reported once per scope, so the transactions around the one that reported it fail without a
+  detail. A failed document seen by the engine before the glue reports gives the detail
+  without a screenshot.
+- **Which page.** The session's page when open; else the newest open page of the session's
+  context, then of the user's other contexts, newest first.
+- **Screenshots.** `__browserShots(failed)` decides as a used transaction ends: in a validation
+  run that prints events, a JPEG (quality 70) of every used transaction, shown in its event as
+  `screenshot { mimeType, width, height, size, base64? }` (`base64` up to 1 MiB of image); in
+  a run, only for a failed one, only when a sink stores error details and `screenshots.onError`
+  is not false, as `screenshots.type` (and `quality` for JPEG). Nothing is taken for a
+  successful transaction in a run. The transaction's end is taken first (`__browserTxMark`, the
+  first mark wins); the screenshot is bounded at 5 s (Playwright's timeout, and a timer 250 ms
+  later), and one that fails or times out is left out with a log warning. What a transaction
+  did after its end (bodies, screenshot) is subtracted from its ancestors' durations as
+  merged intervals.
+- **Screenshot as the scope closes.** When the error policy ends the scope for a failed main
+  document, the document's transaction reports at once: its end is marked, and while its
+  screenshot (at most 4 s) is under way the stopping flow still answers the pump's wait
+  (`__browserHold`); new calls of the flow are refused as for any closed scope. The scope's 5 s
+  closing deadline still applies. A report that arrives after its scope ended is dropped.
+- **Retries.** The detail, screenshot included, belongs to the transaction sample, so a held
+  attempt (`report: "last"`) keeps it and a dropped attempt drops it.
+- **Storage.** The BreakTest DB writer writes, besides the `transactions` row, a
+  `requests_error` row (transaction name, the message's first line up to 64 bytes as the
+  sampler name, NULL code and times, the URL, the message, `response_data` the lowercase hex
+  SHA-256 of the base64 screenshot or the text `null`), preceded by a `browser_screenshots` row
+  (time, run_id, hash, MIME type, base64 data) when there is a screenshot of at most 7 MiB of
+  base64. A batch with a screenshot may exceed the usual 4 MiB decoded bound, up to 8 MiB. CSV
+  files and the summary are unchanged.
+- **Cost.** None of this is compiled or called in a run without a browser flow. In a browser
+  run, `vu.transaction` and `vu.retry` make one frame each, a used transaction makes one native
+  call as it ends, and records cross into the engine as one JSON batch per pump wake.
 
 ## Source and package interfaces
 

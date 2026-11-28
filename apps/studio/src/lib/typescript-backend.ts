@@ -285,10 +285,12 @@ export function withTypeScript(api: Transport): Backend {
       // The engine evaluates the configuration. Without it (no `bt` beside Studio, or one
       // that ended) the project stays open with what the interface finds itself.
       try {
-        result.diagnostics = await api.configurationCheck(
+        const engine = await api.configurationCheck(
           path,
           Object.fromEntries(files.map((f) => [f, snapshot.get(f)!.text])),
         );
+        result.diagnostics = engine.diagnostics;
+        if (engine.browser) result.browser = engine.browser;
       } catch (error) {
         result.diagnostics.push({
           severity: "error",

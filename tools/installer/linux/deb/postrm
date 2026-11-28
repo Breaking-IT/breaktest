@@ -1,0 +1,24 @@
+#!/bin/sh
+# dpkg removes the package's own files. The browsers bt downloaded into /opt/breaktest/browser
+# are not the package's: kept on remove (and on upgrade), removed on purge.
+set -e
+
+BROWSERS=/opt/breaktest/browser
+
+case "$1" in
+  remove)
+    if [ -d "$BROWSERS" ]; then
+      echo "BreakTest: the downloaded browsers in $BROWSERS are kept."
+      echo "  To remove them too: sudo apt purge breaktest (or sudo rm -rf $BROWSERS)"
+    fi
+    ;;
+  purge)
+    if [ -d "$BROWSERS" ]; then
+      rm -rf "$BROWSERS"
+      echo "BreakTest: removed the downloaded browsers in $BROWSERS."
+    fi
+    rmdir /opt/breaktest 2>/dev/null || true
+    ;;
+esac
+
+exit 0

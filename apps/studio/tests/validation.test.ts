@@ -570,6 +570,10 @@ test('what crosses has the rows of the list, not what was sent and received', ()
   assert.deepEqual(near(phases(lightSample(old))), near(phases(old)));
   const row = lightSample(old);
   assert.equal(lightSample(row), row, 'a row stays a row');
+  // A browser transaction's screenshot stays in the main window, as a request's body does.
+  const shot = { mimeType: 'image/jpeg', width: 1280, height: 720, size: 3, base64: 'AAAA' };
+  const browsed = { ...sample({ kind: 'transaction', name: 'Checkout', transaction: null }), screenshot: shot } as Sample;
+  assert.equal(JSON.stringify(lightSample(browsed)).includes('screenshot'), false);
 });
 
 test('a snapshot of 5,000 requests with bodies is small, and is plain data', () => {
@@ -749,21 +753,25 @@ test('the snapshot carries the selected request only when there is one', () => {
 
 test('only well-formed messages and commands are taken from the wire', () => {
   const session = 100;
-  for (const good of [{ type: 'hello', client: 'w', have: -1, session: null }, { type: 'hello', client: 'w', have: 12, session }, { type: 'bye', session }, { type: 'start', session }, { type: 'stop', session }, { type: 'options', options: { onError: 'stop', thinkTime: false }, session }, { type: 'navigate', index: 0, session }, { type: 'attach', pick: -1, run: 0, session }, { type: 'details', run: 1, index: 3, session }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
-  for (const bad of [null, 'start', {}, { type: 'start' }, { type: 'start', session: 'x' }, { type: 'hello', session }, { type: 'hello', client: 'w', session }, { type: 'run', session }, { type: 'options', session }, { type: 'options', options: { onError: 'never', thinkTime: false }, session }, { type: 'options', options: { onError: 'stop' }, session }, { type: 'navigate', index: -1, session }, { type: 'navigate', index: 'x', session }, { type: 'attach', session }, { type: 'attach', pick: 1, session }, { type: 'details', run: 1, index: -1, session }, { type: 'details', index: 1, session }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
+  for (const good of [{ type: 'hello', client: 'w', have: -1, session: null }, { type: 'hello', client: 'w', have: 12, session }, { type: 'bye', session }, { type: 'start', session }, { type: 'stop', session }, { type: 'options', options: { onError: 'stop', thinkTime: false, headed: true }, session }, { type: 'pause', session }, { type: 'resume', session }, { type: 'navigate', index: 0, session }, { type: 'attach', pick: -1, run: 0, session }, { type: 'details', run: 1, index: 3, session }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
+  for (const bad of [null, 'start', {}, { type: 'start' }, { type: 'start', session: 'x' }, { type: 'hello', session }, { type: 'hello', client: 'w', session }, { type: 'run', session }, { type: 'options', session }, { type: 'options', options: { onError: 'never', thinkTime: false, headed: false }, session }, { type: 'options', options: { onError: 'stop' }, session }, { type: 'options', options: { onError: 'stop', thinkTime: false }, session }, { type: 'options', options: { onError: 'stop', thinkTime: false, headed: 'yes' }, session }, { type: 'pause' }, { type: 'navigate', index: -1, session }, { type: 'navigate', index: 'x', session }, { type: 'attach', session }, { type: 'attach', pick: 1, session }, { type: 'details', run: 1, index: -1, session }, { type: 'details', index: 1, session }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
   for (const bad of [null, {}, { kind: 'snapshot', seq: 0, session }, { kind: 'snapshot', seq: 0, session, state: {} }, { kind: 'snapshot', seq: 0, state: emptyValidation() }, { kind: 'actions', seq: 1, session }, { kind: 'actions', seq: 'x', session, actions: [] }, { kind: 'actions', seq: 1, session, actions: [1] }, { kind: 'actions', seq: 1, actions: [] }, { kind: 'other', seq: 1, session, actions: [] }]) assert.equal(isStateMessage(bad), false, JSON.stringify(bad));
 });
 
 // ---- Options and what is kept ------------------------------------------------------------
 
-test('validation continues on error and runs without think time unless chosen otherwise', () => {
+test('validation continues on error and runs without think time and headless unless chosen otherwise', () => {
   const store = memory();
-  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false });
-  storeOptions(store, { onError: 'stop', thinkTime: true });
+  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: true });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
-  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true });
-  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false }), 'stop');
-  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false }), 'continue');
+  assert.equal(store.getItem('bt-validate-headed'), 'on');
+  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: false });
+  assert.equal(readOptions(store).headed, false);
+  assert.equal(emptyValidation().options.headed, false, 'a new window is headless');
+  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false, headed: false }), 'stop');
+  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false, headed: false }), 'continue');
 });
 
 test('the view follows the newest result and shows the list beside the details by default', () => {

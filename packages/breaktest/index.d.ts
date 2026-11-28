@@ -1,4 +1,5 @@
 /// <reference path="./native.d.ts" />
+/// <reference path="./playwright.d.ts" />
 /** Write a message to the engine log from a flow. */
 declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
 declare const log: typeof logs;
@@ -574,6 +575,25 @@ declare module "breaktest" {
          * @example await vu.background({ key: "refresh" }, async vu => { await vu.get("/session"); });
          */
         background(options: BackgroundOptions, body: (vu: VU<S>) => Promise<void>): Promise<BackgroundHandle>;
+        /** This user's own page in a real browser: on the first call bt creates a browser context
+         * for the user from the profile's `browser` settings, and a page in it. A new user gets a new
+         * context, so cookies, cache and storage are per user; a returning user
+         * (`newUserEachIteration: false`) keeps it. Allowed in the flow, in `vu.parallel` branches,
+         * setup and teardown, not in `vu.background`. Use `vu.sleep` for think time rather than
+         * `page.waitForTimeout`.
+         * @example const page = await vu.page(); await page.goto("/login"); await page.getByRole("button", { name: "Sign in" }).click();
+         */
+        page(): Promise<Playwright.Page>;
+        /** The browser context of this user, the one `vu.page()` opens its page in; created from
+         * the profile's `browser` settings on first use, with the same lifetime and rules as `page()`.
+         * @example const context = await vu.browserContext(); const cookies = await context.cookies();
+         */
+        browserContext(): Promise<Playwright.BrowserContext>;
+        /** The browser this user's context runs in, which other users may share. A context the
+         * flow makes with its `newContext()` is the flow's to close.
+         * @example const browser = await vu.browser(); const version = browser.version();
+         */
+        browser(): Promise<Playwright.Browser>;
         /** End this iteration, virtual user or test.
          * @example if (!vu.vars.token) vu.stop("iteration");
          */
@@ -586,6 +606,12 @@ declare module "breaktest" {
         onError?: OnError;
         /** Create a fresh virtual user for each closed-model iteration (default true). A test entry can override this setting. */
         newUserEachIteration?: boolean;
+        /** The flow drives a real browser with `vu.page()`, so its runs need a Playwright browser
+         * server (`--browser-endpoint`). Found from the code when the flow, or a module it imports,
+         * calls `page`, `browserContext` or `browser` on its `vu`; set it when that is not visible,
+         * or `false` to say a flow that is found does not.
+         */
+        browser?: boolean;
         /** Select a named environment for this run. */
         profile?: string;
         /** Override profile settings for this flow. */

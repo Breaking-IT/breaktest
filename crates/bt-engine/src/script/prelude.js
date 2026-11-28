@@ -418,6 +418,14 @@ async function connectWithWebSocketHandlers(vu, options, handlers) {
     await Promise.all(starts);
     return result;
 }
+// Browser flows: the glue (`browser.js`), loaded only when the run has a browser flow,
+// installs what `vu.page()`, `vu.browserContext()` and `vu.browser()` do, once.
+let browserFlows = null;
+globalThis.__flowInstallBrowser = implementation => {
+    browserFlows = implementation;
+    delete globalThis.__flowInstallBrowser;
+};
+const notBrowser = name => Promise.reject(new TypeError(`vu.${name}() needs a browser flow: no flow of this run drives a browser. Calls on the flow's vu are found by themselves; otherwise set browser: true in the flow's options`));
 const FlowVu = freeze({
     // `site` is added by the compiler: the call's place in the source and which of its
     // options can differ between calls. The options go to the engine as they are; it reads
@@ -508,6 +516,9 @@ const FlowVu = freeze({
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
+        // In a run with a browser flow: the transaction the browser's requests belong to.
+        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name)) : undefined;
+        if (frame) nested.frame = frame;
         let pending, value, error, failed=false;
         flowContextSet(nested);
         try { pending = body(); } catch(e) { failed=true; error = e; }
@@ -526,6 +537,9 @@ const FlowVu = freeze({
                 }
             } finally {__flowDrain(false);}
         }
+        // Response bodies still on their way, and what it reports of the browser: its error
+        // and a screenshot, taken after its end.
+        if (frame) { const ending = browserFlows.frameClose(frame, t, failed, error); if (ending) await ending; }
         __txEnd(t, failed);
         if (failed) throw error;
         return value;
@@ -584,7 +598,9 @@ const FlowVu = freeze({
         for(let n=0;n<=times;n++) {
             const attempt={id:__retryBegin(n+1,report==="last"&&n<times,c.attempt?c.attempt.id:-1,c.tx),failed:false,pending:new Set()};
             let pending, value;
-            flowContextSet({...c,attempt});
+            const inner = {...c,attempt}, frame = browserFlows ? browserFlows.frameOpen(c, -1, attempt, undefined) : undefined;
+            if (frame) inner.frame = frame;
+            flowContextSet(inner);
             try { pending=body(); } catch(e) { attempt.failed=true;error=e; }
             finally {flowContextSet(c);}
             if(pending!==undefined) {try{value=await pending;}catch(e){attempt.failed=true;error=e;}}
@@ -594,6 +610,7 @@ const FlowVu = freeze({
                 __flowDrain(true);
                 try {await Promise.allSettled([...attempt.pending]);} finally {__flowDrain(false);}
             }
+            if (frame) { const bodies = browserFlows.frameClose(frame, -1); if (bodies) await bodies; }
             const success=!attempt.failed,last=n===times;
             __retryEnd(attempt.id,success||last,!success&&!last);
             if(success) return {ok:true,value};
@@ -616,6 +633,9 @@ const FlowVu = freeze({
         // that names the file and columns when code reads a column the file does not have.
         return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);
     },
+    page() { return browserFlows ? browserFlows.page(this) : notBrowser("page"); },
+    browserContext() { return browserFlows ? browserFlows.browserContext(this) : notBrowser("browserContext"); },
+    browser() { return browserFlows ? browserFlows.browser(this) : notBrowser("browser"); },
     cookies,
     log,
 });
@@ -630,7 +650,7 @@ const csvGuard = (path, row) => new Proxy(row, {
 // Background scopes share their user's object.
 const flowVars = (vu, vars) => Object.defineProperty(vu, "vars", {value:vars, enumerable:true});
 globalThis.__flowVu = id => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, state:{}}), Object.create(null));
-globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,state:parent.state,__initialized:true}), parent.vars);
+globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,state:parent.state,__initialized:true,__background:true}), parent.vars);
 const flowStates = new WeakSet();
 globalThis.__flowStart = (vu, main, iteration, phase) => {
     const previous = flowContextGet();
@@ -648,11 +668,15 @@ globalThis.__flowStart = (vu, main, iteration, phase) => {
         const options = main.__options || {};
         vu.__onError = options.onError || "stop";
         __flowPolicy(options.onError);
-        if (phase === "setup") return options.setup ? Promise.resolve(options.setup(vu)) : Promise.resolve();
-        if (phase === "teardown") return options.teardown ? Promise.resolve(options.teardown(vu)) : Promise.resolve();
-        return Promise.resolve(main(vu)).catch(error=>{root.closed=true;throw error;});
+        // A browser flow's end waits, briefly, for the response bodies it still fetches.
+        const settled = run => browserFlows ? browserFlows.settle(vu, run) : run;
+        if (phase === "setup") return options.setup ? settled(Promise.resolve(options.setup(vu))) : Promise.resolve();
+        if (phase === "teardown") return options.teardown ? settled(Promise.resolve(options.teardown(vu))) : Promise.resolve();
+        return settled(Promise.resolve(main(vu))).catch(error=>{root.closed=true;throw error;});
     } finally { flowContextSet(previous); }
 };
+// The iteration's end, before its scope closes: the browser's page metrics are final.
+globalThis.__flowBrowserFinish = vu => { if (browserFlows) browserFlows.finish(vu); };
 globalThis.__flowClose = vu => {
     const root=vu.__scope;
     if (!root) return;
@@ -666,6 +690,7 @@ globalThis.__flowClose = vu => {
         root.responses.clear();
     }
     if(root.rejections)root.rejections.clear();
+    if (browserFlows) browserFlows.close(vu);
 };
 // A handle's data is a private field stamped on it: no WeakMap entry per response.
 const [responseHandle,responseData]=(()=>{

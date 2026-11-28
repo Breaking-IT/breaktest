@@ -99,7 +99,7 @@ impl Builder<'_> {
             }
         }
         let mut imports = Vec::new();
-        let (code, map, calls, assets) = transpile(&path, &source, &id)?;
+        let (code, map, calls, assets, browser) = transpile(&path, &source, &id)?;
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &code, SourceType::mjs()).parse();
         let mut edits = Vec::new();
@@ -237,6 +237,12 @@ impl Builder<'_> {
                 source_map: map,
                 calls,
                 assets,
+                browser,
+                imports: imports
+                    .iter()
+                    .filter(|(_, dependency)| dependency != "breaktest")
+                    .map(|(_, dependency)| dependency.clone())
+                    .collect(),
             },
         );
         if let Some(c) = self.cache.as_deref_mut() {

@@ -15,9 +15,10 @@ import { scanVars, varsDeclaration, type VarItem } from "./list-vars.ts";
 export type Declarations = {
   /** The standard library: `lib.es5.d.ts` … `lib.es2022.d.ts` by file name. */
   libs: Record<string, string>;
-  /** `packages/breaktest/index.d.ts` and `native.d.ts`. */
+  /** `packages/breaktest/index.d.ts`, `native.d.ts` and `playwright.d.ts` (which index.d.ts references). */
   breaktest: string;
   native: string;
+  playwright: string;
 };
 
 /** Project files live under this folder of the virtual file system. */
@@ -120,10 +121,11 @@ export function createTsService(decl: Declarations) {
   const fixed = new Map<string, string>([
     [`${TYPES}/index.d.ts`, decl.breaktest],
     [`${TYPES}/native.d.ts`, decl.native],
+    [`${TYPES}/playwright.d.ts`, decl.playwright],
     [SHIM, SHIM_TEXT],
     ...Object.entries(decl.libs).map(([name, text]) => [`${LIB}/${name}`, text] as [string, string]),
   ]);
-  const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, SHIM, VARS];
+  const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, `${TYPES}/playwright.d.ts`, SHIM, VARS];
   // The declaration of the known variables: its text and version, and per project file the
   // extractors found in the version last scanned. Scanned before a query, only when files changed.
   const vars = { text: varsDeclaration([]), version: 1, dirty: false };

@@ -652,6 +652,7 @@ impl<'p> User<'p> {
                     response_body: body.as_deref(),
                     request_body: sent_body.as_deref(),
                     protocol,
+                    screenshot: None,
                 }
             },
         );

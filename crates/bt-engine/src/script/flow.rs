@@ -3,6 +3,7 @@ use super::*;
 use bytes::Bytes;
 use std::time::Duration;
 
+mod browser;
 mod control;
 mod csv_data;
 mod engine;
@@ -10,6 +11,14 @@ mod request;
 mod response;
 mod sockets;
 
+pub(super) use browser::{
+    browser_capture_callback, browser_closed_callback, browser_connect_callback,
+    browser_deadline_callback, browser_drain_callback, browser_hold_callback,
+    browser_mark_callback, browser_metrics_callback, browser_now_callback,
+    browser_options_callback, browser_read_file_callback, browser_samples_callback,
+    browser_send_callback, browser_shots_callback, browser_tx_end_callback,
+    browser_tx_mark_callback, browser_wait_callback,
+};
 pub(super) use control::{
     background_callback, background_control_callback, custom_metric_callback, drain_callback,
     policy_callback, retry_begin_callback, retry_end_callback, sleep_callback, stop_callback,
@@ -141,6 +150,40 @@ pub enum Op {
         index: i32,
         failed: bool,
     },
+    /// Open the user's WebSocket to its browser server.
+    BrowserConnect {
+        resolver: Resolver,
+    },
+    /// The browser pump's wait for messages, its next timer or a closed connection.
+    BrowserWait {
+        resolver: Resolver,
+    },
+    /// Requests the user's browser finished: a JSON array of records (`script/browser.js`).
+    BrowserSamples {
+        records: String,
+    },
+    /// Transaction `index` ended now, though it still waits for response bodies of its
+    /// browser requests.
+    BrowserTxMark {
+        index: i32,
+    },
+    /// A validation's page-load mark (`domContentLoaded`, `load`) of the main document that
+    /// started in transaction `index`, at `epoch_ms` on the browser's wall clock.
+    BrowserMark {
+        index: i32,
+        name: String,
+        epoch_ms: f64,
+    },
+    /// Page metrics the user's browser finished: a JSON array of records (`script/browser.js`).
+    BrowserMetrics {
+        records: String,
+    },
+    /// What transaction `index` reports of the browser as it ends: a failure's error and the
+    /// page's URL, a screenshot (`exec/browser_sample.rs`'s `BrowserTxEnd`, as JSON).
+    BrowserTxEnd {
+        index: i32,
+        record: String,
+    },
 }
 #[derive(Default)]
 pub struct FlowOps {
@@ -173,6 +216,12 @@ pub struct FlowOps {
     /// A mistake in the flow's code that no data can make right, such as a pause that is not
     /// a duration: reported once whatever the flow does with the exception, and it ends the test.
     pub invalid: RefCell<Option<String>>,
+    /// A failed request ends this scope under its error policy: what a failed main document
+    /// of the browser does is decided in JavaScript, where the flow is.
+    pub error_closes: Cell<bool>,
+    /// The browser glue takes a screenshot after its error policy ended the scope: the
+    /// stopping flow still answers the pump's wait until it is taken.
+    pub browser_hold: Cell<bool>,
 }
 /// A value for `vu.vars` or `response.extracted`: a text, or every match of an extractor with
 /// `which: "all"`, which JavaScript sees as an array of strings.

@@ -15,6 +15,8 @@
   import { starterLeftovers } from "./lib/starter-leftovers";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
+  import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import { idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
@@ -398,16 +400,24 @@
     switch (command.type) {
       case "start": void start(true); break;
       case "stop": void stop(); break;
+      case "pause": case "resume":
+        // Only the window's own validation, which the engine reports back (`paused`, `resumed`).
+        if (running && runMode === "validate" && !validation.agent) void api?.pause(command.type === "pause").catch((error) => { message = String(error); });
+        break;
       case "target":
         if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
           validationChoice = command.value;
           localStorage.setItem("bt-validation-target:" + plan, validationChoice);
         }
         break;
-      case "options":
+      case "options": {
+        const turningOn = command.options.headed && !validation.options.headed;
         storeOptions(localStorage, command.options);
         dispatch({ type: "patch", fields: { options: command.options } });
+        // Show browser with only the headless shell: offer full Chromium now, not a failed run later.
+        if (turningOn && api?.browserStatus) void api.browserStatus().then((status) => { if (offersChromium(status, true)) changeSupport({ type: "status", status, headed: true, pending: null }); }).catch(() => {});
         break;
+      }
       case "navigate": {
         const item = validation.samples[command.index];
         if (!item || "flow" in item || !item.sourcePath) break;
@@ -571,11 +581,14 @@
   const bridgeSession = crypto.randomUUID();
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
-    // The editor bridge needs response text and image metadata, not the image bytes.
+    // The editor bridge needs response text and image metadata, not the image bytes: neither
+    // a response's image nor a browser transaction's screenshot.
     const samples = validation.samples.slice(-100).map(sample => {
-      if ("flow" in sample || !sample.responseImage?.base64) return sample;
-      const { mimeType, size } = sample.responseImage;
-      return { ...sample, responseImage: { mimeType, size } };
+      if ("flow" in sample || (!sample.responseImage?.base64 && !sample.screenshot?.base64)) return sample;
+      const light = { ...sample };
+      if (sample.responseImage?.base64) { const { mimeType, size } = sample.responseImage; light.responseImage = { mimeType, size }; }
+      if (sample.screenshot?.base64) { const { base64: _, ...shot } = sample.screenshot; light.screenshot = shot; }
+      return light;
     });
     return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
@@ -663,11 +676,51 @@
   // Set when the saved recorder settings could not be read: the dialog then offers the defaults,
   // and saving replaces the unreadable file, so the other settings can still be saved.
   let recorderSettingsError = $state("");
+  // Browser support: the notice that offers `bt browser install` when what is about to run
+  // drives a browser and the engine says it is not installed (browser-support.ts).
+  let support = $state(supportIdle());
+  let supportShown = $state(false);
+  function changeSupport(event: SupportEvent) {
+    support = reduceSupport(support, event);
+    if (event.type === "status") supportShown = support.phase === "missing" || supportShown && support.phase !== "idle";
+  }
+  /** Whether browser support covers a run (`headed` or not); when not, the notice says so and keeps `pending` to start once installed. Without the engine's status bt itself reports what is missing. */
+  async function browserReady(headed: boolean, pending: Pending): Promise<boolean> {
+    if (!api?.browserStatus) return true;
+    try {
+      const status = await api.browserStatus();
+      changeSupport({ type: "status", status, headed, pending });
+      return supportNeed(status, headed) === "none";
+    } catch { return true; }
+  }
+  async function refreshSupport(fresh: boolean) {
+    if (!api?.browserStatus) return;
+    try { changeSupport({ type: "status", status: await api.browserStatus(fresh), headed: !!support.pending?.validate && validation.options.headed }); } catch { /* the settings show what is known */ }
+  }
+  async function installSupport(choice: Choice) {
+    if (!api?.browserInstall) return;
+    changeSupport({ type: "install", choice });
+    supportShown = true;
+    try {
+      await api.browserInstall(choice === "headless", (event) => {
+        changeSupport(event.type === "line" ? { type: "line", line: event.line } : { type: "done", ok: event.ok, cancelled: event.cancelled, error: event.error });
+        if (event.type === "done" && event.ok) void refreshSupport(true);
+      });
+    } catch (error) { changeSupport({ type: "done", ok: false, cancelled: false, error: String(error) }); }
+  }
+  function continueAfterSupport() {
+    const pending = support.pending;
+    changeSupport({ type: "dismiss" });
+    supportShown = false;
+    if (pending) void start(pending.validate, pending.test);
+  }
+
   async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
+    void refreshSupport(true);
     try {
       const settings = await loadRecorderSettings();
       caFolder = settings.caDir;
@@ -1214,6 +1267,8 @@
       text = savedText = checkedText = opened.text;
       checked = { ...opened.checked, outline: reconcile([], opened.checked.outline) };
       lastShown = outlineMemory([], checked.outline);
+      supportShown = false;
+      if (opened.checked.browser?.flows.length) void browserReady(false, null);
       pendingLine = null;
       outlineText = opened.text;
       if (!isPreview) {
@@ -1563,6 +1618,14 @@
       return;
     }
     const target = validationTarget;
+    if (usesBrowser(checked.browser, { validate, target, test })) {
+      starting = true;
+      const ready = await browserReady(validate && validation.options.headed, { validate, test }).finally(() => { starting = false; });
+      if (!ready) {
+        if (validate) dispatch({ type: "patch", fields: { notice: support.need === "chromium" ? "Show browser needs full Chromium: install it from the Browser support notice in Studio's main window, or turn Show browser off" : "Browser support is not installed: install it from the Browser support notice in Studio's main window" } });
+        return;
+      }
+    }
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return; } // the engine reads the file
@@ -1594,7 +1657,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description});
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && validation.options.headed);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -2674,6 +2737,9 @@
     </form>
   </dialog>
 {/if}
+{#if supportShown && support.phase !== "idle" && !settingsOpen}
+  <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : continueAfterSupport} />
+{/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
     <h2>Studio settings</h2>
@@ -2690,6 +2756,9 @@
       {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
       {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
     </fieldset>
+    {#if api?.browserStatus}<fieldset class="browser-settings"><legend>Browser support</legend>
+      <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
+    </fieldset>{/if}
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
 </fieldset>{/if}

@@ -8,6 +8,7 @@ impl Checker<'_> {
         for (name, profile) in &plan.profiles {
             let base = at(&[], &["profiles", name]);
             self.http(&at(&base, &["http"]), &profile.http);
+            self.browser(&at(&base, &["browser"]), &profile.browser);
             if let Some(certificate) = &profile.http.client_certificate {
                 self.file_exists(
                     0,
@@ -49,6 +50,7 @@ impl Checker<'_> {
             };
             let base = at(&base, &["overrides"]);
             self.http(&at(&base, &["http"]), &overrides.http);
+            self.browser(&at(&base, &["browser"]), &overrides.browser);
             for (key, set) in [
                 (
                     "maxConnectionsPerHost",
@@ -163,6 +165,92 @@ impl Checker<'_> {
                 && !auth.url.starts_with("https://")
             {
                 self.error(0, &at(&entry, &["url"]), "auth", "`url` is the start of the URLs these credentials are for; it must begin with http:// or https://");
+            }
+        }
+    }
+
+    fn browser(&mut self, base: &[String], browser: &BrowserSettings) {
+        if let Some(viewport) = &browser.viewport {
+            for (key, value) in [("width", viewport.width), ("height", viewport.height)] {
+                if value == 0 {
+                    self.error(
+                        0,
+                        &at(base, &["viewport", key]),
+                        "viewport",
+                        format!("viewport {key} must be at least 1"),
+                    );
+                }
+            }
+        }
+        for (key, value) in [
+            ("timeout", browser.timeout),
+            ("navigationTimeout", browser.navigation_timeout),
+        ] {
+            if value.is_some_and(|d| d.0.is_zero()) {
+                self.error(
+                    0,
+                    &at(base, &[key]),
+                    "browser-timeout",
+                    format!("{key} must be longer than zero"),
+                );
+            }
+        }
+        let screenshots = &browser.screenshots;
+        if let Some(quality) = screenshots.quality {
+            let path = at(base, &["screenshots", "quality"]);
+            if !(1..=100).contains(&quality) {
+                self.error(
+                    0,
+                    &path,
+                    "screenshot-quality",
+                    "quality must be between 1 and 100",
+                );
+            } else if screenshots.image_type == Some(BrowserScreenshotType::Png) {
+                self.error(
+                    0,
+                    &path,
+                    "screenshot-quality",
+                    "quality is for jpeg screenshots; png has none",
+                );
+            }
+        }
+        let context = &browser.context;
+        let path = at(base, &["context"]);
+        if let Some(factor) = context.device_scale_factor
+            && !(factor > 0.0 && factor.is_finite())
+        {
+            self.error(
+                0,
+                &at(&path, &["deviceScaleFactor"]),
+                "device-scale-factor",
+                "deviceScaleFactor must be above 0",
+            );
+        }
+        if let Some(position) = &context.geolocation {
+            let geolocation = at(&path, &["geolocation"]);
+            for (key, value, limit) in [
+                ("latitude", position.latitude, 90.0),
+                ("longitude", position.longitude, 180.0),
+            ] {
+                if !(-limit..=limit).contains(&value) {
+                    self.error(
+                        0,
+                        &at(&geolocation, &[key]),
+                        "geolocation",
+                        format!("{key} must be between -{limit} and {limit}"),
+                    );
+                }
+            }
+            if position
+                .accuracy
+                .is_some_and(|a| !(a >= 0.0 && a.is_finite()))
+            {
+                self.error(
+                    0,
+                    &at(&geolocation, &["accuracy"]),
+                    "geolocation",
+                    "accuracy must be at least 0",
+                );
             }
         }
     }

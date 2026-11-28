@@ -19,8 +19,17 @@ pub struct Request {
     pub tests: bool,
 }
 
-/// The reply to a [`Request`]: `diagnostics` to a check, `tests` when they were asked for, or
-/// the `error` that kept the server from answering. The server writes the diagnostics
+/// The flows of a project that drive a browser, and the tests that run one of them: what
+/// Studio needs to know to offer installing browser support before a run fails for it.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BrowserUse {
+    pub flows: Vec<String>,
+    pub tests: Vec<String>,
+}
+
+/// The reply to a [`Request`]: `diagnostics` to a check (with `browser` when the configuration
+/// resolved), `tests` when they were asked for, or the `error` that kept the server from
+/// answering. The server writes the diagnostics
 /// themselves (`D` is `Vec<Diagnostic>`); Studio hands them to its interface as they came.
 #[derive(Serialize, Deserialize)]
 pub struct Reply<D> {
@@ -28,6 +37,8 @@ pub struct Reply<D> {
     pub diagnostics: Option<D>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -37,6 +48,7 @@ impl<D> Reply<D> {
         Self {
             diagnostics: Some(diagnostics),
             tests: None,
+            browser: None,
             error: None,
         }
     }
@@ -45,6 +57,7 @@ impl<D> Reply<D> {
         Self {
             diagnostics: None,
             tests: Some(tests),
+            browser: None,
             error: None,
         }
     }
@@ -53,6 +66,7 @@ impl<D> Reply<D> {
         Self {
             diagnostics: None,
             tests: None,
+            browser: None,
             error: Some(error),
         }
     }

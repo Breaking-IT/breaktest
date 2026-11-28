@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod assert;
 mod background;
+mod browser_sample;
 mod data;
 mod extract;
 mod flow;
@@ -48,25 +49,38 @@ struct Tx {
     // Timer pauses of concurrent branches overlap and can finish out of start order.
     intervals: Option<RefCell<Vec<(Instant, Instant)>>>,
     started: Instant,
+    /// When it ended, when that was before it was recorded: it waited for the response bodies
+    /// of its browser requests.
+    ended: Cell<Option<Instant>>,
     id: String,
     name: String,
     failed: Cell<bool>,
     sent: Cell<u64>,
     received: Cell<u64>,
+    /// What a browser transaction reports of the browser as it ends: its error, the page's
+    /// screenshot.
+    browser: RefCell<Option<browser_sample::BrowserTxEnd>>,
+    /// What nested browser transactions did after their end (response bodies, screenshots):
+    /// left out of this one's duration too.
+    excluded: RefCell<Vec<(Instant, Instant)>>,
+}
+
+/// Adds `start..end` to `spans`, kept sorted and without overlaps.
+fn merge_span(spans: &mut Vec<(Instant, Instant)>, start: Instant, end: Instant) {
+    let first = spans.partition_point(|&(_, b)| b < start);
+    let last = spans.partition_point(|&(a, _)| a <= end);
+    let merged = if last > first {
+        (start.min(spans[first].0), end.max(spans[last - 1].1))
+    } else {
+        (start, end)
+    };
+    spans.splice(first..last, [merged]);
 }
 
 impl Tx {
     fn add_interval(&self, start: Instant, end: Instant) {
         if let Some(intervals) = &self.intervals {
-            let mut spans = intervals.borrow_mut();
-            let first = spans.partition_point(|&(_, b)| b < start);
-            let last = spans.partition_point(|&(a, _)| a <= end);
-            let merged = if last > first {
-                (start.min(spans[first].0), end.max(spans[last - 1].1))
-            } else {
-                (start, end)
-            };
-            spans.splice(first..last, [merged]);
+            merge_span(&mut intervals.borrow_mut(), start, end);
         }
     }
 
@@ -162,6 +176,10 @@ pub struct User<'p> {
     /// cancelled now is interrupted, not failed. Set and cleared by the runner around the
     /// cancellation only; read only when a sent request is dropped.
     pub ending: Cell<bool>,
+    /// The user's browser connection; only in a run with a browser flow.
+    pub browser: Option<Box<crate::browser::Session>>,
+    /// A validation's pause switch: the flow holds at its next step boundary while it is on.
+    pub pause: Option<std::sync::Arc<crate::Pause>>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -247,6 +265,8 @@ impl<'p> User<'p> {
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
             ending: Cell::new(false),
+            browser: None,
+            pause: None,
         }
     }
 
@@ -259,6 +279,7 @@ impl<'p> User<'p> {
             info_log: self.program.info_log,
             client: Some(&self.client),
             state: self.script.as_deref(),
+            browser: self.browser.as_deref(),
         }
     }
 

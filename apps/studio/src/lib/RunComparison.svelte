@@ -6,7 +6,7 @@
   import ResultStatus from "./ResultStatus.svelte";
   import { formatDuration } from "./load-model";
   import { formatChartMetric, autoChartInterval, chartIntervals, intervalLabel, timingDigits } from "./live-chart";
-  import { comparisonGraphs, comparisonSides, refineComparisonRun } from "./run-comparison";
+  import { comparisonBrowserNote, comparisonGraphs, comparisonSides, refineComparisonRun } from "./run-comparison";
   import type { Backend, RunDetail, RunRecord, SummaryRow } from "./backend";
   import type { TimeRange } from "./chart-time";
 
@@ -213,7 +213,7 @@
   {#snippet chartGrid(charts: ReturnType<typeof comparisonGraphs>["charts"])}
     <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
       {#each charts as {key, title, legendLabel, series} (title)}
-        <LiveChart cpuCounts={key === "cpu" ? details.map(run => run.summary.logicalCpus) : undefined} {chartCursor} {title} {legendLabel} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
+        <LiveChart cpuCounts={key === "cpu" ? details.map(run => run.summary.logicalCpus) : undefined} note={key === "cpu" || key === "memory" ? comparisonBrowserNote(details) : undefined} {chartCursor} {title} {legendLabel} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
           startMs={0} absolute={false} {timingDecimals} comparisonDigits={sidesDigits} {anyZoom} zoom={zooms[title] ?? sharedZoom}
           onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} />
       {/each}

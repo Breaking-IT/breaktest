@@ -44,6 +44,15 @@ struct Server {
     built: Option<SystemTime>,
 }
 
+/// A check's reply as the interface gets it: the diagnostics as the engine wrote them, and
+/// the flows and tests that drive a browser (absent without any).
+#[derive(serde::Serialize)]
+pub struct Checked {
+    pub diagnostics: Box<RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<bt_plan::check_server::BrowserUse>,
+}
+
 /// Why a server gave no reply.
 enum Unanswered {
     /// Not within the deadline.
@@ -192,12 +201,19 @@ impl Checker {
 
     /// Every diagnostic of the project at `plan` with the unsaved `buffers`, static and of
     /// its evaluated configuration: the JSON of `bt_check::diagnostics`.
+    #[cfg(test)]
     pub fn diagnostics(
         &self,
         engine: &Path,
         plan: &Path,
         buffers: Buffers,
     ) -> Result<Box<RawValue>, String> {
+        self.check(engine, plan, buffers)
+            .map(|checked| checked.diagnostics)
+    }
+
+    /// The diagnostics, and which flows and tests drive a browser.
+    pub fn check(&self, engine: &Path, plan: &Path, buffers: Buffers) -> Result<Checked, String> {
         let reply = self.ask(
             engine,
             &Request {
@@ -207,7 +223,10 @@ impl Checker {
             },
         )?;
         match (reply.diagnostics, reply.error) {
-            (Some(diagnostics), _) => Ok(diagnostics),
+            (Some(diagnostics), _) => Ok(Checked {
+                diagnostics,
+                browser: reply.browser,
+            }),
             (None, Some(error)) => Err(error),
             (None, None) => Err("the engine's project check gave no diagnostics".into()),
         }

@@ -1,0 +1,27 @@
+# Playwright client for browser flows
+
+bt's browser flows run Playwright's own client inside the flow's V8 isolate. It talks to a
+Playwright browser server (`chromium.launchServer`) over one WebSocket per virtual user. This
+folder builds that client into `crates/bt-engine/src/browser/playwright-client.js`, which is
+committed and embedded in `bt`; building bt needs no Node.
+
+- `entry.ts`: what the bundle exposes to bt's glue (`crates/bt-engine/src/script/browser.js`).
+- `shims/`: a `Uint8Array`-based `Buffer` and stubs for the Node modules the client imports.
+- `build.sh`: bundles a Playwright checkout at the pinned release (see the variables at its top)
+  with the pinned esbuild, and wraps it in a factory so its timers stay private.
+- `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
+
+To rebuild after changing the version (also in `crates/bt-engine/src/browser/version.rs`):
+
+    git clone --depth 1 --branch v1.58.2 https://github.com/microsoft/playwright.git <dir>
+    ESBUILD=<esbuild 0.28.1> tools/playwright-client/build.sh <dir>
+
+`build-types.js` writes `packages/breaktest/playwright.d.ts`, the types of what `vu.page()`,
+`vu.browserContext()` and `vu.browser()` return, from an installed `playwright-core` of the
+same version (also committed; `--docs=full|summary|none` picks how much documentation is kept,
+`summary` is the committed one):
+
+    node tools/playwright-client/build-types.js <node_modules/playwright-core>
+
+Playwright is Copyright (c) Microsoft Corporation and licensed under the Apache License 2.0:
+see `LICENSE` and `NOTICE` here.

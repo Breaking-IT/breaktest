@@ -18,9 +18,13 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { formatChartMetric,runSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { browserNote,formatChartMetric,runSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
-  import { phases } from "./result-timing";
+  import ScreenshotView from "./ScreenshotView.svelte";
+  import { MARKS, phases } from "./result-timing";
+  // The waterfall line of each timed page metric, for the inspector's legend.
+  const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
+  import { isScore, PAGE_METRICS, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
@@ -49,6 +53,10 @@
     initialPick = -1,
     onRequestEdit,
     details,
+    marks = [],
+    pageMetrics = [],
+    paused = false,
+    held = "",
   }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
@@ -70,6 +78,13 @@
     /** Validation, in the detached window: `samples` are light rows, and the details of one
      * come from here: `get` gives them when they are there, `want` asks for them. */
     details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
+    /** Validation: page-load marks of browser transactions. */
+    marks?: import("./result-timing").Mark[];
+    /** Validation: page metrics of browser transactions (FCP, LCP, CLS, INP, …). */
+    pageMetrics?: PageMetric[];
+    /** Validation: paused by hand, and where its flow holds. */
+    paused?: boolean;
+    held?: string;
   } = $props();
 
   // The selected result, by its place in `samples`: the same result when the list is replaced
@@ -89,11 +104,22 @@
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
   });
-  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata';
+  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata' | 'screenshot';
   const savedTab = localStorage.getItem("bt-sampler-tab");
   let samplerTab = $state<InspectorTab>(savedTab === "request" || savedTab === "variables" || savedTab === "metadata" ? savedTab : "response");
-  let transactionTab = $state<InspectorTab>("metadata");
-  const tab = $derived(picked?.kind === "transaction" ? transactionTab : samplerTab);
+  /** The tab chosen for transactions; none chosen: a screenshot first, else the timing. */
+  let transactionTab = $state<InspectorTab | null>(null);
+  // A browser transaction with a screenshot shows it instead of the request and response,
+  // which a transaction has none of. Its light row (detached window) says it has one.
+  const shotTabs = ['screenshot', 'metadata', 'variables'] as const;
+  const sampleTabs = ['request', 'response', 'variables', 'metadata'] as const;
+  const hasShot = $derived(picked?.kind === "transaction" && (!!picked.screenshot || (picked as { shot?: boolean }).shot === true));
+  const tabs = $derived<readonly InspectorTab[]>(hasShot ? shotTabs : sampleTabs);
+  const tab = $derived.by((): InspectorTab => {
+    if (picked?.kind !== "transaction") return samplerTab;
+    const chosen = transactionTab ?? (hasShot ? "screenshot" : "metadata");
+    return tabs.includes(chosen) ? chosen : "metadata";
+  });
   function selectTab(next:InspectorTab) {
     if (picked?.kind === "transaction") transactionTab = next;
     else { samplerTab = next; localStorage.setItem("bt-sampler-tab", next); }
@@ -101,8 +127,7 @@
   // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
   let recordedView = $state<'response' | null>(null);
   let compareSide = $state<'request' | 'response' | null>(null);
-  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata' };
-  const tabs = ['request', 'response', 'variables', 'metadata'] as const;
+  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot' };
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
@@ -131,6 +156,8 @@
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
   const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
+  // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
+  const rowValue = (row:{kind:string;name:string}, value:number) => isScore(row.kind, row.name) ? scoreText(value) : metricValue(value);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
   const timestamp = new Intl.DateTimeFormat(undefined, {
     year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
@@ -414,7 +441,7 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList {samples} {marks} metrics={pageMetrics} {paused} {held} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
@@ -427,7 +454,8 @@
           <table class="response-stats"><tbody>
             <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
             {#if detail.error}<tr><th scope="row">Error</th><td>{detail.error}</td></tr>{/if}
-            <tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>
+            {#if isScore(detail.kind, detail.name)}<tr><th scope="row">Score</th><td>{scoreText(detail.ms)}</td></tr>
+            {:else}<tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>{/if}
             {#if detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
             {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
             {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
@@ -435,7 +463,7 @@
           </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
-          {#if detail.error}<pre class="error">{detail.error}</pre>{/if}
+          {#if detail.error && !(tab === 'screenshot' && detail.screenshot)}<pre class="error">{detail.error}</pre>{/if}
           {#if detail.kind === 'request' && detail.rec && api && plan}
             <div class="recorded-actions">
               <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
@@ -447,7 +475,10 @@
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
-              {#if tab === 'metadata'}
+              {#if tab === 'screenshot'}
+                {#if detail.screenshot}<ScreenshotView screenshot={detail.screenshot} error={detail.error} url={detail.url} failed={!detail.ok} />
+                {:else}<p class="dim">This transaction has no screenshot.</p>{/if}
+              {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
                   <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
                 {/if}
@@ -455,7 +486,20 @@
                 <TimingBar segments={phases(detail)} total={detail.ms} />
                 <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
-                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
+                {#if detail.kind === 'transaction'}
+                  {@const metrics = transactionMetrics(pageMetrics, detail.transactionId ?? undefined)}
+                  {#if metrics.length}
+                    <h5>Page metrics</h5>
+                    <table class="response-stats page-metrics"><tbody>
+                      {#each metrics as metric (metric.name)}
+                        {@const line = MARKS[LINE_OF[metric.name] ?? ""]}
+                        <tr title={`${PAGE_METRICS[metric.name]?.label ?? metric.name}: ${PAGE_METRICS[metric.name]?.explain ?? ""}${line ? " The line of this colour on the waterfall." : ""}`}><th scope="row"><i class="swatch" class:value={!line} style:background={line?.color}></i>{metric.name}</th><td><b>{pageMetricText(metric)}</b>{#if metric.element || metric.url}<div class="lcp-element">{metric.element ?? ""}{metric.element && metric.url ? " · " : ""}{metric.url ?? ""}</div>{/if}</td></tr>
+                      {/each}
+                    </tbody></table>
+                    <p class="timing-note dim">Measured in the browser bt drives: times from the navigation's start; CLS and INP once the page load is final. Comparable between runs on the same setup, not a measure of real users' devices.</p>
+                  {/if}
+                {/if}
+                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -479,6 +523,7 @@
               {:else}
                 {#key tab}
                   <div class="response-heading"><h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>{#if detail.kind === 'request' && detail.rec && api && plan}<button class="compare" onclick={() => (compareSide = tab === 'request' ? 'request' : 'response')} title={`The ${tab} beside the recorded ${tab}`}>Compare</button>{/if}</div>
+                  {#if tab === 'response' && detail.responseBodyUnavailable}<p class="dim">Response body unavailable: {detail.responseBodyUnavailable}</p>{/if}
                   <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
                 {/key}
               {/if}
@@ -518,7 +563,7 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
+          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
         {/each}
       </div>
       <table class="metrics-table">
@@ -532,22 +577,22 @@
             <tr class="metric-row" onclick={()=>{if(running || history || savedRun)selectedSeries=row}}>
               <td class:child-row={row.kind!=="transaction" && row.parent!=null}>
                 {#if row.kind==="transaction"}<button class="ghost metric-toggle" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
-                <button class="metric-name" disabled={!running && !history && !savedRun} title="Show individual response times">{row.name}</button>
+                <button class="metric-name" disabled={!running && !history && !savedRun} title="Show individual response times">{row.name}</button>{#if isScore(row.kind, row.name)}<span class="dim unit" title="A unitless score, not milliseconds">score</span>{/if}
               </td>
               <td class="num">{(row.count - row.errors).toLocaleString()}</td>
               <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
               <td class="failure-percent" class:bad={row.errors > 0}>({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
-              <td class="num">{metricValue(row.avgMs)}</td>
-              <td class="num">{metricValue(row.minMs ?? NaN)}</td>
-              <td class="num">{metricValue(row.p50Ms)}</td>
-              <td class="num">{metricValue(row.p95Ms)}</td>
-              <td class="num">{metricValue(row.maxMs)}</td>
+              <td class="num">{rowValue(row, row.avgMs)}</td>
+              <td class="num">{rowValue(row, row.minMs ?? NaN)}</td>
+              <td class="num">{rowValue(row, row.p50Ms)}</td>
+              <td class="num">{rowValue(row, row.p95Ms)}</td>
+              <td class="num">{rowValue(row, row.maxMs)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
       <div bind:this={errorSection} tabindex="-1"><RunErrors errors={visibleErrors} zoomed={!!sharedZoom} message={errorQueryMessage || liveErrorWindow?.message || (sharedZoom && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
-      {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
+      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}
@@ -579,6 +624,11 @@
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
   .response-stats th,.response-stats td { padding:4px 8px;text-align:left;border-bottom:1px solid var(--line); }
   .response-stats th { color:var(--dim);font-weight:normal;width:36%; }
+  .page-metrics th { width:22%; white-space:nowrap; }
+  .swatch { display:inline-block; width:2px; height:11px; margin-right:6px; vertical-align:-1px; }
+  .swatch.value { width:6px; height:6px; border-radius:50%; background:var(--dim); vertical-align:1px; }
+  .lcp-element { font:11px var(--mono); color:var(--dim); overflow-wrap:anywhere; }
+  .unit { margin-left:6px; font-size:10px; }
   .response-stats td { font:12px/1.5 var(--mono);overflow-wrap:anywhere; }
 
 

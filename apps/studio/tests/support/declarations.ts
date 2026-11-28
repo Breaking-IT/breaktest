@@ -17,5 +17,6 @@ export function diskDeclarations(): Declarations {
     libs,
     breaktest: readFileSync(new URL("index.d.ts", packages), "utf8"),
     native: readFileSync(new URL("native.d.ts", packages), "utf8"),
+    playwright: readFileSync(new URL("playwright.d.ts", packages), "utf8"),
   };
 }

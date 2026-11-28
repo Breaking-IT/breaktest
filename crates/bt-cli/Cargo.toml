@@ -27,6 +27,11 @@ chrono = { workspace = true, features = ["clock"] }
 getrandom.workspace = true
 hex.workspace = true
 tempfile.workspace = true
+# `bt browser install`: the playwright-core download, its checksum and unpacking.
+ureq.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+flate2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -37,7 +42,10 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 bt-codegen.workspace = true
+bt-local-db.workspace = true
 bt-test-support.workspace = true
+# Decodes the screenshots the browser tests read back; already in the lock file.
+png = "0.18"
 
 [lints]
 workspace = true

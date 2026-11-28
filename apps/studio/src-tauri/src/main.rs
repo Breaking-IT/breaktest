@@ -12,6 +12,7 @@
 
 mod agents;
 mod bridge;
+mod browser_support;
 mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -35,15 +36,15 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Every diagnostic of the project, static and of its evaluated configuration, as the
-/// engine's check wrote them.
+/// engine's check wrote them, and which flows and tests drive a browser.
 #[tauri::command]
 async fn configuration_check(
     checker: State<'_, check::Checker>,
     plan: PathBuf,
     buffers: bt_plan::Buffers,
-) -> Result<Box<serde_json::value::RawValue>, String> {
+) -> Result<check::Checked, String> {
     let checker = checker.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || checker.diagnostics(&engine(), &plan, buffers))
+    tauri::async_runtime::spawn_blocking(move || checker.check(&engine(), &plan, buffers))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -547,7 +548,7 @@ struct ActiveEngine {
 
 /// Finds the engine: `BT_BIN`, next to this program, in the Cargo target directory it was
 /// built into (`engine::find`), or on the PATH.
-fn engine() -> PathBuf {
+pub(crate) fn engine() -> PathBuf {
     if let Ok(path) = std::env::var("BT_BIN") {
         return PathBuf::from(path);
     }
@@ -575,6 +576,7 @@ fn start(
     proxy: Option<String>,
     run_name: Option<String>,
     description: Option<String>,
+    headed: Option<bool>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -589,6 +591,8 @@ fn start(
         .env("BT_CONTROLLER_PID", std::process::id().to_string())
         .env("BT_STUDIO_INFO_LOG", "1")
         .env("BT_STUDIO_RUN_DETAILS", "1");
+    // Browser flows need Node, which Studio opened from Finder does not have on its PATH.
+    agents::offer_node(&mut command);
     command
         .arg(if validate { "validate" } else { "run" })
         .arg(&path)
@@ -627,6 +631,9 @@ fn start(
     }
     if validate && think_time == Some(true) {
         command.arg("--think-time");
+    }
+    if validate && headed == Some(true) {
+        command.arg("--headed");
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -872,6 +879,23 @@ fn scatter(
     Ok(())
 }
 
+/// Pauses the running validation at its next step, or resumes it: a `pause` or `resume` line
+/// on its control input. The engine reports `paused` and `resumed` back.
+#[tauri::command]
+fn validation_pause(running: State<Running>, paused: bool) -> Result<(), String> {
+    if let Some(active) = running.0.lock().unwrap().as_mut()
+        && active.validate
+        && !active.exited
+        && let Some(stdin) = &mut active.child.stdin
+    {
+        stdin
+            .write_all(if paused { b"pause\n" } else { b"resume\n" })
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("cannot pause the validation: {e}"))?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
@@ -925,12 +949,14 @@ fn main() {
         .manage(menu::MenuState::default())
         .manage(validation_window::Closing::default())
         .manage(check::Checker::default())
+        .manage(browser_support::Support::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             menu::install(app.handle())?;
             validation_window::install(app.handle());
+            agents::find_node_soon();
             // The first check of a project asks the engine's check server. Start it while
             // Studio opens, without blocking the UI: a newly built bt can take over a second
             // to launch on macOS.
@@ -954,6 +980,9 @@ fn main() {
             bridge::chat::agent_new_chat,
             bridge::chat::agent_stop,
             configuration_check,
+            browser_support::browser_status,
+            browser_support::browser_install,
+            browser_support::browser_install_cancel,
             read_file,
             create_project,
             list_files,
@@ -965,6 +994,7 @@ fn main() {
             initial_editor,
             start,
             stop,
+            validation_pause,
             result_history,
             error_range,
             result_library,

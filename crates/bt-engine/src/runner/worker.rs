@@ -98,6 +98,8 @@ impl Drop for ArrivalSlot {
 pub(super) struct Worker {
     pub(super) script_stop: Arc<AtomicBool>,
     pub(super) run_stop: crate::exec::RunStop,
+    /// A validation's pause switch.
+    pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
     pub(super) tls: Arc<Tls>,
     pub(super) dns: Dns,
@@ -108,6 +110,8 @@ pub(super) struct Worker {
     pub(super) test: String,
     pub(super) validation_test: Option<Arc<LoadTest>>,
     pub(super) scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    /// Where browser flows connect, in a run with one: each user gets a session.
+    pub(super) browser: Option<Arc<crate::browser::Config>>,
     /// Numbers users across all workers, starting at 1.
     pub(super) users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
@@ -190,8 +194,12 @@ impl Worker {
         if !self.validate {
             user.run_stop = Some(&self.run_stop);
         }
+        if let Some(config) = &self.browser {
+            user.browser = Some(Box::new(crate::browser::Session::new(config.clone())));
+        }
         if self.validate {
             user.validation_flow = Some((flow_id, &flow.name));
+            user.pause = self.pause.clone();
         }
         if !user.csv_cursors.borrow().is_empty() {
             user.csv_cursors.borrow_mut()[0] = index;

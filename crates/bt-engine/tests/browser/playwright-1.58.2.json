@@ -1,0 +1,265 @@
+[
+ {
+  "method": "initialize",
+  "replies": [
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "BrowserType",
+     "initializer": {
+      "executablePath": "/browser",
+      "name": "chromium"
+     },
+     "guid": "browser-type@395fda90374b9bae0acec134d528a2a8"
+    }
+   },
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "BrowserType",
+     "initializer": {
+      "executablePath": "/browser",
+      "name": "firefox"
+     },
+     "guid": "browser-type@6c6a4e2291a2b749913a8abeb9805fe4"
+    }
+   },
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "BrowserType",
+     "initializer": {
+      "executablePath": "/browser",
+      "name": "webkit"
+     },
+     "guid": "browser-type@6bccb1fcb0897b7ee4c9a148e9ea91bd"
+    }
+   },
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "Android",
+     "initializer": {},
+     "guid": "android@eef36d06d1d88b3a50bea9edacd983d5"
+    }
+   },
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "Electron",
+     "initializer": {},
+     "guid": "electron@b6c8aea92cf646255ee463978271d67f"
+    }
+   },
+   {
+    "guid": "browser-type@395fda90374b9bae0acec134d528a2a8",
+    "method": "__create__",
+    "params": {
+     "type": "Browser",
+     "initializer": {
+      "version": "145.0.7632.6",
+      "name": "chromium"
+     },
+     "guid": "browser@8b018e1442155c9157e275eabe2d2ce5"
+    }
+   },
+   {
+    "guid": "",
+    "method": "__create__",
+    "params": {
+     "type": "Playwright",
+     "initializer": {
+      "chromium": {
+       "guid": "browser-type@395fda90374b9bae0acec134d528a2a8"
+      },
+      "firefox": {
+       "guid": "browser-type@6c6a4e2291a2b749913a8abeb9805fe4"
+      },
+      "webkit": {
+       "guid": "browser-type@6bccb1fcb0897b7ee4c9a148e9ea91bd"
+      },
+      "android": {
+       "guid": "android@eef36d06d1d88b3a50bea9edacd983d5"
+      },
+      "electron": {
+       "guid": "electron@b6c8aea92cf646255ee463978271d67f"
+      },
+      "preLaunchedBrowser": {
+       "guid": "browser@8b018e1442155c9157e275eabe2d2ce5"
+      }
+     },
+     "guid": "Playwright"
+    }
+   },
+   {
+    "id": 1,
+    "result": {
+     "playwright": {
+      "guid": "Playwright"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "method": "newContext",
+  "replies": [
+   {
+    "guid": "browser@8b018e1442155c9157e275eabe2d2ce5",
+    "method": "__create__",
+    "params": {
+     "type": "Tracing",
+     "initializer": {},
+     "guid": "tracing@709be3fce0dbb0b309eaa5c97cf437bf"
+    }
+   },
+   {
+    "guid": "browser@8b018e1442155c9157e275eabe2d2ce5",
+    "method": "__create__",
+    "params": {
+     "type": "APIRequestContext",
+     "initializer": {
+      "tracing": {
+       "guid": "tracing@709be3fce0dbb0b309eaa5c97cf437bf"
+      }
+     },
+     "guid": "request-context@fd9db0cc8d9e134307a5eca96400e6db"
+    }
+   },
+   {
+    "guid": "request-context@fd9db0cc8d9e134307a5eca96400e6db",
+    "method": "__adopt__",
+    "params": {
+     "guid": "tracing@709be3fce0dbb0b309eaa5c97cf437bf"
+    }
+   },
+   {
+    "guid": "browser@8b018e1442155c9157e275eabe2d2ce5",
+    "method": "__create__",
+    "params": {
+     "type": "BrowserContext",
+     "initializer": {
+      "isChromium": true,
+      "requestContext": {
+       "guid": "request-context@fd9db0cc8d9e134307a5eca96400e6db"
+      },
+      "tracing": {
+       "guid": "tracing@709be3fce0dbb0b309eaa5c97cf437bf"
+      },
+      "options": {
+       "noDefaultViewport": false,
+       "viewport": {
+        "width": 1280,
+        "height": 720
+       },
+       "ignoreHTTPSErrors": false,
+       "acceptDownloads": "accept",
+       "selectorEngines": []
+      }
+     },
+     "guid": "browser-context@422d6e629c879c17006c49698c3af527"
+    }
+   },
+   {
+    "guid": "browser-context@422d6e629c879c17006c49698c3af527",
+    "method": "__adopt__",
+    "params": {
+     "guid": "request-context@fd9db0cc8d9e134307a5eca96400e6db"
+    }
+   },
+   {
+    "guid": "browser-context@422d6e629c879c17006c49698c3af527",
+    "method": "__adopt__",
+    "params": {
+     "guid": "tracing@709be3fce0dbb0b309eaa5c97cf437bf"
+    }
+   },
+   {
+    "guid": "browser@8b018e1442155c9157e275eabe2d2ce5",
+    "method": "context",
+    "params": {
+     "context": {
+      "guid": "browser-context@422d6e629c879c17006c49698c3af527"
+     }
+    }
+   },
+   {
+    "id": 2,
+    "result": {
+     "context": {
+      "guid": "browser-context@422d6e629c879c17006c49698c3af527"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "method": "newPage",
+  "replies": [
+   {
+    "guid": "browser-context@422d6e629c879c17006c49698c3af527",
+    "method": "__create__",
+    "params": {
+     "type": "Frame",
+     "initializer": {
+      "url": "about:blank",
+      "name": "",
+      "loadStates": [
+       "commit",
+       "domcontentloaded",
+       "load"
+      ]
+     },
+     "guid": "frame@aa2c9aa43880b09a83cae042b2ca4ea6"
+    }
+   },
+   {
+    "guid": "browser-context@422d6e629c879c17006c49698c3af527",
+    "method": "__create__",
+    "params": {
+     "type": "Page",
+     "initializer": {
+      "mainFrame": {
+       "guid": "frame@aa2c9aa43880b09a83cae042b2ca4ea6"
+      },
+      "viewportSize": {
+       "width": 1280,
+       "height": 720
+      },
+      "isClosed": false
+     },
+     "guid": "page@4b2188a5f08e6eab844d3187f90c7b1a"
+    }
+   },
+   {
+    "guid": "page@4b2188a5f08e6eab844d3187f90c7b1a",
+    "method": "__adopt__",
+    "params": {
+     "guid": "frame@aa2c9aa43880b09a83cae042b2ca4ea6"
+    }
+   },
+   {
+    "guid": "browser-context@422d6e629c879c17006c49698c3af527",
+    "method": "page",
+    "params": {
+     "page": {
+      "guid": "page@4b2188a5f08e6eab844d3187f90c7b1a"
+     }
+    }
+   },
+   {
+    "id": 3,
+    "result": {
+     "page": {
+      "guid": "page@4b2188a5f08e6eab844d3187f90c7b1a"
+     }
+    }
+   }
+  ]
+ }
+]

@@ -359,6 +359,24 @@ impl Engine {
             }
         }
     }
+    /// The iteration of a browser flow ends: the glue finalises its pages' metrics, which it
+    /// queues on `ops`.
+    pub fn flow_browser_finish(
+        &mut self,
+        vu: &v8::Global<v8::Object>,
+        call: &Call<'_>,
+        ops: &FlowOps,
+    ) {
+        if self.flow_poisoned {
+            return;
+        }
+        self.flow_enter(call, ops, |scope, _| {
+            let finish = global_function(scope, "__flowBrowserFinish");
+            let vu = v8::Local::new(scope, vu);
+            let undef = v8::undefined(scope).into();
+            finish.call(scope, undef, &[vu.into()]);
+        });
+    }
     pub fn flow_close(&mut self, vu: &v8::Global<v8::Object>, call: &Call<'_>, ops: &FlowOps) {
         if !self.flow_poisoned {
             self.flow_enter(call, ops, |scope, _| {

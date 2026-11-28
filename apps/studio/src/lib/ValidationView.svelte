@@ -8,7 +8,7 @@
   import Results from "./Results.svelte";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
-  import { readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
+  import { pauseControl, readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
     state: run,
@@ -49,18 +49,29 @@
   }
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
   const status = $derived(statusText(run));
+  const pausing = $derived(pauseControl(run));
+  // F8 pauses and resumes, as in a browser's developer tools.
+  function key(event: KeyboardEvent) {
+    if (event.key !== "F8" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !pausing || pausing.disabled) return;
+    event.preventDefault();
+    send(pausing.command);
+  }
 </script>
+
+<svelte:window onkeydown={key} />
 
 <div class="validation">
   <div class="toolbar" data-drag-handle>
     <Dropdown aria-label="Validation target" value={run.target} disabled={run.running} onchange={value=>send({type:"target",value})} options={[...run.flows,{value:"all-sequential",label:"All one-by-one"},{value:"all-parallel",label:"All in parallel"}]} />
     {#if run.running}
       <button class="run" onclick={() => send({ type: "stop" })} disabled={run.stopping} title="Stop the validation">■ {run.stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
+      {#if pausing}<button class="pause" class:on={run.paused} aria-pressed={run.paused} onclick={() => send(pausing.command)} disabled={pausing.disabled} title={run.paused ? "Go on from where the flow holds" : "Hold the flow at its next step (a transaction, a sleep or a browser call) so you can look or act in the browser window; what is under way completes. Paused time is not counted."}>{run.paused ? "▶ Resume" : "❚❚ Pause"} <kbd>F8</kbd></button>{/if}
     {:else}
       <button class="run primary" onclick={() => send({ type: "start" })} disabled={!!blocked} title={blocked || "Run the selected flows once"}>▶ Validate <kbd>{mod}↵</kbd></button>
     {/if}
     <Dropdown aria-label="When a request fails during validation" title="Choose whether a flow continues after a failed request" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "Continue on error" }, { value: "stop", label: "Stop flow on error" }]} />
     <label class="check" class:off={run.running} title="Wait for the pauses of the flows as a load run does: vu.sleep and the waits between vu.retry attempts (bt validate --think-time). Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
+    <label class="check" class:off={run.running} title="Browser flows open the browser's window, so you can follow them (bt validate --headed, needs full Chromium). Off, the browser runs headless. Flows that do not use a browser are not affected."><input type="checkbox" checked={run.options.headed} disabled={run.running} onchange={(event) => setOptions({ headed: event.currentTarget.checked })} /> Show browser</label>
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
     <span class="spacer"></span>
@@ -72,7 +83,7 @@
     {@render controls?.()}
   </div>
   <div class="body">
-    <Results bind:this={results} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+    <Results bind:this={results} marks={run.marks} pageMetrics={run.metrics} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>
 </div>
 
@@ -81,6 +92,8 @@
   .toolbar { flex-wrap: wrap; flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
   .toolbar button, .toolbar :global(.dropdown) { font-size: 12px; }
   .run { min-width: 96px; justify-content: center; }
+  .pause { justify-content: center; }
+  .pause.on { background: color-mix(in srgb, var(--warn) 28%, transparent); }
   .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--text); }
   .check.off { color: var(--dim); }
   .check input { accent-color: var(--accent); margin: 0; padding: 0; }

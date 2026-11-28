@@ -15,7 +15,7 @@ pub const HARD_BYTES: usize = 96 * 1024 * 1024;
 /// What Studio's Results panel is sent at most (its bridge reads lines up to 8 MiB).
 pub const STUDIO_BYTES: usize = 6 * 1024 * 1024;
 
-const DETAIL: [&str; 7] = [
+const DETAIL: [&str; 8] = [
     "requestHeaders",
     "responseHeaders",
     "responseBody",
@@ -23,6 +23,8 @@ const DETAIL: [&str; 7] = [
     "requestBody",
     "requestBodyBase64",
     "variables",
+    // A browser transaction's page in a validation run.
+    "screenshot",
 ];
 
 fn cut(text: &str, max: usize) -> (&str, bool) {
@@ -944,4 +946,19 @@ pub fn stale_values(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slim_event_drops_a_browser_transactions_screenshot() {
+        let event = json!({"type": "sample", "kind": "transaction", "name": "Checkout", "ok": true,
+            "screenshot": {"mimeType": "image/jpeg", "width": 1280, "height": 720, "size": 3, "base64": "AAAA"}});
+        let slim = slim(&event);
+        assert!(slim.get("screenshot").is_none());
+        assert_eq!(slim["detailDropped"], true);
+        assert_eq!(slim["name"], "Checkout");
+    }
 }

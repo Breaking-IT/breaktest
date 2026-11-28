@@ -35,6 +35,16 @@ impl Kind {
     }
 }
 
+/// Custom samples a browser flow records for each page load whose value is a unitless score,
+/// not milliseconds: CLS. Their duration holds the score times 1000 (0.075 is 75 ms), so it
+/// keeps the results' millisecond resolution; whatever shows them divides by 1000.
+pub const SCORE_SAMPLES: &[&str] = &["CLS"];
+
+/// Whether custom sample `name` holds a score times 1000 ([`SCORE_SAMPLES`]).
+pub fn is_score(name: &str) -> bool {
+    SCORE_SAMPLES.contains(&name)
+}
+
 /// Stable failure categories shared by live samples and stored response codes.
 pub fn error_type(status: u16, custom: bool, message: &str) -> String {
     if custom {
@@ -100,7 +110,18 @@ pub enum Precision {
     Microseconds,
 }
 
-/// What is known about a failed request, for the error table.
+/// An image of a browser page, as base64 text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screenshot<'a> {
+    /// `image/png` or `image/jpeg`.
+    pub mime_type: &'a str,
+    /// The image, base64.
+    pub data: &'a str,
+}
+
+/// What is known about a failed request, for the error table. On a failed browser
+/// transaction (a [`Kind::Transaction`] row whose detail has [`BROWSER`] as its `protocol`):
+/// the error's message, the page's URL and, when one was taken, the page's screenshot.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ErrorDetail<'a> {
     pub url: &'a str,
@@ -114,6 +135,18 @@ pub struct ErrorDetail<'a> {
     pub response_body: Option<&'a str>,
     pub request_body: Option<&'a str>,
     pub protocol: &'a str,
+    /// The page of a failed browser transaction.
+    pub screenshot: Option<Screenshot<'a>>,
+}
+
+/// The `protocol` of the detail of a failed browser transaction.
+pub const BROWSER: &str = "browser";
+
+impl ErrorDetail<'_> {
+    /// The detail of a failed browser transaction.
+    pub fn is_browser(&self) -> bool {
+        self.protocol == BROWSER
+    }
 }
 
 /// One finished request, transaction or custom sample.
@@ -187,6 +220,9 @@ struct StoredDetail {
     response_body: Span,
     request_body: Span,
     protocol: Span,
+    /// The screenshot's MIME type; absent without a screenshot.
+    screenshot_type: Span,
+    screenshot: Span,
 }
 
 /// The results one worker recorded since its last hand-over. Rows are fixed-size records whose
@@ -251,6 +287,8 @@ impl Batch {
                     response_body: self.optional(d.response_body),
                     request_body: self.optional(d.request_body),
                     protocol: self.span(d.protocol),
+                    screenshot_type: self.optional(d.screenshot.map(|s| s.mime_type)),
+                    screenshot: self.optional(d.screenshot.map(|s| s.data)),
                 };
                 self.details.push(detail);
                 (self.details.len() - 1) as u32
@@ -310,6 +348,10 @@ impl Batch {
                     response_body: self.get(d.response_body),
                     request_body: self.get(d.request_body),
                     protocol: self.text(d.protocol),
+                    screenshot: self
+                        .get(d.screenshot_type)
+                        .zip(self.get(d.screenshot))
+                        .map(|(mime_type, data)| Screenshot { mime_type, data }),
                 };
                 Some(&detail)
             };
@@ -494,6 +536,46 @@ mod tests {
                 Some(2),
                 Some(("http://shop/pay".into(), Some("{}".into())))
             )
+        );
+        // A failed browser transaction keeps its screenshot; a detail without one has none.
+        let mut shots = Batch::default();
+        let shot = ErrorDetail {
+            url: "http://shop/cart",
+            message: "locator.click: Timeout 1000ms exceeded.",
+            protocol: BROWSER,
+            screenshot: Some(Screenshot {
+                mime_type: "image/png",
+                data: "iVBORw0KGgo=",
+            }),
+            ..Default::default()
+        };
+        shots.push(&Row {
+            kind: Kind::Transaction,
+            ..row("Checkout", Some(&shot))
+        });
+        shots.push(&row("pay", Some(&detail)));
+        let mut seen = Vec::new();
+        shots.for_each(|row| {
+            let d = row.detail.unwrap();
+            seen.push((
+                row.kind,
+                d.is_browser(),
+                d.message.to_owned(),
+                d.screenshot
+                    .map(|s| (s.mime_type.to_owned(), s.data.to_owned())),
+            ))
+        });
+        assert_eq!(
+            seen,
+            [
+                (
+                    Kind::Transaction,
+                    true,
+                    "locator.click: Timeout 1000ms exceeded.".to_owned(),
+                    Some(("image/png".to_owned(), "iVBORw0KGgo=".to_owned()))
+                ),
+                (Kind::Request, false, String::new(), None),
+            ]
         );
         let capacity = batch.text.capacity();
         batch.clear();

@@ -4,7 +4,7 @@ mod parameters;
 mod project;
 
 use clap::{Parser, Subcommand};
-use commands::{Format, agent, check, execute, import, pack, record, results};
+use commands::{Format, agent, browser, check, execute, import, pack, record, results};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -32,6 +32,9 @@ enum Command {
     Validate(execute::Validate),
     /// Run the test named by `--test` and print the results.
     Run(execute::Run),
+    /// The browser of browser flows: `install` it, check its `status`, or `serve` it to
+    /// other machines.
+    Browser(browser::Browser),
     /// The saved runs of a project: list them (the default), show, export, import, or read a
     /// run's dashboard.
     Results(results::Results),
@@ -78,6 +81,7 @@ fn main() -> ExitCode {
         Command::CheckServer(command) => command.run(),
         Command::Validate(command) => command.run(format),
         Command::Run(command) => command.run(format),
+        Command::Browser(command) => command.run(format),
         Command::Results(command) => command.run(format),
         Command::ImportHar(command) => command.run(format),
         Command::ImportCurl(command) => command.run(format),

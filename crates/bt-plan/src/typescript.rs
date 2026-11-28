@@ -60,6 +60,12 @@ pub struct ModuleSource {
     pub source_map: String,
     pub calls: Vec<SourceCall>,
     pub assets: Vec<String>,
+    /// The module calls `page`, `browserContext` or `browser` on a virtual user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
+    /// The local modules it imports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,7 +252,7 @@ const __host = Object.freeze({
  ScopeClosedError: globalThis.__btErrors?.ScopeClosedError ?? class ScopeClosedError extends Error {},
  BodyUnavailableError: globalThis.__btErrors?.BodyUnavailableError ?? class BodyUnavailableError extends Error {},
  ResponseExpiredError: globalThis.__btErrors?.ResponseExpiredError ?? class ResponseExpiredError extends Error {},
- flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
+ flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','browser','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); if(options.browser!==undefined && typeof options.browser!=='boolean') throw new Error('flow browser must be true or false'); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
  defineProject(project) { return project; },
  csv(path, options={}) { return Object.freeze({next(vu){ return vu.csv(path,options); }}); },
  env(name, fallback) { if(Object.prototype.hasOwnProperty.call(__btInputs,name)) return __btInputs[name]; if(fallback!==undefined) return fallback; throw new Error('Missing explicit configuration input: '+name); }
@@ -257,7 +263,7 @@ impl Project {
     /// Caller must execute this in a bounded isolated context. The final expression is JSON.
     pub fn evaluation_script(&self) -> String {
         format!(
-            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
+            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,browser:value.__options?.browser,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
             self.bundle,
             q(&self.entry),
             q(&self.entry)
@@ -378,6 +384,24 @@ impl Project {
             }
         }
         out
+    }
+    /// Whether a flow of `module` drives a browser, as far as its code shows: the module, or
+    /// one it imports, calls `page`, `browserContext` or `browser` on a virtual user.
+    pub fn uses_browser(&self, module: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut next = vec![module];
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(file) = self.files.iter().find(|f| f.path == id) {
+                if file.browser {
+                    return true;
+                }
+                next.extend(file.imports.iter().map(String::as_str));
+            }
+        }
+        false
     }
     pub fn static_loaded(&self) -> Loaded {
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));

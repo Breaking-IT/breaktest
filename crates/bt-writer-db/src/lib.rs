@@ -14,6 +14,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const PG_EPOCH_US: i64 = 946_684_800_000_000;
 /// Largest decoded batch the store accepts comfortably.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
+/// The largest base64 screenshot stored; with its row it stays within the store's batch bound
+/// (8 MiB compressed, 32 MiB decoded). A larger one is left out and its error row kept.
+const MAX_SCREENSHOT_BYTES: usize = 7 * 1024 * 1024;
+/// The decoded size of a batch that carries a screenshot (the other tables stay at
+/// [`MAX_BATCH_BYTES`]; only a lone oversize screenshot row gets past it).
+const SCREENSHOT_BATCH_BYTES: usize = MAX_SCREENSHOT_BYTES + 1024 * 1024;
 const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 /// In-process access to the same producer routes used by HTTP writers.
@@ -163,10 +169,16 @@ pub struct Rows {
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
+    screenshots: Vec<u8>,
     precision: TimestampPrecision,
     /// Latest time handed out, so the promise "nothing older will follow" holds even if the
     /// wall clock steps back.
     clock: i64,
+    /// Custom samples keep their own time, which may be older than what was handed over: a
+    /// script reports with a timestamp, and the run withholds its watermark (`RunInfo::
+    /// backdated_samples`). Otherwise a custom sample (a browser's page metric) is ordered
+    /// like any other row.
+    backdated: bool,
 }
 
 /// One hand-over from a worker.
@@ -174,6 +186,7 @@ pub struct Chunk {
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
+    screenshots: Vec<u8>,
     /// The worker will send no row with a time before this.
     before_us: i64,
 }
@@ -193,9 +206,17 @@ impl Rows {
             requests: Vec::new(),
             transactions: Vec::new(),
             errors: Vec::new(),
+            screenshots: Vec::new(),
             precision,
             clock: 0,
+            backdated: true,
         }
+    }
+
+    /// Whether custom samples keep a time older than what was already handed over.
+    pub fn with_backdated(mut self, backdated: bool) -> Rows {
+        self.backdated = backdated;
+        self
     }
 
     pub fn records_errors(&self) -> bool {
@@ -218,9 +239,16 @@ impl Rows {
         self.request_at(time, row, error);
     }
 
-    /// A script may report its sample after later HTTP requests have completed.
+    /// A script may report its sample after later HTTP requests have completed: with
+    /// backdated samples it keeps its time; otherwise it is never older than a row already
+    /// handed over (the store refuses a time before its watermark).
     pub fn custom_metric(&mut self, row: &RequestRow, error: Option<&ErrorDetail>) {
-        self.request_at(self.precision.time(row.end), row, error);
+        let time = if self.backdated {
+            self.precision.time(row.end)
+        } else {
+            self.time(row.end)
+        };
+        self.request_at(time, row, error);
     }
 
     fn request_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
@@ -318,17 +346,93 @@ impl Rows {
         int32(out, self.precision.elapsed_ms(elapsed));
     }
 
+    /// The error of a failed browser transaction, beside its `transactions` row: one
+    /// `requests_error` row named by the error's first line, under the transaction's name,
+    /// whose `response_data` is the SHA-256 (lowercase hex) of the base64 screenshot. The
+    /// screenshot goes into `browser_screenshots` (time, run_id, screenshot_hash, mime_type,
+    /// data), ahead of the error row. Without a screenshot, or with one over 7 MiB of base64,
+    /// `response_data` is the text `null`. Empty columns are NULL, `response_time` included.
+    fn browser_error(&mut self, row: &bt_sink::Row<'_>, detail: &ErrorDetail) {
+        if !self.error_details {
+            return;
+        }
+        let time = self.time(row.end);
+        let screenshot = detail
+            .screenshot
+            .filter(|s| !s.data.is_empty() && s.data.len() <= MAX_SCREENSHOT_BYTES);
+        let hash = screenshot.map(|s| {
+            use sha2::{Digest, Sha256};
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(s.data.as_bytes()) {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            hex
+        });
+        if let (Some(shot), Some(hash)) = (screenshot, &hash) {
+            let out = &mut self.screenshots;
+            out.extend_from_slice(&5i16.to_be_bytes());
+            int64(out, time);
+            text(out, &self.run_id);
+            text(out, hash.as_bytes());
+            text(out, shot.mime_type.as_bytes());
+            text(out, shot.data.as_bytes());
+        }
+        // The first line of the message, as the row's short name (at most 64 bytes).
+        let line = detail.message.lines().next().unwrap_or("").trim();
+        let mut cut = line.len().min(64);
+        while !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let label = if cut == 0 {
+            "browser error"
+        } else {
+            &line[..cut]
+        };
+        let optional = |out: &mut Vec<u8>, value: &str| {
+            if value.is_empty() {
+                null(out)
+            } else {
+                text(out, value.as_bytes())
+            }
+        };
+        let out = &mut self.errors;
+        out.extend_from_slice(&16i16.to_be_bytes());
+        int64(out, time);
+        text(out, &self.run_id);
+        text(out, &self.location);
+        text(out, &self.node);
+        text(out, row.name.as_bytes());
+        text(out, label.as_bytes());
+        null(out); // response_code
+        null(out); // response_time
+        null(out); // connection_time
+        optional(out, detail.url);
+        optional(out, detail.assertions);
+        text(out, detail.message.as_bytes());
+        optional(out, detail.request_headers);
+        optional(out, detail.response_headers);
+        text(out, hash.as_deref().unwrap_or("null").as_bytes());
+        out.extend_from_slice(&16i32.to_be_bytes());
+        out.extend_from_slice(&uuid_v7(time));
+    }
+
     /// Encodes one result of the engine.
     pub fn add(&mut self, row: &bt_sink::Row<'_>) {
         match row.kind {
-            Kind::Transaction => self.transaction(
-                row.end,
-                row.name,
-                row.ok,
-                row.sent,
-                row.received,
-                row.elapsed,
-            ),
+            Kind::Transaction => {
+                self.transaction(
+                    row.end,
+                    row.name,
+                    row.ok,
+                    row.sent,
+                    row.received,
+                    row.elapsed,
+                );
+                // Only a failed browser transaction has a detail.
+                if let Some(detail) = row.detail.filter(|d| d.is_browser() && !row.ok) {
+                    self.browser_error(row, detail);
+                }
+            }
             Kind::Request | Kind::Custom => {
                 let mut digits = [0u8; 5];
                 let code = if row.kind == Kind::Custom && row.status == 0 {
@@ -378,6 +482,7 @@ impl Rows {
             requests: std::mem::take(&mut self.requests),
             transactions: std::mem::take(&mut self.transactions),
             errors: std::mem::take(&mut self.errors),
+            screenshots: std::mem::take(&mut self.screenshots),
             before_us: self.clock,
         }
     }
@@ -715,7 +820,15 @@ impl Lane {
                 raw.extend_from_slice(b"\r\n");
             }
             raw.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-            if raw.len() > MAX_BATCH_BYTES {
+            let limit = if group
+                .iter()
+                .any(|(table, _)| *table == "browser_screenshots")
+            {
+                SCREENSHOT_BATCH_BYTES
+            } else {
+                MAX_BATCH_BYTES
+            };
+            if raw.len() > limit {
                 return Err("a BreakTest DB row exceeds the decoded batch limit of 4 MiB".into());
             }
             let body = compress(&raw)?;
@@ -874,6 +987,7 @@ impl Message {
                     chunk.requests.capacity()
                         + chunk.transactions.capacity()
                         + chunk.errors.capacity()
+                        + chunk.screenshots.capacity()
                 }
                 Message::Users { .. } | Message::Resource { .. } => 0,
             }
@@ -1035,6 +1149,7 @@ impl bt_sink::Sink for Sink {
             writer,
             config: self.config.clone(),
             precision,
+            backdated: run.backdated_samples,
         }))
     }
 }
@@ -1043,13 +1158,14 @@ struct Started {
     writer: Writer,
     config: Config,
     precision: TimestampPrecision,
+    backdated: bool,
 }
 
 impl RunSink for Started {
     fn worker(&self, index: usize) -> Box<dyn WorkerSink> {
         Box::new(WorkerRows {
             index,
-            rows: Rows::with_precision(&self.config, self.precision),
+            rows: Rows::with_precision(&self.config, self.precision).with_backdated(self.backdated),
             sender: self.writer.sender(),
         })
     }
@@ -1146,6 +1262,7 @@ fn pump(
     let mut requests = Vec::new();
     let mut transactions = Vec::new();
     let mut errors = Vec::new();
+    let mut screenshots = Vec::new();
     let mut users = Vec::new();
     let mut runtime = Vec::new();
     let mut last_runtime_sample = None;
@@ -1176,6 +1293,7 @@ fn pump(
                 requests.extend_from_slice(&chunk.requests);
                 transactions.extend_from_slice(&chunk.transactions);
                 errors.extend_from_slice(&chunk.errors);
+                screenshots.extend_from_slice(&chunk.screenshots);
                 promised[worker] = Some(chunk.before_us);
                 finished[worker] |= last;
             }
@@ -1249,6 +1367,8 @@ fn pump(
         let parts = vec![
             ("runtime_metrics", std::mem::take(&mut runtime)),
             ("requests_raw", std::mem::take(&mut requests)),
+            // A screenshot goes ahead of the error row that refers to it.
+            ("browser_screenshots", std::mem::take(&mut screenshots)),
             ("requests_error", std::mem::take(&mut errors)),
             ("transactions", std::mem::take(&mut transactions)),
             ("virtual_users", std::mem::take(&mut users)),
@@ -1496,6 +1616,39 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_sample_is_backdated_only_when_the_run_allows_it() {
+        let custom = |rows: &mut Rows, end: SystemTime| {
+            rows.add(&bt_sink::Row {
+                kind: Kind::Custom,
+                end,
+                name: "LCP",
+                transaction: Some("Home"),
+                ok: true,
+                status: 0,
+                elapsed: Duration::from_millis(480),
+                latency: Duration::ZERO,
+                connect: None,
+                sent: 0,
+                received: 0,
+                error: None,
+                attempt: None,
+                detail: None,
+            });
+            i64::from_be_bytes(rows.requests[6..14].try_into().unwrap())
+        };
+        // A browser's page metric, recorded just after a hand-over within the same
+        // millisecond (or with a clock that stepped back): never before the promise.
+        let mut rows = Rows::new(&config()).with_backdated(false);
+        let handed = rows.take();
+        let earlier = SystemTime::now() - Duration::from_millis(5);
+        assert!(custom(&mut rows, earlier) >= handed.before_us);
+        // A script's sample with its own timestamp keeps it: the run withholds its watermark.
+        let mut rows = Rows::new(&config());
+        let handed = rows.take();
+        assert!(custom(&mut rows, earlier) < handed.before_us);
+    }
+
+    #[test]
     fn copy_timestamps_use_the_tests_precision_without_changing_postgres_units() {
         let end = UNIX_EPOCH + Duration::from_micros(PG_EPOCH_US as u64 + 123_456);
         for (precision, expected) in [
@@ -1639,6 +1792,7 @@ mod tests {
             response_body: None,
             request_body: body,
             protocol: "h1",
+            screenshot: None,
         };
         rows.request(
             &row,
@@ -1650,6 +1804,183 @@ mod tests {
         assert!(has(b"POST /pay HTTP/1.1\r\nA: b\r\n\n{\"x\":1}"));
         assert!(has(b"GET / HTTP/1.1\n\nraw"));
         assert_eq!(count_rows(&rows.errors), 3);
+    }
+
+    /// Fields of the COPY rows in `bytes`; `None` is NULL.
+    fn fields(bytes: &[u8]) -> Vec<Vec<Option<String>>> {
+        let mut at = 0;
+        let mut rows = Vec::new();
+        while at < bytes.len() {
+            let count = i16::from_be_bytes([bytes[at], bytes[at + 1]]);
+            at += 2;
+            let mut row = Vec::new();
+            for _ in 0..count {
+                let length = i32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+                at += 4;
+                if length < 0 {
+                    row.push(None);
+                } else {
+                    let end = at + length as usize;
+                    row.push(Some(String::from_utf8_lossy(&bytes[at..end]).into_owned()));
+                    at = end;
+                }
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// A failed transaction "Checkout", inside "Shop", with `detail`.
+    fn failed_transaction(rows: &mut Rows, end: SystemTime, detail: Option<&ErrorDetail>) {
+        rows.add(&bt_sink::Row {
+            kind: Kind::Transaction,
+            end,
+            name: "Checkout",
+            transaction: Some("Shop"),
+            ok: false,
+            status: 0,
+            elapsed: Duration::from_millis(1234),
+            latency: Duration::ZERO,
+            connect: None,
+            sent: 300,
+            received: 4000,
+            error: None,
+            attempt: None,
+            detail,
+        });
+    }
+
+    fn browser_error(rows: &mut Rows, screenshot: Option<&str>) {
+        let detail = ErrorDetail {
+            url: "http://shop/cart",
+            message: "locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator('#pay')",
+            protocol: bt_sink::BROWSER,
+            screenshot: screenshot.map(|data| bt_sink::Screenshot {
+                mime_type: "image/png",
+                data,
+            }),
+            ..Default::default()
+        };
+        failed_transaction(rows, SystemTime::now(), Some(&detail));
+    }
+
+    #[test]
+    fn a_failed_browser_transaction_has_an_error_row_that_refers_to_its_screenshot() {
+        use sha2::{Digest, Sha256};
+        let mut rows = Rows::new(&config());
+        // Base64 of a few PNG signature bytes, padded.
+        let data = "iVBORw0KGgo=";
+        browser_error(&mut rows, Some(data));
+        let hash: String = Sha256::digest(data.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        // The transaction's own row, as for any transaction; no request row.
+        assert!(rows.requests.is_empty());
+        let transactions = fields(&rows.transactions);
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0][3].as_deref(), Some("Checkout"));
+        let shots = fields(&rows.screenshots);
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].len(), 5);
+        assert_eq!(shots[0][1].as_deref(), Some("run-1"));
+        assert_eq!(shots[0][2].as_deref(), Some(hash.as_str()));
+        assert_eq!(shots[0][3].as_deref(), Some("image/png"));
+        assert_eq!(shots[0][4].as_deref(), Some(data));
+        let errors = fields(&rows.errors);
+        assert_eq!(errors.len(), 1);
+        let e = &errors[0];
+        assert_eq!(e.len(), 16);
+        // The screenshot and its error row share their time.
+        assert_eq!(e[0], shots[0][0]);
+        assert_eq!(e[4].as_deref(), Some("Checkout"));
+        assert_eq!(
+            e[5].as_deref(),
+            Some("locator.click: Timeout 30000ms exceeded.")
+        );
+        // response_code, response_time, connection_time, assertions, headers: NULL.
+        for column in [6, 7, 8, 10, 12, 13] {
+            assert_eq!(e[column], None, "column {column}");
+        }
+        assert_eq!(e[9].as_deref(), Some("http://shop/cart"));
+        assert!(e[11].as_deref().unwrap().contains("Call log"));
+        assert_eq!(e[14].as_deref(), Some(hash.as_str()));
+        assert_eq!(hash.len(), 64);
+    }
+
+    #[test]
+    fn a_failed_browser_transaction_without_a_usable_screenshot_has_no_screenshot_row() {
+        let mut rows = Rows::new(&config());
+        browser_error(&mut rows, None);
+        let big = "A".repeat(MAX_SCREENSHOT_BYTES + 1);
+        browser_error(&mut rows, Some(&big));
+        assert!(rows.screenshots.is_empty());
+        let errors = fields(&rows.errors);
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(|e| e[14].as_deref() == Some("null")));
+        // The largest allowed one is kept.
+        let limit = "A".repeat(MAX_SCREENSHOT_BYTES);
+        browser_error(&mut rows, Some(&limit));
+        assert_eq!(fields(&rows.screenshots).len(), 1);
+        assert_eq!(fields(&rows.transactions).len(), 3);
+        // Without error details only the transaction rows are written.
+        let mut off = Rows::new(&Config {
+            error_details: false,
+            ..config()
+        });
+        browser_error(&mut off, Some("QQ=="));
+        assert!(off.errors.is_empty() && off.screenshots.is_empty());
+        assert_eq!(fields(&off.transactions).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_transaction_without_a_browser_error_writes_what_it_wrote_before() {
+        let end = SystemTime::now();
+        // What a failed transaction was before browser errors existed.
+        let mut before = Rows::new(&config());
+        before.transaction(
+            end,
+            "Checkout",
+            false,
+            300,
+            4000,
+            Duration::from_millis(1234),
+        );
+        for detail in [
+            None,
+            // A detail of another protocol is no browser error.
+            Some(ErrorDetail {
+                url: "http://shop/pay",
+                message: "boom",
+                protocol: "HTTP/1.1",
+                ..Default::default()
+            }),
+        ] {
+            let mut now = Rows::new(&config());
+            failed_transaction(&mut now, end, detail.as_ref());
+            assert_eq!(now.transactions, before.transactions);
+            assert!(now.requests.is_empty() && now.errors.is_empty() && now.screenshots.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_screenshot_batch_may_exceed_the_usual_decoded_limit() {
+        let mut rows = Rows::new(&config());
+        let big = "A".repeat(MAX_SCREENSHOT_BYTES);
+        browser_error(&mut rows, Some(&big));
+        let chunk = rows.take_pending();
+        let parts = vec![
+            ("browser_screenshots", chunk.screenshots),
+            ("requests_error", chunk.errors),
+        ];
+        let groups = batches(parts);
+        assert_eq!(
+            groups.len(),
+            2,
+            "the screenshot travels alone, before its error row"
+        );
+        assert_eq!(groups[0][0].0, "browser_screenshots");
+        assert!(groups[0][0].1.len() > MAX_BATCH_BYTES);
     }
 
     #[test]

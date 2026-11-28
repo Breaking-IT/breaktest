@@ -644,6 +644,480 @@ A flow's options accept `setup` and `teardown` functions run once per user, and 
 any module; a helper that takes the `VU` (typed with `type VU` from `breaktest`) is a shared
 transaction, like `login` above.
 
+## Browser flows
+
+Requests sent with `vu.get` and its relatives have no browser behind them: no cache, no
+JavaScript, no embedded resources. A **browser flow** drives a real browser instead. `await vu.page()`
+returns the user's own Playwright `Page` (the Playwright 1.58.2 API), and the flow uses it as it
+would in a Playwright script: `goto`, locators, `fill`, `click`, `waitForURL`. Around it,
+`vu.transaction` times a step and `vu.sleep` is the think time. Playwright's own waits are
+never skipped in a validation; `vu.sleep` is.
+
+```ts
+// flows/browse-shop.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Browse shop" }, async (vu) => {
+  const page = await vu.page();
+
+  await vu.transaction("Open shop", async () => {
+    await page.goto("/");
+    await page.getByRole("heading", { name: "Products" }).waitFor();
+  });
+  await vu.sleep({ random: { min: "1s", max: "3s" } });
+
+  await vu.transaction("Search", async () => {
+    await page.getByPlaceholder("Search").fill("coffee");
+    await page.getByRole("button", { name: "Search" }).click();
+    await page.waitForURL("**/search?q=coffee");
+  });
+  await vu.sleep("2s");
+
+  await vu.transaction("Product page", async () => {
+    await page.getByRole("link", { name: "Coffee beans" }).first().click();
+    await page.getByRole("button", { name: "Add to cart" }).waitFor();
+  });
+});
+```
+
+```ts
+// breaktest.config.ts
+import { defineProject, env } from "breaktest";
+import browseShop from "./flows/browse-shop";
+
+export default defineProject({
+  name: "Shop in a browser",
+  profiles: {
+    acc: {
+      default: true,
+      http: { baseUrl: env("BASE_URL", "https://shop.acc.example") },
+      browser: {
+        viewport: { width: 1280, height: 720 },
+        navigationTimeout: "30s",
+        screenshots: { type: "jpeg", quality: 80 },
+        context: { locale: "en-US" },
+      },
+    },
+  },
+  tests: {
+    smoke: { duration: "5m", flows: [{ flow: browseShop, loops: 1 }] },
+    load: {
+      duration: "10m",
+      flows: [{ flow: browseShop, stages: [{ users: 5, ramp: "1m", hold: "5m" }], pacing: "30s" }],
+    },
+  },
+});
+```
+
+An error thrown inside a transaction fails it, like a failed request; a failed transaction that
+used the browser keeps its error, the page's URL and a screenshot of the page (see [Failed
+transactions and screenshots](#failed-transactions-and-screenshots)). Every request the browser
+sends over the network is a request sample in the transaction it started in (see [Browser requests](#browser-requests)).
+The maintained example is [`examples/browser`](../examples/browser).
+
+### Running a browser flow
+
+Install the browser once, then validate and run as any other project:
+
+```sh
+bt browser install
+bt validate my-test
+bt run my-test --test load
+```
+
+With the installers ([Installing](INSTALL.md)) browser support is a choice during
+installation (on Linux, `sudo bt browser install --system` or Studio's **Install browser
+support** afterwards), and everything but Chromium ships with `bt`: Node.js and the pinned
+`playwright-core`, so `bt browser install` downloads only the browsers. `--system` installs
+them for all users of the machine (`/Library/Application Support/BreakTest/browser`,
+`%ProgramData%\BreakTest\browser`, `/opt/breaktest/browser`; needs `sudo` or an administrator
+terminal); bt looks in `BT_BROWSER_DIR`, else `~/.bt/browser` when it has an install, else the
+machine-wide folder.
+
+A `bt` built from source has no runtime beside it. Its `bt browser install` needs
+[Node.js](https://nodejs.org) (the version `playwright-core` asks for, 18 or later): bt finds
+it through `BT_NODE`, else as `node` on `PATH` (an installed `bt` prefers the Node beside it
+to `PATH`). It downloads
+`playwright-core` 1.58.2 from the npm registry, checks it against the checksum bt carries, and
+runs Playwright's own installer for Chromium's headless shell and full Chromium. Everything goes
+into `~/.bt/browser` (`BT_BROWSER_DIR` points elsewhere): `playwright-1.58.2/package` with
+`installed.json`, and the browsers in `ms-playwright`, about 530 MB on macOS.
+`--headless-only` leaves out full Chromium, which is about 330 MB of that. Running it again repairs a
+partial install; to remove it, delete the folder. `bt browser status` shows what is installed,
+the Node found and where each part comes from (`bundled`, `user`, `system`), and starts a
+browser once to check that a run would work.
+
+For a run or a validation with a browser flow, bt starts the browsers itself before any user
+starts, and stops them when the run ends. Each browser is a Node process running Playwright's
+`launchServer` on the loopback address. Headless runs use Chromium's headless shell; `--headed`
+shows the browser's window, with full Chromium. A run starts one browser for every
+`--users-per-browser` users (default 50) at the peak of its browser workloads, and users take
+the browsers in turn; a validation starts one. An open workload without `maxUsers` gets one
+browser, with a warning. What is missing is reported before any user starts, with the fix:
+Node not found, the browser not installed, full Chromium missing for `--headed`, or the
+browser failing to start, with Playwright's own message (on Linux, often missing system
+libraries, which bt does not install). `bt check` runs nothing and needs no install.
+
+A browser server elsewhere, on another machine or in a container, is given with
+`--browser-endpoint` or `BT_BROWSER_ENDPOINT`; bt then starts nothing. `bt browser serve`
+runs the same browser servers there and prints their endpoints (`--count`, `--headed`,
+`--host 0.0.0.0` to accept other machines, `--port`), until Ctrl+C or the end of its standard
+input. Any Playwright browser server of the same major and minor version (1.58) works too.
+
+```sh
+bt browser serve --host 0.0.0.0 --port 9300 --count 2     # on the browser machine
+bt run my-test --test load --browser-endpoint ws://browsers:9300/ID1,ws://browsers:9301/ID2
+```
+
+Repeat the option or give a comma list for several servers: users take the endpoints in turn.
+Before any user starts, bt connects to every endpoint and reports one that cannot be reached
+or whose Playwright version differs. `--insecure` also makes the browser accept any
+certificate. What a browser server must be, what a load generator or container image needs, how
+many browsers to plan for and what a browser run writes are in
+[Browser servers](BROWSER-SERVERS.md).
+
+A flow is a browser flow when its module, or a module it imports, calls `page`, `browserContext`
+or `browser` on its `vu`. The flow option `browser: true` or `false` overrides what is found, for
+code the check cannot see through. In a run without any browser flow, `vu.page()` rejects with a
+`TypeError` that names the option.
+
+### Pausing a validation
+
+`bt validate --control` reads control lines on its standard input: `stop`, and for a validation
+`pause` and `resume` (a load run ignores them). Studio's **Pause** button (F8) sends them; with
+**Show browser** (`--headed`) you can then look at the page or act in the browser window by hand,
+and **Resume** goes on from there.
+
+- **Where it holds.** A paused flow goes on to its next step and holds there: the start of a
+  `vu.transaction`, a `vu.sleep`, or the next message its Playwright client would send to the
+  browser (bt's own DevTools calls, such as fetching a response body, included). What was
+  already under way completes: a request in flight finishes and is recorded, a Playwright call
+  already sent (a `goto` loading its page) runs to its end in the browser, and the flow holds
+  at its next call. Nothing is cancelled, and Playwright's timeouts, which run in the browser
+  server once a call is sent, never see the pause.
+- **Time.** The time a flow held is no part of the transactions open around it, and the
+  client's own clock stands still meanwhile, so its timers (waits for an event, the 2 s a body
+  may take) do not run out during a pause. A transaction's bar on Studio's waterfall can show
+  the gap; its duration does not include it.
+- **Events.** `{"type": "paused"}` and `{"type": "resumed"}` say that the validation took the
+  line; `{"type": "held", "at": "transaction" | "sleep" | "browser", "name", "flowId",
+  "flowName"}` says where a flow holds: before the named transaction, before a sleep, or before
+  the named browser call (Playwright's method, or the DevTools method).
+- **Stop** while paused stops the validation as at any other time.
+
+### Users and state
+
+bt opens one connection and one browser context per virtual user, with a page in it on the
+first `vu.page()`. With the default `newUserEachIteration: true` each iteration is a new user, so
+it starts with empty cookies, cache and storage. With `false` the user keeps its context and
+page across iterations. `vu.browserContext()` returns the user's context and `vu.browser()`
+the browser it runs in, for more pages (`context.newPage()`) or contexts
+(`browser.newContext()`); a context the flow makes itself is the flow's to close.
+
+`vu.page()`, `vu.browserContext()` and `vu.browser()` can be called in the flow body, in the
+branches of `vu.parallel` (they share the page), and in setup and teardown. In `vu.background`
+they throw a `TypeError`.
+
+### Browser requests
+
+Every request a page of the user sends over the network is an ordinary request sample, so
+summaries, CSV, the results store, thresholds and Studio treat it like one sent with `vu.get`.
+Only such requests are samples, in a run and in a validation alike:
+
+- **Name.** `METHOD path` for the origin of the page's main document (`GET /shop.css`),
+  `METHOD host/path` for another origin (`GET cdn.example.com/app.js`), never with the query.
+  The page's origin is its main document's, from the moment that document is requested; a
+  request sent with `vu.get` is named after its path alone. One redirect hop is one sample.
+- **Timing.** From the moment Chromium's network stack takes the request (time the page queued
+  it before that is not part of it) to its last byte, with DNS, connect, TLS, send/wait and
+  receive as Studio's phase bar shows them, whether the connection was reused, the HTTP version
+  (`HTTP/1.1`, `HTTP/2`, `HTTP/3`), the TLS version and the server's address. Received bytes are
+  what came over the wire; sent bytes are an estimate (request line, headers and body as
+  HTTP/1.1 would send them).
+- **Transaction.** The transaction open when the request started: with transactions open in
+  several `vu.parallel` branches, the one that encloses them all; outside any transaction, none.
+  A request that finishes after its transaction ended (an image still loading when `goto`
+  returned) is still that transaction's, by name; it adds nothing to the transaction's time.
+- **Not samples.** A resource Chromium takes from its memory, disk or prefetch cache, or that a
+  service worker answers, without sending a request: it is no request, so it appears nowhere,
+  in a run or in a validation. Nor are `data:` and `blob:` URLs, and requests cancelled or
+  blocked before any response. A service worker's own requests run in the worker, which bt does
+  not follow, so they are not seen either.
+- **Revalidations are samples.** A cached resource the browser revalidates (`If-None-Match`,
+  `If-Modified-Since`) went over the wire: the server's `304 Not Modified` is a successful
+  sample with its own timing, the bytes that crossed the wire (headers only) and the request
+  and response headers of that exchange, also where Chromium presents the cached response with
+  status 200. A 304 has no body, and the inspector says so instead of showing the cached copy.
+  The background request of `stale-while-revalidate` is one too, in the transaction open when
+  it starts; the copy the page used meanwhile is not. A range Chromium completes over the
+  network from a partly cached resource is a sample with what it fetched.
+- **Failures.** A status of 400 or more, or a network error, fails the sample. A failed image,
+  script or other subresource does not fail its transaction. A failed main document (a page
+  that answers 500, a navigation refused) fails the open transaction and then counts like a
+  failed `vu.get`: the flow's `onError` decides, so by default the iteration ends there, without
+  an error thrown into the flow; with `onError: "continue"` the flow goes on. Inside
+  `vu.retry`, it fails the attempt instead, and `report: "last"` drops the samples of the
+  attempts that did not count.
+- **Inspection.** A validation run shows each request's headers, its request body and its
+  response body (text whole, an image as an image, other binaries noted with their size). A run
+  keeps headers and bodies of failed requests only, when its results store keeps error details.
+  A body is fetched from Chromium after the request finished: it never counts toward a
+  transaction's time, and a transaction (and the flow) waits at most 2 s for the bodies of its
+  requests before it is recorded. A body Chromium no longer has (the page navigated away) is
+  shown as unavailable. A successful request in a run fetches nothing.
+
+Capture uses a Chrome DevTools session per page with the Network domain on, so it needs
+Chromium. Pages from `newPage()` (and `vu.page()`) are followed from their first request, in
+the user's context and in contexts from `vu.browser().newContext()`. A page the page opens
+itself (a popup, `target=_blank`) is followed from when Playwright reports it, so its first
+requests can be missed. Requests of out-of-process iframes and of workers, which Chromium runs
+as their own targets, are not seen. A request still under way when its iteration ends is
+recorded, without a transaction, if it finishes in a later iteration of the same user.
+`browser: { capture: false }` turns this off: the results then hold the transactions only.
+
+### Failed transactions and screenshots
+
+A transaction that used the browser and fails (a Playwright call threw in it, the flow threw
+after looking at the page, or its main document failed) is an ordinary failed transaction:
+summaries, CSV files, thresholds and Studio count it as any other, and a CSV file gets no extra
+row. It also keeps one error, with the error's message (its first line is the short reason),
+the URL of the page and a screenshot of the page:
+
+- **Once per failure.** The transaction the error was thrown in reports it; the transactions
+  around it fail with it and report nothing more. A transaction that catches a nested failure
+  and then throws its own error reports its own. A failed main document is reported by the
+  transaction it ran in, named after the document (`GET /cart: status 500`), also when the
+  error policy ends the iteration there. A transaction that never used the browser fails as
+  before, without an error of this kind.
+- **Which page.** The user's page from `vu.page()` when it is open; otherwise the most recently
+  opened page of the user's context that is still open, then of the contexts the flow made.
+- **Where it goes.** A run keeps the error where error details are kept: the local results store
+  and BreakTest DB store it as an error row of the transaction, whose screenshot is stored beside
+  it. The screenshot is taken only when it has a place to go: a run without such a store, or
+  with `screenshots: { onError: false }`, takes none and keeps the error without one. A
+  screenshot larger than 7 MiB (as base64) is left out; the error is kept.
+- **Time.** The screenshot is taken after the transaction's end: it is no part of the
+  transaction's duration, nor of the transactions around it. It may take 5 s (4 s while the
+  error policy ends the iteration); one that fails or takes longer is left out, with a warning
+  in the log, and the error is kept without it.
+- **Validation.** `bt validate --format json` (Studio's validation) takes a screenshot of every
+  transaction that used the browser as it ends, failed or not, nested ones each their own: a
+  JPEG of the viewport (quality 70) in the transaction's event as
+  `screenshot: { mimeType: "image/jpeg", width, height, size, base64 }`, without `base64` when
+  the image is larger than 1 MiB. A transaction that did not use the browser has none. The event
+  of a failed one also has its `error` and `url`.
+
+- **Page loads.** A validation run also reports, for each main document a page loads, when its
+  DOMContentLoaded and load fired: `{"type": "browserMark", "transactionId", "name":
+  "domContentLoaded" | "load", "startMs"}`, on the clock of the samples' `startMs`, for the
+  transaction the document started in. Studio draws them as lines on that transaction's
+  waterfall. A run reports none, and only a validation turns on the page events it needs. Page
+  metrics (below) add FCP and LCP lines and the values of each page load.
+
+Playwright colours its messages for a terminal; bt removes the colour codes from them, from the
+errors the flow catches to the results and the diagnostics. `page.screenshot()` in the flow
+still works as in Playwright and returns the image's bytes; it is a call of the flow like any
+other and counts toward its transaction's time.
+
+### Page metrics
+
+Each full page load (a navigation of the main frame to a new document, its redirects included)
+of a page bt captures gives the usual DevTools numbers, recorded as **custom samples** under the
+transaction that was open when the navigation started (the rule its document's request sample
+follows). They never count as requests, add nothing to request counts, rates or bytes, add
+nothing to a `sumSamples` transaction's time, and never fail.
+
+| Sample | What it is | Unit |
+|---|---|---|
+| `FCP` | first contentful paint: the first text or image painted | ms from the navigation's start |
+| `LCP` | largest contentful paint: the largest text block or image in view painted | ms from the navigation's start |
+| `DOMContentLoaded` | the HTML parsed and its deferred scripts run | ms from the navigation's start |
+| `Load` | the page's load event: its images, styles and scripts loaded | ms from the navigation's start |
+| `CLS` | cumulative layout shift: the largest burst (session window) of unexpected shifts | a score, **stored times 1000** |
+| `INP` | interaction to next paint of the flow's clicks and key presses | ms |
+
+- **Time to first byte** is not a sample of its own: it is the document request's wait phase
+  (and `latency`), already in its request sample.
+- **CLS is a score.** The results hold durations in milliseconds, so a CLS sample's duration is
+  the score times 1000 (0.075 is stored as 75). bt's summary, Studio's tables, charts and
+  inspector show it as the score (`0.075`, labelled *score*); the summary's JSON rows of it carry
+  `"unit": "score×1000"`. A CSV file and BreakTest DB hold the stored number (see
+  [Browser servers](BROWSER-SERVERS.md#results)).
+- **When a value is final.** FCP, DOMContentLoaded and Load are final when they happen and are
+  recorded then. LCP and CLS go on changing while the page is shown: they are recorded once,
+  when the page load is finalised, which is the first of: the next document committing in that
+  page, the page closing, and the end of the iteration (also when the run stops the user, so
+  they are never lost; what had not arrived by then is). A page load is never recorded twice; a
+  returning user's page that stays open into the next iteration has its page-load metrics
+  recorded at the end of the first.
+- **INP** is recorded per transaction: for each transaction in which the flow interacted with
+  the page, the INP of those interactions (the longest; one of the longest is left out per 50
+  interactions), under that transaction, when the page load is finalised. So a single-page-app
+  step (a click that changes the page without a navigation) has an INP but no page-load
+  metrics. Chromium reports an interaction only once it takes 16 ms or more (the page's first
+  one always): a transaction whose interactions were all faster has no INP. A transaction that
+  ends right after an interaction waits up to 150 ms (outside its time) for its entry, and the
+  iteration's end waits up to 500 ms for the selected FCP, DOMContentLoaded and Load of a page
+  that committed and has not reported them yet (Playwright's `goto` can return before its load
+  event reached bt's own DevTools session).
+- **No page load without a document request.** `page.setContent()`, `about:blank` and a page
+  restored from the back-forward cache give no page-load metrics.
+- **What they say.** The numbers come from a headless Chromium on a load machine shared with
+  other virtual users. They are comparable between runs on the same setup, and show how the
+  application's pages behave under load; they are not a statement about real users' devices
+  and networks.
+
+`browser.metrics` chooses them: a list of names (`["FCP", "LCP", "CLS"]`), `true` for the default
+set, `false` or `[]` for none. Unknown names are rejected by `bt check`, with the valid ones. A
+flow's override replaces the profile's list whole. The default set is `FCP`, `LCP`, `CLS`,
+`DOMContentLoaded` and `Load`; `INP` is opt-in, as the only one that runs a script in the page
+(in an isolated world the page's own scripts cannot see) and turns on the DevTools `Runtime`
+domain. Only what the selected metrics need is switched on: FCP, DOMContentLoaded and Load come
+from the same lifecycle events (one costs the same as all three), LCP and CLS each from their
+own performance-timeline entries, INP from that script. Page metrics use request capture's
+DevTools session: with `capture: false` there are none.
+
+In a validation the page metrics are custom samples too, and Studio shows them on their
+transaction rather than as rows: FCP, LCP, DOMContentLoaded and Load as lines on its waterfall
+(their values in the lines' tooltips and the heading), CLS and INP in the heading, all of them in
+the transaction inspector's *Page metrics* legend, with LCP's element and image URL. A
+validation also shows the lifecycle times the selection did not name when one of them is
+selected (they come for nothing); it switches on nothing the selection does not need. The event
+of a page metric's sample has `pageMetric: { value, unit: "ms" | "score", url?, element?, navigationStartMs? }` (the last for a time from the navigation's start, on the clock of the events' `startMs`).
+
+```ts
+// breaktest.config.ts (part)
+profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
+```
+
+### Settings
+
+`profiles.<name>.browser` sets how the page looks and how long its calls may take; a flow's
+`overrides.browser` replaces them for that flow.
+
+| Setting | |
+|---|---|
+| `viewport` | `{ width, height }` in pixels (Playwright's 1280×720 when unset) |
+| `timeout` | default limit of page actions such as `click` and `fill` (Playwright's 30 s) |
+| `navigationTimeout` | default limit of `goto`, `reload` and similar (`timeout` when unset) |
+| `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
+| `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (all but `INP`) or `false` (see [Page metrics](#page-metrics)) |
+| `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"png"` (default) or `"jpeg"`, `quality` (1 to 100) is for `"jpeg"` only |
+| `context` | options of the user's context, named as in Playwright's `newContext`: `locale`, `timezoneId`, `userAgent`, `extraHTTPHeaders`, `ignoreHTTPSErrors`, `javaScriptEnabled`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `colorScheme`, `reducedMotion`, `geolocation`, `permissions`, `offline`, `httpCredentials`, `bypassCSP`, `serviceWorkers`, `baseURL` |
+
+A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics` is replaced whole), except that
+`extraHTTPHeaders` and `permissions` are replaced whole. The context's `baseURL` is the profile's
+`http.baseUrl` unless set (not when that is templated). Values in browser settings are not
+templated. A setting is taken from the flow the user is running when its context is created.
+`bt check` rejects unknown names, a zero `viewport` size, a zero `timeout` or
+`navigationTimeout`, a `deviceScaleFactor` that is not above 0, a `geolocation` outside
+its range, and a screenshot `quality` outside 1 to 100 or beside `type: "png"`.
+
+```ts
+// flows/mobile-shop.ts
+import { flow } from "breaktest";
+
+export default flow(
+  {
+    name: "Mobile shop",
+    overrides: {
+      browser: { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } },
+    },
+  },
+  async (vu) => {
+    const page = await vu.page();
+    await vu.transaction("Open", () => page.goto("/"));
+  },
+);
+```
+
+### Uploads, types and timeouts
+
+`setInputFiles` takes a path relative to the project folder (inside it, up to 50 MB), or
+`{ name, mimeType?, buffer }` with a `Uint8Array` or `ArrayBuffer`. `vu.page()` is typed without
+an import. To name a type, import it: `import type { Playwright } from "breaktest"` gives
+`Playwright.Page`, `Playwright.Locator` and the rest of Playwright 1.58.2's types, without
+launching, Electron and Android. A timeout is an error whose `name` is `"TimeoutError"`.
+
+```ts
+// flows/browser-account.ts
+import { flow } from "breaktest";
+import type { Playwright } from "breaktest";
+
+async function signIn(page: Playwright.Page, user: string, password: string) {
+  await page.goto("/login");
+  await page.getByLabel("User").fill(user);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL("**/account");
+}
+
+export default flow({ name: "Account", onError: "continue" }, async (vu) => {
+  const page = await vu.page();
+  await vu.transaction("Sign in", () => signIn(page, vu.vars.user, vu.vars.password));
+  await vu.transaction("Upload avatar", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    await page.getByLabel("Avatar").setInputFiles({ name: "avatar.png", mimeType: "image/png", buffer: png });
+    try {
+      await page.getByText("Saved").waitFor({ timeout: 5000 });
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") logs.warn("no confirmation");
+      else throw error;
+    }
+  });
+});
+```
+
+Projects made before browser flows have an older `breaktest.d.ts`. `bt init-types` (Studio:
+**Enable editor support**) does not overwrite a declaration that differs from the bundled one: it
+stops with `existing declaration differs; kept the original` and writes none of the files after
+it, so `playwright.d.ts` does not appear. Delete `breaktest.d.ts` and `native.d.ts`, then run it
+again. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
+library is loaded (plain `tsc`), not in Studio's editor.
+
+### When the browser or the server fails
+
+A page that crashes fails only its iteration. A browser that bt started and that exits during
+the run (it crashed, or was killed) stops the test in order, with a run error that says so; it
+is not restarted. A browser server that sends nothing for 15 s (bt pings every 5 s) is taken
+as gone. Every
+pending and every later browser call of that user then fails with the cause. A stop (`vu.stop`,
+`onError: "stop"`, the end of the test) ends a pending browser call without a "stuck flow"
+error. Playwright work still pending when an iteration ends never settles, and nothing of it
+runs in the next iteration.
+
+### Limits
+
+- Only Chromium is used and tested; the other Playwright browsers are untested.
+- Options that read or write a file by path do not work: `screenshot({ path })`, `pdf({ path })`,
+  `storageState({ path })`, `newContext({ storageState: "file" })` and similar fail with
+  `Not implemented`, because the client has no file system. Use the bytes a call returns
+  (`await page.screenshot()`). `download.saveAs()` and `download.path()` refer to the browser
+  server's own file system, and download streams are not available.
+- Request capture misses the first requests of popups and the requests of out-of-process
+  iframes and workers (see [Browser requests](#browser-requests)).
+
+### Resource use
+
+Nearly all CPU and memory of a browser test is the browser, not bt. A smaller `viewport`
+lowers both. Returning users (`newUserEachIteration: false`) cost less CPU per iteration,
+because the context and its cache are reused. Chromium's headless shell, which headless runs use, is cheaper than full
+Chromium (`--headed`). `--users-per-browser` sets how many users share one browser; 50, the
+default, is the measured case.
+
+When bt starts the browsers itself, a run measures them next to bt and Studio, every second:
+`browser_cpu_percent` is the CPU of all browser processes bt started (the Node launchers,
+Chromium and its GPU, network, renderer and utility processes; 100% is one logical CPU),
+`browser_processes` how many there are, and the memory figure is named for what the platform
+offers: `browser_pss_bytes` on Linux (proportional set size, a shared page divided among the
+processes that share it), `browser_footprint_bytes` on macOS (physical footprint, Activity
+Monitor's Memory column) and `browser_rss_bytes` elsewhere (resident memory summed per process,
+which counts shared pages once per process and so overstates the total). Studio's live and saved
+run views chart them as **Browsers**; BreakTest DB stores them with bt's other resource metrics.
+The CPU a renderer used between the last sample and its exit is not counted. A browser behind
+`--browser-endpoint` runs elsewhere and is not measured: ticks and the summary then carry
+`"browserResources": "external"` (`"measured"` for the browsers bt started) and Studio says so.
+
 ## Recordings
 
 HAR import folds a successful browser preflight into its matching HTTP request as

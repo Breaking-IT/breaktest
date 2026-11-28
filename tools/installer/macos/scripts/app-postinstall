@@ -1,0 +1,36 @@
+#!/bin/bash
+# Postinstall of the app package: puts bt on the PATH as /usr/local/bin/bt, a symlink to the
+# bt inside the app (bt follows it to find its bundled runtime).
+#
+# An existing /usr/local/bin/bt is replaced only when it is a symlink to a BreakTest Studio
+# app's bt (an earlier installation, also a dangling one). Anything else (a bt from Homebrew,
+# cargo install or a copy) is left alone and the log says so: the installed bt is then reached
+# by its full path, and Studio uses its own bt either way. Never fails the installation.
+. "$(dirname "$0")/common.sh"
+open_log
+LINK_DIR="$ROOT/usr/local/bin"
+LINK="$LINK_DIR/bt"
+if [ ! -x "$BT" ]; then
+  say "NOTE: $BT is missing: $LINK was not created"
+  exit 0
+fi
+if [ ! -d "$LINK_DIR" ]; then
+  mkdir -p "$LINK_DIR" && chmod 755 "$LINK_DIR"
+fi
+if [ -L "$LINK" ]; then
+  current="$(readlink "$LINK")"
+  case "$current" in
+    "$BT") say "$LINK already links to $BT" ;;
+    */"BreakTest Studio.app/Contents/MacOS/bt")
+      rm -f "$LINK" && ln -s "$BT" "$LINK" && say "$LINK now links to $BT (was $current)" ;;
+    *)
+      say "NOTE: $LINK is not BreakTest's (it links to $current) and was left as it is."
+      say "NOTE: this installation's bt is $BT; to make it the one on the PATH: sudo ln -sf \"$BT\" $LINK" ;;
+  esac
+elif [ -e "$LINK" ]; then
+  say "NOTE: $LINK is not BreakTest's (a file, not a link to the app) and was left as it is."
+  say "NOTE: this installation's bt is $BT; to make it the one on the PATH: sudo ln -sf \"$BT\" $LINK"
+else
+  ln -s "$BT" "$LINK" && say "$LINK links to $BT"
+fi
+exit 0

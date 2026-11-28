@@ -100,6 +100,8 @@ pub struct Flow {
     pub route: Arc<crate::settings::HttpSettings>,
     /// What a failed request does to the iteration.
     pub on_error: OnError,
+    /// The flow drives a browser: its run needs a browser server.
+    pub browser: bool,
 }
 
 /// What a plan is compiled for.
@@ -337,6 +339,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
                 cookies,
                 route: c.contexts[c.context].route.clone(),
                 on_error,
+                browser: flow.browser.unwrap_or(false),
             },
         );
     }

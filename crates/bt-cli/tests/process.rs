@@ -2625,6 +2625,13 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
         assert_eq!(bytes(&ticks, key), bytes(saved, key));
     }
     for reports in [&ticks, saved] {
+        // A run without a browser has no browser figures and no state for them.
+        assert!(reports.iter().all(|t| {
+            t.get("browserResources").is_none()
+                && t["resources"]
+                    .as_object()
+                    .is_none_or(|r| !r.keys().any(|k| k.starts_with("browser_")))
+        }));
         for key in [
             "generator_rss_bytes",
             "controller_rss_bytes",
