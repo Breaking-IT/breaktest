@@ -1238,6 +1238,7 @@ export default function() {
     assert_eq!(requests[2].header("X-Batch"), Some("yes"));
     assert_eq!(requests[3].header("cookie"), None);
 }
+
 /// A flow that calls `vu.page()` is a browser flow: without a browser server it fails before
 /// anything runs or is stored, and `bt check` needs none.
 #[test]
@@ -1450,4 +1451,79 @@ fn converted_k6_browser_scripts_check_and_type_check() {
             String::from_utf8_lossy(&typed.stderr)
         );
     }
+}
+
+#[test]
+fn openapi_request_functions_run_from_a_flow() {
+    let f = Fixture::new();
+    let document = serde_json::json!({
+        "openapi": "3.0.3",
+        "info": {"title": "Shop"},
+        "servers": [{"url": f.base}],
+        "paths": {
+            "/list": {"get": {
+                "operationId": "listProducts",
+                "tags": ["products"],
+                "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "default": 3}}],
+                "responses": {"200": {"content": {"application/json": {}}}}
+            }},
+            "/orders/{customer}": {"post": {
+                "operationId": "placeOrder",
+                "tags": ["orders"],
+                "parameters": [{"name": "customer", "in": "path", "required": true, "schema": {"type": "string"}}],
+                "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"product": {"type": "string", "example": "p1"}}}}}},
+                "responses": {"200": {"content": {"application/json": {}}}}
+            }}
+        }
+    });
+    f.write("shop.json", &document.to_string());
+    let imported = f.bt(&[
+        "--format",
+        "json",
+        "import-openapi",
+        "shop.json",
+        "--out",
+        "shop",
+    ]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&imported.stdout).unwrap();
+    assert_eq!(report["functions"], 2);
+    assert_eq!(
+        report["modules"],
+        serde_json::json!(["api/shop/products.ts", "api/shop/orders.ts"])
+    );
+    // The new project sends to the document's server; a flow calls the functions.
+    f.write("shop/flows/main.ts", "import { flow } from \"breaktest\";\nimport { listProducts } from \"../api/shop/products\";\nimport { placeOrder } from \"../api/shop/orders\";\n\nexport default flow({ name: \"Main\" }, async (vu) => {\n    await listProducts(vu);\n    await placeOrder(vu);\n});\n");
+    let result = f.bt(&["--format", "json", "validate", "shop"]);
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary = summary(&result);
+    assert_eq!(summary["requests"], 2);
+    assert_eq!(summary["errors"], 0);
+    let out = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        out.contains("GET /list") && out.contains("POST /orders/{customer}"),
+        "{out}"
+    );
+
+    // Into the project again: a second set beside the first, and the project still checks.
+    let again = f.bt(&["import-openapi", "shop.json", "--into", "shop"]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert!(f.dir.join("shop/api/shop-2/orders.ts").exists());
+    assert!(f.bt(&["check", "shop"]).status.success());
+    // A folder that exists is not written into.
+    let refused = f.bt(&["import-openapi", "shop.json", "--out", "shop"]);
+    assert_eq!(refused.status.code(), Some(2));
 }

@@ -723,3 +723,72 @@ impl ImportK6 {
         }
     }
 }
+
+#[derive(clap::Args)]
+pub struct ImportOpenapi {
+    /// The OpenAPI 3.x or Swagger 2.0 document, as JSON: a file, or the URL it is served at
+    /// (`https://api.example/swagger/v1/swagger.json`).
+    document: PathBuf,
+    /// The new project's folder; it must not exist. Default: a new folder beside the
+    /// document, `<name>-plan`; for a URL, in the current folder, named after its host.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Add the request functions to this project instead of making a new one: the TypeScript
+    /// project folder or its breaktest.config.ts.
+    #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
+    into: Option<PathBuf>,
+}
+
+impl ImportOpenapi {
+    pub fn run(self, format: Format) -> ExitCode {
+        let Self {
+            document,
+            out,
+            into,
+        } = self;
+        let imported = match into {
+            Some(project) => {
+                let config = bt_plan::load::resolve(&project);
+                bt_import::openapi::project::import_into(&document, &config)
+            }
+            None => {
+                let out =
+                    out.unwrap_or_else(|| match bt_import::openapi::project::url(&document) {
+                        Some(_) => {
+                            let (_, name) = bt_import::openapi::project::names(&document);
+                            bt_import::free_folder(Path::new("."), &name)
+                        }
+                        None => bt_import::folder_beside(&document),
+                    });
+                bt_import::openapi::project::import(&document, &out)
+            }
+        };
+        match imported {
+            Ok(imported) => {
+                match format {
+                    Format::Text => {
+                        println!("{}", imported.config.display());
+                        for note in &imported.notes {
+                            println!("{note}");
+                        }
+                    }
+                    Format::Json => println!(
+                        "{}",
+                        serde_json::json!({
+                            "path": imported.config,
+                            "folder": imported.folder,
+                            "modules": imported.modules,
+                            "functions": imported.functions,
+                            "notes": imported.notes,
+                        })
+                    ),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(2)
+            }
+        }
+    }
+}

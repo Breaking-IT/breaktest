@@ -8,7 +8,7 @@
     "start", "stop", "validation_pause", "result_history", "result_library", "transfer_result", "edit_result", "scatter", "error_range", "open_recorder_store", "note",
     "har_analyze", "har_import", "curl_import", "curl_requests", "har_correlations",
     "recorder_settings_load", "recorder_settings_save", "record_prepare_certificate", "record_start", "record_open_certificate", "record_mark", "record_status", "record_stop", "record_cancel",
-    "jmx_import", "k6_import", "export_pack", "translate_script", "har_import_project",
+    "jmx_import", "openapi_import", "k6_import", "export_pack", "translate_script", "har_import_project",
     "recorded_read", "recorded_status", "recorded_clean",
     "rules_load", "rules_save", "rules_test", "rules_files",
     "menu_recent", "menu_state", "license_text",

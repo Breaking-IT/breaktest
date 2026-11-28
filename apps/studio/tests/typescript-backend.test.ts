@@ -105,3 +105,17 @@ test("the engine's diagnostics replace the interface's own; without the engine t
   assert.deepEqual(alone.diagnostics.map((d) => d.code), ["ts-import", "engine"]);
   assert.equal(alone.diagnostics[1].message, "The engine could not check the configuration: cannot start the engine (bt): No such file or directory");
 });
+
+test("request functions of an OpenAPI import, in modules the configuration only imports, are in the outline", async () => {
+  const files: Record<string, string> = {
+    "/p/breaktest.config.ts": `import { defineProject } from "breaktest";\nimport main from "./flows/main";\nimport "./api/shop/pets";\nexport default defineProject({ name: "Shop", tests: { smoke: { duration: "1m", flows: [{ flow: main, loops: 1 }] } } });\n`,
+    "/p/flows/main.ts": `import { flow } from "breaktest";\nexport default flow({ name: "Main" }, async (vu) => { await vu.get("/"); });\n`,
+    "/p/api/shop/pets.ts": `// pets: 2 requests imported from shop.json, with sample values.\nimport { type VU } from "breaktest";\n\n/** GET /pets: List the pets */\nexport async function listPets(vu: VU) {\n    await vu.get("/v2/pets", { name: "GET /pets", query: { limit: "5" } });\n}\n\n/** DELETE /pets/{petId} */\nexport async function deletePet(vu: VU) {\n    await vu.delete("/v2/pets/55048419", { name: "DELETE /pets/{petId}" });\n}\n`,
+  };
+  const api = withTypeScript({ readFile: async (path: string) => { if (!(path in files)) throw new Error(`missing ${path}`); return files[path]; } } as unknown as Transport);
+  const checked = await api.check("/p/breaktest.config.ts", {});
+  assert.deepEqual(checked.diagnostics, []);
+  const functions = checked.outline.filter((n) => n.kind === "fragment");
+  assert.deepEqual(functions.map((n) => [n.label, n.file, n.section]), [["listPets", "api/shop/pets.ts", "shared"], ["deletePet", "api/shop/pets.ts", "shared"]]);
+  assert.deepEqual(functions.map((n) => n.children.map((c) => [c.kind, c.label])), [[["request", "GET /pets"]], [["request", "DELETE /pets/{petId}"]]]);
+});

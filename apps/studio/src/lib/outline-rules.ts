@@ -12,6 +12,14 @@ export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind)
 /** Kinds that are no step of a flow: they stay where they are written. */
 const FIXED = ["flow", "fragment", "profile", "test", "file"];
 
+/** What a function, or a call of one, shows as in the explorer: the one transaction or the one
+ *  request it consists of, and otherwise code. Anything else shows as its own kind. */
+export function lookOf(node: { kind: string; children: { kind: string; disabled?: unknown }[] }): string {
+  if (node.kind !== "fragment" && node.kind !== "call") return node.kind;
+  const steps = node.children.filter((child) => !child.disabled);
+  return steps.length === 1 && ["transaction", "request"].includes(steps[0].kind) ? steps[0].kind : "code";
+}
+
 /** Whether a node is a step of a flow, which can be moved, removed and copied. What is part of
  *  other code says so when it is dropped. */
 export function movable(node: TreeNode): boolean {

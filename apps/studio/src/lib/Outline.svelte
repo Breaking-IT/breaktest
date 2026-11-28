@@ -9,15 +9,18 @@
   import { nodeKey, type OutlineNode } from "./backend";
   import type { Entity } from "./project-entities";
   import type { FlagMark } from "./plan-flags";
-  import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, type Placement } from "./outline-rules";
+  import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
 
 
-  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
     for (const child of node.children) {
-      if (["code", "call"].includes(child.kind) && !child.disabled && node.kind !== "request") {
+      // A call of one of the project's functions with steps is a step of its own, shown as
+      // what the function is; other code is gathered.
+      const ownStep = child.kind === "call" && child.children.length > 0;
+      if (["code", "call"].includes(child.kind) && !ownStep && !child.disabled && node.kind !== "request") {
         let group = children.at(-1);
         if (group?.kind !== "customCode") {
           group = { kind: "customCode", label: "Custom code", file: child.file, detail: "", line: child.line, path: [...child.path, "@code"], children: [] };
@@ -58,6 +61,7 @@
     if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
     folderTarget=(event.target as Element).closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder ?? null;
     menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
+    functionsOpen = false;
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: 4, node};
     void tick().then(() => {
       if (!menu || !menuElement) return;
@@ -71,6 +75,25 @@
     if (menu) {
       if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
       onAdd(menu.node, kind, "inside");
+    }
+    menu = null;
+  }
+  // The project's functions, for calling one from a flow: all of them, or with more than a
+  // few the ones whose name or file holds what is typed.
+  let functionFilter = $state("");
+  // While the functions are listed the menu is wider: their names are long.
+  let functionsOpen = $state(false);
+  const functions = $derived(displayed.filter(node => node.kind === "fragment"));
+  const offered = $derived.by(() => {
+    const wanted = functionFilter.trim().toLowerCase();
+    return wanted ? functions.filter(fn => `${fn.label} ${fn.file ?? ""}`.toLowerCase().includes(wanted)) : functions;
+  });
+  /** Whether `node` is the function `fn` itself or a step of it: a function does not call itself. */
+  const within = (node: OutlineNode, fn: OutlineNode) => (node.file ?? "") === (fn.file ?? "") && fn.path.every((part, i) => node.path[i] === part);
+  function addFunction(fn: OutlineNode) {
+    if (menu?.node && onAddFunction) {
+      if (tsContainer(menu.node)) expanded[openKey(menu.node)] = true;
+      onAddFunction(menu.node, fn);
     }
     menu = null;
   }
@@ -336,7 +359,6 @@
 
   const icons: Record<string, string> = {
     result: "▥", sharedGroup: "◫",
-    fragment: "◈",
     headerProfile: "≡",
     file: "▫",
     folder: "▸",
@@ -381,11 +403,11 @@
             <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { marked=[];anchor=key(node);pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
           <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
-            <span class="icon {node.kind}" aria-hidden="true">{#if node.kind === "think"}
+            <span class="icon {lookOf(node)}" aria-hidden="true">{#if node.kind === "think"}
               <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-            {:else if ["customCode", "code", "call"].includes(node.kind)}
+            {:else if ["customCode", "code"].includes(lookOf(node))}
               <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
-            {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
+            {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[lookOf(node)] ?? "·"}{/if}</span>
             <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "result"}<span class="count">{node.detail}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
@@ -403,7 +425,7 @@
 
 {#if menu}
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
-  <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-top="{menu.y}px">
+  <div class="add-menu" class:wide={functionsOpen} bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-left="{menu.x}px" style:--menu-top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
@@ -443,6 +465,21 @@
           <details name="insertion-category"><summary>{group.title}</summary>
           {#each group.items as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>{label}</button>{/each}</details>
         {/each}
+        {#if onAddFunction}
+          <details name="insertion-category" ontoggle={(event) => { functionFilter = ""; functionsOpen = event.currentTarget.open; }}>
+            <summary>Functions{#if functions.length}<span class="count">{functions.length}</span>{/if}</summary>
+            {#if !functions.length}
+              <span class="dim function-hint">No functions yet. Add one under Shared → Functions, or import an OpenAPI document.</span>
+            {:else}
+              {#if functions.length > 8}<input class="function-filter" type="search" placeholder="Filter functions" aria-label="Filter functions" bind:value={functionFilter} />{/if}
+              <div class="function-list">
+                {#each offered as fn (`${fn.file}:${fn.label}`)}
+                  <button disabled={!current || (!!menu.node && within(menu.node, fn))} title={`${fn.label} · ${fn.file || manifestFile}`} onclick={() => addFunction(fn)}>{fn.label}</button>
+                {:else}<span class="dim function-hint">No function matches.</span>{/each}
+              </div>
+            {/if}
+          </details>
+        {/if}
       </div>
     {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
@@ -453,6 +490,14 @@
   .element-groups summary { cursor:pointer;padding:5px 8px;font-weight:600; }
   .element-groups details button { display:block;width:100%;text-align:left;padding-left:24px; }
   .sampler-protocol { margin-left:16px; }
+  .element-groups summary .count { margin-left:6px;font-weight:400;opacity:.6; }
+  .function-list { max-height:260px;overflow-y:auto;overscroll-behavior:contain; }
+  /* Wide enough for most names, within the window; a longer name takes a second line. */
+  .add-menu.wide { width:min(460px, calc(100vw - var(--menu-left) - 8px)); }
+  /* The whole name, on as many lines as it takes: names of an imported API are long. */
+  .element-groups details .function-list button { overflow-wrap:anywhere;white-space:normal; }
+  .function-filter { width:calc(100% - 32px);margin:2px 8px 4px 24px; }
+  .function-hint { display:block;padding:4px 8px 4px 24px; }
   .flag { display: inline-flex; gap: 1px; flex: none; }
   .flag-inside { display: inline-flex; gap: 2px; flex: none; }
   .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }

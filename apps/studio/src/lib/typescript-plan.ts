@@ -405,6 +405,23 @@ function bodyOf(root: ts.SourceFile, node: OutlineNode): Slot {
   if (ts.isIfStatement(syntax)) throw new Error(UNBRACED);
   throw new Error("Steps cannot be moved into this item. Drop before or after a step instead.");
 }
+/** The virtual user visible from a step's insertion point, including inside nested controllers. */
+export function virtualUserAt(text: string, target: OutlineNode, placement: "before" | "after" | "inside"): string {
+  const root = parse(text, "flow.ts");
+  const slot = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
+  for (let node: ts.Node | undefined = slot.parent; node; node = node.parent) {
+    const flowCallback = (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+      && ts.isCallExpression(node.parent) && name(node.parent.expression) === "flow"
+      && node.parent.arguments[1] === node ? node : undefined;
+    const owner = flowCallback ?? (ts.isFunctionDeclaration(node) && ts.isSourceFile(node.parent) ? node : undefined);
+    if (owner) {
+      const parameter = owner.parameters[0]?.name;
+      if (parameter && ts.isIdentifier(parameter)) return parameter.getText(root);
+      break;
+    }
+  }
+  throw new Error("Give the flow or function a named virtual-user parameter before adding a function call.");
+}
 function controllerBody(syntax: ts.Node, kind: string): Slot | null {
   const block = (found: ts.Node | undefined): Slot | null => found && ts.isBlock(found) ? { parent: found, list: found.statements, index: found.statements.length, array: false } : null;
   const fn = (found: ts.Node | undefined): Slot | null => found && (ts.isArrowFunction(found) || ts.isFunctionExpression(found) || ts.isFunctionDeclaration(found)) ? block(found.body) : null;
