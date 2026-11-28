@@ -18,6 +18,7 @@ pub mod har_project;
 pub mod jmx;
 pub mod k6;
 pub mod neoload;
+pub mod openapi;
 pub(crate) mod percent;
 pub mod recorded;
 pub mod registry;

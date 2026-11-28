@@ -444,6 +444,60 @@ async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImporte
     .map_err(|e| format!("the conversion stopped: {e}"))?
 }
 
+#[derive(serde::Serialize)]
+struct OpenApiImported {
+    /// The project's configuration: the open project's as Studio gave it, or the new one's.
+    path: String,
+    /// The first module of request functions, relative to the project with `/` between its
+    /// parts, when they were added to an open project.
+    module: Option<String>,
+    notes: Vec<String>,
+}
+
+/// Adds the request functions of an OpenAPI or Swagger JSON document, a file or a URL, to the
+/// supplied project, or makes a project of them: beside the file, or for a URL in `folder`.
+#[tauri::command]
+async fn openapi_import(
+    path: String,
+    manifest: Option<String>,
+    folder: Option<String>,
+) -> Result<OpenApiImported, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = Path::new(&path);
+        match manifest {
+            Some(manifest) => {
+                let imported =
+                    bt_import::openapi::project::import_into(source, Path::new(&manifest))?;
+                Ok(OpenApiImported {
+                    path: manifest,
+                    module: imported.modules.first().cloned(),
+                    notes: imported.notes,
+                })
+            }
+            None => {
+                let out = match (bt_import::openapi::project::url(source), folder) {
+                    (Some(_), Some(folder)) => {
+                        let (_, name) = bt_import::openapi::project::names(source);
+                        bt_import::free_folder(Path::new(&folder), &name)
+                    }
+                    (Some(_), None) => {
+                        return Err("Choose a folder for the new project".into());
+                    }
+                    (None, _) => bt_import::folder_beside(source),
+                };
+                let imported = bt_import::openapi::project::import(source, &out)?;
+                Ok(OpenApiImported {
+                    path: imported.config.to_string_lossy().into_owned(),
+                    module: None,
+                    notes: imported.notes,
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("the conversion stopped: {e}"))?
+}
+
 fn convert_jmx(path: &str) -> Result<JmxImported, String> {
     let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
     Ok(JmxImported {
@@ -988,6 +1042,7 @@ fn main() {
             record::record_stop,
             record::record_cancel,
             jmx_import,
+            openapi_import,
             k6_import,
             export_pack,
             translate::translate_script,

@@ -15,6 +15,7 @@
   import { starterLeftovers } from "./lib/starter-leftovers";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
+  import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
@@ -1714,6 +1715,24 @@
     });
   }
 
+  /** Calls one of the project's functions from where the explorer's menu was opened: at the end
+   *  of a flow or a container, or after a step; the function is imported where it is called. */
+  function addFunction(target: OutlineNode, fn: OutlineNode) {
+    return queued(async () => {
+      try {
+        if (target.path[0] !== "@ts") throw new Error("Select a flow or a step to add to.");
+        const file = target.file ?? "", from = fn.file ?? "";
+        await editIn(file, target);
+        // The function's own file as Studio holds it: the flow's when it is the same.
+        const source = from === file ? text : (await projectSources())[from];
+        if (source === undefined) throw new Error(`${from} is not in the project any more. Refresh the outline.`);
+        const added = addFunctionCall(text, outlineText!, target, tsContainer(target) ? "inside" : "after", { name: fn.label, file: from, source }, file);
+        await showStep(added, target, added.kind);
+        message = `Added a call of ${fn.label}`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   /** Adds a step from the explorer: only steps of a TypeScript flow take one. */
   function addProfileCsv(node: OutlineNode) {
     return queued(async () => {
@@ -2384,7 +2403,7 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, OpenAPI, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: () => importJmx() },
     { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
@@ -2588,7 +2607,7 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -2798,12 +2817,12 @@
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
     onClose={() => ((importing = false), (importFrom = null))}
-    onImported={async (imported, importNotes) => {
+    onImported={async (imported, importNotes, functions) => {
       importing = false;
       importFrom = null;
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
-      const file = fileOf(imported);
+      const file = functions ? functions.file : fileOf(imported);
       if (file && plan) {
         await openPath(plan);
         const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
@@ -2813,7 +2832,8 @@
       }
       await collapseFlows();
       notes = importNotes;
-      await offerStarterRemoval();
+      // Request functions (an OpenAPI document) bring no flow or profile: the starter's stay.
+      if (!functions) await offerStarterRemoval();
     }}
   />
 {/if}

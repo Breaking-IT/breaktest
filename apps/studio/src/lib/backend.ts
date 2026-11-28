@@ -177,6 +177,13 @@ export interface Backend {
   /** A NeoLoad project: its .zip export or its .nlp file; converted by the same jmxImport. */
   pickNeoLoad(): Promise<string | null>;
   jmxImport(path: string, manifest?: string): Promise<JmxImported>;
+  /** An OpenAPI 3.x or Swagger 2.0 document, as JSON. */
+  pickOpenApi(): Promise<string | null>;
+  /** Adds the document's operations as request functions to the project of `manifest`
+   *  (`module` is then the first module of them, relative to the project), or makes a project:
+   *  beside the document, or for a URL in `folder`. `source` is a file or an http(s) URL;
+   *  `path` in the answer is the project's configuration. */
+  openapiImport(source: string, manifest?: string, folder?: string): Promise<{ path: string; module: string | null; notes: string[] }>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
@@ -308,6 +315,11 @@ async function tauriBackend(): Promise<Transport> {
       return typeof picked === "string" ? picked : null;
     },
     jmxImport: (path, manifest) => invoke("jmx_import", { path, manifest }),
+    pickOpenApi: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "OpenAPI JSON", extensions: ["json"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    openapiImport: (path, manifest, folder) => invoke("openapi_import", { path, manifest, folder }),
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
@@ -522,6 +534,8 @@ function previewBackend(): Transport {
     k6Import: async () => { throw new Error("k6 conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
     pickNeoLoad: async () => "shop-neoload.zip",
+    pickOpenApi: async () => { throw new Error("Open Studio on your desktop to import a local OpenAPI document."); },
+    openapiImport: async () => { throw new Error("OpenAPI import requires desktop Studio."); },
     jmxImport: async (_source, manifest) => {
       const path = manifest ?? "shop-plan/breaktest.config.ts";
       let module: string | undefined;

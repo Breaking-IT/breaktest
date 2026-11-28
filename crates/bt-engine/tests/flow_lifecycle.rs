@@ -170,18 +170,19 @@ await vu.get('/end');
 
 #[test]
 fn duration_expiry_and_open_arrivals_run_user_teardown() {
-    // The test's duration is the hard stop of both models.
+    // The test's duration is the hard stop of both models. Long enough for a user's setup
+    // to finish on a busy machine, so that its body starts; shorter than the body's pause.
     for (duration, workload) in [
-        ("20ms", json!({"flow": "main"})),
+        ("300ms", json!({"flow": "main"})),
         (
-            "30ms",
+            "400ms",
             json!({"flow": "main", "model": "open", "stages": [{"rate": 100}], "maxUsers": 10}),
         ),
     ] {
         let main = common::module(
             r#"async function main(vu) {
     await vu.get('/body');
-    await vu.sleep('40ms');
+    await vu.sleep('2s');
 }
 main.__options = {
     setup: async (vu) => { await vu.get('/setup'); },
