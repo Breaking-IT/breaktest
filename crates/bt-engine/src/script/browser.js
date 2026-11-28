@@ -30,6 +30,9 @@
             // outside any transaction.
             // and when the last interaction whose entry is still to come started.
             metricPages: new Set(), outside: undefined, announced: undefined,
+            // `block` and `ignore`: the filter of the pages attached last, and in a validation
+            // what was blocked or ignored outside any transaction in this scope.
+            filter: undefined, unowned: undefined, blockedDocument: undefined,
         });
         return s;
     };
@@ -104,7 +107,7 @@
                         // A failed call's error as the flow and its results see it.
                         const failure = message.error && message.error.error;
                         if (failure) {
-                            if (typeof failure.message === "string") failure.message = plain(failure.message);
+                            if (typeof failure.message === "string") failure.message = blockedBy(s, plain(failure.message));
                             if (typeof failure.stack === "string") failure.stack = plain(failure.stack);
                         }
                         try { s.conn.dispatch(message); } catch (e) { log.error("browser: " + plain(e && e.stack || e)); }
@@ -122,6 +125,20 @@
             if (s.pumpRoot === root) s.pumpRoot = null;
         }
     }
+    // A navigation whose document a `block` pattern stopped fails with
+    // `net::ERR_BLOCKED_BY_CLIENT at <url>`: the message names the pattern.
+    const BLOCKED_AT = /net::ERR_BLOCKED_BY_CLIENT at (\S+)/;
+    const blockedBy = (s, message) => {
+        const block = s.filter && s.filter.block;
+        if (!block || !block.length || message.indexOf("ERR_BLOCKED_BY_CLIENT") < 0) return message;
+        const m = BLOCKED_AT.exec(message), url = m && m[1].replace(/[.,;:]$/, "");
+        if (!m) return message;
+        // The URL navigated to, or a redirect of it: the document blocked last.
+        let pattern = capture.matching(block, url.split("#")[0]);
+        if (pattern === undefined) pattern = s.blockedDocument;
+        s.blockedDocument = undefined;
+        return pattern === undefined ? message : message.replace(m[0], m[0] + " (blocked by the browser.block pattern `" + pattern + "`)");
+    };
     const closeSession = (s, reason) => {
         const conn = s.conn;
         s.closed = reason || "the browser connection closed";
@@ -184,7 +201,7 @@
     const metrics = globalThis.__btPageMetrics;
     delete globalThis.__btPageMetrics;
     // `__browserCapture()` flags.
-    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16;
+    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024;
     // The page metrics, one flag each from METRICS on, in this order.
     const METRIC_NAMES = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
     const LIFECYCLE_METRICS = ["FCP", "DOMContentLoaded", "Load"];
@@ -224,6 +241,11 @@
         if (f.parent) f.parent.children--;
         const bodies = f.pending && f.pending.size ? [...f.pending] : undefined;
         const report = f.own && !f.reported && (f.used || f.docFailed !== undefined);
+        // What was blocked or ignored in a transaction that reports nothing else.
+        if (f.filtered && !report && f.own && f.tx >= 0) {
+            try { __browserTxEnd(f.tx, JSON.stringify({filtered: tallied(f.filtered)})); }
+            catch (e) { log.error("browser: " + (e && e.stack || e)); }
+        }
         // What it waits for starts now: the screenshot's call is only queued for the pump.
         const ending = report ? finish(s, f, failed, error, SHOT_TIMEOUT) : f.shooting;
         const entry = f.own && f.used && interacting(s);
@@ -273,7 +295,11 @@
     });
     // A finished record, as the engine takes it, with what it belongs to.
     function emit(s, ps, r, flags) {
-        const sample = r.sample, start = r.start, frame = start.frame;
+        const start = r.start;
+        if (r.blocked !== undefined && ps.inspect) tally(s, start, r.blocked, "blocked");
+        const sample = r.sample;
+        if (!sample) return;
+        const frame = start.frame;
         const current = start.root === s.vu.__scope && !start.root.closed;
         sample.tx = current && frame ? frame.tx : -1;
         sample.retry = current && frame && frame.attempt ? frame.attempt.id : -1;
@@ -295,6 +321,7 @@
                 if (!attempt) s.failedFrames.push(own);
             }
         }
+        if (sample.unrecorded) { s.out.push(sample); return; }
         const inspect = flags & INSPECT || sample.error && flags & ERROR_DETAILS;
         if (!inspect) { s.out.push(sample); return; }
         const d = capture.details(r);
@@ -332,6 +359,7 @@
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
+            if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
         }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
         if (done.length) {
@@ -346,28 +374,237 @@
     // Attaches a CDP session to a page. A page from `newPage` is attached before `newPage`
     // returns, so none of its requests is missed. A page the page opens itself (a popup) is
     // attached when Playwright reports it: the requests it made before that are not seen.
-    const attach = (s, page) => {
+    // With `block` or `ignore` patterns, the page's session also blocks: see `filtering`.
+    // `identity`: the page is to identify as the regular Chrome the browser is (see `identify`).
+    const attach = (s, page, identity) => {
         let attached = s.pages.get(page);
         if (attached) return attached;
         attached = (async () => {
+            const flags = __browserCapture();
+            const filter = flags & FILTER ? filterOf(s) : undefined;
+            // A browser known to have no headless identity needs nothing of it.
+            if (identity && identities.get(identityKey(s)) === null) identity = false;
+            if (!identity && !(flags & (CAPTURE | FILTER))) return;
             const cdp = await page.context().newCDPSession(page);
-            const ps = {cdp, page: capture.page(undefined)};
-            for (const event of capture.EVENTS) cdp.on(event, params => {
-                try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
-            });
-            // In this order: no request is seen before the main frame is known.
-            ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
-            await cdp.send("Network.enable", {...buffers(__browserCapture()), maxPostDataSize: 65536});
-            if (__browserCapture() & INSPECT) await marks(s, ps);
-            if (selectedMetrics(__browserCapture()).length) await measure(s, ps);
-            page.once("close", () => {
-                capture.clear(ps.page);
-                if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
-            });
-        })().catch(e => log.warn("browser: requests of a page are not recorded: " + firstLine(e)));
+            // Side by side with what capture sends, before the page is used.
+            const identified = identity ? identityOf(s, cdp).then(found => found && identify(cdp, found))
+                .catch(e => log.warn("browser: a page keeps the browser's headless identity: " + firstLine(e))) : undefined;
+            if (!(flags & CAPTURE)) {
+                await Promise.all([filtering(s, cdp, filter, false), identified]);
+                return;
+            }
+            await capturing(s, page, cdp, flags, filter);
+            await identified;
+        })().catch(e => log.warn("browser: " + (__browserCapture() & CAPTURE ? "requests of a page are not recorded" : "requests of a page are not blocked") + ": " + firstLine(e)));
         s.pages.set(page, attached);
         return attached;
     };
+    const capturing = async (s, page, cdp, flags, filter) => {
+        const ps = {cdp, page: capture.page(undefined, filter), inspect: !!(flags & INSPECT)};
+        for (const event of capture.EVENTS) cdp.on(event, params => {
+            try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
+        });
+        // In this order: no request is seen before the main frame is known.
+        ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
+        await cdp.send("Network.enable", {...buffers(flags), maxPostDataSize: 65536});
+        if (filter) await filtering(s, cdp, filter, true);
+        if (flags & INSPECT) await marks(s, ps);
+        if (selectedMetrics(flags).length) await measure(s, ps);
+        page.once("close", () => {
+            capture.clear(ps.page);
+            if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
+        });
+    };
+
+    // ---- identity: a headless browser reports the regular Chrome it is ----
+    // Chromium's headless shell names itself `HeadlessChrome` in its user agent and in its
+    // client hints (`Sec-CH-UA`, `navigator.userAgentData`); the same build headed reports
+    // `Chrome/<major>.0.0.0` and the brands `Chromium` and its GREASE brand. A page of a context
+    // without its own `userAgent` gets the headed values, on its DevTools session before it is
+    // used (`Emulation.setUserAgentOverride`, which covers its frames in its own process and its
+    // dedicated workers), and the targets Chromium runs apart from it, out-of-process iframes,
+    // service workers and shared workers, get them as they start: the page's session
+    // auto-attaches to them (non-flat, so they are reached through it) and they wait for them.
+    //
+    // The values come from the browser itself, once per browser and isolate: its user agent
+    // (`Browser.getVersion`); when that names a headless browser, what a document reports of the
+    // platform (`getHighEntropyValues`, which only a secure context has), in a page of a context
+    // of its own at an https URL that never reaches the network (`Fetch.fulfillRequest`).
+    // Undefined while not known, null for a browser that has no headless identity (headed).
+    const identities = new Map();
+    const identityKey = s => s.browser ? s.browser._guid : undefined;
+    const PROBE_URL = "https://identity.bt.invalid/";
+    const PROBE_SCRIPT = `(async () => { const d = navigator.userAgentData; return JSON.stringify({ua: navigator.userAgent,
+        high: d && await d.getHighEntropyValues(["architecture", "bitness", "formFactors", "fullVersionList", "model", "platformVersion", "uaFullVersion", "wow64"])}); })()`;
+    const identityOf = (s, cdp) => {
+        const key = identityKey(s);
+        if (identities.has(key)) return Promise.resolve(identities.get(key));
+        return once(s, "identity", async () => {
+            let found = null;
+            try {
+                const version = cdp ? await cdp.send("Browser.getVersion") : undefined;
+                if (!cdp || /Headless/.test(version && version.userAgent || "")) found = await probe(s);
+            } catch (e) {
+                log.warn("browser: the browser's regular identity is not known, its pages keep its headless one: " + firstLine(e));
+            }
+            identities.set(key, found);
+            return found;
+        });
+    };
+    const probe = async s => {
+        const made = await s.newContext.call(s.browser);
+        try {
+            const page = await made.newPage();
+            const cdp = await made.newCDPSession(page);
+            cdp.on("Fetch.requestPaused", e => {
+                cdp.send("Fetch.fulfillRequest", {requestId: e.requestId, responseCode: 200,
+                    responseHeaders: [{name: "Content-Type", value: "text/html"}], body: ""}).catch(() => {});
+            });
+            await cdp.send("Fetch.enable", {patterns: [{urlPattern: PROBE_URL}]});
+            await cdp.send("Page.navigate", {url: PROBE_URL});
+            const {result} = await cdp.send("Runtime.evaluate", {expression: PROBE_SCRIPT, awaitPromise: true, returnByValue: true});
+            return regular(JSON.parse(result && result.value || "{}"));
+        } finally {
+            made.close().catch(() => {});
+        }
+    };
+    // The brands without the headless one, in the order the headed build lists them: Chromium
+    // orders its brand list by a permutation seeded with the major version, for two brands
+    // (GREASE, Chromium) the GREASE brand last for an odd major and first for an even one.
+    const regularBrands = (list, major) => {
+        const rest = (list || []).filter(b => !/Headless/i.test(b.brand));
+        const chromium = rest.find(b => b.brand === "Chromium"), grease = rest.find(b => b !== chromium);
+        if (rest.length !== 2 || !chromium) return rest;
+        return major % 2 ? [chromium, grease] : [grease, chromium];
+    };
+    // What the headed build reports, from what the headless one does: null when it reports no
+    // headless identity.
+    const regular = seen => {
+        const m = /HeadlessChrome\/(\d+)[\d.]*/.exec(seen.ua || "");
+        const h = seen.high;
+        if (!m || !h) return null;
+        const major = Number(m[1]);
+        const metadata = {
+            brands: regularBrands(h.brands, major), fullVersionList: regularBrands(h.fullVersionList, major),
+            fullVersion: h.uaFullVersion, platform: h.platform, platformVersion: h.platformVersion,
+            architecture: h.architecture, model: h.model, mobile: !!h.mobile, bitness: h.bitness, wow64: !!h.wow64,
+        };
+        if (Array.isArray(h.formFactors)) metadata.formFactors = h.formFactors;
+        return {userAgent: seen.ua.replace(m[0], `Chrome/${major}.0.0.0`), userAgentMetadata: metadata};
+    };
+    // Auto-attaching to what runs apart from the page: dedicated workers take the identity of
+    // their page or frame by themselves and are left out.
+    const AUTO_ATTACH = {autoAttach: true, waitForDebuggerOnStart: true, flatten: false,
+        filter: [{type: "worker", exclude: true}, {type: "browser", exclude: true}, {type: "tab", exclude: true}, {}]};
+    let childMessage = 0;
+    // `channel`: the page's session, or a frame's reached through it (`send`, `on`).
+    const identify = (channel, override) => {
+        const children = new Map();
+        channel.on("Target.attachedToTarget", e => {
+            const sessionId = e.sessionId, type = e.targetInfo && e.targetInfo.type;
+            const send = (method, params) => channel.send("Target.sendMessageToTarget",
+                {sessionId, message: JSON.stringify({id: ++childMessage, method, params})}).catch(() => {});
+            if (type === "iframe") {
+                // A frame in a process of its own: its own frames and workers too.
+                const handlers = new Map();
+                const child = {send, on: (event, fn) => handlers.set(event, [...(handlers.get(event) || []), fn]), handlers};
+                children.set(sessionId, child);
+                identify(child, override).catch(() => {});
+            } else {
+                send("Network.setUserAgentOverride", override);
+            }
+            send("Runtime.runIfWaitingForDebugger", {});
+        });
+        channel.on("Target.detachedFromTarget", e => { children.delete(e.sessionId); });
+        channel.on("Target.receivedMessageFromTarget", e => {
+            const child = children.get(e.sessionId);
+            if (!child) return;
+            let message;
+            try { message = JSON.parse(e.message); } catch (_) { return; }
+            for (const fn of message.method && child.handlers.get(message.method) || []) {
+                try { fn(message.params); } catch (error) { log.error("browser: " + message.method + ": " + (error && error.stack || error)); }
+            }
+        });
+        return Promise.all([channel.send("Emulation.setUserAgentOverride", override), channel.send("Target.setAutoAttach", AUTO_ATTACH)]);
+    };
+    // `context.request` (Playwright's API client) sends the user agent its pages send; without
+    // one it would send the browser's own.
+    const identifyRequests = (s, context) => {
+        const request = context.request;
+        if (!request || typeof request._innerFetch !== "function") return;
+        const inner = request._innerFetch;
+        request._innerFetch = async function (options = {}) {
+            const found = await identityOf(s);
+            if (found) {
+                const headers = options.headers || (options.request ? options.request.headers() : undefined) || {};
+                if (!Object.keys(headers).some(name => name.toLowerCase() === "user-agent")) {
+                    options = {...options, headers: {...headers, "user-agent": found.userAgent}};
+                }
+            }
+            return inner.call(this, options);
+        };
+    };
+    // ---- block and ignore ----
+    // The flow's patterns, compiled by the engine (`__browserOptions().filter`), with their
+    // regular expressions made here once per page.
+    const filterOf = s => {
+        const raw = JSON.parse(__browserOptions()).filter;
+        if (!raw) return undefined;
+        const compile = list => list.map(f => ({...f, regex: new RegExp(f.regex)}));
+        return s.filter = {block: compile(raw.block), ignore: compile(raw.ignore)};
+    };
+    // Blocking on a page's session, in place before `newPage` returns. Chromium blocks by
+    // itself what `Network.setBlockedURLs` takes (host patterns, without a round trip), but
+    // only subresources and only with the Network domain on. Everything else, documents among
+    // them (pages and frames), is paused by `Fetch.enable` patterns that match at least what
+    // the pattern does and checked here exactly: blocked (`BlockedByClient`) or let through.
+    // `network`: the Network domain is on (`capture`). Chromium blocks a redirect's target as
+    // the request it is.
+    const filtering = async (s, cdp, filter, network) => {
+        const block = filter && filter.block;
+        if (!block || !block.length) return;
+        const native = network ? block.filter(f => f.chromium) : [];
+        const patterns = [];
+        for (const f of block) {
+            const documentOnly = native.includes(f);
+            for (const urlPattern of f.fetch) patterns.push(documentOnly
+                ? {urlPattern, resourceType: "Document", requestStage: "Request"}
+                : {urlPattern, requestStage: "Request"});
+        }
+        cdp.on("Fetch.requestPaused", e => {
+            const pattern = capture.matching(block, e.request.url), blocked = pattern !== undefined;
+            // For the message of a navigation that fails with it (a redirect's target).
+            if (blocked && e.resourceType === "Document") s.blockedDocument = pattern;
+            const call = blocked
+                ? cdp.send("Fetch.failRequest", {requestId: e.requestId, errorReason: "BlockedByClient"})
+                : cdp.send("Fetch.continueRequest", {requestId: e.requestId});
+            // A page that closed meanwhile has no request to go on with.
+            call.catch(() => {});
+        });
+        const calls = [cdp.send("Fetch.enable", {patterns})];
+        if (native.length) calls.push(cdp.send("Network.setBlockedURLs", {urlPatterns: native.map(f => ({urlPattern: f.chromium, block: true}))}));
+        await Promise.all(calls);
+    };
+    // A validation counts what was blocked and ignored per pattern, under the transaction the
+    // request started in, or the scope's when it started in none.
+    const tally = (s, start, pattern, how) => {
+        if (!start || start.root !== s.vu.__scope) return;
+        let f = start.frame;
+        while (f && !f.own) f = f.parent;
+        const counts = f && !f.closed ? f.filtered || (f.filtered = new Map())
+            : s.unowned && s.unowned.root === start.root ? s.unowned.counts
+            : (s.unowned = {root: start.root, counts: new Map()}).counts;
+        let c = counts.get(pattern);
+        if (!c) {
+            // Listed as the settings list them: block patterns, then ignore patterns.
+            const all = s.filter ? [...s.filter.block, ...s.filter.ignore] : [];
+            counts.set(pattern, c = {pattern, blocked: 0, ignored: 0, order: all.findIndex(f => f.pattern === pattern)});
+        }
+        c[how]++;
+    };
+    const tallied = counts => [...counts.values()].sort((a, b) => a.order - b.order)
+        .map(({pattern, blocked, ignored}) => ({pattern, blocked, ignored}));
+
     // A validation shows DOMContentLoaded and load of each main document on the waterfall
     // of the transaction the document started in, on Chromium's clock moved to its wall clock.
     const MARKS = {"Page.domContentEventFired": "domContentLoaded", "Page.loadEventFired": "load"};
@@ -502,21 +739,37 @@
 
     // Every context the user makes, its own from `vu.page()` and those from
     // `vu.browser().newContext()`, has its pages attached.
-    const watch = (s, context) => {
-        if (!(__browserCapture() & CAPTURE)) return;
-        context.on("page", page => { attach(s, page); });
+    // `identity`: its pages identify as the regular Chrome the browser is.
+    const watch = (s, context, identity) => {
+        if (identity) identifyRequests(s, context);
+        if (!identity && !(__browserCapture() & (CAPTURE | FILTER))) return;
+        // A page the page opened itself (a popup) reaches the flow (`page` and `popup` events,
+        // `context.pages()`) once it is attached, so what the flow does with it has its identity,
+        // capture and blocking; what it did before that is not covered.
+        const onPage = context._onPage;
+        if (typeof onPage === "function") {
+            context._onPage = function (page) {
+                attach(s, page, identity).then(() => { if (!page.isClosed()) onPage.call(this, page); });
+            };
+        } else {
+            context.on("page", page => { attach(s, page, identity); });
+        }
         const newPage = context.newPage;
         context.newPage = async function (...args) {
             const made = await newPage.apply(this, args);
-            await attach(s, made);
+            await attach(s, made, identity);
             return made;
         };
     };
     const instrument = (s, browser) => {
         const newContext = browser.newContext;
+        // Unwrapped, for the identity probe's own context.
+        s.newContext = newContext;
         browser.newContext = async function (...args) {
             const made = await newContext.apply(this, args);
-            watch(s, made);
+            // The setting in force, unless the context has a user agent of its own.
+            const options = args[0];
+            watch(s, made, JSON.parse(__browserOptions()).identity === true && !(options && options.userAgent));
             return made;
         };
     };
@@ -541,6 +794,9 @@
     const SHOT_TIMEOUT = 5000;
     // After the error policy ended the scope: within the 5 s the stopping flow is given.
     const HELD_SHOT_TIMEOUT = 4000;
+    // A failed transaction's page title and text, in a validation: each call's limit, and how
+    // many characters of the text.
+    const PAGE_TIMEOUT = 1000, PAGE_TEXT = 2000;
     // Whether `error` is reported for the first time in this scope; it is from now on.
     const claim = (s, error) => {
         const r = s.reported || (s.reported = {objects: new WeakSet(), values: new Set()});
@@ -571,10 +827,11 @@
         // A failed main document came first: the rest of the transaction ran on its page.
         if (f.docFailed !== undefined) message = f.docFailed.message;
         const shot = __browserShots(message !== undefined);
-        if (message === undefined && shot === undefined) return undefined;
+        if (message === undefined && shot === undefined && !f.filtered) return undefined;
         const scope = f.root;
         return (async () => {
             const record = {};
+            if (f.filtered) record.filtered = tallied(f.filtered);
             const page = userPage(s);
             if (message !== undefined) {
                 record.message = message;
@@ -588,6 +845,14 @@
                     record.mimeType = "image/" + options.type;
                     record.show = !!options.show;
                 } catch (e) { log.warn("browser: no screenshot of the page: " + firstLine(e)); }
+                // A validation shows what the failed step left on screen: the page's title and
+                // the start of its visible text (a login, error or firewall page says so).
+                if (message !== undefined && options.show) {
+                    try { record.title = await withTimeout(page.title(), PAGE_TIMEOUT, "title"); } catch (_) {}
+                    try {
+                        record.text = await withTimeout(page.evaluate(max => (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, max), PAGE_TEXT), PAGE_TIMEOUT, "page text");
+                    } catch (_) {}
+                }
             }
             // A scope that ended meanwhile has its transactions recorded already.
             if (scope === s.vu.__scope) __browserTxEnd(f.tx, JSON.stringify(record));
@@ -666,6 +931,18 @@
         page: entry("page", page),
         browserContext: entry("browserContext", context),
         browser: entry("browser", connect),
+        // The user's HTTP cookies (from `vu.get` and its relatives) into its browser context,
+        // and back; each returns how many cookies it copied.
+        cookiesToBrowser: entry("cookiesToBrowser", async s => {
+            const made = await context(s);
+            const cookies = JSON.parse(__cookie(3));
+            if (cookies.length) await made.addCookies(cookies);
+            return cookies.length;
+        }),
+        cookiesFromBrowser: entry("cookiesFromBrowser", async s => {
+            const cookies = await (await context(s)).cookies();
+            return __cookie(4, JSON.stringify(cookies));
+        }),
         close(vu) {
             const s = sessions.get(vu);
             if (!s) return;
@@ -675,6 +952,11 @@
             // What the scope left open ends with it; a body still being fetched is not waited
             // for (its timeout was one of the timers), and a request still under way is
             // recorded, without a transaction, if it finishes in a later scope.
+            if (s.unowned && s.unowned.counts.size) {
+                const parts = tallied(s.unowned.counts).map(c => [c.blocked && `blocked ${c.blocked}`, c.ignored && `ignored ${c.ignored}`].filter(Boolean).join(", ") + ` (${c.pattern})`);
+                log.info("browser: outside any transaction: " + parts.join("; "));
+            }
+            s.unowned = undefined;
             s.frames.clear();
             s.fetching.clear();
             s.failedFrames = [];

@@ -49,6 +49,16 @@ async fn configuration_check(
         .map_err(|e| e.to_string())?
 }
 
+/// The browser settings' `block` and `ignore` patterns as `bt check` reads them: for each, why
+/// it is not a valid pattern, or none. The profile form checks a pattern as it is typed.
+#[tauri::command]
+fn browser_pattern_check(patterns: Vec<String>) -> Vec<Option<String>> {
+    patterns
+        .iter()
+        .map(|pattern| bt_plan::url_pattern::UrlPattern::parse(pattern).err())
+        .collect()
+}
+
 /// Reads one of a project's files to edit it.
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
@@ -577,6 +587,7 @@ fn start(
     run_name: Option<String>,
     description: Option<String>,
     headed: Option<bool>,
+    viewport: Option<String>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -634,6 +645,10 @@ fn start(
     }
     if validate && headed == Some(true) {
         command.arg("--headed");
+    }
+    // The validation toolbar's resolution: for this run only, never a load run's.
+    if validate && let Some(size) = viewport.filter(|size| !size.is_empty()) {
+        command.arg(format!("--viewport={size}"));
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -980,6 +995,7 @@ fn main() {
             bridge::chat::agent_new_chat,
             bridge::chat::agent_stop,
             configuration_check,
+            browser_pattern_check,
             browser_support::browser_status,
             browser_support::browser_install,
             browser_support::browser_install_cancel,
@@ -1047,6 +1063,38 @@ fn main() {
                 app.state::<bridge::Bridge>().cleanup();
             }
         });
+}
+
+#[cfg(test)]
+mod browser_pattern_tests {
+    use super::browser_pattern_check;
+
+    /// The same answers as `bt check`: its own table of malformed patterns, and good ones.
+    #[test]
+    fn patterns_are_checked_as_bt_check_reads_them() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../crates/bt-plan/tests/url-patterns.json"
+        ))
+        .unwrap();
+        for case in table["malformed"].as_array().unwrap() {
+            let pattern = case["pattern"].as_str().unwrap();
+            let [answer] = browser_pattern_check(vec![pattern.into()])
+                .try_into()
+                .unwrap();
+            let message = answer.unwrap_or_else(|| panic!("`{pattern}` passed"));
+            assert!(
+                message.contains(case["says"].as_str().unwrap()),
+                "{pattern}: {message}"
+            );
+        }
+        let good: Vec<String> = table["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["pattern"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(browser_pattern_check(good).iter().all(Option::is_none));
+    }
 }
 
 #[cfg(test)]

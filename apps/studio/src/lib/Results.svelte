@@ -499,6 +499,13 @@
                     <p class="timing-note dim">Measured in the browser bt drives: times from the navigation's start; CLS and INP once the page load is final. Comparable between runs on the same setup, not a measure of real users' devices.</p>
                   {/if}
                 {/if}
+                {#if detail.kind === 'transaction' && detail.filtered?.length}
+                  <h5>Blocked and ignored requests</h5>
+                  <table class="response-stats filtered"><thead><tr><th scope="col">Pattern</th><th scope="col">Blocked</th><th scope="col">Ignored</th></tr></thead><tbody>
+                    {#each detail.filtered as count (count.pattern)}<tr><th scope="row"><code>{count.pattern}</code></th><td>{count.blocked}</td><td>{count.ignored}</td></tr>{/each}
+                  </tbody></table>
+                  <p class="timing-note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
+                {/if}
                 {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}

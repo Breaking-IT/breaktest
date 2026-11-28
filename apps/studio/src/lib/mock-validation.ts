@@ -4,7 +4,8 @@
 // `browser` (`?stream=<requests>&browser`) it is a browser flow's: page loads with resource
 // types, a 304 revalidation, requests that finish after their transaction, page-load marks, page
 // metrics (FCP, LCP, DOMContentLoaded, Load, CLS of each page load, the INP of a click without
-// a navigation), a screenshot of each transaction and a failed one.
+// a navigation), a screenshot of each transaction, requests blocked and ignored by the browser
+// settings (counted on their transaction, no rows) and a failed one.
 
 import type { EngineEvent, Sample, Screenshot } from "./backend.ts";
 
@@ -131,11 +132,11 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     metric(shop, "DOMContentLoaded", 84, s),
     metric(shop, "FCP", 62, s),
     request(shop, "GET", "/api/cart", "xhr", s + 86, 19),
-    request(shop, "POST", "analytics.example.org/collect?tid=UA-0000&cid=55", "fetch", s + 90, 12, { status: 204, responseBody: null }),
     metric(shop, "LCP", 96, s, { url: `${origin}/img/hero.jpg`, element: "img.hero" }),
     mark(shop, "load", s + 131),
     metric(shop, "Load", 131, s),
-    transaction(shop, 136, { screenshot: MOCK_SCREENSHOT }),
+    // Its analytics beacon is ignored and two ad requests are blocked: counts, not rows.
+    transaction(shop, 136, { screenshot: MOCK_SCREENSHOT, filtered: [{ pattern: "*.doubleclick.net", blocked: 2, ignored: 0 }, { pattern: "**/collect?*", blocked: 0, ignored: 1 }] }),
     // Late: they finish after the transaction's event, and belong to it all the same.
     request(shop, "GET", "/img/lazy/product-teaser-1.jpg", "image", s + 128, 64),
     request(shop, "GET", "/img/lazy/product-teaser-2.jpg", "image", s + 129, 71),

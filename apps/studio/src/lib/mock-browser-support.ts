@@ -6,7 +6,7 @@ import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import type { InstallEvent } from "./backend.ts";
 
 export const BROWSER_SUPPORT = new URLSearchParams(globalThis.location?.search ?? "").get("browserSupport");
-export const PREVIEW_BROWSER_USE: BrowserUse = { flows: ["flows/browse.ts#browse"], tests: ["load"] };
+export const PREVIEW_BROWSER_USE: BrowserUse = { flows: ["flows/shop-browser.ts#shopBrowser"], tests: ["load"] };
 
 const ROOT = "~/.bt/browser", SHELL = `${ROOT}/ms-playwright/chromium_headless_shell-1208`, CHROMIUM = `${ROOT}/ms-playwright/chromium-1208`;
 

@@ -52,6 +52,9 @@ pub(super) struct BrowserRequest {
     pub parent: Option<String>,
     /// It started in an earlier flow scope of the user: `tx` and `retry` are -1.
     pub stale: bool,
+    /// Not recorded: a main document a `block` or `ignore` pattern matched, which failed. Only
+    /// its failure counts, as a failed page load.
+    pub unrecorded: bool,
     // What inspection shows: present in a validation run, and for a failed request when a
     // sink keeps error details.
     pub request_headers: Option<String>,
@@ -116,6 +119,13 @@ pub(super) struct BrowserTxEnd {
     pub mime_type: String,
     /// A validation run's event shows the screenshot.
     pub show: bool,
+    /// In a validation run: what `block` and `ignore` patterns kept out of the transaction,
+    /// as `[{ pattern, blocked, ignored }]`.
+    pub filtered: Option<serde_json::Value>,
+    /// In a validation run, of a failed transaction: the page's title and the start of its
+    /// visible text.
+    pub title: Option<String>,
+    pub text: Option<String>,
 }
 
 /// A validation event shows a screenshot's image up to this size; a larger one only by its size.
@@ -147,6 +157,20 @@ impl BrowserTxEnd {
             self.mime_type = later.mime_type;
             self.show = later.show;
         }
+        if later.filtered.is_some() {
+            self.filtered = later.filtered;
+        }
+        if later.title.is_some() || later.text.is_some() {
+            self.title = later.title;
+            self.text = later.text;
+        }
+    }
+
+    /// What a validation run's event shows of the page a failed transaction left: `{ title,
+    /// text }`, the text cut at 2000 characters by the glue.
+    pub(super) fn page(&self) -> Option<serde_json::Value> {
+        (self.title.is_some() || self.text.is_some())
+            .then(|| serde_json::json!({"title": self.title, "text": self.text}))
     }
 
     /// The error detail of the failed transaction, with the screenshot unless the event shows it.

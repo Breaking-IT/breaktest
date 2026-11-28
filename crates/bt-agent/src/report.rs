@@ -1,0 +1,862 @@
+//! What happened in a validation, in one bounded answer: the outcome, every error with its
+//! cause (script errors with their source line, failed transactions with the page they left,
+//! failed requests with their exchange), the transactions with their request counts, and the
+//! engine log. The same shape for a run the agent started and for the one Studio shows.
+//!
+//! Shape (`run_status`, `validate` with `wait`; documented in the guide):
+//! `{source, state, exit, outcome, counts, errors[], moreErrors?, transactions[],
+//!   moreTransactions?, log[], moreLog?, summary?, unfinishedRequest?, captureLimits?, trimmed?,
+//!   next}`. `errors[]` entries have a `kind`: `script` (message, flow, transaction, location
+//! {file, line, code}), `transaction` (error, url, flow, location?, page {title, text},
+//! screenshot {path, width, height} | {note}), `request` (method, url, status, error, ms,
+//! flow, transaction, and for the first ones requestHeaders, responseHeaders, responseBody
+//! {text, totalBytes, more}), `engine` (an error line of the run's log). Every entry that is an
+//! event has its `index` for `run_event`.
+
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The answer is kept under this many bytes: details go first, the errors' lines last.
+pub const REPORT_BYTES: usize = 24 * 1024;
+/// Errors listed; failed requests whose headers and body excerpt are shown.
+const ERRORS: usize = 20;
+const DETAILED: usize = 3;
+const TRANSACTIONS: usize = 40;
+const LOG_LINES: usize = 40;
+
+fn short(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes)", &text[..end], text.len())
+}
+
+/// A log line's level: a diagnostic's severity, else what the line says of itself.
+pub fn level(event: &Value) -> &'static str {
+    if event["type"] == "diagnostic" {
+        return match event["severity"].as_str() {
+            Some("warning" | "warn") => "warn",
+            Some("info") => "info",
+            _ => "error",
+        };
+    }
+    if let Some(level) = event["level"].as_str() {
+        return match level {
+            "error" => "error",
+            "warn" => "warn",
+            _ => "info",
+        };
+    }
+    let message = event["message"].as_str().unwrap_or("").to_ascii_lowercase();
+    let message = message.trim_start();
+    if message.starts_with("[error]")
+        || message.starts_with("error")
+        || message.contains(": error:")
+        || message.contains("panicked")
+    {
+        "error"
+    } else if message.starts_with("[warn")
+        || message.starts_with("warn")
+        || message.contains(": warning:")
+    {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
+/// Whether an event is a line of the run's log.
+pub fn is_log(event: &Value) -> bool {
+    !matches!(
+        event["type"].as_str(),
+        Some(
+            "sample"
+                | "tick"
+                | "requestStart"
+                | "summary"
+                | "flow"
+                | "browserMark"
+                | "held"
+                | "paused"
+                | "resumed"
+        )
+    ) && event["message"].is_string()
+}
+
+/// The log line of an event: `level: [name: ]message`.
+pub fn log_line(event: &Value, max: usize) -> String {
+    let message = event["message"].as_str().unwrap_or("");
+    let message = match event["name"].as_str() {
+        Some(name) if event["type"] == "diagnostic" => format!("{name}: {message}"),
+        _ => message.to_owned(),
+    };
+    format!("{}: {}", level(event), short(message.trim_end(), max))
+}
+
+/// The run's log, bounded: every error line (up to `max`), then the latest other lines while
+/// they fit, in run order. Returns the lines and how many were left out.
+fn log(events: &[Value], max: usize, quiet: bool) -> (Vec<String>, usize) {
+    let lines: Vec<(usize, &Value)> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_log(e))
+        .filter(|(_, e)| !quiet || level(e) != "info")
+        .collect();
+    let errors = lines.iter().filter(|(_, e)| level(e) == "error").count();
+    let mut room = max.saturating_sub(errors.min(max));
+    let mut keep = vec![false; lines.len()];
+    let mut kept_errors = 0;
+    for (i, (_, e)) in lines.iter().enumerate() {
+        if level(e) == "error" && kept_errors < max {
+            keep[i] = true;
+            kept_errors += 1;
+        }
+    }
+    for (i, _) in lines.iter().enumerate().rev() {
+        if room == 0 {
+            break;
+        }
+        if !keep[i] {
+            keep[i] = true;
+            room -= 1;
+        }
+    }
+    let shown: Vec<String> = lines
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|((_, e), _)| log_line(e, 600))
+        .collect();
+    let left = lines.len() - shown.len();
+    (shown, left)
+}
+
+fn is_request(event: &Value) -> bool {
+    event["type"] == "sample" && !matches!(event["kind"].as_str(), Some("transaction" | "custom"))
+}
+fn failed(event: &Value) -> bool {
+    event["type"] == "sample" && event["ok"] == false
+}
+fn transaction(event: &Value) -> bool {
+    event["type"] == "sample" && event["kind"] == "transaction"
+}
+
+/// Where the project's source says an error was thrown: the `    at path:line` line the engine
+/// adds to a script error. Returns the message without it, and the place.
+pub fn split_location(message: &str) -> (String, Option<(String, u64)>) {
+    let trimmed = message.trim_end();
+    if let Some((rest, last)) = trimmed.rsplit_once('\n')
+        && let Some(place) = last.trim().strip_prefix("at ")
+        && let Some((file, line)) = place.rsplit_once(':')
+        && let Ok(line) = line.parse::<u64>()
+        && !file.contains(' ')
+    {
+        return (rest.trim_end().to_owned(), Some((file.to_owned(), line)));
+    }
+    (trimmed.to_owned(), None)
+}
+
+/// What the report knows beyond the events: the project folder, to read the line an error
+/// points at, and where to write screenshots of failed transactions (none for Studio's run,
+/// whose snapshot has no image bytes).
+pub struct Context<'a> {
+    pub project: Option<&'a Path>,
+    pub screenshots: Option<&'a Path>,
+}
+
+fn location(context: &Context, file: &str, line: u64) -> Value {
+    let mut out = json!({"file":file,"line":line});
+    if let Some(project) = context.project
+        && !file.split('/').any(|part| part == "..")
+        && let Ok(text) = std::fs::read_to_string(project.join(file))
+        && let Some(code) = text.lines().nth(line.saturating_sub(1) as usize)
+    {
+        out["code"] = short(code.trim(), 200).into();
+    }
+    out
+}
+
+/// The flow an event belongs to: its own `flowName`, else the last flow the run announced.
+fn flows(events: &[Value]) -> Vec<Value> {
+    let mut current = Value::Null;
+    events
+        .iter()
+        .map(|e| {
+            if e["type"] == "flow" {
+                current = e["name"].clone();
+            }
+            if e["flowName"].is_string() {
+                e["flowName"].clone()
+            } else {
+                current.clone()
+            }
+        })
+        .collect()
+}
+
+/// Decodes standard base64 (a screenshot's `base64`).
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return None,
+        } as u32;
+        bits = bits << 6 | value;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A failed transaction's screenshot, as a file the agent can open: written to `dir` as
+/// `<index>.<ext>`. Never the image bytes themselves.
+fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
+    let mut out = json!({"width":shot["width"],"height":shot["height"]});
+    let ext = if shot["mimeType"] == "image/png" {
+        "png"
+    } else {
+        "jpg"
+    };
+    match (context.screenshots, shot["base64"].as_str()) {
+        (Some(dir), Some(data)) => {
+            let path = dir.join(format!("{index}.{ext}"));
+            match base64(data).map(|bytes| {
+                std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
+            }) {
+                Some(Ok(())) => out["path"] = path.to_string_lossy().into_owned().into(),
+                _ => out["note"] = "the screenshot could not be written".into(),
+            }
+        }
+        (None, _) => {
+            out["note"] =
+                "Studio shows this screenshot in its validation window; its image is not passed to the agent"
+                    .into()
+        }
+        (Some(_), None) => out["note"] = "the screenshot was larger than 1 MiB and not kept".into(),
+    }
+    out
+}
+
+/// The report of a validation's events. `state` is running, draining or finished; `exit` the
+/// process's exit, when it has one.
+pub fn report(
+    events: &[Value],
+    source: &str,
+    state: &str,
+    exit: &Option<String>,
+    limits: Option<Value>,
+    context: &Context,
+) -> Value {
+    let flow_of = flows(events);
+    let requests = events.iter().filter(|e| is_request(e)).count();
+    let requests_failed = events.iter().filter(|e| is_request(e) && failed(e)).count();
+    let transactions = events.iter().filter(|e| transaction(e)).count();
+    let transactions_failed = events
+        .iter()
+        .filter(|e| transaction(e) && failed(e))
+        .count();
+    let diagnostics: Vec<usize> = (0..events.len())
+        .filter(|&i| events[i]["type"] == "diagnostic" && level(&events[i]) == "error")
+        .collect();
+
+    // Script errors go with the failed transaction they belong to: the browser error a
+    // transaction already reports (the diagnostic adds where it was thrown), else the next
+    // failed transaction without an error of its own.
+    let mut paired: Vec<Option<(String, Option<(String, u64)>)>> = vec![None; events.len()];
+    let mut standalone = Vec::new();
+    for &d in &diagnostics {
+        let (message, place) = split_location(events[d]["message"].as_str().unwrap_or(""));
+        let first = |e: &Value| {
+            e["error"]
+                .as_str()
+                .and_then(|t| t.lines().next())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        let same = (0..events.len()).find(|&t| {
+            transaction(&events[t])
+                && failed(&events[t])
+                && paired[t].is_none()
+                && first(&events[t]).is_some_and(|line| message.contains(&line))
+        });
+        let without = || {
+            (0..events.len()).find(|&t| {
+                transaction(&events[t])
+                    && failed(&events[t])
+                    && paired[t].is_none()
+                    && first(&events[t]).is_none()
+                    && events[t]["error"].as_str().is_none_or(str::is_empty)
+            })
+        };
+        match same.or_else(without) {
+            Some(t) => paired[t] = Some((message, place)),
+            None => standalone.push((d, message, place)),
+        }
+    }
+
+    let mut errors = Vec::new();
+    let mut detailed = 0;
+    for (i, e) in events.iter().enumerate() {
+        if transaction(e) && failed(e) {
+            let own = e["error"].as_str().filter(|t| !t.is_empty());
+            match (&paired[i], own) {
+                (Some((message, place)), None) => {
+                    let mut entry = json!({"kind":"script","index":i,"flow":flow_of[i],"transaction":e["name"],"message":short(message, 1500)});
+                    if let Some((file, line)) = place {
+                        entry["location"] = location(context, file, *line);
+                    }
+                    errors.push(entry);
+                }
+                // A transaction that failed with a failure inside it, which is listed.
+                (None, None)
+                    if events[..i]
+                        .iter()
+                        .any(|c| failed(c) && c["transaction"] == e["name"]) => {}
+                _ => {
+                    let mut entry = json!({"kind":"transaction","index":i,"flow":flow_of[i],"name":e["name"],"error":own.map(|t| short(t, 1500)),"ms":e["ms"]});
+                    if let Some(Some((file, line))) = paired[i].as_ref().map(|(_, p)| p) {
+                        entry["location"] = location(context, file, *line);
+                    }
+                    if e["protocol"] == "browser" || e["screenshot"].is_object() {
+                        let mut page = json!({"url":e["url"]});
+                        if let Some(p) = e["page"].as_object() {
+                            page["title"] = p.get("title").cloned().unwrap_or(Value::Null);
+                            if let Some(text) = p.get("text").and_then(Value::as_str) {
+                                page["text"] = short(text, 1000).into();
+                            }
+                        }
+                        entry["page"] = page;
+                        if e["screenshot"].is_object() {
+                            entry["screenshot"] = screenshot(context, i, &e["screenshot"]);
+                        }
+                    } else if !e["url"].is_null() {
+                        entry["url"] = e["url"].clone();
+                    }
+                    if transaction_requests(events, e).0 == 0 {
+                        entry["note"] = "no request was sent in this transaction".into();
+                    }
+                    errors.push(entry);
+                }
+            }
+        } else if is_request(e) && failed(e) {
+            let mut entry = crate::results::line(i, e);
+            if let Some(o) = entry.as_object_mut() {
+                o.remove("type");
+                o.remove("ok");
+            }
+            entry["kind"] = "request".into();
+            entry["flow"] = flow_of[i].clone();
+            if detailed < DETAILED {
+                detailed += 1;
+                for k in ["requestHeaders", "responseHeaders"] {
+                    if let Some(h) = e[k].as_str().filter(|h| !h.is_empty()) {
+                        entry[k] = short(h, 1500).into();
+                    }
+                }
+                if let Some(b) = e["requestBody"].as_str().filter(|b| !b.is_empty()) {
+                    entry["requestBody"] = short(b, 500).into();
+                }
+                if let Some(b) = e["responseBody"].as_str() {
+                    let mut body = json!({"text":short(b, 1500),"totalBytes":b.len()});
+                    if b.len() > 1500 {
+                        body["more"] = true.into();
+                    }
+                    entry["responseBody"] = body;
+                }
+            }
+            errors.push(entry);
+        }
+    }
+    for (d, message, place) in standalone {
+        let mut entry =
+            json!({"kind":"script","index":d,"flow":flow_of[d],"message":short(&message, 1500)});
+        if let Some((file, line)) = place {
+            entry["location"] = location(context, &file, line);
+        }
+        errors.push(entry);
+    }
+    // A run that ended in an error of its own (the project does not check, the browser did not
+    // start): its error lines are its errors.
+    if events.iter().all(|e| e["type"] != "sample") {
+        for (i, e) in events.iter().enumerate() {
+            if is_log(e) && e["type"] != "diagnostic" && level(e) == "error" {
+                errors.push(json!({"kind":"engine","index":i,"message":short(e["message"].as_str().unwrap_or(""), 1500)}));
+            }
+        }
+    }
+    errors.sort_by_key(|e| e["index"].as_u64().unwrap_or(0));
+    let more_errors = errors.len().saturating_sub(ERRORS);
+    errors.truncate(ERRORS);
+
+    let tx_lines: Vec<Value> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| transaction(e))
+        .map(|(i, e)| {
+            let (count, failed_count) = transaction_requests(events, e);
+            let mut line = json!({"index":i,"flow":flow_of[i],"name":e["name"],"ok":e["ok"],"ms":e["ms"].as_f64().map(|ms| (ms * 10.0).round() / 10.0),"requests":count});
+            if failed_count > 0 {
+                line["requestsFailed"] = failed_count.into();
+            }
+            if !e["transaction"].is_null() {
+                line["parent"] = e["transaction"].clone();
+            }
+            line
+        })
+        .collect();
+    let more_tx = tx_lines.len().saturating_sub(TRANSACTIONS);
+    let tx_lines: Vec<Value> = tx_lines.into_iter().take(TRANSACTIONS).collect();
+
+    let passed = errors.is_empty() && exit.as_deref().is_none_or(|e| e.contains("exit status: 0"));
+    let outcome = if state == "running" || state == "draining" {
+        "running"
+    } else if passed {
+        "passed"
+    } else {
+        "failed"
+    };
+    let (log_lines, more_log) = log(events, LOG_LINES, outcome == "passed");
+    let mut out = json!({
+        "source":source,"state":state,"exit":exit,"outcome":outcome,
+        "counts":{"events":events.len(),"requests":requests,"requestsFailed":requests_failed,"transactions":transactions,"transactionsFailed":transactions_failed,"scriptErrors":diagnostics.len()},
+    });
+    if !errors.is_empty() {
+        out["errors"] = json!(errors);
+    }
+    if more_errors > 0 {
+        out["moreErrors"] = more_errors.into();
+    }
+    out["transactions"] = json!(tx_lines);
+    if more_tx > 0 {
+        out["moreTransactions"] = more_tx.into();
+    }
+    if !log_lines.is_empty() {
+        out["log"] = json!(log_lines);
+    }
+    if more_log > 0 {
+        out["moreLog"] = more_log.into();
+    }
+    if let Some(summary) = events.iter().rev().find(|e| e["type"] == "summary") {
+        out["summary"] = json!({"requests":summary["requests"],"errors":summary["errors"],"scriptErrors":summary["scriptErrors"],"seconds":summary["seconds"]});
+    }
+    if let Some(limits) = limits {
+        out["captureLimits"] = limits;
+    }
+    if let Some(unfinished) = unfinished(events)
+        && state != "running"
+    {
+        out["unfinishedRequest"] = unfinished;
+    }
+    out["next"] = json!(match outcome {
+        "running" => "Still running: call run_status again (it stays short).",
+        "passed" =>
+            "Passed. run_events lists the requests (transaction: <name> for one transaction's waterfall); run_event {index} reads one.",
+        _ =>
+            "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log; open a screenshot `path` if you can read images.",
+    });
+    fit(out)
+}
+
+/// How many requests (and failed ones) ran in transaction `tx`.
+fn transaction_requests(events: &[Value], tx: &Value) -> (usize, usize) {
+    let id = &tx["transactionId"];
+    let of = |e: &&Value| {
+        is_request(e)
+            && if id.is_string() {
+                e["transactionId"] == *id
+            } else {
+                e["transaction"] == tx["name"]
+            }
+    };
+    let all = events.iter().filter(of).count();
+    let bad = events.iter().filter(of).filter(|e| failed(e)).count();
+    (all, bad)
+}
+
+/// A request announced but never finished: what the run was doing when it ended.
+fn unfinished(events: &[Value]) -> Option<Value> {
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        match e["type"].as_str() {
+            Some("requestStart") => open.push((i, e["name"].as_str().unwrap_or("").to_owned())),
+            Some("sample") if is_request(e) => {
+                if let Some(at) = open
+                    .iter()
+                    .rposition(|(_, n)| e["name"].as_str() == Some(n.as_str()))
+                {
+                    open.remove(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.last().map(|(i, name)| json!({"index":i,"name":name,"note":"Started but no result was written: the run ended (exit, crash, timeout or stop) during this request. Check `log` and the exit code."}))
+}
+
+/// The report within [`REPORT_BYTES`]: detail goes first (bodies, headers, page text), then
+/// list entries from the end; errors' own lines stay.
+fn fit(mut out: Value) -> Value {
+    let size = |v: &Value| v.to_string().len();
+    if size(&out) <= REPORT_BYTES {
+        return out;
+    }
+    out["trimmed"] =
+        "Shortened to fit: read the rest with run_event {index}, run_events and run_log.".into();
+    let strip: [(&str, &[&str]); 3] = [
+        ("errors", &["requestBody", "requestHeaders"]),
+        ("errors", &["responseHeaders"]),
+        ("errors", &["responseBody"]),
+    ];
+    for (list, keys) in strip {
+        if let Some(items) = out[list].as_array_mut() {
+            for item in items.iter_mut().rev() {
+                for key in keys {
+                    if let Some(o) = item.as_object_mut() {
+                        o.remove(*key);
+                    }
+                }
+            }
+        }
+        if size(&out) <= REPORT_BYTES {
+            return out;
+        }
+    }
+    for list in ["transactions", "log", "errors"] {
+        while size(&out) > REPORT_BYTES && out[list].as_array().is_some_and(|a| a.len() > 1) {
+            if let Some(items) = out[list].as_array_mut() {
+                // The log keeps its first lines (errors come first), the others theirs.
+                items.pop();
+            }
+            let key = match list {
+                "transactions" => "moreTransactions",
+                "log" => "moreLog",
+                _ => "moreErrors",
+            };
+            out[key] = (out[key].as_u64().unwrap_or(0) + 1).into();
+        }
+    }
+    out
+}
+
+/// The requests of one transaction as text lines: the waterfall.
+pub fn waterfall(events: &[Value], name: &str) -> Value {
+    let txs: Vec<(usize, &Value)> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| transaction(e) && (e["name"] == name || e["transactionId"] == name))
+        .collect();
+    if txs.is_empty() {
+        return json!({"error":format!("No transaction named {name} in this run; run_status lists them")});
+    }
+    let out: Vec<Value> = txs
+        .iter()
+        .map(|(i, tx)| {
+            let id = &tx["transactionId"];
+            let start = tx["startMs"].as_f64().unwrap_or(0.0);
+            let lines: Vec<String> = events
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    is_request(e)
+                        && if id.is_string() {
+                            e["transactionId"] == *id
+                        } else {
+                            e["transaction"] == tx["name"]
+                        }
+                })
+                .take(200)
+                .map(|(j, e)| {
+                    let line = crate::results::line(j, e);
+                    format!(
+                        "#{j} +{:.0}ms {:.1}ms {} {} {} {}{}",
+                        e["startMs"].as_f64().map_or(0.0, |s| s - start),
+                        e["ms"].as_f64().unwrap_or(0.0),
+                        e["status"],
+                        line["method"].as_str().unwrap_or(""),
+                        short(e["url"].as_str().or(e["name"].as_str()).unwrap_or(""), 200),
+                        e["kind"].as_str().unwrap_or(""),
+                        e["error"]
+                            .as_str()
+                            .map(|err| format!(" error: {}", short(err, 200)))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect();
+            json!({"index":i,"name":tx["name"],"ok":tx["ok"],"ms":tx["ms"],"requests":lines.len(),"lines":lines})
+        })
+        .collect();
+    json!({"transactions":out,"format":"#index +start duration status method url kind [error]; run_event {index} reads one"})
+}
+
+/// The log, filtered by level (`error` keeps errors, `warn` errors and warnings) and paged.
+pub fn log_page(events: &[Value], args: &Value) -> Value {
+    let rank = |l: &str| match l {
+        "error" => 0,
+        "warn" => 1,
+        _ => 2,
+    };
+    let at_most = rank(args["level"].as_str().unwrap_or("info"));
+    let from = args["from"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize;
+    let mut lines = Vec::new();
+    let mut next = None;
+    let mut bytes = 0;
+    for (i, e) in events.iter().enumerate().skip(from) {
+        if !is_log(e) || rank(level(e)) > at_most {
+            continue;
+        }
+        let line = log_line(e, 4000);
+        if lines.len() == limit || bytes + line.len() > REPORT_BYTES {
+            next = Some(i);
+            break;
+        }
+        bytes += line.len();
+        lines.push(json!({"index":i,"line":line}));
+    }
+    json!({"lines":lines,"next":next})
+}
+
+/// Studio's validation (its bridge snapshot) as the events of a run: its samples and flow
+/// headings in run order, then its log lines.
+pub fn studio_events(validation: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for item in validation["samples"].as_array().into_iter().flatten() {
+        if item.get("type").is_none() && item["flow"].is_string() {
+            out.push(json!({"type":"flow","name":item["flow"]}));
+        } else {
+            out.push(item.clone());
+        }
+    }
+    for line in validation["logs"].as_array().into_iter().flatten() {
+        let Some(text) = line.as_str() else { continue };
+        // `12:00:01.234 [error] TypeScript flow: message`
+        let text = match text.split_once(' ') {
+            Some((clock, rest)) if clock.len() == 12 && clock.as_bytes()[2] == b':' => rest,
+            _ => text,
+        };
+        let (level, message) = match text.split_once("] ") {
+            Some((tag, rest)) if tag.starts_with('[') => (tag[1..].to_ascii_lowercase(), rest),
+            _ => ("info".into(), text),
+        };
+        let level = if level.starts_with("warn") {
+            "warn".into()
+        } else {
+            level
+        };
+        // A script error of the flow, as the engine wrote it.
+        if level == "error"
+            && let Some(rest) = message.strip_prefix("TypeScript flow: ")
+        {
+            out.push(json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":rest}));
+        } else {
+            out.push(json!({"type":"log","level":level,"message":message}));
+        }
+    }
+    if let Some(summary) = validation["summary"].as_object() {
+        let mut summary = Value::Object(summary.clone());
+        summary["type"] = "summary".into();
+        out.push(summary);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none() -> Context<'static> {
+        Context {
+            project: None,
+            screenshots: None,
+        }
+    }
+    fn exit(code: i32) -> Option<String> {
+        Some(format!("exit status: {code}"))
+    }
+
+    #[test]
+    fn a_script_error_with_zero_requests_names_its_line_and_transaction() {
+        let dir = bt_test_support::TestDir::new("report-script");
+        std::fs::create_dir_all(dir.join("flows")).unwrap();
+        std::fs::write(
+            dir.join("flows/login.ts"),
+            "import { flow } from 'breaktest';\nexport default flow({ name: 'Login' }, async (vu) => {\n  const x: any = undefined;\n  x.foo();\n});\n",
+        )
+        .unwrap();
+        let events = vec![
+            json!({"type":"flow","name":"Login"}),
+            json!({"type":"sample","kind":"transaction","name":"Sign in","ok":false,"status":0,"ms":0.2,"error":null,"url":null,"transactionId":"t1","flowName":"Login"}),
+            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TypeError: Cannot read properties of undefined (reading 'foo')\n    at flows/login.ts:4"}),
+            json!({"type":"summary","requests":0,"errors":0,"scriptErrors":1}),
+        ];
+        let context = Context {
+            project: Some(&dir),
+            screenshots: None,
+        };
+        let out = report(&events, "agent", "finished", &exit(1), None, &context);
+        assert_eq!(out["outcome"], "failed");
+        assert_eq!(out["counts"]["requests"], 0);
+        assert_eq!(out["counts"]["scriptErrors"], 1);
+        let error = &out["errors"][0];
+        assert_eq!(error["kind"], "script", "{out}");
+        assert_eq!(error["transaction"], "Sign in");
+        assert_eq!(error["flow"], "Login");
+        assert_eq!(
+            error["message"],
+            "TypeError: Cannot read properties of undefined (reading 'foo')"
+        );
+        assert_eq!(error["location"]["file"], "flows/login.ts");
+        assert_eq!(error["location"]["line"], 4);
+        assert_eq!(error["location"]["code"], "x.foo();");
+        // Zero requests is a fact, not a guess.
+        assert_eq!(out["transactions"][0]["requests"], 0);
+        assert!(
+            out["log"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("error: TypeScript flow")
+        );
+    }
+
+    #[test]
+    fn a_failed_browser_transaction_shows_its_page_and_a_screenshot_file_not_bytes() {
+        let dir = bt_test_support::TestDir::new("report-browser");
+        let shots = dir.join(".bt/validation");
+        let events = vec![
+            json!({"type":"sample","kind":"request","name":"GET /login","ok":true,"status":200,"url":"https://shop.test/login","transaction":"Open","transactionId":"t1","ms":3.0}),
+            json!({"type":"sample","kind":"transaction","name":"Open","ok":false,"ms":2000.0,"transactionId":"t1","protocol":"browser",
+                "error":"Timeout 2000ms exceeded.\nCall log:\n  - waiting for getByLabel('Password')\n","url":"https://shop.test/login",
+                "page":{"title":"Access denied","text":"Access denied\nRequest blocked by firewall. Reference #123"},
+                "screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":3,"base64":"/9j/"}}),
+            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 2000ms exceeded.\nCall log:\n  - waiting for getByLabel('Password')\n    at flows/br.ts:6"}),
+        ];
+        let context = Context {
+            project: None,
+            screenshots: Some(&shots),
+        };
+        let out = report(&events, "agent", "finished", &exit(1), None, &context);
+        assert_eq!(out["errors"].as_array().unwrap().len(), 1, "{out}");
+        let error = &out["errors"][0];
+        assert_eq!(error["kind"], "transaction");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Timeout 2000ms")
+        );
+        assert_eq!(error["location"]["line"], 6);
+        assert_eq!(error["page"]["url"], "https://shop.test/login");
+        assert_eq!(error["page"]["title"], "Access denied");
+        assert!(error["page"]["text"].as_str().unwrap().contains("firewall"));
+        let path = error["screenshot"]["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), vec![0xff, 0xd8, 0xff]);
+        assert!(!out.to_string().contains("/9j/"), "no image bytes: {out}");
+        assert_eq!(out["transactions"][0]["requests"], 1);
+    }
+
+    #[test]
+    fn a_failed_request_has_its_exchange_and_the_report_stays_in_budget() {
+        let mut events = vec![];
+        for i in 0..30 {
+            events.push(json!({"type":"sample","kind":"request","name":format!("POST /api/{i}"),"ok":false,"status":403,"ms":12.5,
+                "error":"status 403","url":format!("https://shop.test/api/{i}"),
+                "requestHeaders":format!("POST /api/{i} HTTP/1.1\nhost: shop.test\ncookie: sid=1\n{}", "x-pad: 1\n".repeat(400)),
+                "responseHeaders":"HTTP/1.1 403 Forbidden\ncontent-type: text/html\n",
+                "responseBody":format!("<html><title>Forbidden</title>{}</html>", "z".repeat(20_000)),
+                "requestBody":"user=demo&password=demo"}));
+        }
+        for i in 0..200 {
+            events.push(json!({"type":"stderr","message":format!("[info] line {i}")}));
+        }
+        events.push(json!({"type":"stderr","message":"[error] something broke"}));
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        assert!(
+            out.to_string().len() <= REPORT_BYTES,
+            "{}",
+            out.to_string().len()
+        );
+        let first = &out["errors"][0];
+        assert_eq!(first["kind"], "request");
+        assert_eq!(first["method"], "POST");
+        assert_eq!(first["status"], 403);
+        assert!(
+            first["responseBody"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("<html><title>Forbidden")
+        );
+        assert_eq!(first["responseBody"]["more"], true);
+        // The fourth failure is a line only; the list says how many more there are.
+        assert!(out["errors"][3].get("responseBody").is_none());
+        assert_eq!(out["moreErrors"], 10);
+        // The error line of the log is never dropped.
+        assert!(
+            out["log"].to_string().contains("something broke"),
+            "{}",
+            out["log"]
+        );
+        assert!(out["moreLog"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn a_passed_run_is_compact() {
+        let events = vec![
+            json!({"type":"sample","kind":"request","name":"GET /","ok":true,"status":200,"transaction":"Home","ms":1.0,"responseBody":"x".repeat(100_000)}),
+            json!({"type":"sample","kind":"transaction","name":"Home","ok":true,"ms":1.0}),
+            json!({"type":"phase","message":"Checking and compiling the project…"}),
+        ];
+        let out = report(&events, "agent", "finished", &exit(0), None, &none());
+        assert_eq!(out["outcome"], "passed");
+        assert!(out.get("errors").is_none());
+        assert!(
+            out.get("log").is_none(),
+            "info lines are left out of a passed run"
+        );
+        assert_eq!(out["transactions"][0]["requests"], 1);
+        assert!(out.to_string().len() < 1500);
+    }
+
+    #[test]
+    fn studios_snapshot_reads_as_events() {
+        let validation = json!({
+            "samples":[{"flow":"Login"},{"type":"sample","kind":"transaction","name":"Sign in","ok":false,"error":null}],
+            "logs":["12:00:01.234 [info] Checking and compiling the project…","12:00:01.300 [error] TypeScript flow: ReferenceError: user is not defined\n    at flows/login.ts:9"],
+            "summary":{"requests":0,"errors":0,"scriptErrors":1},
+        });
+        let events = studio_events(&validation);
+        let out = report(&events, "studio", "finished", &None, None, &none());
+        assert_eq!(out["errors"][0]["kind"], "script", "{out}");
+        assert_eq!(out["errors"][0]["transaction"], "Sign in");
+        assert_eq!(out["errors"][0]["flow"], "Login");
+        assert_eq!(out["errors"][0]["location"]["line"], 9);
+        assert_eq!(
+            log_page(&events, &json!({"level":"error"}))["lines"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn base64_decodes() {
+        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64("/9j/").unwrap(), vec![0xff, 0xd8, 0xff]);
+    }
+}

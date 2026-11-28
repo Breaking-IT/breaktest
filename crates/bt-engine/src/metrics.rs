@@ -40,6 +40,12 @@ pub struct Sample<'a> {
     pub detail: Option<&'a ErrorDetail<'a>>,
     /// What a validation run's event of a browser transaction shows of its page (`screenshot`).
     pub screenshot: Option<&'a serde_json::Value>,
+    /// What a validation run's event of a browser transaction shows of the requests its
+    /// `block` and `ignore` patterns kept out (`filtered`): counts per pattern.
+    pub filtered: Option<&'a serde_json::Value>,
+    /// What a validation run's event of a failed browser transaction shows of the page it
+    /// left (`page`): its title and the start of its visible text.
+    pub page: Option<&'a serde_json::Value>,
     /// What a validation run's event of a page metric shows (`pageMetric`): its value in its
     /// own unit, and for LCP the element and URL.
     pub page_metric: Option<&'a serde_json::Value>,
@@ -70,6 +76,8 @@ impl<'a> Sample<'a> {
             parent: None,
             detail: None,
             screenshot: None,
+            filtered: None,
+            page: None,
             page_metric: None,
         }
     }
@@ -661,6 +669,12 @@ impl Recorder {
             }
             if let Some(screenshot) = sample.screenshot {
                 event["screenshot"] = screenshot.clone();
+            }
+            if let Some(filtered) = sample.filtered {
+                event["filtered"] = filtered.clone();
+            }
+            if let Some(page) = sample.page {
+                event["page"] = page.clone();
             }
         }
         if let Some(metric) = sample.page_metric {

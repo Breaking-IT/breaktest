@@ -200,6 +200,11 @@ struct Target {
     /// many browser users at its peak; a validation starts one.
     #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
     users_per_browser: u32,
+    /// Browser flows: the page size of every browser flow in this run, as WIDTHxHEIGHT in
+    /// pixels (for example 390x844), instead of its `viewport` setting. The project is not
+    /// changed.
+    #[arg(long, value_name = "WxH", value_parser = viewport)]
+    viewport: Option<bt_plan::model::BrowserViewport>,
     /// Playwright browser server for browser flows, as the ws:// endpoint its `launchServer`
     /// prints; repeat it or give a comma list for several, which users share in turn. Without
     /// it bt starts the browsers itself, from `bt browser install`.
@@ -223,6 +228,11 @@ struct Target {
     /// `stopUser` (end the user) or `stopTest`.
     #[arg(long, value_parser = ["continue", "stop", "stopUser", "stopTest"])]
     on_error: Option<String>,
+}
+
+/// `--viewport`: `WIDTHxHEIGHT`, each at least 1.
+fn viewport(text: &str) -> Result<bt_plan::model::BrowserViewport, String> {
+    text.parse()
 }
 
 /// Sets `flag` on Ctrl+C (and on SIGTERM on Unix); a second one exits at once.
@@ -578,6 +588,8 @@ fn execute(
                 "warning: --headed has no effect with --browser-endpoint: the browser server decides"
             );
         }
+    } else if let Some(size) = target.viewport {
+        eprintln!("warning: --viewport {size} has no effect: no flow of this run drives a browser");
     }
     let (writer, local_run) = match store
         .map(|store| writer(store, plan, target.test.as_deref(), target.events))
@@ -714,6 +726,7 @@ fn execute(
     options.workers = workers;
     options.browser_endpoints = target.browser_endpoints;
     options.browser_launch = browser_launch;
+    options.viewport = target.viewport;
     options.pause = pause;
     if let Some(config) = writer {
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));

@@ -8,6 +8,7 @@
   import Results from "./Results.svelte";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
+  import { VIEWPORT_PRESETS, parseViewport, viewportText } from "./browser-settings";
   import { pauseControl, readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
@@ -47,6 +48,23 @@
     const index = run.samples.indexOf(sample);
     if (index >= 0) send({ type: "navigate", index });
   }
+  // The page size of the browser flows for this validation only (`--viewport`).
+  let customSize = $state(false);
+  let sizeProblem = $state("");
+  const sizeChoice = $derived(!run.options.viewport ? (customSize ? "custom" : "") : VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) && !customSize ? run.options.viewport : "custom");
+  function chooseSize(value: string) {
+    sizeProblem = "";
+    if (value === "custom") { customSize = true; return; }
+    customSize = false;
+    setOptions({ viewport: value });
+  }
+  function typedSize(text: string) {
+    if (!text.trim()) { sizeProblem = ""; setOptions({ viewport: "" }); return; }
+    const size = parseViewport(text);
+    sizeProblem = size ? "" : "Write WIDTHxHEIGHT in pixels, for example 1366x768.";
+    if (size) setOptions({ viewport: `${size.width}x${size.height}` });
+  }
+  const ranAt = $derived(parseViewport(run.viewport ?? ""));
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
   const status = $derived(statusText(run));
   const pausing = $derived(pauseControl(run));
@@ -72,7 +90,11 @@
     <Dropdown aria-label="When a request fails during validation" title="Choose whether a flow continues after a failed request" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "Continue on error" }, { value: "stop", label: "Stop flow on error" }]} />
     <label class="check" class:off={run.running} title="Wait for the pauses of the flows as a load run does: vu.sleep and the waits between vu.retry attempts (bt validate --think-time). Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
     <label class="check" class:off={run.running} title="Browser flows open the browser's window, so you can follow them (bt validate --headed, needs full Chromium). Off, the browser runs headless. Flows that do not use a browser are not affected."><input type="checkbox" checked={run.options.headed} disabled={run.running} onchange={(event) => setOptions({ headed: event.currentTarget.checked })} /> Show browser</label>
+    <Dropdown aria-label="Page size of browser flows" title="Try the browser flows at another page size, for this validation only (bt validate --viewport). The project is not changed, and load runs keep their settings." value={sizeChoice} disabled={run.running} onchange={chooseSize}
+      options={[{ value: "", label: "Page size as configured" }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: run.options.viewport && !VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) ? `Custom: ${run.options.viewport.replace("x", " × ")}` : "Custom size…" }]} />
+    {#if sizeChoice === "custom"}<input class="size" aria-label="Page size, width x height" aria-invalid={!!sizeProblem} title={sizeProblem || "WIDTHxHEIGHT in pixels; empty for the flows' own size"} placeholder="1366x768" value={run.options.viewport} disabled={run.running} onchange={(e) => typedSize(e.currentTarget.value)} />{/if}
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
+    {#if ranAt && run.run > 0}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
     <span class="spacer"></span>
     <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
@@ -102,6 +124,9 @@
   .status .notice { color: var(--warn); }
   .stale { flex: none; white-space: nowrap; padding: 1px 7px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--warn) 28%, transparent); }
   .spacer { flex: 1; }
+  .size { width: 96px; font-family: var(--mono); font-size: 12px; }
+  .size[aria-invalid=true] { border-color: var(--bad); }
+  .viewport { flex: none; white-space: nowrap; padding: 1px 7px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent); }
   .layout { display: flex; }
   .layout button { padding: 4px 7px; border-radius: 0; }
   .layout button:first-child { border-radius: 6px 0 0 6px; }

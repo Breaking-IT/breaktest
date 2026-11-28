@@ -419,7 +419,7 @@ async function connectWithWebSocketHandlers(vu, options, handlers) {
     return result;
 }
 // Browser flows: the glue (`browser.js`), loaded only when the run has a browser flow,
-// installs what `vu.page()`, `vu.browserContext()` and `vu.browser()` do, once.
+// installs what `vu.page()`, `vu.browserContext()`, `vu.browser()` and the cookie copies do, once.
 let browserFlows = null;
 globalThis.__flowInstallBrowser = implementation => {
     browserFlows = implementation;
@@ -636,6 +636,8 @@ const FlowVu = freeze({
     page() { return browserFlows ? browserFlows.page(this) : notBrowser("page"); },
     browserContext() { return browserFlows ? browserFlows.browserContext(this) : notBrowser("browserContext"); },
     browser() { return browserFlows ? browserFlows.browser(this) : notBrowser("browser"); },
+    cookiesToBrowser() { return browserFlows ? browserFlows.cookiesToBrowser(this) : notBrowser("cookiesToBrowser"); },
+    cookiesFromBrowser() { return browserFlows ? browserFlows.cookiesFromBrowser(this) : notBrowser("cookiesFromBrowser"); },
     cookies,
     log,
 });

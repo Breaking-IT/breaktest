@@ -671,9 +671,10 @@ impl ImportNeoLoad {
 
 #[derive(clap::Args)]
 pub struct ImportK6 {
-    /// The k6 script (.js).
+    /// The k6 script (.js). A browser script (`k6/browser`) becomes browser flows.
     script: PathBuf,
-    /// Where to write the project file (.ts). Default: next to the script, with `.ts`.
+    /// Where to write the project: a file (.ts), or a folder that gets its
+    /// `breaktest.config.ts`. Default: next to the script, with `.ts`.
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -683,17 +684,33 @@ impl ImportK6 {
         let Self { script, out } = self;
         let result = (|| -> Result<(), String> {
             let out = out.unwrap_or_else(|| script.with_extension("ts"));
-            let notes = bt_import::k6::convert_file(&script, &out)?;
+            let (path, converted) = bt_import::k6::convert_file(&script, &out)?;
             match format {
                 Format::Text => {
-                    println!("{}", out.display());
-                    for note in notes {
+                    println!("{}", path.display());
+                    for note in &converted.notes {
                         eprintln!("review: {note}");
                     }
+                    let todos = converted
+                        .report
+                        .iter()
+                        .filter(|f| f.level == bt_import::k6::browser::Level::Warning)
+                        .count();
+                    if todos > 0 {
+                        eprintln!(
+                            "{todos} warning(s): search the project for \"(bt import)\" for the TODOs left in it"
+                        );
+                    }
                 }
-                Format::Json => {
-                    println!("{}", serde_json::json!({"path": out, "review": notes}))
-                }
+                Format::Json => println!(
+                    "{}",
+                    serde_json::json!({
+                        "path": path,
+                        "review": converted.notes,
+                        "report": converted.report,
+                        "annotations": converted.annotations,
+                    })
+                ),
             }
             Ok(())
         })();

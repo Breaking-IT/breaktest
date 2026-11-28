@@ -19,7 +19,7 @@
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { onReviewExtractor, onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
+  let { browserUse, onReviewExtractor, onRenameTest, onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
     onReviewExtractor: (node: OutlineNode, name: string, matcher: string, index?: number) => void;
     node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
     /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
@@ -32,6 +32,8 @@
     onFilesChanged?: () => void;
     onRenameTest?: (from:string, to:string)=>void;
     onRenameProfile?: (from:string, to:string)=>void;
+    /** The flows and tests that drive a browser, as the engine's check found them. */
+    browserUse?: import("./browser-support").BrowserUse;
   } = $props();
 
   // Modules of the project the config does not reach yet: their flows can be added to a test
@@ -222,6 +224,9 @@
     } catch (e) { error = String(e).replace(/^Error: /, ""); }
   }
   const changed = $derived(!!node && current && code !== text.slice(spanOf(node).start, spanOf(node).end));
+  // A setting written as code opens the code of the item, in view.
+  let codeBox = $state<HTMLDetailsElement>();
+  function revealCode() { showCode = true; requestAnimationFrame(() => codeBox?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }
 </script>
 
 {#snippet socketFields(items: UdpField[])}
@@ -311,10 +316,10 @@
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {browserUse} computed={shown.model.computed} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
-    <details class="code" bind:open={showCode}>
+    <details class="code" bind:open={showCode} bind:this={codeBox}>
       <summary>Code of this step</summary>
       <LocalFind editable label="code block"><textarea aria-label="Code of this step" bind:value={code} spellcheck="false" rows={Math.min(24, Math.max(4, code.split("\n").length + 1))}></textarea></LocalFind>
       <button onclick={applyCode} disabled={!changed}>Apply code</button>

@@ -24,6 +24,7 @@ mod bindings;
 mod declarations;
 mod diagnostics;
 mod instrument;
+pub mod lines;
 mod modules;
 mod pack;
 mod recordings;
@@ -60,7 +61,7 @@ pub struct ModuleSource {
     pub source_map: String,
     pub calls: Vec<SourceCall>,
     pub assets: Vec<String>,
-    /// The module calls `page`, `browserContext` or `browser` on a virtual user.
+    /// The module calls `page`, `browserContext`, `browser` or a cookie copy on a virtual user.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
     /// The local modules it imports.
@@ -74,6 +75,9 @@ pub struct Project {
     pub entry: String,
     pub files: Vec<ModuleSource>,
     pub bundle: String,
+    /// Where each line of the bundle's modules is in their sources ([`lines`]): line numbers
+    /// count from the bundle's first line.
+    pub lines: String,
 }
 
 pub fn is_typescript(path: &Path) -> bool {
@@ -163,6 +167,7 @@ pub struct ModuleCache {
 struct CachedModule {
     module: ModuleSource,
     wrapper: String,
+    lines: Vec<u32>,
     imports: Vec<(String, String)>,
 }
 
@@ -217,6 +222,7 @@ pub fn prepare_cached(
         files: BTreeMap::new(),
         visiting: HashSet::new(),
         wrappers: BTreeMap::new(),
+        lines: BTreeMap::new(),
     };
     let id = builder.module(&entry).map_err(|e| vec![e])?;
     if let Some(cache) = builder.cache.as_deref_mut() {
@@ -226,7 +232,15 @@ pub fn prepare_cached(
         "const __btInputs = typeof __btProvidedInputs === 'undefined' ? Object.freeze({}) : __btProvidedInputs;\nconst __btModules = (() => {\nconst __cache=Object.create(null);\nconst __factories=Object.create(null);\n",
     );
     bundle.push_str(HOST);
+    let mut lines = Vec::new();
     for (name, code) in &builder.wrappers {
+        // The module's code starts after the factory's two lines.
+        let start = bundle.matches('\n').count() + 3;
+        lines.push((
+            name.clone(),
+            start,
+            builder.lines.remove(name).unwrap_or_default(),
+        ));
         bundle.push_str(&format!(
             "__factories[{}] = function(exports, require) {{\n'use strict';\n{}\n}};\n",
             q(name),
@@ -239,6 +253,7 @@ pub fn prepare_cached(
         entry: id,
         files: builder.files.into_values().collect(),
         bundle,
+        lines: lines::table(&lines),
     })
 }
 
@@ -386,7 +401,7 @@ impl Project {
         out
     }
     /// Whether a flow of `module` drives a browser, as far as its code shows: the module, or
-    /// one it imports, calls `page`, `browserContext` or `browser` on a virtual user.
+    /// one it imports, calls `page`, `browserContext`, `browser` or a cookie copy on a virtual user.
     pub fn uses_browser(&self, module: &str) -> bool {
         let mut seen = HashSet::new();
         let mut next = vec![module];

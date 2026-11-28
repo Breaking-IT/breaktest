@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -762,16 +762,44 @@ test('only well-formed messages and commands are taken from the wire', () => {
 
 test('validation continues on error and runs without think time and headless unless chosen otherwise', () => {
   const store = memory();
-  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false });
-  storeOptions(store, { onError: 'stop', thinkTime: true, headed: true });
+  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '' });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
   assert.equal(store.getItem('bt-validate-headed'), 'on');
-  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true });
-  storeOptions(store, { onError: 'stop', thinkTime: true, headed: false });
+  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
   assert.equal(readOptions(store).headed, false);
   assert.equal(emptyValidation().options.headed, false, 'a new window is headless');
-  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false, headed: false }), 'stop');
-  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false, headed: false }), 'continue');
+  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false, headed: false, viewport: '' }), 'stop');
+  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false, headed: false, viewport: '' }), 'continue');
+});
+
+test('the page size picker is kept, defaults to as configured and becomes --viewport of a validation only', () => {
+  const store = memory();
+  assert.equal(readOptions(store).viewport, '', 'as configured');
+  assert.equal(emptyValidation().options.viewport, '');
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '390x844' });
+  assert.equal(store.getItem('bt-validate-viewport'), '390x844');
+  assert.equal(readOptions(store).viewport, '390x844');
+  assert.equal(viewportArgument(readOptions(store)), '390x844');
+  // Written as people type it, it is the engine's spelling; a broken value is as configured.
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '1366×768' });
+  assert.equal(readOptions(store).viewport, '1366x768');
+  store.setItem('bt-validate-viewport', '0x10');
+  assert.equal(readOptions(store).viewport, '');
+  assert.equal(viewportArgument({ onError: 'continue', thinkTime: false, headed: false, viewport: '' }), null);
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '' });
+  assert.equal(store.getItem('bt-validate-viewport'), '');
+  // The options command carries it; a malformed size is refused on the wire.
+  const session = 1;
+  assert.equal(isCommand({ type: 'options', options: { onError: 'stop', thinkTime: false, headed: true, viewport: '390x844' }, session }), true);
+  assert.equal(isCommand({ type: 'options', options: { onError: 'stop', thinkTime: false, headed: true, viewport: 'big' }, session }), false);
+  // The run shown says the size it ran at, and a later run without one does not.
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false, viewport: '390x844' });
+  assert.equal(state.viewport, '390x844');
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.equal(state.viewport, '');
 });
 
 test('the view follows the newest result and shows the list beside the details by default', () => {

@@ -3,6 +3,7 @@ import { withTypeScript } from "./typescript-backend.ts";
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
 import type { Recorded, RecordedStatus, Variable } from "./recorded.ts";
+import type { FilteredCount } from "./request-filter.ts";
 import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
@@ -10,6 +11,7 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
+import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -97,6 +99,9 @@ export type Sample = {
   /** Validation runs, a transaction that used the browser: the page as it ended. Without
    * `base64` when the image is larger than 1 MiB. */
   screenshot?: Screenshot | null;
+  /** Validation runs, a browser transaction: what its `block` and `ignore` patterns kept out,
+   * per pattern. Those requests have no rows. */
+  filtered?: FilteredCount[] | null;
 };
 export type Screenshot = { mimeType: string; width: number; height: number; size: number; base64?: string };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
@@ -248,6 +253,8 @@ export interface Backend {
   /** Converts pasted curl commands into a new project at `out`, laid out as `harImport`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   configurationCheck?(plan:string,buffers:Record<string,string>):Promise<{ diagnostics: Diagnostic[]; browser?: BrowserUse }>;
+  /** For each `block` or `ignore` pattern of browser settings, why `bt check` rejects it, or null (bt-plan's url_pattern.rs). */
+  browserPatternCheck?(patterns: string[]): Promise<(string | null)[]>;
   /** What is installed for browser flows (`bt browser status`); `fresh` asks the engine again instead of reusing an answer of the last seconds. */
   browserStatus?(fresh?: boolean): Promise<BrowserStatus>;
   /** Runs `bt browser install` for the user (`--headless-only` with `headlessOnly`); resolves once it started, `onEvent` gets its progress and end. */
@@ -272,8 +279,9 @@ export interface Backend {
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
-  /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`). */
-  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean): Promise<void>;
+  /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
+   *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one. */
+  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null): Promise<void>;
   /** Pauses the running validation at its next step, or resumes it. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
@@ -369,6 +377,7 @@ async function tauriBackend(): Promise<Transport> {
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
     rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
     configurationCheck:(plan,buffers)=>invoke("configuration_check",{plan,buffers}),
+    browserPatternCheck: (patterns) => invoke("browser_pattern_check", { patterns }),
     browserStatus: (fresh = false) => invoke("browser_status", { fresh }),
     browserInstall: async (headlessOnly, onEvent) => {
       const stop = await listen<InstallEvent>("browser-install", (e) => { onEvent(e.payload); if (e.payload.type === "done") stop(); });
@@ -385,7 +394,7 @@ async function tauriBackend(): Promise<Transport> {
     },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, insecure: false }),
+    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, insecure: false }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
     resultLibrary: () => invoke("result_library"),
@@ -421,16 +430,41 @@ async function tauriBackend(): Promise<Transport> {
 const PREVIEW = "ts-preview";
 const PREVIEW_CONFIG = `${PREVIEW}/breaktest.config.ts`;
 const previewFiles = (): Map<string, string> => new Map([
-  [PREVIEW_CONFIG, `import { defineProject } from "breaktest";
+  [PREVIEW_CONFIG, `import { defineProject, env } from "breaktest";
 import { browse } from "./flows/browse";
 import { checkout } from "./flows/checkout";
+import { shopBrowser } from "./flows/shop-browser";
 
 export default defineProject({
     name: "Shop",
-    profiles: { local: { default: true, http: { baseUrl: "http://localhost:8080" } } },
-    tests: {
-        load: { duration: "1m", flows: [{ flow: browse, loops: 1 }, { flow: checkout, loops: 1 }] },
+    profiles: {
+        local: {
+            default: true,
+            http: { baseUrl: "http://localhost:8080" },
+            browser: {
+                viewport: { width: 1440, height: 900 },
+                // The lab sets its own limit.
+                timeout: env("BROWSER_TIMEOUT", "15s"),
+                block: ["google-analytics.com", "*.doubleclick.net"],
+                context: { locale: "en-GB" },
+            },
+        },
     },
+    tests: {
+        load: { duration: "1m", flows: [{ flow: browse, loops: 1 }, { flow: checkout, loops: 1 }, { flow: shopBrowser, loops: 1 }] },
+    },
+});
+`],
+  [`${PREVIEW}/flows/shop-browser.ts`, `import { flow } from "breaktest";
+
+export const shopBrowser = flow({
+    name: "Shop in a browser",
+    overrides: {
+        browser: { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } },
+    },
+}, async (vu) => {
+    const page = await vu.page();
+    await vu.transaction("Open shop", () => page.goto("/"));
 });
 `],
   [`${PREVIEW}/flows/browse.ts`, `import { flow } from "breaktest";
@@ -537,6 +571,12 @@ function previewBackend(): Transport {
   };
   return {
     ...(BROWSER_SUPPORT ? { ...mockBrowserSupport(BROWSER_SUPPORT), configurationCheck: async () => ({ diagnostics: [], browser: PREVIEW_BROWSER_USE }) } : {}),
+    // A stand-in for the engine's pattern check: it knows only the malformed cases of the table
+    // that bt-plan's url_pattern.rs is tested with.
+    browserPatternCheck: async (patterns) => patterns.map((pattern) => {
+      const known = urlPatternCases.malformed.find((c) => c.pattern === pattern);
+      return known ? `\`${pattern}\` is not a pattern bt check accepts (${known.says}). The browser preview checks only the cases of bt check's own tests.` : null;
+    }),
     editResult: async () => { throw new Error("Open a project to edit saved runs"); },
     resultLibrary: async () => PREVIEW,
     importResult: async () => {throw new Error("Open Studio to import a result");},

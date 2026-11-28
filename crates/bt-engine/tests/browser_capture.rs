@@ -425,3 +425,170 @@ fn http2_over_tls_on_one_connection() {
         assert_eq!(record["reused"], true, "{record:#}");
     }
 }
+
+/// The filter of a page as the glue makes it: `block` and `ignore` patterns compiled by
+/// bt-plan, their expressions as `RegExp`s.
+fn filter_source(block: &[&str], ignore: &[&str]) -> String {
+    let list = |patterns: &[&str]| -> String {
+        let items: Vec<String> = patterns
+            .iter()
+            .map(|p| {
+                let pattern = bt_plan::url_pattern::UrlPattern::parse(p).unwrap();
+                format!(
+                    "{{pattern: {}, regex: new RegExp({})}}",
+                    serde_json::to_string(p).unwrap(),
+                    serde_json::to_string(pattern.regex()).unwrap()
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(", "))
+    };
+    format!("{{block: {}, ignore: {}}}", list(block), list(ignore))
+}
+
+/// Sequence `name` (recorded, or `events` given here) fed through a page with this filter:
+/// its records, and what the page still holds afterwards.
+fn filtered(name: &str, events: Option<&str>, block: &[&str], ignore: &[&str]) -> Value {
+    let filter = filter_source(block, ignore);
+    let fixture = match events {
+        Some(events) => format!("{{mainFrame: \"MAIN\", events: {events}}}"),
+        None => format!("({EVENTS})[{}]", serde_json::to_string(name).unwrap()),
+    };
+    let driver = format!(
+        r#"(() => {{
+            const f = {fixture};
+            const page = __btCapture.page(f.mainFrame, {filter}), done = [];
+            for (const e of f.events) __btCapture.feed(page, e.method, e.params, done);
+            return JSON.stringify({{
+                held: [page.requests.size, page.early.size, page.extras.size, page.waiting.size],
+                records: done.map(r => ({{...r.sample, blocked: r.blocked,
+                    details: r.sample && !r.sample.unrecorded ? __btCapture.details(r) : undefined}})),
+            }});
+        }})()"#
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap()
+}
+
+#[test]
+fn ignored_subresources_give_no_record_and_leave_nothing_behind() {
+    let all = translate();
+    let every = names(records(&all, "journey"));
+    let out = filtered("journey", None, &[], &["**/*.png", "**/api"]);
+    let kept = out["records"].as_array().unwrap();
+    // The images (one of them a 404, which fails nothing now) and the fetch of `/api`
+    // without a query (`POST /api`); `GET /api?x=1` stays.
+    let expected: Vec<&str> = every
+        .iter()
+        .copied()
+        .filter(|n| !n.ends_with(".png") && *n != "POST /api")
+        .collect();
+    assert!(expected.contains(&"GET /api"));
+    assert_eq!(names(kept), expected);
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+    // What is kept is what it was without the filter.
+    for record in kept {
+        let before = named(records(&all, "journey"), record["name"].as_str().unwrap());
+        assert_eq!(record["details"], before["details"]);
+        assert_eq!(record["received"], before["received"]);
+    }
+}
+
+#[test]
+fn an_ignored_redirect_hop_leaves_the_next_hop_its_own_headers() {
+    let out = filtered("redirect", None, &[], &["http://127.0.0.1:64798/redirect"]);
+    let kept = out["records"].as_array().unwrap();
+    assert!(
+        !names(kept).contains(&"GET /redirect"),
+        "{:#?}",
+        names(kept)
+    );
+    let document = named(kept, "GET /");
+    assert_eq!(document["status"], 200);
+    // The ignored hop's raw headers arrive after the next hop is sent: they stay its own.
+    let response = document["details"]["response"].as_str().unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK\n"), "{response}");
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+}
+
+#[test]
+fn an_ignored_main_document_that_fails_is_a_failed_page_load_without_a_sample() {
+    let out = filtered("broken", None, &[], &["127.0.0.1"]);
+    assert_eq!(
+        out["records"],
+        serde_json::json!([{
+            "name": "GET /broken", "url": "http://127.0.0.1:64798/broken", "method": "GET",
+            "resourceType": "document", "document": true, "status": 500, "error": "status 500",
+            "unrecorded": true,
+        }])
+    );
+    // One that loads is nothing at all.
+    let out = filtered("journey", None, &[], &["127.0.0.1"]);
+    assert_eq!(out["records"], serde_json::json!([]));
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+}
+
+#[test]
+fn blocked_requests_give_no_sample_and_a_blocked_main_document_a_failed_page_load() {
+    let events = r#"[
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "d", "frameId": "MAIN", "type": "Document",
+            "timestamp": 1, "wallTime": 1000, "request": {"url": "https://shop.test/", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "a", "frameId": "MAIN", "type": "Script",
+            "timestamp": 1, "wallTime": 1000, "request": {"url": "https://www.google-analytics.com/g.js", "method": "GET", "headers": {}}}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "a", "timestamp": 1.1, "type": "Script",
+            "errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "inspector"}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1, "wallTime": 1000, "request": {"url": "https://shop.test/csp", "method": "GET", "headers": {}}}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "c", "timestamp": 1.1, "type": "Fetch",
+            "errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "csp"}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "d", "timestamp": 1.2, "type": "Document",
+            "errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "inspector"}}
+    ]"#;
+    let out = filtered(
+        "",
+        Some(events),
+        &["google-analytics.com", "shop.test"],
+        &["**/**"],
+    );
+    let records = out["records"].as_array().unwrap();
+    // The script: blocked, no sample. Another block (CSP) is none of bt's: dropped as before.
+    assert_eq!(records.len(), 2, "{records:#?}");
+    assert_eq!(records[0]["blocked"], "google-analytics.com");
+    assert!(records[0].get("name").is_none(), "{:#}", records[0]);
+    assert_eq!(records[1]["blocked"], "shop.test");
+    assert_eq!(
+        records[1]["error"],
+        "blocked by the browser.block pattern `shop.test`"
+    );
+    assert_eq!(records[1]["unrecorded"], true);
+    assert_eq!(records[1]["document"], true);
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+}
+
+/// bt-plan's table of pattern cases, run with V8's `RegExp` on the expressions bt-plan
+/// compiles: the browser glue matches what `bt check` and the docs say.
+#[test]
+fn the_shared_pattern_cases_hold_in_v8() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../bt-plan/tests/url-patterns.json")).unwrap();
+    let mut checks = Vec::new();
+    for case in cases["matches"].as_array().unwrap() {
+        let source = case["pattern"].as_str().unwrap();
+        let regex = bt_plan::url_pattern::UrlPattern::parse(source).unwrap();
+        for (key, expected) in [("match", true), ("miss", false)] {
+            for url in case[key].as_array().unwrap() {
+                // The glue matches request URLs, which come without a fragment.
+                let url = url.as_str().unwrap().split('#').next().unwrap();
+                checks.push(serde_json::json!([source, regex.regex(), url, expected]));
+            }
+        }
+    }
+    let driver = format!(
+        r#"JSON.stringify({}.filter(([s, re, url, want]) => new RegExp(re).test(url) !== want))"#,
+        serde_json::to_string(&checks).unwrap()
+    );
+    let wrong: Value =
+        serde_json::from_str(&bt_engine::evaluate_project(&driver).unwrap()).unwrap();
+    assert_eq!(wrong, serde_json::json!([]));
+    assert!(checks.len() > 50, "{}", checks.len());
+}

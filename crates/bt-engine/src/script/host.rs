@@ -323,6 +323,17 @@ pub(super) fn cookie_callback(
             }
             client.script_set_cookie(name, value, domain, path, secure);
         }
+        // `vu.cookiesToBrowser()` and `vu.cookiesFromBrowser()` (`browser.js`): the jar as
+        // Playwright's cookies, and Playwright's cookies into the jar.
+        3 => {
+            let cookies = serde_json::Value::from(client.browser_cookies()).to_string();
+            set_text(scope, &mut rv, &cookies);
+        }
+        4 => {
+            let text = arg(scope, &args, 1);
+            let cookies: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            rv.set_int32(client.take_browser_cookies(&cookies) as i32);
+        }
         _ => client.script_clear_cookies(),
     }
 }

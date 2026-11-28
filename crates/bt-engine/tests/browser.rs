@@ -91,7 +91,7 @@ fn accept(key: &str) -> String {
 /// (main frame `MAIN`), `getResponseBody` (the text `body of <requestId>`) and anything else
 /// with `{}`, and `page.evaluate("emit:[[method, params], …]")` sends those events on the
 /// session, in order, before it answers. Other messages: `None`.
-fn cdp(message: &Value, session: &mut Option<String>) -> Option<Vec<Value>> {
+fn cdp(message: &Value, session: &mut Option<String>, headless: bool) -> Option<Vec<Value>> {
     let id = message["id"].clone();
     match message["method"].as_str()? {
         "newCDPSession" => {
@@ -107,6 +107,10 @@ fn cdp(message: &Value, session: &mut Option<String>) -> Option<Vec<Value>> {
             let params = &message["params"];
             let result = match params["method"].as_str()? {
                 "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "MAIN"}}}),
+                "Browser.getVersion" if headless => json!({"userAgent": HEADLESS_UA}),
+                "Runtime.evaluate" if headless => {
+                    json!({"result": {"type": "string", "value": HEADLESS_PROBE}})
+                }
                 "Network.getResponseBody" => json!({
                     "body": format!("body of {}", params["params"]["requestId"].as_str().unwrap_or("")),
                     "base64Encoded": false,
@@ -185,8 +189,24 @@ fn rand_guid() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The stand-in. With `refusal`, it answers every upgrade with that response instead.
+/// What a real Chromium 145 headless shell on an arm Mac reports: its user agent, and what the
+/// identity probe's page reads of it (`navigator.userAgent` and `getHighEntropyValues`).
+const HEADLESS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/145.0.7632.6 Safari/537.36";
+const HEADLESS_PROBE: &str = r#"{"ua":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/145.0.7632.6 Safari/537.36","high":{"architecture":"arm","bitness":"64","brands":[{"brand":"Not:A-Brand","version":"99"},{"brand":"HeadlessChrome","version":"145"},{"brand":"Chromium","version":"145"}],"formFactors":["Desktop"],"fullVersionList":[{"brand":"Not:A-Brand","version":"99.0.0.0"},{"brand":"HeadlessChrome","version":"145.0.7632.6"},{"brand":"Chromium","version":"145.0.7632.6"}],"mobile":false,"model":"","platform":"macOS","platformVersion":"27.0.1","uaFullVersion":"145.0.7632.6","wow64":false}}"#;
+
+/// The stand-in. With `refusal`, it answers every upgrade with that response instead. Its
+/// browser reports no headless identity (`Browser.getVersion` answers `{}`), as a headed one.
 fn server(refusal: Option<&'static str>) -> Server {
+    serve(refusal, false)
+}
+
+/// The stand-in as a headless shell: `Browser.getVersion` and the identity probe's evaluation
+/// answer what a real one reports.
+fn headless_server() -> Server {
+    serve(None, true)
+}
+
+fn serve(refusal: Option<&'static str>, headless: bool) -> Server {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -237,7 +257,7 @@ fn server(refusal: Option<&'static str>) -> Server {
                             log.lock().unwrap().messages.push(message.clone());
                             let id = message["id"].clone();
                             let method = message["method"].as_str().unwrap_or_default();
-                            let answered = match cdp(&message, &mut session) {
+                            let answered = match cdp(&message, &mut session, headless) {
                                 Some(replies) => Some(replies),
                                 None => answer(&message).await,
                             };
@@ -654,6 +674,55 @@ fn browser_settings_reach_the_context_of_each_flow() {
     assert_eq!(timeouts(&stand_in, "goto"), [json!(60000)]);
 }
 
+/// `--viewport` (the run's `viewport` option) sizes the page of every browser flow, over the
+/// profile's and the flow's `viewport`; the other settings stay as they are.
+#[test]
+fn a_run_viewport_replaces_the_viewport_of_every_flow() {
+    let size = bt_plan::model::BrowserViewport {
+        width: 390,
+        height: 844,
+    };
+    let profile = json!({"p": {"browser": {
+        "viewport": {"width": 800, "height": 600},
+        "context": {"locale": "nl-NL"},
+    }}});
+    let workload = json!({"flow": "main", "loops": 1});
+    let flow = json!({"browser": true, "overrides": {"browser": {"viewport": {"width": 1920, "height": 1080}}}});
+    for (name, flow) in [("profile", json!({"browser": true})), ("flow", flow)] {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new(&format!("browser-run-viewport-{name}"));
+        let loaded = plan_with(&dir, CALLS, flow, workload.clone(), profile.clone());
+        let summary = run(
+            &loaded,
+            Options::new().browser_endpoint(&server.url).viewport(size),
+        )
+        .unwrap();
+        assert_clean(&summary);
+        let contexts = server.methods("newContext");
+        assert_eq!(contexts.len(), 1, "{name}");
+        let params = &contexts[0]["params"];
+        assert_eq!(
+            params["viewport"],
+            json!({"width": 390, "height": 844}),
+            "{name}"
+        );
+        assert_eq!(params["locale"], "nl-NL", "{name}");
+    }
+
+    // Without settings too.
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-run-viewport-none");
+    let loaded = plan(&dir, CALLS, json!({"browser": true}), workload);
+    let summary = run(
+        &loaded,
+        Options::new().browser_endpoint(&server.url).viewport(size),
+    )
+    .unwrap();
+    assert_clean(&summary);
+    let params = &server.methods("newContext")[0]["params"];
+    assert_eq!(params["viewport"], json!({"width": 390, "height": 844}));
+}
+
 /// Without settings the context keeps Playwright's defaults.
 #[test]
 fn a_flow_without_browser_settings_keeps_playwrights_defaults() {
@@ -940,9 +1009,11 @@ fn a_browser_request_belongs_to_the_transaction_open_when_it_started() {
         .iter()
         .map(|m| m["params"]["method"].as_str().unwrap().to_owned())
         .collect();
+    // The browser's user agent once, for its identity: the stand-in names no headless one.
     assert_eq!(
         sent,
         [
+            "Browser.getVersion",
             "Page.getFrameTree",
             "Network.enable",
             "Page.enable",
@@ -1050,8 +1121,25 @@ fn capture_false_attaches_no_devtools_session() {
     let body = format!(
         r#"{REQUESTS}
         await vu.transaction("quiet", () => emit(request("1", "/quiet")));
+        await (await vu.browserContext()).newPage();
         "#
     );
+    let loaded = plan_with(
+        &dir,
+        &body,
+        json!({"browser": true, "overrides": {"browser": {"capture": false, "headlessIdentity": "headless"}}}),
+        json!({"flow": "main", "loops": 1}),
+        Value::Null,
+    );
+    let (summary, rows) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    assert!(server.methods("newCDPSession").is_empty());
+    assert_eq!(owners(&rows), Vec::<(String, String)>::new());
+    assert_eq!(count(&summary, "quiet"), 1);
+
+    // With the default identity, the first page's session asks the browser's user agent; a
+    // browser without a headless identity needs nothing more, then or for the next page.
+    let server = crate::server(None);
     let loaded = plan_with(
         &dir,
         &body,
@@ -1061,9 +1149,149 @@ fn capture_false_attaches_no_devtools_session() {
     );
     let (summary, rows) = run_csv(&dir, &loaded, &server);
     assert_clean(&summary);
-    assert!(server.methods("newCDPSession").is_empty());
+    assert_eq!(server.methods("newCDPSession").len(), 1);
+    assert_eq!(sent_methods(&server), ["Browser.getVersion"]);
     assert_eq!(owners(&rows), Vec::<(String, String)>::new());
-    assert_eq!(count(&summary, "quiet"), 1);
+}
+
+/// The `Emulation.setUserAgentOverride` a real Chromium 145 headless shell on an arm Mac gets:
+/// what the same build reports headed.
+fn regular_chrome() -> Value {
+    json!({
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        "userAgentMetadata": {
+            "brands": [{"brand": "Chromium", "version": "145"}, {"brand": "Not:A-Brand", "version": "99"}],
+            "fullVersionList": [{"brand": "Chromium", "version": "145.0.7632.6"}, {"brand": "Not:A-Brand", "version": "99.0.0.0"}],
+            "fullVersion": "145.0.7632.6", "platform": "macOS", "platformVersion": "27.0.1",
+            "architecture": "arm", "model": "", "mobile": false, "bitness": "64", "wow64": false,
+            "formFactors": ["Desktop"],
+        },
+    })
+}
+
+#[test]
+fn a_headless_browser_identifies_as_regular_chrome_on_every_page_unless_told_otherwise() {
+    let dir = bt_test_support::TestDir::new("browser-identity");
+    // The user's page, a second page of its context, and a page of a context the flow makes.
+    let body = r#"
+        const page = await vu.page();
+        await (await vu.browserContext()).newPage();
+        const own = await (await vu.browser()).newContext({locale: "nl-NL"});
+        await own.newPage();
+        const agent = await (await vu.browser()).newContext({userAgent: "Mine/1.0"});
+        await agent.newPage();
+    "#;
+    let identity =
+        |server: &Server| -> Vec<Value> { sent_params(server, "Emulation.setUserAgentOverride") };
+    for capture in [true, false] {
+        let server = headless_server();
+        let loaded = plan(
+            &dir,
+            body,
+            json!({"browser": true, "overrides": {"browser": {"capture": capture}}}),
+            json!({"flow": "main", "loops": 1}),
+        );
+        let (summary, _) = run_csv(&dir, &loaded, &server);
+        assert_clean(&summary);
+        // Once: the browser's user agent, then the probe's page at an https URL that the
+        // probe answers itself.
+        assert_eq!(sent_params(&server, "Browser.getVersion").len(), 1);
+        assert_eq!(
+            sent_params(&server, "Fetch.enable")[0],
+            json!({"patterns": [{"urlPattern": "https://identity.bt.invalid/"}]})
+        );
+        assert_eq!(
+            sent_params(&server, "Page.navigate"),
+            [json!({"url": "https://identity.bt.invalid/"})]
+        );
+        // Every page but the one of the context with its own user agent: three.
+        assert_eq!(
+            identity(&server),
+            vec![regular_chrome(); 3],
+            "capture {capture}"
+        );
+        let attach = sent_params(&server, "Target.setAutoAttach");
+        assert_eq!(attach.len(), 3);
+        assert_eq!(attach[0]["flatten"], json!(false));
+        assert_eq!(attach[0]["waitForDebuggerOnStart"], json!(true));
+        assert_eq!(
+            attach[0]["filter"][0],
+            json!({"type": "worker", "exclude": true})
+        );
+        // Off, sessions for the identity alone: three pages and the probe's; on, capture's
+        // session of the fourth page too.
+        let sessions = server.methods("newCDPSession").len();
+        assert_eq!(sessions, if capture { 5 } else { 4 }, "capture {capture}");
+        assert_eq!(sent_params(&server, "Network.enable").is_empty(), !capture);
+    }
+
+    // `headless`: no session, no override.
+    let server = headless_server();
+    let loaded = plan(
+        &dir,
+        body,
+        json!({"browser": true, "overrides": {"browser": {"capture": false, "headlessIdentity": "headless"}}}),
+        json!({"flow": "main", "loops": 1}),
+    );
+    let (summary, _) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    assert!(server.methods("newCDPSession").is_empty());
+
+    // The profile's own user agent: its context's pages keep it, as Playwright sends it; a
+    // context the flow makes without one still identifies as regular Chrome.
+    let server = headless_server();
+    let loaded = plan_with(
+        &dir,
+        body,
+        json!({"browser": true}),
+        json!({"flow": "main", "loops": 1}),
+        json!({"p": {"default": true, "browser": {"context": {"userAgent": "Profile/2.0"}}}}),
+    );
+    let (summary, _) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    assert_eq!(
+        server.methods("newContext")[0]["params"]["userAgent"],
+        "Profile/2.0"
+    );
+    assert_eq!(identity(&server), vec![regular_chrome()]);
+}
+
+#[test]
+fn context_request_sends_the_user_agent_of_its_pages() {
+    let dir = bt_test_support::TestDir::new("browser-identity-request");
+    let body = r#"
+        const context = await vu.browserContext();
+        context.request.get("http://127.0.0.1:9/a");
+        context.request.get("http://127.0.0.1:9/b", {headers: {"User-Agent": "Own/1"}});
+        await vu.sleep("200ms");
+    "#;
+    let server = headless_server();
+    let loaded = plan(
+        &dir,
+        body,
+        json!({"browser": true}),
+        json!({"flow": "main", "loops": 1}),
+    );
+    let (summary, _) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    let fetches = server.methods("fetch");
+    let agent = |i: usize| -> Vec<Value> {
+        fetches[i]["params"]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| {
+                h["name"]
+                    .as_str()
+                    .unwrap()
+                    .eq_ignore_ascii_case("user-agent")
+            })
+            .map(|h| h["value"].clone())
+            .collect()
+    };
+    assert_eq!(fetches.len(), 2, "{fetches:?}");
+    assert_eq!(agent(0), [regular_chrome()["userAgent"].clone()]);
+    assert_eq!(agent(1), [json!("Own/1")]);
 }
 
 #[test]
@@ -1925,7 +2153,9 @@ fn a_selection_records_only_its_metrics_and_switches_on_only_what_they_need() {
     assert!(
         sent_methods(&server)
             .iter()
-            .all(|m| m == "Page.getFrameTree" || m == "Network.enable")
+            .all(|m| m == "Browser.getVersion"
+                || m == "Page.getFrameTree"
+                || m == "Network.enable")
     );
 }
 
@@ -1982,5 +2212,318 @@ fn a_user_stopped_mid_iteration_keeps_the_page_metrics_measured_so_far() {
         names,
         ["DOMContentLoaded", "Load", "FCP", "LCP", "CLS"],
         "{rows:#?}"
+    );
+}
+
+/// The `params` of each DevTools call `method` the engine sent.
+fn sent_params(server: &Server, method: &str) -> Vec<Value> {
+    server
+        .methods("send")
+        .into_iter()
+        .filter(|m| m["params"]["method"] == method)
+        .map(|m| m["params"]["params"].clone())
+        .collect()
+}
+
+/// A request the browser blocked (`Network.setBlockedURLs` or `Fetch.failRequest`), as the
+/// page's session reports it, and a pause of `Fetch.enable`.
+const FILTER_EVENTS: &str = r#"
+    const blocked = (id, path, type = "Image") => [...begin(id, path, {type}), ["Network.loadingFailed",
+        {requestId: id, timestamp: 10.001, type, errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason: "inspector"}]];
+    const paused = (id, url, resourceType = "Image") => [["Fetch.requestPaused", {requestId: id,
+        request: {url, method: "GET", headers: {}}, frameId: "MAIN", resourceType}]];
+"#;
+
+#[test]
+fn block_patterns_reach_the_page_session_before_it_is_used_and_none_without() {
+    let profile = |browser: Value| json!({"p": {"default": true, "browser": browser}});
+    let body = format!(
+        r#"{REQUESTS}{FILTER_EVENTS}
+        await vu.transaction("t", () => emit(paused("f1", "http://ads.example.com/x.js", "Script"),
+            paused("f2", "http://127.0.0.1:9/ad/1.png"), paused("f3", "http://127.0.0.1:9/a/ad/1.png")));
+        await vu.sleep("50ms");
+        "#
+    );
+    let flow = |overrides: Value| json!({"browser": true, "overrides": overrides});
+    let workload = json!({"flow": "main", "loops": 1});
+
+    // Without patterns: no extra call.
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-block-none");
+    let loaded = plan_with(
+        &dir,
+        &body,
+        flow(json!({})),
+        workload.clone(),
+        profile(json!({})),
+    );
+    assert_clean(&run_csv(&dir, &loaded, &server).0);
+    let sent = sent_methods(&server);
+    for none in [
+        "Fetch.enable",
+        "Network.setBlockedURLs",
+        "Fetch.failRequest",
+        "Fetch.continueRequest",
+    ] {
+        assert!(!sent.contains(&none.to_owned()), "{none}: {sent:?}");
+    }
+
+    // The profile's: a host pattern Chromium blocks by itself (its documents paused), a glob
+    // paused for every type, after Network.enable and before the page is used.
+    let server = crate::server(None);
+    let dir = bt_test_support::TestDir::new("browser-block-profile");
+    let block = json!({"block": ["Ads.example.com", "*://*/ad/*.png"]});
+    let loaded = plan_with(
+        &dir,
+        &body,
+        flow(json!({})),
+        workload.clone(),
+        profile(block.clone()),
+    );
+    assert_clean(&run_csv(&dir, &loaded, &server).0);
+    let sent = sent_methods(&server);
+    let at = |m: &str| {
+        sent.iter()
+            .position(|s| s == m)
+            .unwrap_or_else(|| panic!("{m}: {sent:?}"))
+    };
+    assert!(
+        at("Network.enable") < at("Network.setBlockedURLs"),
+        "{sent:?}"
+    );
+    assert_eq!(
+        sent_params(&server, "Network.setBlockedURLs"),
+        [json!({"urlPatterns": [{"urlPattern": "*://{*.}?ads.example.com:*/*", "block": true}]})]
+    );
+    assert_eq!(
+        sent_params(&server, "Fetch.enable"),
+        [json!({"patterns": [
+            {"urlPattern": "*://ads.example.com*", "resourceType": "Document", "requestStage": "Request"},
+            {"urlPattern": "*://*.ads.example.com*", "resourceType": "Document", "requestStage": "Request"},
+            {"urlPattern": "*://*/ad/*.png", "requestStage": "Request"},
+        ]})]
+    );
+    // Each pause checked exactly: the first two blocked, the third let through.
+    let failed: Vec<Value> = sent_params(&server, "Fetch.failRequest");
+    assert_eq!(
+        failed,
+        [
+            json!({"requestId": "f1", "errorReason": "BlockedByClient"}),
+            json!({"requestId": "f2", "errorReason": "BlockedByClient"}),
+        ]
+    );
+    assert_eq!(
+        sent_params(&server, "Fetch.continueRequest"),
+        [json!({"requestId": "f3"})]
+    );
+
+    // A flow's override replaces the profile's list whole; `[]` blocks nothing.
+    let server = crate::server(None);
+    let dir = bt_test_support::TestDir::new("browser-block-override");
+    let loaded = plan_with(
+        &dir,
+        &body,
+        flow(json!({"browser": {"block": ["**/ad/*"]}})),
+        workload.clone(),
+        profile(block.clone()),
+    );
+    assert_clean(&run_csv(&dir, &loaded, &server).0);
+    assert!(sent_params(&server, "Network.setBlockedURLs").is_empty());
+    assert_eq!(
+        sent_params(&server, "Fetch.enable"),
+        [json!({"patterns": [{"urlPattern": "*/ad/*", "requestStage": "Request"}]})]
+    );
+    let server = crate::server(None);
+    let loaded = plan_with(
+        &dir,
+        &body,
+        flow(json!({"browser": {"block": []}})),
+        workload.clone(),
+        profile(block.clone()),
+    );
+    assert_clean(&run_csv(&dir, &loaded, &server).0);
+    assert!(!sent_methods(&server).contains(&"Fetch.enable".to_owned()));
+
+    // capture: false: a session only to block, without the Network domain, every pattern
+    // paused and checked.
+    let server = crate::server(None);
+    let loaded = plan_with(
+        &dir,
+        &body,
+        flow(json!({"browser": {"capture": false}})),
+        workload,
+        profile(block),
+    );
+    let (summary, rows) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    assert_eq!(owners(&rows), Vec::<(String, String)>::new());
+    assert_eq!(server.methods("newCDPSession").len(), 1);
+    // The browser's user agent first, for its identity: the stand-in names no headless one.
+    assert_eq!(
+        sent_methods(&server)[..2],
+        ["Browser.getVersion", "Fetch.enable"],
+        "{:?}",
+        sent_methods(&server)
+    );
+    assert!(
+        !sent_methods(&server)
+            .iter()
+            .any(|m| m.starts_with("Network.") || m.starts_with("Page."))
+    );
+    let patterns = &sent_params(&server, "Fetch.enable")[0]["patterns"];
+    assert_eq!(patterns.as_array().unwrap().len(), 3);
+    assert!(
+        patterns
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p.get("resourceType").is_none())
+    );
+    assert_eq!(sent_params(&server, "Fetch.failRequest").len(), 2);
+}
+
+#[test]
+fn ignored_and_blocked_requests_are_no_samples_and_a_blocked_document_fails_its_transaction() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-filtered-samples");
+    let body = format!(
+        r#"{REQUESTS}{FILTER_EVENTS}
+        await vu.transaction("page", () => emit(request("1", "/kept.png"), request("2", "/beacon/collect?e=1"),
+            request("3", "/beacon/collect?e=2", {{status: 500}}), blocked("4", "/ads/1.png")));
+        await vu.transaction("blocked page", () => emit(blocked("5", "/ads/page", "Document")));
+        "#
+    );
+    let loaded = plan_with(
+        &dir,
+        &body,
+        json!({"browser": true, "onError": "continue"}),
+        json!({"flow": "main", "loops": 1}),
+        json!({"p": {"default": true, "browser": {"block": ["**/ads/**"], "ignore": ["**/collect?*"]}}}),
+    );
+    let (summary, rows) = run_csv(&dir, &loaded, &server);
+    assert_eq!(summary.script_errors, 0);
+    assert_eq!(
+        owners(&rows),
+        [
+            ("GET /".to_owned(), String::new()),
+            ("GET /kept.png".to_owned(), "page".to_owned())
+        ],
+        "{rows:#?}"
+    );
+    let ok = |name: &str| {
+        rows.iter()
+            .find(|r| r.0 == "transaction" && r.1 == name)
+            .unwrap()
+            .3
+    };
+    // A failed ignored request fails nothing; a blocked main document is a failed page load.
+    assert!(ok("page"), "{rows:#?}");
+    assert!(!ok("blocked page"), "{rows:#?}");
+    // Its error names the pattern.
+    let kept = kept_transactions(&loaded, &server);
+    let (message, url, _) = transaction(&kept, "blocked page").detail.clone().unwrap();
+    assert_eq!(
+        message,
+        "GET /ads/page: blocked by the browser.block pattern `**/ads/**`"
+    );
+    assert_eq!(url, "http://127.0.0.1:9/ads/page");
+}
+
+/// A validation counts what was blocked and ignored per pattern on the transaction the
+/// requests started in, block patterns first, and shows no row for any of them; outside any
+/// transaction the counts go to the log. A run counts nothing.
+#[test]
+fn validation_events_count_blocked_and_ignored_requests_per_transaction() {
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-validation-filtered");
+        let body = format!(
+            r#"{REQUESTS}{FILTER_EVENTS}
+            await vu.transaction("page", async () => {{
+                await emit(request("1", "/b/collect?e=1"), blocked("2", "/ads/1.png"), request("3", "/kept.png"));
+                await vu.transaction("inner", () => emit(blocked("4", "/ads/2.png"), blocked("5", "/ads/3.png")));
+                await emit(request("6", "/b/collect?e=2"), blocked("7", "/ads/x/collect?e=3"));
+            }});
+            // No browser call in it, but requests: its counts still show.
+            await vu.transaction("quiet", () => emit(request("8", "/b/collect?e=4")));
+            await emit(blocked("9", "/ads/out.png"), request("10", "/b/collect?e=5"));
+            "#
+        );
+        let loaded = plan_with(
+            &dir,
+            &body,
+            json!({"browser": true}),
+            json!({"flow": "main", "loops": 1}),
+            json!({"p": {"default": true, "browser": {"ignore": ["**/collect?*"], "block": ["**/ads/**"]}}}),
+        );
+        let summary = bt_engine::run(
+            Arc::new(bt_engine::compile(&loaded).unwrap()),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        return;
+    }
+    let output =
+        child_output("validation_events_count_blocked_and_ignored_requests_per_transaction");
+    let event = |name: &str| {
+        output
+            .iter()
+            .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {output:#?}"))
+    };
+    assert_eq!(
+        event("page")["filtered"],
+        json!([
+            {"pattern": "**/ads/**", "blocked": 2, "ignored": 0},
+            {"pattern": "**/collect?*", "blocked": 0, "ignored": 2},
+        ])
+    );
+    assert_eq!(
+        event("inner")["filtered"],
+        json!([{"pattern": "**/ads/**", "blocked": 2, "ignored": 0}])
+    );
+    assert_eq!(
+        event("quiet")["filtered"],
+        json!([{"pattern": "**/collect?*", "blocked": 0, "ignored": 1}])
+    );
+    let requests: Vec<&str> = output
+        .iter()
+        .filter(|e| e["type"] == "sample" && e["kind"] == "request")
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    // Block wins over ignore (`/ads/x/collect?e=3` counts as blocked); none of them is a row.
+    assert_eq!(requests, ["GET /", "GET /kept.png"], "{output:#?}");
+    // The log line, as the engine prints it.
+    let text = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "validation_events_count_blocked_and_ignored_requests_per_transaction",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("BT_BROWSER_EVENTS_CHILD", "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&text.stdout),
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let logged: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("outside any transaction"))
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            "[info] browser: outside any transaction: blocked 1 (**/ads/**); ignored 1 (**/collect?*)"
+        ],
+        "{text}"
     );
 }

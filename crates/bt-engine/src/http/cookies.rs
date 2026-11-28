@@ -9,6 +9,12 @@ pub(super) struct Cookie {
     host_only: bool,
     path: String,
     secure: bool,
+    /// Kept for a copy into the browser (`vu.cookiesToBrowser()`); the HTTP client sends a
+    /// cookie whatever these say.
+    http_only: bool,
+    /// When it expires, in seconds since the Unix epoch; none for a session cookie.
+    expires: Option<f64>,
+    same_site: Option<&'static str>,
 }
 
 impl Cookie {
@@ -81,8 +87,12 @@ impl Client {
                     .unwrap_or("/")
                     .to_owned(),
                 secure: false,
+                http_only: false,
+                expires: None,
+                same_site: None,
             };
             let mut expired = false;
+            let mut max_age = false;
             for attribute in parts {
                 let (key, value) = attribute
                     .split_once('=')
@@ -95,7 +105,24 @@ impl Client {
                     }
                     "path" if value.starts_with('/') => cookie.path = value.to_owned(),
                     "secure" => cookie.secure = true,
-                    "max-age" => expired = value.parse::<i64>().is_ok_and(|age| age <= 0),
+                    "httponly" => cookie.http_only = true,
+                    "samesite" => {
+                        cookie.same_site = match value.to_ascii_lowercase().as_str() {
+                            "strict" => Some("Strict"),
+                            "lax" => Some("Lax"),
+                            "none" => Some("None"),
+                            _ => None,
+                        }
+                    }
+                    "max-age" => {
+                        if let Ok(age) = value.parse::<i64>() {
+                            expired = age <= 0;
+                            cookie.expires = Some(now_seconds() + age as f64);
+                            max_age = true;
+                        }
+                    }
+                    // Max-Age wins over Expires, whatever their order.
+                    "expires" if !max_age => cookie.expires = http_date(value).or(cookie.expires),
                     _ => {}
                 }
             }
@@ -147,10 +174,201 @@ impl Client {
             host_only: false,
             path,
             secure,
+            http_only: false,
+            expires: None,
+            same_site: None,
         });
+    }
+
+    /// The user's cookies as Playwright's `context.addCookies()` takes them, for
+    /// `vu.cookiesToBrowser()`. A cookie for a domain and its subdomains gets the leading dot
+    /// that tells Chromium so; a host-only cookie its host without one. Cookies that have
+    /// expired are left out.
+    pub fn browser_cookies(&self) -> Vec<serde_json::Value> {
+        let now = now_seconds();
+        self.cookies
+            .borrow()
+            .iter()
+            .filter(|c| c.expires.is_none_or(|at| at > now))
+            .map(|c| {
+                let mut out = serde_json::json!({
+                    "name": c.name,
+                    "value": c.value,
+                    "domain": if c.host_only { c.domain.clone() } else { format!(".{}", c.domain) },
+                    "path": c.path,
+                    "secure": c.secure,
+                    "httpOnly": c.http_only,
+                });
+                if let Some(at) = c.expires {
+                    out["expires"] = at.into();
+                }
+                // Chromium refuses `SameSite=None` without `Secure`, as for a response.
+                if let Some(same_site) = c.same_site.filter(|s| *s != "None" || c.secure) {
+                    out["sameSite"] = same_site.into();
+                }
+                out
+            })
+            .collect()
+    }
+
+    /// Takes the cookies of the user's browser context (Playwright's `context.cookies()`)
+    /// into the jar, for `vu.cookiesFromBrowser()`: a domain with a leading dot is a cookie for
+    /// its subdomains too, one without is host-only. Each replaces a cookie of the same name,
+    /// domain and path; an expired one removes it.
+    pub fn take_browser_cookies(&self, cookies: &[serde_json::Value]) -> usize {
+        let now = now_seconds();
+        let mut jar = self.cookies.borrow_mut();
+        let mut taken = 0;
+        for c in cookies {
+            let (Some(name), Some(domain)) = (c["name"].as_str(), c["domain"].as_str()) else {
+                continue;
+            };
+            let host_only = !domain.starts_with('.');
+            let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+            let path = c["path"].as_str().unwrap_or("/").to_owned();
+            // Playwright gives a session cookie `expires: -1`.
+            let expires = c["expires"].as_f64().filter(|at| *at >= 0.0);
+            jar.retain(|k| !(k.name == name && k.domain == domain && k.path == path));
+            if expires.is_some_and(|at| at <= now) {
+                continue;
+            }
+            jar.push(Cookie {
+                name: name.to_owned(),
+                value: c["value"].as_str().unwrap_or("").to_owned(),
+                domain,
+                host_only,
+                path,
+                secure: c["secure"] == true,
+                http_only: c["httpOnly"] == true,
+                expires,
+                same_site: match c["sameSite"].as_str() {
+                    Some("Strict") => Some("Strict"),
+                    Some("Lax") => Some("Lax"),
+                    Some("None") => Some("None"),
+                    _ => None,
+                },
+            });
+            taken += 1;
+        }
+        taken
     }
 
     pub fn script_clear_cookies(&self) {
         self.cookies.borrow_mut().clear();
+    }
+}
+
+fn now_seconds() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+/// An `Expires` date (`Wed, 21 Oct 2026 07:28:00 GMT`, also with dashes in the date), in
+/// seconds since the Unix epoch.
+fn http_date(value: &str) -> Option<f64> {
+    let text = value.trim().replace('-', " ").replace("GMT", "+0000");
+    chrono::DateTime::parse_from_rfc2822(&text)
+        .or_else(|_| chrono::DateTime::parse_from_str(&text, "%A, %d %b %Y %H:%M:%S %z"))
+        .ok()
+        .map(|at| at.timestamp() as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> Client {
+        Client::new(
+            Arc::new(Tls::new(Versions::Http2, true, None).unwrap()),
+            Default::default(),
+            Default::default(),
+            true,
+            Duration::from_secs(1),
+        )
+    }
+
+    fn store(client: &Client, host: &str, path: &str, cookies: &[&str]) {
+        let mut headers = HeaderMap::new();
+        for cookie in cookies {
+            headers.append(SET_COOKIE, cookie.parse().unwrap());
+        }
+        client.store_cookies_for(host, path, &headers);
+    }
+
+    fn by_name<'a>(cookies: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
+        cookies.iter().find(|c| c["name"] == name).unwrap()
+    }
+
+    #[test]
+    fn cookies_go_to_the_browser_with_their_scope_and_attributes() {
+        let client = client();
+        // Nothing to copy before a response set one.
+        assert!(client.browser_cookies().is_empty());
+        store(
+            &client,
+            "www.example.com",
+            "/account/login",
+            &[
+                "host=1",
+                "wide=2; Domain=example.com; Path=/; Secure; HttpOnly; SameSite=Lax",
+                "dotted=3; Domain=.Example.com",
+                "dated=4; Expires=Wed, 21 Oct 2037 07:28:00 GMT",
+                "aged=5; Max-Age=3600; Expires=Wed, 21 Oct 2037 07:28:00 GMT",
+                "gone=6; Expires=Thu, 01-Jan-1970 00:00:01 GMT",
+                "lax=7; SameSite=None",
+            ],
+        );
+        let cookies = client.browser_cookies();
+        let host = by_name(&cookies, "host");
+        // A host-only cookie keeps its host, without the dot, and the path of its request.
+        assert_eq!(host["domain"], "www.example.com");
+        assert_eq!(host["path"], "/account");
+        assert_eq!(host["secure"], false);
+        assert_eq!(host["httpOnly"], false);
+        assert!(host.get("expires").is_none(), "a session cookie");
+        let wide = by_name(&cookies, "wide");
+        // A domain cookie gets the dot that tells Chromium it is for subdomains too.
+        assert_eq!(wide["domain"], ".example.com");
+        assert_eq!(wide["path"], "/");
+        assert_eq!(wide["secure"], true);
+        assert_eq!(wide["httpOnly"], true);
+        assert_eq!(wide["sameSite"], "Lax");
+        assert_eq!(by_name(&cookies, "dotted")["domain"], ".example.com");
+        assert_eq!(by_name(&cookies, "dated")["expires"], 2139722880.0);
+        // Max-Age wins over Expires.
+        let aged = by_name(&cookies, "aged")["expires"].as_f64().unwrap();
+        assert!((aged - now_seconds() - 3600.0).abs() < 60.0, "{aged}");
+        // An expired cookie is not copied; SameSite=None without Secure is left to the default.
+        assert!(cookies.iter().all(|c| c["name"] != "gone"));
+        assert!(by_name(&cookies, "lax").get("sameSite").is_none());
+    }
+
+    #[test]
+    fn cookies_from_the_browser_keep_their_scope() {
+        let client = client();
+        let taken = client.take_browser_cookies(&[
+            serde_json::json!({"name":"sid","value":"a","domain":".example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}),
+            serde_json::json!({"name":"host","value":"b","domain":"www.example.com","path":"/","expires":-1}),
+            serde_json::json!({"name":"old","value":"c","domain":"www.example.com","path":"/","expires":1.0}),
+        ]);
+        assert_eq!(taken, 2);
+        let www = url::Url::parse("https://www.example.com/").unwrap();
+        let api = url::Url::parse("https://api.example.com/").unwrap();
+        assert_eq!(
+            client.script_cookie("sid", Some(&api)).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            client.script_cookie("host", Some(&www)).as_deref(),
+            Some("b")
+        );
+        assert_eq!(client.script_cookie("host", Some(&api)), None);
+        assert_eq!(client.script_cookie("old", None), None);
+        // And back again as they came.
+        let back = client.browser_cookies();
+        assert_eq!(by_name(&back, "sid")["domain"], ".example.com");
+        assert_eq!(by_name(&back, "host")["domain"], "www.example.com");
     }
 }

@@ -33,7 +33,9 @@ drops unused response assignments and folds adjacent status and body-contains ch
 header extractions, and text-only JSON selectors into the request. JavaScript that uses
 a typed JSON value can still read the response directly. A failed imported k6 check counts
 as a failed request in BreakTest reports. An optional extraction can return no value. To create a standalone TypeScript project from the
-command line, use `bt import-k6 script.js --out converted.ts`.
+command line, use `bt import-k6 script.js --out converted.ts`, or `--out my-test` for a folder
+with its `breaktest.config.ts`. A k6 browser script (one that imports `k6/browser`) becomes
+browser flows: see [Converting k6 browser scripts](#converting-k6-browser-scripts).
 
 ## Project layout
 
@@ -613,6 +615,12 @@ export default flow({ name: "Control" }, async (vu) => {
 - Plain `if`, `for`, `while`, `try` and helper functions work. `Promise.all()` is ordinary
   JavaScript composition: use `vu.parallel` for concurrency the engine owns. `logs.info(...)`, `logs.warn(...)`, and `logs.error(...)`
   write to the engine log from a flow.
+- An error the flow throws (a `TypeError`, a Playwright `TimeoutError`, `throw new Error(...)`)
+  fails the transactions it was thrown in and is written to the log with the place in the
+  project's sources it was thrown at, as its last line: `TypeError: Cannot read properties of
+  undefined (reading 'id')` and then `    at flows/checkout.ts:12`. The place is the first stack
+  frame in the project's own modules, so an error inside `breaktest` or Playwright names the
+  line of the flow that called it.
 
 ### Background work
 
@@ -715,6 +723,50 @@ transactions and screenshots](#failed-transactions-and-screenshots)). Every requ
 sends over the network is a request sample in the transaction it started in (see [Browser requests](#browser-requests)).
 The maintained example is [`examples/browser`](../examples/browser).
 
+### Converting k6 browser scripts
+
+`bt import-k6 script.js --out my-test` (or **k6 script** in Studio's import) converts a k6
+browser script into a project whose flows drive the browser as the script did. The conversion
+is source to source: the script's constants, helper functions, values (URLs, user names,
+passwords, headers) and comments stay as written, and only what differs is rewritten. k6's
+browser API is modelled on Playwright's, so page, locator, frame, keyboard, mouse and context
+calls pass through to the user's Playwright `Page`.
+
+| k6 | bt |
+|---|---|
+| `export default async function` / a scenario's `exec` function | `flow({ name, onError: "continue" }, async (vu) => …)` |
+| `browser.newContext(options)` + `context.newPage()`, `browser.newPage()` (the first, once per iteration) | `await vu.browserContext()`, `await vu.page()`; literal options in the flow's `overrides.browser` (`viewport`; `locale`, `timezoneID` → `timezoneId`, `userAgent`, `extraHTTPHeaders`, … under `context`); computed `extraHTTPHeaders`, `geolocation`, `permissions`, `offline`, `httpCredentials` set on the context in code (`context.setExtraHTTPHeaders(…)`), a computed `viewport` with `page.setViewportSize` |
+| more contexts, or options bt's settings cannot hold (a computed `locale`, `screen`) | `(await vu.browser()).newContext(options)`, kept with its `close()` |
+| `page.close()`, `context.close()` of those | left out; a `try { … } finally { }` that only closed them becomes its block |
+| `page.setDefaultTimeout(ms)` / `setDefaultNavigationTimeout(ms)` before the page is used | `overrides.browser.timeout` / `navigationTimeout` |
+| `group(name, fn)` | `await vu.transaction(name, async () => …)` |
+| `sleep(2)`, `sleep(Math.random() * 3)` | `await vu.sleep("2s")`, ``await vu.sleep(`${Math.random() * 3}s`)`` |
+| `check(value, { name: fn })` (k6 or k6-utils) | `await check(vu, value, …)`, a helper in the file: each condition is a sample named after it, a false one fails its transaction and the flow goes on |
+| `fail(message)` | `throw new Error(message)` |
+| `http.get/post/put/patch/del/request` | `await vu.get/post/put/patch/delete/request(url, { body, headers, name, timeout })`: recorded requests; `res.body` → `res.text()`, `res.json('a.b')` → `res.json<any>()?.a?.b`, `res.headers[n]` → `res.header(n)`, `res.url` → `res.request.url` |
+| response cookies collected and given to `context.addCookies(…)`, also into a `Map` passed through helpers to one that fills it, with an emptiness check | `await vu.cookiesToBrowser()` (see [Signing in over HTTP](#signing-in-over-http)): the collecting helper and its calls go, the collection is no longer passed through the helpers, and `if (cookies.size === 0)` tests the number copied; any other read of a response's `cookies` (or another k6-only response field) is a TODO and a warning |
+| `page.waitForFunction(fn, options, arg)` | `page.waitForFunction(fn, arg, options)` |
+| `screenshot({ path })` | `screenshot()`: bt writes no files (reported) |
+| `context.cookies(a, b)` | `context.cookies([a, b])` |
+| `options.scenarios` | one test in `breaktest.config.ts` with a workload per scenario: `per-vu-iterations` → `loops` and users, `constant-vus` → users for the duration, `ramping-vus` → stages, `shared-iterations` (several users: iterations per user, reported), `constant-arrival-rate` / `ramping-arrival-rate` → open model; `startTime` → a first stage without users |
+| `options.blockHostnames` | `overrides.browser.block`: `*.name` as it is; a name without `*`, which k6 matches as that host only, as the URL globs `*://name/**` and `*://name:*/**` (a bt host pattern would match its subdomains too) |
+| `thresholds` on `http_req_duration`, `browser_http_req_duration`, `*_req_failed`, `group_duration{group:::name}` | the test's `thresholds` (they cover every request sample, the browser's too) |
+| `__ENV.NAME \|\| 'x'`, `__VU`, `__ITER` | `env("NAME", 'x')`, `vu.id`, `vu.iteration` |
+| `randomIntBetween`, `randomItem` (k6-utils) | the same functions, written in the file |
+
+What has no faithful equivalent is left in the output as a `TODO(bt import)` comment with the
+original code and reported: `expect` from k6-testing, `page.throttleCPU`, `throttleNetwork`,
+`emulateVisionDeficiency`, `page.on('metric')`, `browser.userAgent()`, other k6 modules
+(`k6/execution`, `k6/metrics`, `k6/data`), executors and options without a bt counterpart, and a
+cookie hand-over in a shape the converter does not recognise. The report (stderr, or `report`
+in `--format json`; Studio lists it after the import) gives each construct with its line in the
+script: `info` for what converted with a note, `warning` for what is a TODO or behaves
+differently (a screenshot no longer saved, an async condition the k6 check did not wait for,
+shared iterations counted per user, module state that bt's users share). Helpers that send
+requests or sleep take the user as their first parameter (`vu: VU`), and the few annotations
+TypeScript needs (`: any` on parameters, `json<any>()`) are counted in the report; a script
+with no TODOs passes `bt check` and `bt check --typecheck`.
+
 ### Running a browser flow
 
 Install the browser once, then validate and run as any other project:
@@ -776,8 +828,8 @@ certificate. What a browser server must be, what a load generator or container i
 many browsers to plan for and what a browser run writes are in
 [Browser servers](BROWSER-SERVERS.md).
 
-A flow is a browser flow when its module, or a module it imports, calls `page`, `browserContext`
-or `browser` on its `vu`. The flow option `browser: true` or `false` overrides what is found, for
+A flow is a browser flow when its module, or a module it imports, calls `page`, `browserContext`,
+`browser`, `cookiesToBrowser` or `cookiesFromBrowser` on its `vu`. The flow option `browser: true` or `false` overrides what is found, for
 code the check cannot see through. In a run without any browser flow, `vu.page()` rejects with a
 `TypeError` that names the option.
 
@@ -818,6 +870,77 @@ the browser it runs in, for more pages (`context.newPage()`) or contexts
 branches of `vu.parallel` (they share the page), and in setup and teardown. In `vu.background`
 they throw a `TypeError`.
 
+### Signing in over HTTP
+
+A user's HTTP client (`vu.get`, `vu.post` and the other requests) and its browser context each
+have their own cookies. To sign in with requests and go on in the page, send the login with
+`vu.post` and copy the cookies it got into the browser with `await vu.cookiesToBrowser()`: the
+login is then an ordinary request sample, with its headers and bodies in a validation, and the
+page loads signed in.
+
+```ts
+// flows/account.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Account" }, async (vu) => {
+  await vu.transaction("Login", async () => {
+    await vu.post("/api/login", { json: { user: vu.vars.user, password: vu.vars.password }, check: { status: 200 } });
+    await vu.cookiesToBrowser();
+  });
+  const page = await vu.page();
+  await vu.transaction("Account", async () => {
+    await page.goto("/account");
+    await page.getByRole("heading", { name: "Your account" }).waitFor();
+  });
+});
+```
+
+- **When.** Only when the flow calls it, and each call copies what the HTTP client has at that
+  moment. A protocol-only flow never touches the browser. It creates the user's context when
+  there is none yet, as `vu.browserContext()` does, and resolves to the number of cookies copied.
+- **What.** Every cookie of the user's HTTP client that has not expired, with its attributes as
+  the server set them: a cookie with a `Domain` attribute is a domain cookie in the browser too
+  (bt writes the domain with the leading dot Playwright needs, so a cookie for `example.com`
+  reaches `www.example.com`); one without is host-only, for the host that set it. Path, `Secure`,
+  `HttpOnly`, the expiry (`Max-Age` before `Expires`) and `SameSite` go with it (`SameSite=None`
+  without `Secure`, which Chromium refuses, goes without its `SameSite`). A cookie set with
+  `cookies.set()` is a domain cookie. A cookie already in the context with the same name, domain
+  and path is replaced.
+- **Users.** Per virtual user. A new user has an empty client and a new context; a returning user
+  (`newUserEachIteration: false`) keeps both, and a call in a later iteration copies again.
+
+`await vu.cookiesFromBrowser()` copies the other way: the cookies of the user's context (all its
+pages) into its HTTP client, for requests after a sign-in in the page. A domain cookie stays one,
+a host-only cookie stays host-only, and each replaces the client's cookie of the same name, domain
+and path. Both calls make a flow a browser flow, as `vu.page()` does.
+
+Playwright's own API client (`context.request`, `page.request`) is not recorded: the browser
+server sends its requests, not the page, so they appear in no result and no validation, and its
+cookies are the context's. Use `vu.get` and its relatives for requests that should be measured.
+
+### Browser identity
+
+A headless browser identifies as the regular Chrome it is, as other load tools' browsers do:
+pages send the user agent and client hints that the same Chromium build sends headed
+(`Chrome/145.0.0.0`, `Sec-CH-UA: "Chromium";v="145", "Not:A-Brand";v="99"`), without the
+`HeadlessChrome` marker of the headless shell, and `navigator.userAgent`, `navigator.appVersion`
+and `navigator.userAgentData` (with `getHighEntropyValues`) agree. Version, platform and
+architecture are the browser's own, read from it once per browser; nothing is fixed in bt. It
+holds for every page of the user's context and of contexts from `vu.browser().newContext()`,
+from a page's first request, with or without `capture`, and for frames from other sites and
+workers. Two exceptions: a page the page opens itself (a popup) has it from when bt attaches to
+the page (it reaches the flow only then), so its own document and what loads before that go out
+with the headless identity; and a service worker's script is fetched with the headless user
+agent, and reads it as its own `navigator.userAgent` (its requests and its
+`navigator.userAgentData` are regular Chrome's). `context.request`, Playwright's API client,
+sends the same user agent as the pages, and no client hints. `browser: { headlessIdentity:
+"headless" }` in a profile or a flow's overrides keeps the browser's own headless identity. A
+`context.userAgent` setting, or a `userAgent` given to `newContext()`, replaces both: pages and
+`context.request` send that string, and the client hints are what Playwright gives it (headless,
+their brands still name `HeadlessChrome`). `--headed` changes nothing: full Chromium reports
+regular Chrome by itself. It costs two DevTools calls per page, and the first page of each
+browser in a bt worker waits some tens of milliseconds while the values are read.
+
 ### Browser requests
 
 Every request a page of the user sends over the network is an ordinary request sample, so
@@ -840,8 +963,9 @@ Only such requests are samples, in a run and in a validation alike:
   returned) is still that transaction's, by name; it adds nothing to the transaction's time.
 - **Not samples.** A resource Chromium takes from its memory, disk or prefetch cache, or that a
   service worker answers, without sending a request: it is no request, so it appears nowhere,
-  in a run or in a validation. Nor are `data:` and `blob:` URLs, and requests cancelled or
-  blocked before any response. A service worker's own requests run in the worker, which bt does
+  in a run or in a validation. Nor are `data:` and `blob:` URLs, requests cancelled or
+  blocked before any response, and what the flow blocks or ignores (see
+  [Blocking and ignoring requests](#blocking-and-ignoring-requests)). A service worker's own requests run in the worker, which bt does
   not follow, so they are not seen either.
 - **Revalidations are samples.** A cached resource the browser revalidates (`If-None-Match`,
   `If-Modified-Since`) went over the wire: the server's `304 Not Modified` is a successful
@@ -875,6 +999,130 @@ as their own targets, are not seen. A request still under way when its iteration
 recorded, without a transaction, if it finishes in a later iteration of the same user.
 `browser: { capture: false }` turns this off: the results then hold the transactions only.
 
+### Blocking and ignoring requests
+
+Third-party analytics, ads, tag managers, fonts and chat widgets are usually not what a load
+test is about. Two browser settings, each a list of patterns, keep them out:
+
+- `block`: the browser does not send these requests at all. The page sees each one fail
+  (`net::ERR_BLOCKED_BY_CLIENT`), as with an ad blocker.
+- `ignore`: the browser sends them and the page gets its response, but bt records nothing of
+  them.
+
+**Patterns.** The same language for both:
+
+1. A pattern without `/` is a **host pattern**: `google-analytics.com` matches that host and
+   every subdomain of it (`www.google-analytics.com`), `*.doubleclick.net` only its subdomains.
+   It may end in a port (`localhost:8080`); without one it matches any port. Any scheme.
+2. Any other pattern is a **URL glob**, matched against the whole URL without its fragment: `*`
+   matches any characters except `/`, `**` any characters, every other character only itself
+   (`?` and `.` too). A glob that starts with neither `http://`, `https://`, `*://` nor `**`
+   starts with a host and matches either scheme: `cdn.example.com/fonts/**` is
+   `*://cdn.example.com/fonts/**`.
+3. Scheme and host match whatever their case (the browser sends them in lower case); path and
+   query match as written. A port is the URL's own, or its scheme's default (80 for http, 443
+   for https) when the URL names none, so `example.com:443` matches `https://example.com/`.
+
+| Pattern | Matches | Does not match |
+|---|---|---|
+| `google-analytics.com` | `https://www.google-analytics.com/g/collect?v=2` | `https://notgoogle-analytics.com/`, `https://example.com/?u=google-analytics.com` |
+| `*.doubleclick.net` | `https://ad.doubleclick.net/x` | `https://doubleclick.net/x` |
+| `https://cdn.example.com/**/*.woff2` | `https://cdn.example.com/fonts/v2/a.woff2` | `https://cdn.example.com/a.woff2` (`/**/` needs a folder), `…/a.woff2?v=1` (the query is part of the URL) |
+| `**/collect?*` | `https://www.google-analytics.com/collect?v=1&tid=UA-1` | `https://example.com/collect`, `https://example.com/collect?a=b/c` |
+| `cdn.example.com/Fonts/*` | `https://cdn.example.com/Fonts/a.woff` | `https://cdn.example.com/fonts/a.woff`, `https://www.cdn.example.com/Fonts/a.woff` |
+
+Compared with Playwright's `page.route` globs: `*` and `**` mean the same; `{a,b}` is not
+supported (write one pattern per alternative), a glob is never relative to the base URL, and a
+pattern without `/` is a host, not a glob. `bt check` rejects a pattern that is malformed or
+can never match: empty, with whitespace or a character the browser percent-encodes (`"`, `<`,
+`>`, `` ` ``, `\`), with `#` (URLs are matched without their fragment), `{` or `}`, three `*` in a
+row, a host pattern with a `*` other than a leading `*.`, an empty label or a port outside 1 to
+65535, an IPv6 host pattern (write a glob such as `http://[::1]:8080/**`), a glob that starts
+with `/` (a path names no host: `**/api/**`), one for another scheme than http or https, one
+without a host after `://`, and one that names its scheme's default port
+(`https://example.com:443/**`, which the browser leaves out of URLs). It warns about a pattern
+in both lists (block wins), a pattern listed twice, and a `block` pattern that matches the base
+URL the settings run against (the profile's `http.baseUrl`, or the flow's override of it): the
+test's own site would be blocked.
+
+```ts
+// breaktest.config.ts (part)
+profiles: {
+  local: {
+    http: { baseUrl: "https://shop.example.com" },
+    browser: {
+      // Not sent: analytics, ads and the tag manager.
+      block: ["google-analytics.com", "*.doubleclick.net", "www.googletagmanager.com"],
+      // Sent, as the page needs them, but not in the results: the font CDN and any beacon.
+      ignore: ["fonts.gstatic.com", "**/collect?*"],
+    },
+  },
+},
+```
+
+```ts
+// flows/checkout-with-chat.ts
+import { flow } from "breaktest";
+
+// This flow tests the chat widget's own host: it replaces the profile's `block` list.
+export default flow(
+  {
+    name: "Checkout with chat",
+    overrides: { browser: { block: ["google-analytics.com"], ignore: ["https://cdn.example.com/**/*.woff2"] } },
+  },
+  async (vu) => {
+    const page = await vu.page();
+    await vu.transaction("Open", () => page.goto("/"));
+  },
+);
+```
+
+**Blocked requests.** bt blocks a request on the page's DevTools session before the page is
+used, so a page from `newPage()` (and `vu.page()`) is covered from its first request, its first
+navigation included, also with `capture: false`. A blocked request is no sample and fails
+nothing, with one exception: when a page's **main document** is blocked, the page load fails.
+`page.goto` throws ``net::ERR_BLOCKED_BY_CLIENT at <url> (blocked by the browser.block pattern
+`…`)``, and with `capture` on the transaction fails as for a failed main document (above), with
+the error ``GET /path: blocked by the browser.block pattern `…` ``. A redirect is judged by
+its target: a request redirected to a blocked URL is blocked there (a navigation fails as
+above, naming the pattern). Frames, also from other sites, are blocked like the page, their
+documents included. What can slip through:
+
+- the first requests of a page the page opens itself (a popup, `target=_blank`), which bt
+  attaches to only when Playwright reports the page;
+- requests of dedicated and shared workers and of service workers, which Chromium runs as
+  targets of their own, and WebSocket connections: neither is blocked (nor recorded).
+
+Mechanism and cost: a host pattern without a port, or with one that is no default, is handed to
+Chromium (`Network.setBlockedURLs`), which blocks matching subresources by itself, with no round
+trip to bt; documents and every other pattern are paused by the browser (`Fetch.enable`, with a
+pattern at least as wide as bt's) and checked by bt with the exact pattern: one round trip per
+paused request, which costs that request about 0.06 ms of latency and the machine about 0.5 ms of
+CPU (bt and the browser together), measured against a local site. With `capture: false`, every
+pattern takes the second way, as Chromium blocks by itself only with the Network domain on.
+Without patterns nothing of this is switched on.
+
+**Ignored requests.** An ignored request is no sample, adds no bytes, has no row in a
+validation and on its waterfall, and fails nothing when it fails. Each hop of a redirect is
+judged by its own URL. The one exception again is the page's **main document**: ignoring it
+removes its sample, but a main document that fails (status 400 or more, a network error) still
+fails the page load and its transaction, as above. Page metrics and page-load marks of an
+ignored main document are recorded as usual. Ignoring costs almost nothing per request: the
+match is one regular expression per pattern on the URL as the request starts; an ignored
+request gets no headers, body or sample. With `capture: false` nothing is recorded, so `ignore`
+has nothing to do.
+
+**What a validation shows.** Not one row per blocked or ignored request, but counts on the
+transaction the requests started in, per pattern, block patterns first:
+`filtered: [{ "pattern": "*.doubleclick.net", "blocked": 2, "ignored": 0 }, …]` in the
+transaction's event. Studio shows the totals in the transaction's heading (`2 blocked · 1
+ignored`), each pattern in its tooltip, and a table in the inspector's *Metadata* tab. What was
+blocked or ignored outside any transaction is one line in the log as the iteration ends. Counts
+need `capture` (the requests are seen on its DevTools session). A run counts nothing.
+
+`block` and `ignore` in a flow's `overrides.browser` replace the profile's lists whole, as
+`metrics` and `extraHTTPHeaders` do; `[]` turns them off for that flow.
+
 ### Failed transactions and screenshots
 
 A transaction that used the browser and fails (a Playwright call threw in it, the flow threw
@@ -905,7 +1153,10 @@ the URL of the page and a screenshot of the page:
   JPEG of the viewport (quality 70) in the transaction's event as
   `screenshot: { mimeType: "image/jpeg", width, height, size, base64 }`, without `base64` when
   the image is larger than 1 MiB. A transaction that did not use the browser has none. The event
-  of a failed one also has its `error` and `url`.
+  of a failed one also has its `error` and `url`, and `page: { title, text }`: the page's title
+  and the first 2000 characters of its visible text (`document.body.innerText`), each read
+  within 1 s after the screenshot, so a login, error or firewall page can be recognised without
+  the image. A run reads neither.
 
 - **Page loads.** A validation run also reports, for each main document a page loads, when its
   DOMContentLoaded and load fired: `{"type": "browserMark", "transactionId", "name":
@@ -1003,15 +1254,19 @@ profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 | `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
 | `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (all but `INP`) or `false` (see [Page metrics](#page-metrics)) |
 | `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"png"` (default) or `"jpeg"`, `quality` (1 to 100) is for `"jpeg"` only |
+| `block` | patterns of requests the browser does not send (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
+| `ignore` | patterns of requests sent but not recorded (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
+| `headlessIdentity` | `"chrome"` (default): a headless browser identifies as the regular Chrome it is; `"headless"`: its own headless identity (see [Browser identity](#browser-identity)) |
 | `context` | options of the user's context, named as in Playwright's `newContext`: `locale`, `timezoneId`, `userAgent`, `extraHTTPHeaders`, `ignoreHTTPSErrors`, `javaScriptEnabled`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `colorScheme`, `reducedMotion`, `geolocation`, `permissions`, `offline`, `httpCredentials`, `bypassCSP`, `serviceWorkers`, `baseURL` |
 
-A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics` is replaced whole), except that
+A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics`, `block` and `ignore` are replaced whole), except that
 `extraHTTPHeaders` and `permissions` are replaced whole. The context's `baseURL` is the profile's
 `http.baseUrl` unless set (not when that is templated). Values in browser settings are not
 templated. A setting is taken from the flow the user is running when its context is created.
 `bt check` rejects unknown names, a zero `viewport` size, a zero `timeout` or
 `navigationTimeout`, a `deviceScaleFactor` that is not above 0, a `geolocation` outside
-its range, and a screenshot `quality` outside 1 to 100 or beside `type: "png"`.
+its range, a screenshot `quality` outside 1 to 100 or beside `type: "png"`, and a malformed
+`block` or `ignore` pattern.
 
 ```ts
 // flows/mobile-shop.ts
@@ -1030,6 +1285,30 @@ export default flow(
   },
 );
 ```
+
+In Studio's UI mode these settings are forms. A profile's **Browser** tab (shown when the
+project has a browser flow, or when the profile has browser settings) has the resolution with
+presets (1920×1080, 1440×900, 1366×768, 1280×720, a 768×1024 tablet and a 390×844 phone, which
+offer the matching `isMobile`, `hasTouch` and `deviceScaleFactor`) or a custom size, the
+timeouts and recording settings, and behind **Device and locale**, **Requests** and **Security
+and network** the rest. Each control shows what applies when it is unset, and **Clear** takes
+its key out of the source. A flow's **Browser** tab edits `overrides.browser` with the same
+controls, over the flow's validation profile: a control says whether the value is the
+profile's, the default or this flow's, and **Use the profile's value** removes the override; a
+list there replaces the profile's whole, and can start from it. A flow's **General** tab has
+**Browser flow** for the `browser` option. Block and ignore patterns are checked as they are
+typed, by the same parser as `bt check`. A value the form cannot show (an `env(…)` call, a
+variable, a spread) is shown as set in code, with its source, and left as it is; **Show code**
+opens it. `httpCredentials` typed in the form is saved as plain text in the config: browser
+settings are not templated, so `secret()` does not work there; write `password: env("NAME")`
+and pass `--param NAME=…` to keep it out of the file.
+
+To try a validation at another page size without editing the project, `bt validate
+--viewport 390x844` (or `bt run --viewport …`) sets the viewport of every browser flow of that
+run, over its settings; a size is `WIDTHxHEIGHT`, each at least 1. Contexts a flow makes itself
+with `newContext` keep their own. Studio's validation toolbar has the same choice beside
+**Show browser**; it is kept between sessions, never written to the project and never used for a
+load run, and the results say when a validation ran at a chosen size.
 
 ### Uploads, types and timeouts
 

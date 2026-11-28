@@ -59,6 +59,10 @@ load generator are scaled or placed separately.
 - **Chromium only.** Request capture uses a Chrome DevTools session per page
   (`newCDPSession`, the Network domain). Firefox and WebKit servers are untested; capture cannot
   work there.
+- **Identity.** A headless browser identifies as the regular Chrome it is (see [Browser
+  identity](TYPESCRIPT.md#browser-identity)). bt sets this up itself over each page's DevTools
+  session, so any Playwright server gets it, whoever started it; the server needs no argument
+  or setting for it. The values are read from that server's browser once per bt worker.
 - **Not a CDP endpoint.** A Chromium DevTools (CDP) URL, such as a k6 browser pool or
   `--remote-debugging-port` exposes, is not a Playwright server and cannot be used: bt speaks
   Playwright's protocol over the WebSocket, not CDP.
@@ -194,6 +198,11 @@ memory, the page cache) that decide when a host runs out.
   takes a screenshot only when it has a place to store it. `browser.capture: false` records
   transactions only, no request samples and no page metrics. `browser.metrics`: a list of page
   metric names, `true` (the default set) or `false`.
+- **Blocked and ignored requests** (`browser.block`, `browser.ignore`; see
+  [Blocking and ignoring requests](TYPESCRIPT.md#blocking-and-ignoring-requests)) produce no
+  row at all: no request sample, no error row, no bytes in the transaction. A blocked or ignored
+  main document that fails still fails its transaction, whose error row then names the document
+  (`GET /path: status 500`, or ``GET /path: blocked by the browser.block pattern `p` ``).
 
 ## Validation-only features
 
@@ -203,7 +212,8 @@ An integration running load tests need not support these; they serve `bt validat
   decides).
 - `--control` lines `pause` and `resume` (a load run ignores them; `stop` works in both).
 - The per-transaction screenshot in each transaction's event, `browserMark` page-load events
-  (DOMContentLoaded and load), and `pageMetric` in the events of page-metric samples, on the
+  (DOMContentLoaded and load), `pageMetric` in the events of page-metric samples, and
+  `filtered` (counts per `block` and `ignore` pattern) in a browser transaction's event, on the
   `--format json` event stream.
 - Response bodies and headers of successful requests (a run keeps them only for failed ones,
   with error details).

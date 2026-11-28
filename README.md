@@ -110,7 +110,7 @@ browserless.
 | `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-neoload <project>` | Creates a project from a NeoLoad project (its `.nlp`, its folder or a ZIP): each User Path becomes a flow. `--list` shows the User Paths, `--user-path <uid>` picks them, `--project-name` picks one project of a ZIP that holds several; the report lists what needs review |
-| `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
+| `bt import-k6 <script.js>` | Converts a bounded subset of k6, and k6 browser scripts into browser flows; unsupported semantics are diagnosed (TODOs in the output for browser scripts), not guessed |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
 | `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
 | `bt init-types [project]` | Writes editor declarations and `tsconfig.json` without overwriting files |
@@ -123,7 +123,8 @@ optional (`[project]`) it defaults to the current folder.
 Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file file.json`
 (read by `env()` in the configuration; `check` takes them too), `--secret NAME=VALUE` and
 `--secret-file file.json` (read by `vu.secret()`), `--insecure` (accept any TLS certificate),
-`--headed` (browser flows show their window, with full Chromium), `--users-per-browser N`
+`--headed` (browser flows show their window, with full Chromium), `--viewport WxH` (the page
+size of every browser flow of the run, over its settings), `--users-per-browser N`
 (users sharing one browser bt starts, default 50), `--browser-endpoint ws://…` (Playwright
 browser servers elsewhere instead, which bt does not start; repeat it or give a comma list, or
 set `BT_BROWSER_ENDPOINT`),
@@ -139,7 +140,7 @@ and progress always go to standard error.
 
 Studio edits a project: an outline of tests, flows, transactions and requests; the TypeScript
 source with live checks; forms for the parts that have them (profiles, tests, requests,
-headers, extractors, checks, delays); Validate with a request inspector and Run with live
+headers, extractors, checks, delays, browser settings and a flow's browser overrides); Validate with a request inspector and Run with live
 results; comparison of a validation run with the recording a request came from; import of HAR,
 curl and JMX; the recording proxy with transaction markers; and the **Chat** with a
 coding agent.
@@ -168,7 +169,8 @@ each ended (click it for full size; a failed one shows its error and URL), their
 their resource type on the waterfall, which marks DOMContentLoaded and load (only requests that
 went over the network are shown: a cache hit is no request, a `304` revalidation is one), and
 **All types** shows the requests of one type. **Show browser** opens the browser's window
-(`--headed`; off by default) and **Pause** (F8) holds a running validation at its next step so
+(`--headed`; off by default), the page size picker beside it runs the browser flows of that
+validation at another viewport (`--viewport`; **Page size as configured** by default) and **Pause** (F8) holds a running validation at its next step so
 you can act in that window, until **Resume**. Studio passes the `node` of your login shell to
 `bt` as `BT_NODE` unless you set one, so a Studio opened from Finder finds it.
 

@@ -13,6 +13,15 @@
 // responses Chromium served from its memory cache, disk cache or prefetch cache or that a
 // service worker answered, without sending the request itself.
 //
+// A page can have a filter, the flow's `block` and `ignore` patterns compiled by the engine
+// (bt-plan's url_pattern.rs) as `{pattern, regex}` lists. A request whose URL an `ignore`
+// pattern matches, and no `block` pattern, is followed only as far as matching the raw
+// headers of the request's other hops needs (`ignored`): its record never gets a sample,
+// details or a body. A request a `block` pattern matches fails in the browser with
+// `blockedReason: "inspector"` (bt blocked it); its record is pushed without a sample
+// (`blocked`). Either way, when it is the page's main document and failed, it is pushed with
+// a sample marked `unrecorded`: no request sample, but a failed page load.
+//
 // What went over the wire is what Chromium's `*ExtraInfo` events report: the raw request and
 // response headers, sent only for an exchange with the network. A response served from a
 // cache comes without them. A revalidation the server answers with 304 is an exchange:
@@ -22,8 +31,10 @@
 // redirect hop's too: `redirectHasExtraInfo`), and they are matched to the request's
 // responses in order.
 globalThis.__btCapture = (() => {
-    const page = mainFrame => ({
+    const page = (mainFrame, filter) => ({
         mainFrame, origin: "", requests: new Map(), early: new Map(),
+        ignore: filter && filter.ignore && filter.ignore.length ? filter.ignore : undefined,
+        block: filter && filter.block && filter.block.length ? filter.block : undefined,
         // Raw response headers not yet matched to a response, and records that ended and wait
         // for theirs, by request id, in order.
         extras: new Map(), waiting: new Map(),
@@ -67,6 +78,11 @@ globalThis.__btCapture = (() => {
         }
         return undefined;
     };
+    // The first pattern of `list` that matches `url`.
+    const matching = (list, url) => {
+        for (const f of list) if (f.regex.test(url)) return f.pattern;
+        return undefined;
+    };
     const cacheOf = response => response.fromDiskCache ? "disk" : response.fromPrefetchCache ? "prefetch"
         : response.fromServiceWorker ? "serviceWorker" : undefined;
 
@@ -79,9 +95,12 @@ globalThis.__btCapture = (() => {
         const document = type === "document" && e.frameId === p.mainFrame;
         // The page's origin is its main document's, from when that document starts.
         if (document) p.origin = origin;
+        // Ignored, unless a block pattern matches too: block wins.
+        let ignored = p.ignore && matching(p.ignore, url);
+        if (ignored !== undefined && p.block && matching(p.block, url) !== undefined) ignored = undefined;
         const query = url.length > parts[0].length && url[parts[0].length] === "?" ? url.slice(parts[0].length).split("#")[0] : "";
         const r = {
-            id: e.requestId, url, method: request.method, type, document,
+            id: e.requestId, url, method: request.method, type, document, ignored, blocked: undefined,
             name: request.method + " " + (origin === p.origin ? path : host + path),
             target: path + query, ts: e.timestamp, wall: e.wallTime, request, extra: undefined,
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
@@ -118,6 +137,16 @@ globalThis.__btCapture = (() => {
         // range) has raw headers and is one.
         if (r.cache && !r.extra && !r.responseExtra) return;
         const resp = r.response, wire = r.responseExtra;
+        if (r.ignored !== undefined) {
+            // Nothing of it is recorded; a failed main document is still a failed page load.
+            if (!r.document) return;
+            const status = wire && wire.statusCode > 0 ? wire.statusCode : resp ? resp.status : 0;
+            const failure = error || (status >= 400 ? "status " + status : undefined);
+            if (failure === undefined) return;
+            r.sample = unrecorded(r, status, failure);
+            done.push(r);
+            return;
+        }
         const t = resp && resp.timing && resp.timing.requestTime > 0 ? resp.timing : undefined;
         // Milliseconds on Chromium's clock. The request starts when Chromium's network stack
         // takes it (`requestTime`); the time the page queued it before that is not part of it.
@@ -162,6 +191,11 @@ globalThis.__btCapture = (() => {
         };
         done.push(r);
     }
+    // A main document that failed but is no request sample.
+    const unrecorded = (r, status, error) => ({
+        name: r.name, url: r.url, method: r.method, resourceType: r.type, document: true,
+        status, error, unrecorded: true,
+    });
     // The last hop of a request has ended: nothing more is matched to it.
     const forget = (p, id) => {
         if (p.requests.has(id) || (p.waiting.get(id) || []).length) return;
@@ -211,7 +245,7 @@ globalThis.__btCapture = (() => {
         },
         "Network.dataReceived"(p, e) {
             const r = p.requests.get(e.requestId);
-            if (r && e.dataLength > 0) r.decoded += e.dataLength;
+            if (r && e.dataLength > 0 && r.ignored === undefined) r.decoded += e.dataLength;
         },
         "Network.loadingFinished"(p, e, done) {
             const r = p.requests.get(e.requestId);
@@ -226,6 +260,18 @@ globalThis.__btCapture = (() => {
                 || e.errorText === "net::ERR_ABORTED" || e.errorText === "net::ERR_BLOCKED_BY_CLIENT";
             // A failure ends the record now: raw headers that might still come do not delay it.
             r.awaiting = false;
+            // Blocked by bt (DevTools blocks it, as `Network.setBlockedURLs` and
+            // `Fetch.failRequest` do): no sample; a main document is a failed page load.
+            const blocked = e.blockedReason === "inspector" && p.block ? matching(p.block, r.url) : undefined;
+            if (blocked !== undefined) {
+                p.requests.delete(r.id);
+                r.blocked = blocked;
+                r.ignored = undefined;
+                if (r.document) r.sample = unrecorded(r, 0, "blocked by the browser.block pattern `" + blocked + "`");
+                done.push(r);
+                forget(p, e.requestId);
+                return;
+            }
             if (!r.response) {
                 // Cancelled or blocked before a response: not a sample. Any other failure is.
                 if (cancelled) p.requests.delete(r.id);
@@ -269,5 +315,5 @@ globalThis.__btCapture = (() => {
         const contentType = status !== 304 && resp && resp.mimeType || "";
         return {request, response, body, bodyBase64, bodySize: postBytes(r.request), contentType};
     }
-    return Object.freeze({page, clear, feed, details, EVENTS});
+    return Object.freeze({page, clear, feed, details, matching, EVENTS});
 })();

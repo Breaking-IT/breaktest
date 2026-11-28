@@ -13,6 +13,7 @@ pub mod pack;
 pub mod pattern;
 pub mod sse;
 pub mod template;
+pub mod url_pattern;
 pub mod validate;
 pub mod values;
 

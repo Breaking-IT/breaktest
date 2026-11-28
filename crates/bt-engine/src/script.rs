@@ -100,6 +100,9 @@ pub struct Engine {
     prelude: usize,
     isolate: v8::OwnedIsolate,
     flow_poisoned: bool,
+    /// Where the lines of the flows' scripts are in the project's sources: the lines before
+    /// the bundle (with the engine's own wrapper line) and the table (`bt_plan`'s `lines`).
+    lines: Option<(usize, String)>,
 }
 
 /// The exception as text, with the line in the author's script. An error thrown inside a
@@ -433,6 +436,10 @@ impl Engine {
             prelude: prelude_id,
             isolate,
             flow_poisoned: false,
+            lines: sources.iter().find_map(|s| {
+                bt_plan::typescript::lines::table_of(&s.code)
+                    .map(|(before, table)| (before + 1, table.to_owned()))
+            }),
         })
     }
 }

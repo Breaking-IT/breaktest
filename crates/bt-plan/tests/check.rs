@@ -351,6 +351,44 @@ fn request_capture_is_on_unless_a_profile_or_flow_turns_it_off() {
 }
 
 #[test]
+fn a_headless_browser_identifies_as_chrome_unless_a_profile_or_flow_says_headless() {
+    use bt_plan::model::HeadlessIdentity;
+    let dir = bt_test_support::TestDir::new("check-browser-identity");
+    let effective = |profile: Value, overrides: Value| {
+        let loaded = from_json(&dir.join("plan.json"), &browser_plan(profile, overrides));
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        let plan = loaded.plan.unwrap();
+        let flow = &plan.flows["main"];
+        plan.effective(Some("p"), Some(flow)).browser
+    };
+    let default = effective(json!({}), json!({}));
+    assert_eq!(default.headless_identity, None);
+    assert!(default.chrome_identity());
+    let headless = effective(json!({"headlessIdentity": "headless"}), json!({}));
+    assert_eq!(headless.headless_identity, Some(HeadlessIdentity::Headless));
+    assert!(!headless.chrome_identity());
+    let back = effective(
+        json!({"headlessIdentity": "headless"}),
+        json!({"headlessIdentity": "chrome"}),
+    );
+    assert!(back.chrome_identity());
+    assert!(!effective(json!({}), json!({"headlessIdentity": "headless"})).chrome_identity());
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(json!({"headlessIdentity": "firefox"}), json!({})),
+    );
+    assert!(
+        loaded.has_errors(),
+        "an identity that is neither chrome nor headless"
+    );
+    let schema = bt_plan::schema().to_string();
+    assert!(
+        schema.contains("\"headlessIdentity\""),
+        "the schema lacks it"
+    );
+}
+
+#[test]
 fn screenshot_settings_merge_by_field_and_check_their_quality() {
     use bt_plan::model::{BrowserScreenshotType, BrowserScreenshots};
     let dir = bt_test_support::TestDir::new("check-browser-screenshots");
@@ -533,4 +571,85 @@ fn page_metrics_are_a_selection_of_known_names() {
         ..Default::default()
     };
     assert_eq!(over.over(&base).metrics.unwrap().selected(), ["CLS"]);
+}
+
+#[test]
+fn block_and_ignore_patterns_are_checked_with_their_place() {
+    let dir = bt_test_support::TestDir::new("check-browser-patterns");
+    let mut plan = profile_plan(json!({"p": {
+        "default": true,
+        "http": {"baseUrl": "https://shop.example.com"},
+        "browser": {
+            "block": ["google-analytics.com", "cdn*.example.com", "example.com", "**/collect?*"],
+            "ignore": ["**/collect?*", "https://x.test/#a"],
+        },
+    }}));
+    plan["flows"]["main"]["overrides"] = json!({
+        "http": {"baseUrl": "http://localhost:3000"},
+        "browser": {"block": ["localhost:3000", "ads.test", "ads.test"], "ignore": []},
+    });
+    let loaded = from_json(&dir.join("plan.json"), &plan);
+    let found: Vec<(Severity, &str, String, String)> = loaded
+        .diagnostics
+        .iter()
+        .map(|d| (d.severity, d.code, d.path.clone(), d.message.clone()))
+        .collect();
+    let has = |severity: Severity, path: &str, says: &str| {
+        assert!(
+            found.iter().any(|(s, c, p, m)| *s == severity
+                && *c == "browser-pattern"
+                && p == path
+                && m.contains(says)),
+            "{severity:?} {path} {says}: {found:#?}"
+        );
+    };
+    has(
+        Severity::Error,
+        "profiles.p.browser.block[1]",
+        "`cdn*.example.com` has a `*` that is not a leading `*.`",
+    );
+    has(Severity::Error, "profiles.p.browser.ignore[1]", "fragment");
+    // A malformed pattern's message shows valid ones.
+    has(
+        Severity::Error,
+        "profiles.p.browser.ignore[1]",
+        "for example `google-analytics.com`",
+    );
+    // The profile's own site, and a pattern in both lists.
+    has(
+        Severity::Warning,
+        "profiles.p.browser.block[2]",
+        "blocks `https://shop.example.com/`, the base URL",
+    );
+    has(
+        Severity::Warning,
+        "profiles.p.browser.ignore[0]",
+        "block wins",
+    );
+    // A flow's override, against the base URL it runs with; a pattern twice.
+    has(
+        Severity::Warning,
+        "flows.main.overrides.browser.block[0]",
+        "blocks `http://localhost:3000/`",
+    );
+    has(
+        Severity::Warning,
+        "flows.main.overrides.browser.block[2]",
+        "twice",
+    );
+    assert_eq!(found.len(), 6, "{found:#?}");
+
+    // A flow's override replaces the profile's lists whole; `[]` clears one.
+    let plan = loaded.plan.unwrap();
+    let effective = plan.effective(Some("p"), Some(&plan.flows["main"])).browser;
+    assert_eq!(
+        effective.block_patterns(),
+        ["localhost:3000", "ads.test", "ads.test"]
+    );
+    assert!(effective.ignore_patterns().is_empty());
+    let profile = plan.effective(Some("p"), None).browser;
+    assert_eq!(
+        profile.ignore_patterns(),
+        ["**/collect?*", "https://x.test/#a"]
+    );
 }

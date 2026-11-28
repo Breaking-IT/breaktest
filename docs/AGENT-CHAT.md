@@ -27,15 +27,37 @@ active CLI process group; **New chat** starts a separate conversation.
   the current ones. Text typed in the editor while a turn runs is not on disk; validation then
   uses the files as saved and the MCP reply says which files differ (`unsavedInStudio`).
 - Simple questions get direct replies. Formatting edits only need the relevant source. The guide is available for API questions.
-- **Check and validate.** For behavior changes and runtime investigations, the agent can run the engine's `check` and `validate` (`plan_check` and
-  `validate` over MCP, or `bt check <config> --format json` and `bt validate <config> --format
-  json [--test T]` in a shell), polls `run_status` until validation has finished and reads
-  the digest: counts, the first failure with the request's `id`, failures, the engine log. It then
-  inspects with `run_events`, `run_event` (request, response, the user's variables after the
-  request), `response_search` (where a value first appeared and where it was sent back), and
-  compares the run with the recording (`recorded_compare`, `recorded_get`; `recorded/<id>.json`
-  is linked to a request by its `id`, see [RECORDED-STORE.md](RECORDED-STORE.md)). `bt guide`
-  prints the same guide and the `breaktest` API declarations that the MCP `guide` tool gives.
+- **Check and validate.** The agent is told to check and validate what it changed and read the
+  result before it replies, to say what it ran and what not, and never to ask you to paste log
+  lines or errors (`plan_check` and `validate` over MCP, or `bt check <config> --format json` and
+  `bt validate <config> --format json [--test T]` in a shell). `run_status` (and `validate` with
+  `wait`) reports what happened, within about 24 KB: the outcome and counts; every error with its
+  cause — a script error with its message, flow, transaction and the file, line and code it was
+  thrown at; a failed transaction with its error and, for a browser step, the page's URL, title
+  and visible text and a screenshot written to `.bt/validation/<index>.jpg` (emptied when the next
+  validation starts; never image bytes in the answer); a failed request with method, URL, status,
+  error and time, and for the first three their headers and a body excerpt; each transaction
+  with its request count and duration; the engine log, its error lines always kept. It then
+  drills down with `run_event` (one request or transaction in full: headers, bodies in windows,
+  the user's variables), `run_events {transaction}` (that transaction's requests as a text
+  waterfall), `run_log {level}` (the whole log, paged), `response_search` (where a value first
+  appeared and where it was sent back), and compares the run with the recording
+  (`recorded_compare`, `recorded_get`; `recorded/<id>.json` is linked to a request by its `id`,
+  see [RECORDED-STORE.md](RECORDED-STORE.md)). `bt guide` prints the same guide and the
+  `breaktest` API declarations that the MCP `guide` tool gives.
+- **The validation Studio shows.** When you validated in Studio and ask the chat why it failed,
+  `run_status` reads that run over the bridge (when the agent has not run one in this turn;
+  `source: "studio"` asks for it explicitly; `run_events`, `run_event`, `run_log` and
+  `response_search` take the same `source`). Studio's snapshot holds its last 100 results and
+  every failure before them (up to 100), its last 100 log lines and the error lines before them,
+  the summary and the exit code, without image bytes: a screenshot stays in Studio's window. Agents
+  without the MCP server (OpenCode, Cursor, Antigravity, Pi) see only the summary in the turn's
+  context file.
+- **Context.** Each turn tells the agent that the project, its targets and credentials are your
+  own test setup, supplied for testing, and that running its validations against the configured
+  targets is the purpose of the tool; and that a converted script keeps the literal values it
+  had (credentials included) unless you ask for profile variables, which then get the script's
+  values.
 - The agent is told not to start load tests (`bt run`); load runs are disabled in the chat's
   MCP configuration. MCP `run_status` shares captured output with Studio's Results panel.
 - Conversations are scoped by project and provider and resume the exact CLI session.

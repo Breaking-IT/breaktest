@@ -521,8 +521,14 @@ impl<'a> Visit<'a> for Scan<'_> {
                 });
                 if let oxc_ast::ast::Expression::StaticMemberExpression(member) = &call.callee {
                     let method = member.property.name.as_str();
-                    if matches!(method, "page" | "browserContext" | "browser")
-                        && self.receivers.known_vu(&member.object)
+                    if matches!(
+                        method,
+                        "page"
+                            | "browserContext"
+                            | "browser"
+                            | "cookiesToBrowser"
+                            | "cookiesFromBrowser"
+                    ) && self.receivers.known_vu(&member.object)
                     {
                         self.browser = true;
                     }

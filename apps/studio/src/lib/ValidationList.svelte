@@ -9,6 +9,7 @@
   import { groupMarks, marksByTransaction, phases, splitName, typeBadge, WaterfallBuilder, type Mark } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
+  import { filteredLines, filteredSummary } from "./request-filter";
   import type { Sample } from "./backend";
 
   let {
@@ -201,11 +202,11 @@
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
         <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
           <button class="ghost twist" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name}`} title={collapsed ? "Show the requests" : "Hide the requests"} onclick={() => manual.set(group.id, !collapsed)}>{collapsed ? "▸" : "▾"}</button>
-          <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? `Show the transaction's timing${values.length ? `\nPage metrics: ${metricsLine(values)}` : ""}` : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
+          <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? `Show the transaction's timing${values.length ? `\nPage metrics: ${metricsLine(values)}` : ""}${group.transaction.filtered?.length ? `\nNot recorded (browser block and ignore):\n${filteredLines(group.transaction.filtered).join("\n")}` : ""}` : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
             <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
             <strong class:bad={status === "failed"}>{group.name}</strong>
             {#if lightShot(group.transaction)}<span class="shot" role="img" aria-label="Has a screenshot" title="A screenshot of the page: select the transaction to see it">▣</span>{/if}
-            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
           </button>
         </div>
         {#if !collapsed}

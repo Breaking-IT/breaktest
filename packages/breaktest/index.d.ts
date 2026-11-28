@@ -594,6 +594,23 @@ declare module "breaktest" {
          * @example const browser = await vu.browser(); const version = browser.version();
          */
         browser(): Promise<Playwright.Browser>;
+        /** Copy this user's HTTP cookies (those `vu.get`, `vu.post` and the other requests received)
+         * into its browser context, so the page is signed in after a login over HTTP. Each call copies
+         * the cookies the HTTP client has at that moment, with their domain (a cookie for
+         * `example.com` and its subdomains reaches `www.example.com`; a host-only one only its host),
+         * path, `Secure`, `HttpOnly`, expiry and `SameSite`; expired ones are left out, and one
+         * already in the context with the same name, domain and path is replaced. Nothing is copied
+         * without this call. Resolves to the number of cookies copied. Same rules as `page()`.
+         * @example await vu.post("/api/login", { json: { user: vu.vars.user, password: vu.vars.password } }); await vu.cookiesToBrowser(); const page = await vu.page(); await page.goto("/account");
+         */
+        cookiesToBrowser(): Promise<number>;
+        /** Copy the cookies of this user's browser context into its HTTP client, so requests
+         * sent with `vu.get` and its relatives carry what the page signed in with. A domain cookie
+         * stays one for its subdomains, a host-only cookie stays host-only; each replaces the client's
+         * cookie of the same name, domain and path. Resolves to the number of cookies copied.
+         * @example await page.getByRole("button", { name: "Sign in" }).click(); await vu.cookiesFromBrowser(); await vu.get("/api/profile");
+         */
+        cookiesFromBrowser(): Promise<number>;
         /** End this iteration, virtual user or test.
          * @example if (!vu.vars.token) vu.stop("iteration");
          */
@@ -608,7 +625,7 @@ declare module "breaktest" {
         newUserEachIteration?: boolean;
         /** The flow drives a real browser with `vu.page()`, so its runs need a Playwright browser
          * server (`--browser-endpoint`). Found from the code when the flow, or a module it imports,
-         * calls `page`, `browserContext` or `browser` on its `vu`; set it when that is not visible,
+         * calls `page`, `browserContext`, `browser` or a cookie copy on its `vu`; set it when that is not visible,
          * or `false` to say a flow that is found does not.
          */
         browser?: boolean;

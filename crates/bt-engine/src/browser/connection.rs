@@ -122,6 +122,9 @@ const ERROR_SHOTS: u8 = 8;
 /// `__browserCapture()`: the page metrics recorded, one flag each from this one on, in
 /// `bt_plan::model::PAGE_METRICS` order (FCP, LCP, CLS, INP, DOMContentLoaded, Load).
 pub const METRICS: u16 = 16;
+/// `__browserCapture()`: the flow has `block` or `ignore` patterns; with `capture: false` the
+/// only flag.
+pub const FILTER: u16 = 1024;
 /// JPEG quality of the screenshot of each transaction in a validation run.
 const SHOW_QUALITY: u8 = 70;
 
@@ -240,12 +243,24 @@ impl Session {
     }
 
     /// What the glue records of the browser's requests: [`CAPTURE`], [`INSPECT`] and
-    /// [`ERROR_DETAILS`] flags, and a flag per page metric from [`METRICS`] on; none with
-    /// `capture: false`, whose pages have no DevTools session to measure them with.
+    /// [`ERROR_DETAILS`] flags, a flag per page metric from [`METRICS`] on, and [`FILTER`]; with
+    /// `capture: false`, whose pages have no DevTools session to measure them with, only
+    /// [`FILTER`] when there are `block` patterns.
     pub fn capture_flags(&self) -> u16 {
         let settings = self.settings.borrow();
+        let filter =
+            if settings.block_patterns().is_empty() && settings.ignore_patterns().is_empty() {
+                0
+            } else {
+                FILTER
+            };
         if settings.capture == Some(false) {
-            return 0;
+            // Nothing is recorded, so nothing is ignored: only blocking is left.
+            return if settings.block_patterns().is_empty() {
+                0
+            } else {
+                FILTER
+            };
         }
         let selected = match &settings.metrics {
             Some(metrics) => metrics.selected(),
@@ -256,7 +271,7 @@ impl Session {
             .enumerate()
             .filter(|(_, name)| selected.contains(name))
             .fold(0, |flags, (bit, _)| flags | METRICS << bit);
-        u16::from(CAPTURE | (self.details.get() & (INSPECT | ERROR_DETAILS))) | metrics
+        u16::from(CAPTURE | (self.details.get() & (INSPECT | ERROR_DETAILS))) | metrics | filter
     }
 
     /// What the user's context starts with, as JSON.

@@ -426,6 +426,7 @@ impl<'p> User<'p> {
                                 )
                             };
                             match &attempt {
+                                _ if request.unrecorded => {}
                                 Some(attempt) => attempt.clone().sync_scope(record),
                                 None => record(),
                             }
@@ -1160,6 +1161,11 @@ impl<'p> User<'p> {
             .filter(|_| inner.failed.get())
             .and_then(|b| b.detail());
         let screenshot = browser.as_ref().and_then(|b| b.shown());
+        let filtered = browser.as_ref().and_then(|b| b.filtered.as_ref());
+        let page = browser
+            .as_ref()
+            .filter(|_| inner.failed.get())
+            .and_then(|b| b.page());
         let record = || {
             self.recorder.borrow_mut().record(&Sample {
                 flow: self.validation_flow,
@@ -1169,6 +1175,8 @@ impl<'p> User<'p> {
                 ok: !inner.failed.get(),
                 detail: detail.as_ref(),
                 screenshot: screenshot.as_ref(),
+                filtered,
+                page: page.as_ref(),
                 elapsed: if inner.sum_samples {
                     inner.sample_time.get()
                 } else if inner.exclude_timers {

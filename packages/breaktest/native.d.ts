@@ -209,7 +209,13 @@ declare module "breaktest/native" {
         /** Screenshots of the page: of a failed transaction in a run, for its error in the results store. */
         "screenshots"?: BrowserScreenshots;
         /** Options of the browser context each user gets: a subset of Playwright's `browser.newContext()` options. */
-        "context"?: ContextSettings
+        "context"?: ContextSettings;
+        /** Requests the browser does not send: host patterns (`google-analytics.com` matches that host and its subdomains, `*.doubleclick.net` only its subdomains, optionally with a `:port`) or URL globs on the whole URL (`*` any characters but `/`, `**` any characters). A blocked request is no sample and fails nothing, unless it is a page's main document. A flow's override replaces the list whole; `[]` blocks nothing. */
+        "block"?: ReadonlyArray<string> | null;
+        /** Requests sent as usual but not recorded: no sample, nothing in a validation's list, and a failure fails nothing, unless it is a page's main document. Patterns as for `block`, which wins when both match. A flow's override replaces the list whole; `[]` ignores nothing. */
+        "ignore"?: ReadonlyArray<string> | null;
+        /** What a headless browser identifies as. `chrome` (the default): the regular Chrome it is, as the same build reports when headed, in its user agent and client hints, without the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A `context.userAgent` replaces either: the page then sends that user agent, and the client hints are Playwright's for it. A headed browser identifies as regular Chrome anyway. */
+        "headlessIdentity"?: (HeadlessIdentity) | (null)
     };
     export type BrowserViewport = {
         /** Width in pixels. */
@@ -284,6 +290,7 @@ declare module "breaktest/native" {
         "password": string
     };
     export type BrowserServiceWorkers = "allow" | "block";
+    export type HeadlessIdentity = ("chrome") | ("headless");
     export type Scalar = (boolean) | (number) | (string);
     export type ProfileFile = (string) | (Csv) | (RecordFile);
     export type Csv = {

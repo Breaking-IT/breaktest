@@ -34,6 +34,38 @@ pub struct BrowserSettings {
     /// `browser.newContext()` options.
     #[serde(default, skip_serializing_if = "ContextSettings::is_empty")]
     pub context: ContextSettings,
+    /// Requests the browser does not send: host patterns (`google-analytics.com` matches that
+    /// host and its subdomains, `*.doubleclick.net` only its subdomains, optionally with a
+    /// `:port`) or URL globs on the whole URL (`*` any characters but `/`, `**` any
+    /// characters). A blocked request is no sample and fails nothing, unless it is a page's
+    /// main document. A flow's override replaces the list whole; `[]` blocks nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<Vec<String>>,
+    /// Requests sent as usual but not recorded: no sample, nothing in a validation's list, and
+    /// a failure fails nothing, unless it is a page's main document. Patterns as for `block`,
+    /// which wins when both match. A flow's override replaces the list whole; `[]` ignores
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore: Option<Vec<String>>,
+    /// What a headless browser identifies as. `chrome` (the default): the regular Chrome it
+    /// is, as the same build reports when headed, in its user agent and client hints, without
+    /// the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A
+    /// `context.userAgent` replaces either: the page then sends that user agent, and the client
+    /// hints are Playwright's for it. A headed browser identifies as regular Chrome anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headless_identity: Option<HeadlessIdentity>,
+}
+
+/// What a headless browser identifies as: the regular Chrome it is, or its own headless identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum HeadlessIdentity {
+    /// The regular Chrome it is: user agent and client hints as the same build reports when
+    /// headed.
+    #[serde(rename = "chrome")]
+    Chrome,
+    /// Its own headless identity, `HeadlessChrome` in the user agent and client hints.
+    #[serde(rename = "headless")]
+    Headless,
 }
 
 /// The page metrics a browser flow can record, in the order results list them.
@@ -151,6 +183,42 @@ pub struct BrowserViewport {
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
+}
+
+impl std::str::FromStr for BrowserViewport {
+    type Err = String;
+    /// `WIDTHxHEIGHT` in pixels, as `bt validate --viewport 390x844` takes it; `×` and `X`
+    /// do too. Each at least 1, as `bt check` asks of a `viewport` setting.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let fail = || {
+            format!(
+                "`{text}` is not a viewport size; write WIDTHxHEIGHT in pixels, for example 1280x720 or 390x844"
+            )
+        };
+        let (width, height) = text.trim().split_once(['x', 'X', '×']).ok_or_else(fail)?;
+        let number = |part: &str| -> Result<u32, String> {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(fail());
+            }
+            match part.parse::<u32>() {
+                Ok(0) => Err(format!(
+                    "`{text}`: the width and the height must be at least 1"
+                )),
+                Ok(n) => Ok(n),
+                Err(_) => Err(format!("`{text}` is too large for a viewport size")),
+            }
+        };
+        Ok(BrowserViewport {
+            width: number(width)?,
+            height: number(height)?,
+        })
+    }
+}
+
+impl std::fmt::Display for BrowserViewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
 }
 
 /// Options of a user's browser context. Each is Playwright's option of the same name.
@@ -331,6 +399,59 @@ impl BrowserSettings {
             metrics: self.metrics.clone().or_else(|| base.metrics.clone()),
             screenshots: self.screenshots.over(&base.screenshots),
             context: self.context.over(&base.context),
+            block: self.block.clone().or_else(|| base.block.clone()),
+            ignore: self.ignore.clone().or_else(|| base.ignore.clone()),
+            headless_identity: self.headless_identity.or(base.headless_identity),
+        }
+    }
+
+    /// The `block` patterns in force.
+    pub fn block_patterns(&self) -> &[String] {
+        self.block.as_deref().unwrap_or_default()
+    }
+
+    /// Whether a headless browser identifies as the regular Chrome it is (the default).
+    pub fn chrome_identity(&self) -> bool {
+        self.headless_identity != Some(HeadlessIdentity::Headless)
+    }
+
+    /// The `ignore` patterns in force.
+    pub fn ignore_patterns(&self) -> &[String] {
+        self.ignore.as_deref().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BrowserViewport;
+
+    #[test]
+    fn a_viewport_size_is_width_x_height() {
+        for text in ["1280x720", "1280X720", "1280×720", " 1280x720 "] {
+            assert_eq!(
+                text.parse::<BrowserViewport>(),
+                Ok(BrowserViewport {
+                    width: 1280,
+                    height: 720
+                }),
+                "{text}"
+            );
+        }
+        let size: BrowserViewport = "390x844".parse().unwrap();
+        assert_eq!(size.to_string(), "390x844");
+        for (text, says) in [
+            ("1280", "WIDTHxHEIGHT"),
+            ("1280x", "WIDTHxHEIGHT"),
+            ("x720", "WIDTHxHEIGHT"),
+            ("1280 x 720", "WIDTHxHEIGHT"),
+            ("-1x720", "WIDTHxHEIGHT"),
+            ("12.5x720", "WIDTHxHEIGHT"),
+            ("0x720", "at least 1"),
+            ("1280x0", "at least 1"),
+            ("99999999999x720", "too large"),
+        ] {
+            let error = text.parse::<BrowserViewport>().unwrap_err();
+            assert!(error.contains(says), "{text}: {error}");
         }
     }
 }

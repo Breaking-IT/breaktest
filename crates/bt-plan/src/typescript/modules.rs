@@ -18,6 +18,8 @@ pub(super) struct Builder<'c> {
     pub(super) files: BTreeMap<String, ModuleSource>,
     pub(super) visiting: HashSet<PathBuf>,
     pub(super) wrappers: BTreeMap<String, String>,
+    /// The source line of each line of a module's wrapped code (`lines.rs`).
+    pub(super) lines: BTreeMap<String, Vec<u32>>,
 }
 impl Builder<'_> {
     pub(super) fn module(&mut self, path: &Path) -> Result<String, Diagnostic> {
@@ -94,6 +96,7 @@ impl Builder<'_> {
             if same {
                 self.files.insert(id.clone(), cached.module);
                 self.wrappers.insert(id.clone(), cached.wrapper);
+                self.lines.insert(id.clone(), cached.lines);
                 self.visiting.remove(&path);
                 return Ok(id);
             }
@@ -220,6 +223,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+        let lines = super::lines::wrapped_lines(&code, &edits, &map);
         let mut wrapped = code.clone();
         for (start, end, replacement) in edits.into_iter().rev() {
             wrapped.replace_range(start..end, &replacement);
@@ -227,6 +231,7 @@ impl Builder<'_> {
         wrapped.push('\n');
         wrapped.push_str(&exports);
         self.wrappers.insert(id.clone(), wrapped);
+        self.lines.insert(id.clone(), lines);
         self.files.insert(
             id.clone(),
             ModuleSource {
@@ -251,6 +256,7 @@ impl Builder<'_> {
                 CachedModule {
                     module: self.files[&id].clone(),
                     wrapper: self.wrappers[&id].clone(),
+                    lines: self.lines[&id].clone(),
                     imports,
                 },
             );

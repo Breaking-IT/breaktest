@@ -69,6 +69,22 @@ fn site() -> HttpServer {
                 .header("Set-Cookie", &format!("user={user}; Path=/"))
             }
             ("GET", "/whoami") => html(&format!("<p id=who>{}</p>", user_cookie(request))),
+            // A sign-in over HTTP: its session cookie, and a page that shows every cookie it got.
+            ("POST", "/api/login") => {
+                let user = request.body_text().trim_start_matches("user=").to_owned();
+                Response::ok("{\"ok\":true}")
+                    .header("Content-Type", "application/json")
+                    .header("Set-Cookie", &format!("sid=s-{user}; Path=/; HttpOnly"))
+            }
+            ("GET", "/whois") => html(&format!(
+                "<p id=c>{}</p>",
+                request.header("cookie").unwrap_or("none")
+            )),
+            // What a firewall in front of the site answers.
+            ("GET", "/denied") => html(
+                "<title>Access denied</title><h1>Access denied</h1><p>Request blocked by the firewall. Reference #4711</p>",
+            )
+            .status(403),
             ("GET", "/upload") => html(
                 "<form method=post enctype=multipart/form-data action=/upload>\
                  <label>Avatar <input type=file name=avatar></label><button>Send</button></form>",
@@ -136,8 +152,51 @@ fn site() -> HttpServer {
                  <script>setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
                  document.body.insertBefore(d,document.body.firstChild)},200)</script>",
             ),
+            // A page with a third-party script (another host: `localhost`), an ad image, its
+            // own image and a beacon whose answer names the title.
+            ("GET", "/filtered") => {
+                let port = request
+                    .header("host")
+                    .and_then(|h| h.rsplit(':').next())
+                    .unwrap_or("80")
+                    .to_owned();
+                html(&format!(
+                    "<script src=\"http://localhost:{port}/third/tracker.js\"></script>\
+                     <img src=/ads/banner.png><img src=/pixel.png>\
+                     <script>fetch('/beacon/collect?e=view').then(r => r.text()).then(t => {{ document.title = 'sent ' + t }})</script>\
+                     <h1>Filtered</h1>"
+                ))
+            }
+            ("GET", "/third/tracker.js") => Response::ok("document.title = 'tracked';")
+                .header("Content-Type", "text/javascript"),
+            ("GET", "/ads/banner.png") => Response::ok(PIXEL).header("Content-Type", "image/png"),
+            ("GET", "/beacon/collect") => Response::ok("ok").header("Content-Type", "text/plain"),
+            ("GET", "/blocked-page") => html("<h1>Never</h1>"),
+            ("GET", "/hop-to-ad") => Response::ok("")
+                .status(302)
+                .header("Location", "/ads/banner.png"),
             ("GET", "/hop") => Response::ok("").status(302).header("Location", "/shop"),
             ("GET", "/broken") => html("<h1>Broken</h1>").status(500),
+            // What the browser identifies as: a page with an image, a frame from another site
+            // (`localhost`) and a fetch that reports what the page reads of itself.
+            ("GET", "/id/page") => {
+                let port = request
+                    .header("host")
+                    .and_then(|h| h.rsplit(':').next())
+                    .unwrap_or("80")
+                    .to_owned();
+                html(&format!(
+                    "<img src=/id/pixel.png><iframe src=\"http://localhost:{port}/id/frame\"></iframe>\
+                     <script>const d = navigator.userAgentData;\
+                     fetch('/id/fetch?ua=' + encodeURIComponent(navigator.userAgent) + '&app=' + encodeURIComponent(navigator.appVersion)\
+                     + '&brands=' + encodeURIComponent(JSON.stringify(d ? d.brands : null)))\
+                     .then(() => {{ document.title = 'reported' }})</script>"
+                ))
+            }
+            ("GET", "/id/pixel.png") => Response::ok(PIXEL).header("Content-Type", "image/png"),
+            ("GET", "/id/frame") => html("<p>frame</p>"),
+            ("GET", "/id/popup") => html("<p>popup</p>"),
+            ("GET", "/id/fetch" | "/id/popup-fetch" | "/id/api") => Response::ok("ok"),
             _ => Response::ok("not here").status(404),
         }
     })
@@ -290,6 +349,40 @@ fn a_browser_flow_without_an_install_names_the_fix_before_it_starts() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", describe(&output));
+}
+
+/// `--viewport` is checked before anything runs, and says when no flow drives a browser.
+#[test]
+fn a_viewport_option_is_checked_and_says_when_it_has_no_effect() {
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-viewport-option");
+    let plan = project(
+        &dir,
+        &site,
+        "await vu.get('/');",
+        "{ flow: main, loops: 1 }",
+    );
+    for (size, says) in [("0x720", "at least 1"), ("1280", "WIDTHxHEIGHT")] {
+        for (command, extra) in [("validate", &[][..]), ("run", &["--no-db"][..])] {
+            let output = bt()
+                .arg(command)
+                .arg(&plan)
+                .args(["--test", "load", "--viewport", size])
+                .args(extra)
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{}", describe(&output));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(says), "{command} {size}: {stderr}");
+        }
+    }
+    let output = validate(&plan, &["--viewport", "390x844"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--viewport 390x844 has no effect"),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -1528,6 +1621,38 @@ fn validation_events_carry_a_screenshot_of_each_browser_transaction() {
     );
 }
 
+#[test]
+fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
+    if !browser_installed("a_validation_with_a_viewport_sizes_the_page_and_its_screenshots") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-viewport");
+    let body = r#"  const page = await vu.page();
+  await vu.transaction('Home', () => page.goto('/'));
+  const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+  vu.sample('width', width);
+  vu.sample('height', height);"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &["--viewport", "390x844"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let sample = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    assert_eq!(sample("width")["ms"].as_f64(), Some(390.0));
+    assert_eq!(sample("height")["ms"].as_f64(), Some(844.0));
+    let shot = &sample("Home")["screenshot"];
+    assert_eq!(
+        (shot["width"].as_u64(), shot["height"].as_u64()),
+        (Some(390), Some(844)),
+        "{shot:#}"
+    );
+}
+
 /// `bt validate --control --format json` of `plan`, its JSON lines read on another thread as
 /// they come.
 fn controlled(plan: &Path) -> (std::process::Child, std::sync::mpsc::Receiver<Value>) {
@@ -1958,5 +2083,905 @@ fn many_users_page_metrics_are_accepted_by_the_results_store() {
             .map(|r| r.1)
             .sum::<u64>(),
         160
+    );
+}
+
+const FILTERED: &str = r#"  const page = await vu.page();
+  await vu.transaction('Filtered', async () => {
+    await page.goto('/filtered');
+    await page.waitForFunction(() => document.title === 'sent ok');
+  });
+  await vu.transaction('Blocked page', async () => {
+    await page.goto(page.url().replace('127.0.0.1', 'localhost').replace('/filtered', '/blocked-page'));
+  });"#;
+
+/// `project` with these browser settings in its profile.
+fn filtered_project(dir: &Path, site: &HttpServer, browser: &str) -> PathBuf {
+    let plan = project(dir, site, FILTERED, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&plan).unwrap().replace(
+        "default: true,",
+        &format!("default: true, browser: {browser},"),
+    );
+    std::fs::write(&plan, config).unwrap();
+    plan
+}
+
+/// The paths the site was asked for.
+fn asked(site: &HttpServer) -> Vec<String> {
+    site.take_requests().into_iter().map(|r| r.target).collect()
+}
+
+#[test]
+fn blocked_requests_are_never_sent_and_ignored_ones_are_sent_but_not_recorded() {
+    if !browser_installed(
+        "blocked_requests_are_never_sent_and_ignored_ones_are_sent_but_not_recorded",
+    ) {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-filters");
+    let plan = filtered_project(
+        &dir,
+        &site,
+        "{ block: ['localhost', '**/ads/*.png'], ignore: ['**/collect?*'] }",
+    );
+    let output = validate(&plan, &[]);
+    let seen = asked(&site);
+    // The site's own request log: the blocked script, image and page never reached it, the
+    // ignored beacon did (its answer is in the page's title, which the flow waited for).
+    for sent in ["/filtered", "/pixel.png", "/beacon/collect?e=view"] {
+        assert!(seen.iter().any(|t| t == sent), "{sent}: {seen:?}");
+    }
+    for blocked in ["/third/tracker.js", "/ads/banner.png", "/blocked-page"] {
+        assert!(!seen.iter().any(|t| t == blocked), "{blocked}: {seen:?}");
+    }
+    let events = lines(&output);
+    let samples: Vec<&Value> = events.iter().filter(|e| e["type"] == "sample").collect();
+    let mut requests: Vec<&str> = samples
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    requests.sort();
+    assert_eq!(
+        requests,
+        ["GET /filtered", "GET /pixel.png"],
+        "{}",
+        describe(&output)
+    );
+    let transaction = |name: &str| {
+        samples
+            .iter()
+            .find(|e| e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    let page = transaction("Filtered");
+    assert_eq!(page["ok"], true, "{page:#}");
+    assert_eq!(
+        page["filtered"],
+        serde_json::json!([
+            {"pattern": "localhost", "blocked": 1, "ignored": 0},
+            {"pattern": "**/ads/*.png", "blocked": 1, "ignored": 0},
+            {"pattern": "**/collect?*", "blocked": 0, "ignored": 1},
+        ]),
+        "{page:#}"
+    );
+    // A blocked main document fails its navigation, the message naming the pattern.
+    let blocked = transaction("Blocked page");
+    assert_eq!(blocked["ok"], false);
+    assert!(
+        blocked["error"]
+            .as_str()
+            .unwrap()
+            .contains("blocked by the browser.block pattern `localhost`"),
+        "{blocked:#}"
+    );
+
+    // A run records the same, and counts nothing.
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    assert_eq!(
+        request_rows(&summary),
+        [
+            ("GET /filtered".to_owned(), 1, 0),
+            ("GET /pixel.png".to_owned(), 1, 0)
+        ],
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(row(&summary, "Filtered"), (1, 0));
+    assert_eq!(row(&summary, "Blocked page"), (1, 1));
+    assert!(
+        !asked(&site)
+            .iter()
+            .any(|t| t.contains("ads") || t.contains("tracker"))
+    );
+
+    // capture: false blocks just the same.
+    let quiet = filtered_project(
+        &dir,
+        &site,
+        "{ capture: false, block: ['localhost', '**/ads/*.png'] }",
+    );
+    let output = run(&quiet, &[]);
+    let summary = self::summary(&output);
+    assert!(request_rows(&summary).is_empty(), "{}", describe(&output));
+    assert_eq!(row(&summary, "Filtered"), (1, 0), "{}", describe(&output));
+    assert_eq!(
+        row(&summary, "Blocked page"),
+        (1, 1),
+        "{}",
+        describe(&output)
+    );
+    let seen = asked(&site);
+    assert!(
+        seen.iter().any(|t| t == "/beacon/collect?e=view"),
+        "{seen:?}"
+    );
+    for blocked in ["/third/tracker.js", "/ads/banner.png", "/blocked-page"] {
+        assert!(!seen.iter().any(|t| t == blocked), "{blocked}: {seen:?}");
+    }
+
+    // A navigation redirected to a blocked URL fails with the pattern in Playwright's error.
+    let hop = project(
+        &dir,
+        &site,
+        "  const page = await vu.page();\n  await vu.transaction('Blocked hop', () => page.goto('/hop-to-ad'));",
+        "{ flow: main, loops: 1 }",
+    );
+    let config = std::fs::read_to_string(&hop).unwrap().replace(
+        "default: true,",
+        "default: true, browser: { capture: false, block: ['**/ads/*.png'] },",
+    );
+    std::fs::write(&hop, config).unwrap();
+    let output = validate(&hop, &[]);
+    let events = lines(&output);
+    let hop = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "Blocked hop")
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    let error = hop["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("net::ERR_BLOCKED_BY_CLIENT at ")
+            && error.contains("/hop-to-ad (blocked by the browser.block pattern `**/ads/*.png`)"),
+        "{hop:#}"
+    );
+    assert_eq!(asked(&site), ["/hop-to-ad"]);
+}
+
+/// The site's requests under `/id/`: path, `User-Agent` and `Sec-CH-UA`.
+fn identities(site: &HttpServer) -> Vec<(String, String, String)> {
+    site.take_requests()
+        .into_iter()
+        .filter(|r| r.target.starts_with("/id/"))
+        .map(|r| {
+            (
+                r.target.split('?').next().unwrap().to_owned(),
+                r.header("user-agent").unwrap_or_default().to_owned(),
+                r.header("sec-ch-ua").unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A query parameter of the first request to `path`, decoded.
+fn reported(requests: &[Request], path: &str, key: &str) -> String {
+    let target = &requests
+        .iter()
+        .find(|r| r.target.starts_with(&format!("{path}?")))
+        .unwrap_or_else(|| panic!("no {path}"))
+        .target;
+    let query = target.split_once('?').unwrap().1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+        .map(percent_decoded)
+        .unwrap_or_default()
+}
+
+/// `encodeURIComponent`'s text back.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// The major version of the headless shell `bt browser status` names.
+fn headless_major() -> String {
+    let status: Value = serde_json::from_slice(
+        &bt()
+            .args(["browser", "status", "--format", "json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    status["browsers"]["chromium-headless-shell"]["browserVersion"]
+        .as_str()
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+const IDENTITY: &str = r#"  const page = await vu.page();
+  await page.goto('/id/page');
+  await page.waitForFunction(() => document.title === 'reported');
+  const context = await vu.browserContext();
+  const second = await context.newPage();
+  await second.goto('/id/page?second');
+  await second.waitForFunction(() => document.title === 'reported');
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { window.open('/id/popup'); })]);
+  await popup.waitForLoadState();
+  await popup.evaluate(() => fetch('/id/popup-fetch').then(r => r.text()));
+  await (await context.request.get('/id/api')).text();"#;
+
+#[test]
+fn a_headless_browser_identifies_as_the_regular_chrome_it_is() {
+    if !browser_installed("a_headless_browser_identifies_as_the_regular_chrome_it_is") {
+        return;
+    }
+    let major = headless_major();
+    let site = site();
+    let dir = TestDir::new("browser-identity");
+    for browser in ["{}", "{ capture: false }"] {
+        let plan = project(&dir, &site, IDENTITY, "{ flow: main, loops: 1 }");
+        let config = std::fs::read_to_string(&plan).unwrap().replace(
+            "default: true,",
+            &format!("default: true, browser: {browser},"),
+        );
+        std::fs::write(&plan, config).unwrap();
+        site.take_requests();
+        let output = validate(&plan, &[]);
+        assert!(output.status.success(), "{}", describe(&output));
+        let requests: Vec<Request> = site.requests();
+        let seen = identities(&site);
+        // The document, its image, its frame from another site, its fetch, the second page,
+        // the popup's fetch after Playwright reported the popup, and `context.request`.
+        for path in [
+            "/id/page",
+            "/id/pixel.png",
+            "/id/frame",
+            "/id/fetch",
+            "/id/popup-fetch",
+            "/id/api",
+        ] {
+            assert!(
+                seen.iter().any(|(p, _, _)| p == path),
+                "{browser} {path}: {seen:#?}"
+            );
+        }
+        assert_eq!(seen.iter().filter(|(p, _, _)| p == "/id/page").count(), 2);
+        for (path, agent, hints) in &seen {
+            // The popup's own document and what it loads before bt attaches to it are the
+            // known exception.
+            if path == "/id/popup" {
+                continue;
+            }
+            assert!(!agent.contains("Headless"), "{browser} {path}: {agent}");
+            assert!(
+                agent.contains(&format!(" Chrome/{major}.0.0.0 ")),
+                "{browser} {path}: {agent}"
+            );
+            assert!(!hints.contains("Headless"), "{browser} {path}: {hints}");
+            // Playwright's API client sends no client hints, as before.
+            if path != "/id/api" {
+                assert!(
+                    hints.contains(&format!("\"Chromium\";v=\"{major}\"")),
+                    "{browser} {path}: {hints}"
+                );
+            }
+        }
+        // What the page reads of itself agrees with what it sends.
+        let document = seen.iter().find(|(p, _, _)| p == "/id/page").unwrap();
+        assert_eq!(reported(&requests, "/id/fetch", "ua"), document.1);
+        assert_eq!(
+            format!(
+                "5.0 {}",
+                reported(&requests, "/id/fetch", "ua").trim_start_matches("Mozilla/5.0 ")
+            ),
+            reported(&requests, "/id/fetch", "app")
+        );
+        let brands: Vec<Value> =
+            serde_json::from_str(&reported(&requests, "/id/fetch", "brands")).unwrap();
+        let header: Vec<String> = brands
+            .iter()
+            .map(|b| {
+                format!(
+                    "\"{}\";v=\"{}\"",
+                    b["brand"].as_str().unwrap(),
+                    b["version"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(header.join(", "), document.2, "{brands:?}");
+    }
+
+    // `headless`: the browser's own identity.
+    let plan = project(&dir, &site, IDENTITY, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&plan).unwrap().replace(
+        "default: true,",
+        "default: true, browser: { headlessIdentity: 'headless' },",
+    );
+    std::fs::write(&plan, config).unwrap();
+    site.take_requests();
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let seen = identities(&site);
+    for (path, agent, hints) in &seen {
+        assert!(
+            agent.contains(&format!("HeadlessChrome/{major}.")),
+            "{path}: {agent}"
+        );
+        if path != "/id/api" {
+            assert!(hints.contains("\"HeadlessChrome\""), "{path}: {hints}");
+        }
+    }
+
+    // The context's own user agent is what the site sees.
+    let plan = project(&dir, &site, IDENTITY, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&plan).unwrap().replace(
+        "default: true,",
+        "default: true, browser: { context: { userAgent: 'Mine/1.0 (test)' } },",
+    );
+    std::fs::write(&plan, config).unwrap();
+    site.take_requests();
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    for (path, agent, _) in identities(&site) {
+        assert_eq!(agent, "Mine/1.0 (test)", "{path}");
+    }
+}
+
+#[test]
+fn an_http_login_signs_the_page_in_with_its_cookies() {
+    if !browser_installed("an_http_login_signs_the_page_in_with_its_cookies") {
+        return;
+    }
+    let site = site();
+    let body = r#"  await vu.transaction('Login', async () => {
+    await vu.post('/api/login', { body: 'user=ann', check: { status: 200 } });
+    COPY
+  });
+  const page = await vu.page();
+  await vu.transaction('Who', async () => {
+    await page.goto('/whois');
+    logs.info('page cookies: ' + await page.locator('#c').textContent());
+  });
+  await vu.transaction('Back', async () => {
+    await page.goto('/login?u=bob');
+    const taken = await vu.cookiesFromBrowser();
+    if (taken !== 2) throw new Error(`took ${taken}`);
+    await vu.get('/whoami', { check: { contains: '>bob<' } });
+  });"#;
+    let dir = TestDir::new("browser-http-login");
+    let copy = "const copied = await vu.cookiesToBrowser();\n    if (copied !== 1) throw new Error(`copied ${copied}`);";
+    let plan = project(
+        &dir,
+        &site,
+        &body.replace("COPY", copy),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    // The login is an ordinary request sample, with its exchange.
+    let login = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "/api/login")
+        .unwrap_or_else(|| panic!("no login sample:\n{}", describe(&output)));
+    assert_eq!(login["ok"], true);
+    assert_eq!(login["transaction"], "Login");
+    assert!(
+        login["responseHeaders"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("set-cookie: sid=s-ann")
+    );
+    for name in ["Login", "Who", "Back"] {
+        assert!(
+            events
+                .iter()
+                .any(|e| e["kind"] == "transaction" && e["name"] == name && e["ok"] == true),
+            "{name}: {}",
+            describe(&output)
+        );
+    }
+    let asked = |path: &str| {
+        site.requests()
+            .iter()
+            .filter(|r| r.target == path)
+            .map(|r| r.header("cookie").unwrap_or("none").to_owned())
+            .collect::<Vec<_>>()
+    };
+    // The page went with the session cookie, and the HTTP client back with the page's.
+    assert_eq!(asked("/whois"), vec!["sid=s-ann".to_owned()]);
+    let back = asked("/whoami");
+    assert!(
+        back[0].contains("user=bob") && back[0].contains("sid=s-ann"),
+        "{back:?}"
+    );
+
+    // Without the call the page has none of the client's cookies.
+    drop(site);
+    let site = self::site();
+    let dir = TestDir::new("browser-http-login-none");
+    let plan = project(
+        &dir,
+        &site,
+        &body
+            .replace("COPY", "")
+            .replace("taken !== 2", "taken !== 1"),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        site.requests()
+            .iter()
+            .filter(|r| r.target == "/whois")
+            .map(|r| r.header("cookie").unwrap_or("none").to_owned())
+            .collect::<Vec<_>>(),
+        vec!["none".to_owned()]
+    );
+}
+
+/// The agent's MCP server, as Studio's chat starts it, on a project whose browser flow lands
+/// on an error page: its report names the status, the URL and what the page says.
+#[test]
+fn the_agent_report_shows_the_error_page_a_browser_step_landed_on() {
+    if !browser_installed("the_agent_report_shows_the_error_page_a_browser_step_landed_on") {
+        return;
+    }
+    use std::io::{BufRead, BufReader};
+    let site = site();
+    let dir = TestDir::new("browser-agent-report");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Home', () => page.goto('/'));
+  await vu.transaction('Account', async () => {
+    await page.goto('/denied');
+    await page.getByLabel('Password').fill('secret', { timeout: 1000 });
+  });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let mut child = bt()
+        .args(["mcp", "--root"])
+        .arg(&*dir)
+        .arg("--project")
+        .arg(&plan)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut id = 0;
+    let mut send = |method: &str, params: Value| -> Value {
+        id += 1;
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        if method == "initialize" {
+            writeln!(
+                input,
+                "{}",
+                serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .unwrap();
+        }
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        match reply["result"]["content"][0]["text"].as_str() {
+            Some(text) => serde_json::from_str(text).unwrap(),
+            None => reply,
+        }
+    };
+    send(
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"test","version":"1"},"capabilities":{}}),
+    );
+    let call = |send: &mut dyn FnMut(&str, Value) -> Value, name: &str, arguments: Value| {
+        send(
+            "tools/call",
+            serde_json::json!({"name":name,"arguments":arguments}),
+        )
+    };
+    assert_eq!(
+        call(
+            &mut send,
+            "validate",
+            serde_json::json!({"timeoutSeconds":60})
+        )["started"],
+        true
+    );
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let report = loop {
+        let status = call(&mut send, "run_status", serde_json::json!({}));
+        if status["state"] == "finished" {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if std::env::var("BT_SHOW_REPORT").is_ok() {
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+    }
+    assert_eq!(report["outcome"], "failed", "{report}");
+    let errors = report["errors"].as_array().unwrap();
+    let document = errors
+        .iter()
+        .find(|e| e["kind"] == "request")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(document["status"], 403, "{report}");
+    assert!(document["url"].as_str().unwrap().ends_with("/denied"));
+    assert!(
+        document["responseBody"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Access denied")
+    );
+    let step = errors
+        .iter()
+        .find(|e| e["kind"] == "transaction")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(step["name"], "Account");
+    assert!(step["error"].as_str().unwrap().contains("403"), "{step}");
+    assert!(
+        step["page"]["url"].as_str().unwrap().ends_with("/denied"),
+        "{step}"
+    );
+    assert_eq!(step["page"]["title"], "Access denied", "{step}");
+    assert!(
+        step["page"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("blocked by the firewall"),
+        "{step}"
+    );
+    let shot = std::path::PathBuf::from(step["screenshot"]["path"].as_str().unwrap());
+    assert!(
+        shot.starts_with(dir.canonicalize().unwrap().join(".bt/validation")),
+        "{step}"
+    );
+    assert!(std::fs::read(&shot).unwrap().starts_with(&[0xff, 0xd8]));
+    assert!(!report.to_string().contains("/9j/"), "no image bytes");
+    let home = report["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Home")
+        .unwrap();
+    assert_eq!(home["requests"], 1, "{report}");
+    // The transaction's requests, as a waterfall.
+    let waterfall = call(
+        &mut send,
+        "run_events",
+        serde_json::json!({"transaction":"Account"}),
+    );
+    assert!(waterfall.to_string().contains("403 GET"), "{waterfall}");
+    drop(input);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// What a copy takes depends on the user: a new user (each iteration) starts with no cookies in
+/// its HTTP client, a returning user keeps them and its context.
+#[test]
+fn a_cookie_copy_takes_what_the_user_has() {
+    if !browser_installed("a_cookie_copy_takes_what_the_user_has") {
+        return;
+    }
+    let site = site();
+    for (returning, expected) in [(false, ["0", "0"]), (true, ["0", "1"])] {
+        let dir = TestDir::new("browser-cookie-users");
+        let plan = project(
+            &dir,
+            &site,
+            r#"  const before = await vu.cookiesToBrowser();
+  await vu.get(`/whoami?before=${before}`);
+  await vu.post('/api/login', { body: 'user=ann' });
+  const page = await vu.page();
+  await page.goto('/whois');"#,
+            "{ flow: main, stages: [{ users: 1 }], loops: 2 }",
+        );
+        if returning {
+            let flow = dir.join("flows/main.ts");
+            let text = std::fs::read_to_string(&flow).unwrap();
+            std::fs::write(
+                &flow,
+                text.replace(
+                    "{ name: 'main' }",
+                    "{ name: 'main', newUserEachIteration: false }",
+                ),
+            )
+            .unwrap();
+        }
+        let output = run(&plan, &[]);
+        assert!(output.status.success(), "{}", describe(&output));
+        let copied: Vec<String> = site
+            .requests()
+            .iter()
+            .filter_map(|r| r.target.strip_prefix("/whoami?before=").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            copied,
+            expected,
+            "returning {returning}: {}",
+            describe(&output)
+        );
+        site.clear_requests();
+    }
+}
+
+/// A k6 browser script converted by `bt import-k6` runs as it is: its HTTP login is a
+/// recorded request, the response cookies it hands to the browser context are
+/// `vu.cookiesToBrowser()`, and the page in its group gets the session cookie.
+#[test]
+fn a_converted_k6_browser_script_signs_in_over_http_and_uses_the_page() {
+    if !browser_installed("a_converted_k6_browser_script_signs_in_over_http_and_uses_the_page") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-k6-import");
+    let script = dir.join("login.js");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import {{ browser }} from 'k6/browser';
+import {{ group }} from 'k6';
+import http from 'k6/http';
+
+const BASE = '{}';
+
+async function login(context, user) {{
+  const jar = {{}};
+  const res = http.post(`${{BASE}}/api/login`, `user=${{user}}`, {{ headers: {{ 'Content-Type': 'text/plain' }} }});
+  for (const name in res.cookies) {{
+    jar[name] = res.cookies[name][0];
+  }}
+  await context.addCookies(Object.values(jar).map((c) => ({{ name: c.name, value: c.value, domain: c.domain, path: c.path }})));
+}}
+
+export const options = {{
+  scenarios: {{ ui: {{ executor: 'shared-iterations', options: {{ browser: {{ type: 'chromium' }} }} }} }},
+}};
+
+export default async function () {{
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {{
+    await login(context, 'ada');
+    await group('Who', async () => {{
+      await page.goto(`${{BASE}}/whois`);
+      const cookies = await page.locator('#c').textContent();
+      if (!cookies.includes('sid=s-ada')) throw new Error(`the page got ${{cookies}}`);
+    }});
+  }} finally {{
+    await page.close();
+    await context.close();
+  }}
+}}
+"#,
+            site.base_url()
+        ),
+    )
+    .unwrap();
+    let out = dir.join("project");
+    let converted = bt()
+        .args(["--format", "json", "import-k6"])
+        .arg(&script)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(converted.status.success(), "{}", describe(&converted));
+    let report: Value = serde_json::from_slice(&converted.stdout).unwrap();
+    let flow = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    assert!(
+        flow.contains("await vu.cookiesToBrowser();") && !flow.contains("addCookies"),
+        "{flow}"
+    );
+    assert!(
+        report["report"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["level"] == "info"),
+        "{report}"
+    );
+    let output = validate(&out.join("breaktest.config.ts"), &[]);
+    assert!(output.status.success(), "{}\n{flow}", describe(&output));
+    let events = lines(&output);
+    let login = events
+        .iter()
+        .find(|e| {
+            e["type"] == "sample"
+                && e["kind"] == "request"
+                && e["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/api/login"))
+        })
+        .unwrap_or_else(|| panic!("no login sample:\n{}", describe(&output)));
+    assert_eq!(login["ok"], true);
+    assert_eq!(login["method"], "POST");
+    assert!(
+        events
+            .iter()
+            .any(|e| e["kind"] == "transaction" && e["name"] == "Who" && e["ok"] == true),
+        "{}",
+        describe(&output)
+    );
+    let asked: Vec<String> = site
+        .requests()
+        .iter()
+        .filter(|r| r.target == "/whois")
+        .map(|r| r.header("cookie").unwrap_or("none").to_owned())
+        .collect();
+    assert_eq!(asked, vec!["sid=s-ada".to_owned()]);
+}
+
+/// The shape of a real k6 login: a Map made in one function, passed through helpers to one
+/// that fills it from the responses' cookies, checked for emptiness, given to `addCookies`,
+/// and then a cookie of the script's own added. Converted, it validates as it is.
+#[test]
+fn a_converted_k6_login_through_helpers_hands_its_cookies_to_the_page() {
+    if !browser_installed("a_converted_k6_login_through_helpers_hands_its_cookies_to_the_page") {
+        return;
+    }
+    let site = site();
+    let host = site
+        .base_url()
+        .trim_start_matches("http://")
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let dir = TestDir::new("browser-k6-helpers");
+    let script = dir.join("login.js");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import {{ browser }} from 'k6/browser';
+import {{ group }} from 'k6';
+import http from 'k6/http';
+
+const BASE = '{base}';
+
+function collectCookies(response, url, cookies) {{
+  const host = url.replace(/^https?:\/\//, '').split('/')[0];
+  Object.values(response.cookies).flat().forEach((cookie) => {{
+    const browserCookie = {{ name: cookie.name, value: cookie.value, domain: cookie.domain ? cookie.domain.replace(/^\.?/, '.') : host, path: cookie.path || '/' }};
+    if (cookie.max_age > 0) browserCookie.expires = Math.floor(Date.now() / 1000) + cookie.max_age;
+    cookies.set(`${{browserCookie.name}};${{browserCookie.domain}};${{browserCookie.path}}`, browserCookie);
+  }});
+}}
+
+function postStep(url, cookies, data) {{
+  const response = http.post(url, data ? `user=${{data}}` : null, {{ headers: {{ 'Content-Type': 'text/plain' }} }});
+  if (response.status !== 200) throw new Error(`login answered ${{response.status}}`);
+  collectCookies(response, url, cookies);
+  return response.json();
+}}
+
+function signIn(cookies, user) {{
+  const result = postStep(`${{BASE}}/api/login`, cookies, user);
+  if (!result.ok) throw new Error('not signed in');
+}}
+
+async function authenticate(context, user) {{
+  const cookies = new Map();
+  signIn(cookies, user);
+  if (cookies.size === 0) {{
+    throw new Error('Authentication did not set any cookies');
+  }}
+  await context.addCookies([...cookies.values()]);
+  await context.addCookies([{{ name: 'lang', value: 'en', domain: '{host}', path: '/' }}]);
+}}
+
+export const options = {{
+  scenarios: {{ ui: {{ executor: 'per-vu-iterations', vus: 1, iterations: 1, options: {{ browser: {{ type: 'chromium' }} }} }} }},
+}};
+
+export default async function () {{
+  const context = await browser.newContext({{ viewport: {{ width: 1200, height: 800 }} }});
+  const page = await context.newPage();
+  try {{
+    await authenticate(context, 'ada');
+    await group('Who', async () => {{
+      await page.goto(`${{BASE}}/whois`);
+      const cookies = await page.locator('#c').textContent();
+      if (!cookies.includes('sid=s-ada') || !cookies.includes('lang=en')) throw new Error(`the page got ${{cookies}}`);
+    }});
+  }} finally {{
+    await page.close();
+    await context.close();
+  }}
+}}
+"#,
+            base = site.base_url()
+        ),
+    )
+    .unwrap();
+    let out = dir.join("project");
+    let converted = bt()
+        .args(["--format", "json", "import-k6"])
+        .arg(&script)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(converted.status.success(), "{}", describe(&converted));
+    let report: Value = serde_json::from_slice(&converted.stdout).unwrap();
+    let flow = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    assert!(
+        flow.contains("const copied = await vu.cookiesToBrowser();")
+            && flow.contains("if (copied === 0)")
+            && !flow.contains("collectCookies")
+            && flow.contains("name: 'lang'"),
+        "{flow}"
+    );
+    assert!(
+        report["report"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["level"] == "info"),
+        "{report}"
+    );
+    let output = validate(&out.join("breaktest.config.ts"), &[]);
+    assert!(output.status.success(), "{}\n{flow}", describe(&output));
+    let events = lines(&output);
+    let login = events
+        .iter()
+        .find(|e| {
+            e["type"] == "sample"
+                && e["kind"] == "request"
+                && e["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/api/login"))
+        })
+        .unwrap_or_else(|| panic!("no login sample:\n{}", describe(&output)));
+    assert_eq!(login["ok"], true);
+    assert_eq!(login["requestBody"], "user=ada");
+    assert!(
+        events
+            .iter()
+            .any(|e| e["kind"] == "transaction" && e["name"] == "Who" && e["ok"] == true),
+        "{}\n{flow}",
+        describe(&output)
+    );
+    let asked: Vec<String> = site
+        .requests()
+        .iter()
+        .filter(|r| r.target == "/whois")
+        .map(|r| r.header("cookie").unwrap_or("none").to_owned())
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains("sid=s-ada") && asked[0].contains("lang=en"),
+        "{asked:?}"
     );
 }

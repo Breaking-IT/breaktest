@@ -848,6 +848,37 @@
         "context": {
           "description": "Options of the browser context each user gets: a subset of Playwright's\n`browser.newContext()` options.",
           "$ref": "#/$defs/ContextSettings"
+        },
+        "block": {
+          "description": "Requests the browser does not send: host patterns (`google-analytics.com` matches that\nhost and its subdomains, `*.doubleclick.net` only its subdomains, optionally with a\n`:port`) or URL globs on the whole URL (`*` any characters but `/`, `**` any\ncharacters). A blocked request is no sample and fails nothing, unless it is a page's\nmain document. A flow's override replaces the list whole; `[]` blocks nothing.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignore": {
+          "description": "Requests sent as usual but not recorded: no sample, nothing in a validation's list, and\na failure fails nothing, unless it is a page's main document. Patterns as for `block`,\nwhich wins when both match. A flow's override replaces the list whole; `[]` ignores\nnothing.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "headlessIdentity": {
+          "description": "What a headless browser identifies as. `chrome` (the default): the regular Chrome it\nis, as the same build reports when headed, in its user agent and client hints, without\nthe headless marker. `headless`: its own headless identity (`HeadlessChrome`). A\n`context.userAgent` replaces either: the page then sends that user agent, and the client\nhints are Playwright's for it. A headed browser identifies as regular Chrome anyway.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeadlessIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1161,6 +1192,21 @@
       "enum": [
         "allow",
         "block"
+      ]
+    },
+    "HeadlessIdentity": {
+      "description": "What a headless browser identifies as: the regular Chrome it is, or its own headless identity.",
+      "oneOf": [
+        {
+          "description": "The regular Chrome it is: user agent and client hints as the same build reports when\nheaded.",
+          "type": "string",
+          "const": "chrome"
+        },
+        {
+          "description": "Its own headless identity, `HeadlessChrome` in the user agent and client hints.",
+          "type": "string",
+          "const": "headless"
+        }
       ]
     },
     "Scalar": {

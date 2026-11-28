@@ -1,0 +1,12 @@
+info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
+info (line 14): scenario ui: gracefulRampDown is left out; bt lets an iteration under way finish when a stage or the test ends
+info (line 18): blockHostnames "*.analytics.example.test", "ads.example.test" is browser.block of every flow: "*.analytics.example.test", "*://ads.example.test/**", "*://ads.example.test:*/**". A k6 name without `*` blocks that host only, so it is written as two URL globs (a bt host pattern `name` would block its subdomains too); `*.name` means the same in both. bt blocks the browser's requests only, not those of vu.get/vu.post
+info (line 20): threshold browser_http_req_duration: p(95)<2000 applies to every request sample in bt: those of vu.get/vu.post and those the browser sends
+info (line 21): threshold http_req_failed: rate<0.01 applies to every request sample in bt: those of vu.get/vu.post and those the browser sends
+warning (line 23): threshold checks: "rate==1.0" has no bt equivalent (TODO in the configuration)
+info (line 28): browser.newContext() is `await vu.browserContext()`, the user's context bt makes from the flow's browser settings; viewport, locale, timezoneId are in the flow's overrides.browser; its close() is bt's
+info (line 34): setDefaultNavigationTimeout(45000) is the flow's overrides.browser.navigationTimeout: "45s"
+info (line 36): the try/finally that closed the page and context is gone with the closes; its block runs as it did
+info (line 38): check() records each condition as a sample named after it (in the summary's custom samples); a false one fails the transaction it is in and the flow goes on, as k6 counts a failed check without stopping
+warning (line 41): screenshot() is no longer written to 'screenshots/checkout.png': bt cannot write files, so the call returns the image's bytes and they are not kept (changed)
+info (line 43): page.close() / context.close() of the user's own page and context are left out: bt closes them when the user ends

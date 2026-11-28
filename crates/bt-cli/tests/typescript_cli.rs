@@ -1346,3 +1346,108 @@ fn check_accepts_browser_settings_and_reports_their_mistakes() {
     assert!(text.contains("viewport width must be at least 1"), "{text}");
     assert!(text.contains("timeout must be longer than zero"), "{text}");
 }
+
+/// An error a flow throws names the line of the project's source it was thrown at, also in a
+/// module the flow imports and below an `import` block whose lines the bundle rewrites.
+#[test]
+fn a_script_error_names_its_source_line() {
+    let f = Fixture::new();
+    f.write(
+        "shared/helpers.ts",
+        "import { flow } from 'breaktest';\n\nexport function check(value: number): number {\n  if (value > 1) {\n    throw new Error(`too big: ${value}`);\n  }\n  return value;\n}\n",
+    );
+    f.write(
+        "flows/main.ts",
+        "import { flow } from 'breaktest';\nimport { check } from '../shared/helpers';\n\ntype Row = { id: number };\n\nexport default flow({ name: 'Main' }, async (vu) => {\n  await vu.transaction('Step', async () => {\n    check(1);\n    const rows: Row[] | undefined = undefined;\n    if (vu.vars.mode === 'helper') check(2);\n    rows!.map((row) => row.id);\n  });\n});\n",
+    );
+    f.write(
+        "breaktest.config.ts",
+        "import { defineProject } from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({ name: 'Lines', profiles: { p: { default: true, http: { baseUrl: 'http://127.0.0.1:9' }, variables: { mode: env('MODE', 'flow') } } }, tests: { t: { duration: '1m', flows: [{ flow: main, loops: 1 }] } } });\n".replace("import { defineProject }", "import { defineProject, env }").as_str(),
+    );
+    for (mode, place, message) in [
+        ("flow", "flows/main.ts:11", "TypeError"),
+        ("helper", "shared/helpers.ts:5", "too big: 2"),
+    ] {
+        let out = f.bt(&[
+            "validate",
+            ".",
+            "--events",
+            "--param",
+            &format!("MODE={mode}"),
+        ]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let diagnostic: serde_json::Value = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|e| e["type"] == "diagnostic")
+            .unwrap_or_else(|| panic!("{mode}: {text}"));
+        let message_text = diagnostic["message"].as_str().unwrap();
+        assert!(message_text.contains(message), "{mode}: {message_text}");
+        assert!(
+            message_text.ends_with(&format!("\n    at {place}")),
+            "{mode}: {message_text}"
+        );
+    }
+}
+
+/// `bt import-k6` turns each k6 browser fixture into a project folder that `bt check` accepts,
+/// and that the real compiler accepts with the Playwright types (`bt check --typecheck`) when
+/// the repository has TypeScript installed (Studio's `node_modules`).
+#[test]
+fn converted_k6_browser_scripts_check_and_type_check() {
+    let f = Fixture::new();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../bt-import/tests/fixtures/k6-browser");
+    let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/studio/node_modules/typescript");
+    for name in ["journey", "scenarios", "login", "unsupported"] {
+        let script = fixtures.join(format!("{name}.js"));
+        let output = f.bt(&[
+            "--format",
+            "json",
+            "import-k6",
+            script.to_str().unwrap(),
+            "--out",
+            name,
+        ]);
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            result["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("breaktest.config.ts"),
+            "{result}"
+        );
+        assert!(result["report"].as_array().is_some_and(|r| !r.is_empty()));
+        let checked = f.bt(&["check", &format!("{name}/breaktest.config.ts")]);
+        assert!(
+            checked.status.success(),
+            "{name}: {}{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        if !tsc.is_dir() {
+            continue;
+        }
+        let types = f.bt(&["init-types", name]);
+        assert!(types.status.success());
+        std::fs::create_dir_all(f.dir.join(name).join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&tsc, f.dir.join(name).join("node_modules/typescript")).unwrap();
+        let typed = f.bt(&[
+            "check",
+            "--typecheck",
+            &format!("{name}/breaktest.config.ts"),
+        ]);
+        assert!(
+            typed.status.success(),
+            "{name}: {}{}",
+            String::from_utf8_lossy(&typed.stdout),
+            String::from_utf8_lossy(&typed.stderr)
+        );
+    }
+}

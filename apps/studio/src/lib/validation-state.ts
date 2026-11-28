@@ -12,6 +12,7 @@
 import type { EngineEvent, Sample, Summary } from "./backend.ts";
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
 import type { PageMetric } from "./page-metrics.ts";
+import { parseViewport } from "./browser-settings.ts";
 
 export type ValidationOptions = {
   /** Carry on after a failed request, or stop at the first one. */
@@ -20,6 +21,9 @@ export type ValidationOptions = {
   thinkTime: boolean;
   /** Browser flows show the browser's window (`bt validate --headed`); off, it runs headless. */
   headed: boolean;
+  /** The page size of every browser flow, `WIDTHxHEIGHT` (`bt validate --viewport`), for the
+   *  validation only; "" runs them as their settings say. */
+  viewport: string;
 };
 export type ValidationItem = Sample | { flow: string };
 /** A line of the engine's log, in the order it came between the engine's events. */
@@ -66,10 +70,12 @@ export type ValidationState = {
   marks: BrowserMark[];
   /** Page metrics of browser transactions (FCP, LCP, CLS, INP, …), in the order they came. */
   metrics: PageMetric[];
+  /** The page size the run shown was started with (`--viewport`); "" for the flows' own. */
+  viewport: string;
 };
 
 export type Action =
-  | { type: "reset"; phase: string; agent: boolean }
+  | { type: "reset"; phase: string; agent: boolean; viewport?: string }
   | { type: "clear" }
   | { type: "responseDiff"; run: number; values: [number, number | null][] }
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
@@ -80,8 +86,8 @@ export type Action =
 
 export const MAX_LOG_LINES = 500;
 
-export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
+export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
+  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -151,11 +157,11 @@ export function applyAction(state: ValidationState, action: Action): void {
   switch (action.type) {
     case "reset":
       clearResults(state);
-      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase;
+      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase; state.viewport = action.viewport ?? "";
       break;
     case "clear":
       clearResults(state);
-      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = "";
+      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = ""; state.viewport = "";
       break;
     case "responseDiff":
       if (action.run === state.run) for (const [index, percent] of action.values) {
@@ -273,6 +279,8 @@ export function lightSample(sample: Sample): LightSample {
   // image comes with the details).
   if (sample.resourceType) row.resourceType = sample.resourceType;
   if (sample.screenshot) row.shot = true;
+  // Counts per pattern of what was blocked or ignored: small, and the heading shows them.
+  if (sample.filtered?.length) row.filtered = sample.filtered;
   // A page metric is no row: the detached window keeps it as its own copy does.
   if (sample.pageMetric) row.pageMetric = sample.pageMetric;
   const stats = sample.responseStats;
@@ -642,7 +650,8 @@ export class PendingEdits {
 }
 
 export function isOptions(value: unknown): value is ValidationOptions {
-  return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean" && typeof value.headed === "boolean";
+  return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean" && typeof value.headed === "boolean"
+    && (value.viewport === undefined || value.viewport === "" || (typeof value.viewport === "string" && parseViewport(value.viewport) !== null));
 }
 
 /** A well-formed command from the wire: one that says its session. */
@@ -671,15 +680,22 @@ export function onErrorPolicy(options: ValidationOptions): ValidationOptions["on
 
 type Store = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
-export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed" };
-/** Continue on error, no think time and a headless browser, unless chosen otherwise before. */
+export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed", viewport: "bt-validate-viewport" };
+/** Continue on error, no think time, a headless browser and the flows' own page size, unless chosen otherwise before. */
 export function readOptions(store: Store): ValidationOptions {
-  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on" };
+  const size = parseViewport(store.getItem(OPTION_KEYS.viewport) ?? "");
+  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "" };
+}
+/** The `--viewport` of a validation with these options, or null for the flows' own page size. */
+export function viewportArgument(options: ValidationOptions): string | null {
+  const size = parseViewport(options.viewport ?? "");
+  return size ? `${size.width}x${size.height}` : null;
 }
 export function storeOptions(store: Store, options: ValidationOptions): void {
   store.setItem(OPTION_KEYS.onError, options.onError);
   store.setItem(OPTION_KEYS.thinkTime, options.thinkTime ? "on" : "off");
   store.setItem(OPTION_KEYS.headed, options.headed ? "on" : "off");
+  store.setItem(OPTION_KEYS.viewport, viewportArgument(options) ?? "");
 }
 
 /** How the window shows the results: the list beside the details or above them, and whether

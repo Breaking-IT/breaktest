@@ -154,11 +154,13 @@ impl Project {
                 return Err(format!("flow module {module} is not in the project"));
             }
             let script = format!(
-                "\"use flow\";\nconst __btProvidedInputs = Object.freeze({});\n{}\nconst __btSelected = __btModules.require({})[{}];\nfunction main(vu) {{ return __btSelected(vu); }}\nmain.__options = __btSelected.__options;\n",
+                "\"use flow\";\nconst __btProvidedInputs = Object.freeze({});\n{}\nconst __btSelected = __btModules.require({})[{}];\nfunction main(vu) {{ return __btSelected(vu); }}\nmain.__options = __btSelected.__options;\n{}",
                 inputs,
                 self.cached_bundle(&inputs),
                 q(module),
-                q(export)
+                q(export),
+                // Two lines come before the bundle; an error names its source line by them.
+                super::lines::comment(2, &self.lines)
             );
             let options = definition.get("options").cloned().unwrap_or(json!({}));
             let mut flow = json!({"name":options.get("name").and_then(Value::as_str).unwrap_or(&id),"script":{"inline":script}});

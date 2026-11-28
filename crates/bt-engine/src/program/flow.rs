@@ -53,6 +53,16 @@ impl Compiler<'_> {
                 .clone()
                 .filter(|url| !url.contains("${"));
         }
+        for pattern in browser
+            .block_patterns()
+            .iter()
+            .chain(browser.ignore_patterns())
+        {
+            if let Err(error) = bt_plan::url_pattern::UrlPattern::parse(pattern) {
+                self.errors
+                    .push(format!("flow `{id}`: browser pattern {error}"));
+            }
+        }
         let browser = std::sync::Arc::new(browser);
         let name: std::sync::Arc<str> = flow.name.as_deref().unwrap_or(id).into();
         let phase = |phase: Phase| JsFlow {

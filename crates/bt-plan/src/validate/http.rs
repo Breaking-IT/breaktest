@@ -8,7 +8,11 @@ impl Checker<'_> {
         for (name, profile) in &plan.profiles {
             let base = at(&[], &["profiles", name]);
             self.http(&at(&base, &["http"]), &profile.http);
-            self.browser(&at(&base, &["browser"]), &profile.browser);
+            self.browser(
+                &at(&base, &["browser"]),
+                &profile.browser,
+                profile.http.base_url.as_deref(),
+            );
             if let Some(certificate) = &profile.http.client_certificate {
                 self.file_exists(
                     0,
@@ -50,7 +54,12 @@ impl Checker<'_> {
             };
             let base = at(&base, &["overrides"]);
             self.http(&at(&base, &["http"]), &overrides.http);
-            self.browser(&at(&base, &["browser"]), &overrides.browser);
+            // The site the flow runs against: its own base URL, else its profile's.
+            let base_url = overrides.http.base_url.as_deref().or_else(|| {
+                let profile = flow.profile.as_deref().or_else(|| plan.default_profile())?;
+                plan.profiles.get(profile)?.http.base_url.as_deref()
+            });
+            self.browser(&at(&base, &["browser"]), &overrides.browser, base_url);
             for (key, set) in [
                 (
                     "maxConnectionsPerHost",
@@ -169,7 +178,10 @@ impl Checker<'_> {
         }
     }
 
-    fn browser(&mut self, base: &[String], browser: &BrowserSettings) {
+    /// `base_url`: the site the settings' flows run against, for the check that `block` keeps
+    /// it.
+    fn browser(&mut self, base: &[String], browser: &BrowserSettings, base_url: Option<&str>) {
+        self.request_filters(base, browser, base_url);
         if let Some(viewport) = &browser.viewport {
             for (key, value) in [("width", viewport.width), ("height", viewport.height)] {
                 if value == 0 {
@@ -251,6 +263,70 @@ impl Checker<'_> {
                     "geolocation",
                     "accuracy must be at least 0",
                 );
+            }
+        }
+    }
+
+    /// `block` and `ignore`: each pattern well-formed, none in both lists, and no block of
+    /// the test's own site.
+    fn request_filters(
+        &mut self,
+        base: &[String],
+        browser: &BrowserSettings,
+        base_url: Option<&str>,
+    ) {
+        use crate::url_pattern::UrlPattern;
+        let block = browser.block_patterns();
+        // The base URL as the browser requests it: with a path.
+        let site = base_url.filter(|url| !url.contains("${")).map(|url| {
+            let authority = url.find("://").map_or(0, |at| at + 3);
+            if url[authority..].contains('/') {
+                url.to_owned()
+            } else {
+                format!("{url}/")
+            }
+        });
+        for (key, list) in [("block", block), ("ignore", browser.ignore_patterns())] {
+            for (index, source) in list.iter().enumerate() {
+                let path = at(base, &[key, &index.to_string()]);
+                let pattern = match UrlPattern::parse(source) {
+                    Ok(pattern) => pattern,
+                    Err(message) => {
+                        self.error(0, &path, "browser-pattern", message);
+                        continue;
+                    }
+                };
+                if list[..index].contains(source) {
+                    self.warning(
+                        0,
+                        &path,
+                        "browser-pattern",
+                        format!("`{source}` is in `{key}` twice"),
+                    );
+                }
+                if key == "ignore" && block.contains(source) {
+                    self.warning(
+                        0,
+                        &path,
+                        "browser-pattern",
+                        format!(
+                            "`{source}` is in both `block` and `ignore`: block wins, the browser does not send these requests"
+                        ),
+                    );
+                }
+                if key == "block"
+                    && let Some(url) = &site
+                    && pattern.is_match(url)
+                {
+                    self.warning(
+                        0,
+                        &path,
+                        "browser-pattern",
+                        format!(
+                            "`{source}` blocks `{url}`, the base URL: the test's own site would be blocked, and a page load of it fails"
+                        ),
+                    );
+                }
             }
         }
     }

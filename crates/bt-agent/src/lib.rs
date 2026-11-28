@@ -1,5 +1,6 @@
 //! Bounded stdio MCP tools for a TypeScript project (`breaktest.config.ts` and its modules).
 //! Stdout is protocol only.
+mod report;
 mod results;
 pub mod typescript;
 use serde_json::{Value, json};
@@ -354,28 +355,34 @@ impl Server {
             "script_api" => {
                 Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE}))
             }
-            "run_status" => self.status(),
-            "run_events" => {
-                let run = self
-                    .run
-                    .as_ref()
-                    .ok_or("No validation yet: call validate first")?;
-                Ok(results::list(&run.refresh()?.events, args))
+            "run_status" => {
+                if self.source(args) == "studio"
+                    && (args["source"].is_string() || self.studio_run()?.is_some())
+                {
+                    return self.studio_report();
+                }
+                self.status()
             }
-            "run_event" => {
-                let run = self
-                    .run
-                    .as_ref()
-                    .ok_or("No validation yet: call validate first")?;
-                let capture = run.refresh()?;
+            "run_events" => self.with_events(args, |events| {
+                Ok(match args["transaction"].as_str() {
+                    Some(name) => report::waterfall(events, name),
+                    None => results::list(events, args),
+                })
+            }),
+            "run_log" => self.with_events(args, |events| Ok(report::log_page(events, args))),
+            "run_event" => self.with_events(args, |events| {
                 let index = args["index"].as_u64().unwrap_or(u64::MAX) as usize;
-                let has = capture
-                    .events
+                let has = events
                     .get(index)
                     .and_then(|e| e["rec"].as_str())
                     .map(|id| self.recording(id).is_ok());
-                results::one(&capture.events, args, has)
-            }
+                let mut out = results::one(events, args, has)?;
+                // A transaction's screenshot is a file, never bytes in the answer.
+                if let Some(shot) = out.get_mut("screenshot").and_then(Value::as_object_mut) {
+                    shot.remove("base64");
+                }
+                Ok(out)
+            }),
             "recorded_get" => {
                 let id = match (args["id"].as_str(), args["index"].as_u64()) {
                     (Some(id), _) => id.to_owned(),
@@ -452,13 +459,13 @@ impl Server {
                 self.status()
             }
             "response_search" => {
-                let q = string(args, "query")?;
+                string(args, "query")?;
                 // Agents often read results by searching instead of polling run_status; refresh
                 // the run state so a finished validation also reaches Studio's Results panel.
-                self.status()?;
-                let run = self.run.as_ref().ok_or("No validation results yet")?;
-                let _ = q;
-                results::search(&run.refresh()?.events, args)
+                if self.source(args) == "agent" {
+                    self.status()?;
+                }
+                self.with_events(args, |events| results::search(events, args))
             }
             "correlation_suggest" => self.correlations(),
             _ => Err(format!("Unknown tool: {name}")),
@@ -564,6 +571,83 @@ impl Server {
             json!({"rules":rules,"candidates":candidates,"truncated":false,"note":"Rule matches carry the extractor to add to the source request's `extract`; JSON candidates are suggestions only. Review token meaning and target fields before editing."}),
         )
     }
+    /// Whose validation a reading tool reads: `source` when given, else the agent's own run
+    /// of this session, else the one Studio shows.
+    fn source(&self, args: &Value) -> &'static str {
+        match args["source"].as_str() {
+            Some("studio") => "studio",
+            Some(_) => "agent",
+            None if self.run.is_some() => "agent",
+            None => "studio",
+        }
+    }
+    /// The validation Studio shows (the user's, or one the chat ran earlier), as events, its
+    /// state and its exit; none when Studio is not running or has none.
+    fn studio_run(&self) -> Result<Option<(Vec<Value>, &'static str, Option<String>)>> {
+        let Some(snapshot) = self.snapshot()? else {
+            return Ok(None);
+        };
+        let validation = &snapshot["validation"];
+        let empty = |k: &str| validation[k].as_array().is_none_or(|a| a.is_empty());
+        if empty("samples") && empty("logs") {
+            return Ok(None);
+        }
+        let state = if validation["running"] == true {
+            "running"
+        } else {
+            "finished"
+        };
+        let exit = validation["exitCode"]
+            .as_i64()
+            .map(|code| format!("exit status: {code}"));
+        Ok(Some((report::studio_events(validation), state, exit)))
+    }
+    fn studio_report(&self) -> Result<Value> {
+        let (events, state, exit) = self.studio_run()?.ok_or(
+            "No validation to read: Studio shows none (or is not running) and none was run here; call validate",
+        )?;
+        let project = self.project_dir();
+        let mut out = report::report(
+            &events,
+            "studio",
+            state,
+            &exit,
+            None,
+            &report::Context {
+                project: project.as_deref(),
+                screenshots: None,
+            },
+        );
+        out["note"] = "Studio's validation: its last 100 results and every failure, with image bytes left out.".into();
+        Ok(out)
+    }
+    /// Runs `f` on the events of the validation `args` names (see [`Server::source`]).
+    fn with_events<T>(&self, args: &Value, f: impl FnOnce(&[Value]) -> Result<T>) -> Result<T> {
+        if self.source(args) == "studio" {
+            let (events, ..) = self.studio_run()?.ok_or(
+                "No validation to read: Studio shows none (or is not running); call validate",
+            )?;
+            return f(&events);
+        }
+        let run = self.run.as_ref().ok_or(
+            "No validation yet: call validate first, or pass source: \"studio\" for the one Studio shows",
+        )?;
+        let capture = run.refresh()?;
+        f(&capture.events)
+    }
+    /// The project folder (or the folder of a single-file plan).
+    fn project_dir(&self) -> Option<PathBuf> {
+        self.project.clone().or_else(|| {
+            self.plan
+                .as_ref()
+                .and_then(|p| p.parent().map(Path::to_owned))
+        })
+    }
+    /// Where screenshots of failed transactions are written for the agent: `.bt/validation`
+    /// of the project, ignored by git, emptied when a validation starts.
+    fn screenshot_dir(&self) -> Option<PathBuf> {
+        self.project_dir().map(|p| p.join(".bt/validation"))
+    }
     fn ensure_studio_idle(&self) -> Result<()> {
         if let Some(snapshot) = self.bridge("snapshot", json!({}))?
             && snapshot["validation"]["running"] == true
@@ -577,6 +661,13 @@ impl Server {
         Ok(())
     }
     fn spawn(&mut self, mut cmd: Command, timeout: u64) -> Result<Value> {
+        if let Some(dir) = self.screenshot_dir() {
+            // The last validation's screenshots go; the folder is never committed.
+            let _ = fs::remove_dir_all(&dir);
+            if fs::create_dir_all(&dir).is_ok() {
+                let _ = fs::write(dir.join(".gitignore"), "*\n");
+            }
+        }
         let mut child = cmd.spawn().map_err(err)?;
         let events = Arc::new(Mutex::new(Capture {
             events: Vec::new(),
@@ -657,6 +748,8 @@ impl Server {
         Ok(json!({"started":true,"timeoutSeconds":timeout}))
     }
     fn status(&mut self) -> Result<Value> {
+        let project = self.project_dir();
+        let shots = self.screenshot_dir();
         let Some(run) = &mut self.run else {
             return Ok(json!({"state":"idle"}));
         };
@@ -678,13 +771,17 @@ impl Server {
         } else {
             "running"
         };
-        let mut result = results::digest(
+        let limits = (capture.truncated || capture.slimmed > 0 || capture.dropped > 0).then(|| json!({"truncated":capture.truncated,"detailDroppedFromPassedRequests":capture.slimmed,"eventsDropped":capture.dropped}));
+        let mut result = report::report(
             &capture.events,
+            "agent",
             state,
             &run.exit,
-            capture.truncated,
-            capture.slimmed,
-            capture.dropped,
+            limits,
+            &report::Context {
+                project: project.as_deref(),
+                screenshots: shots.as_deref(),
+            },
         );
         // Studio's Results panel gets the events themselves, within what its bridge reads: at
         // most once a second while the run goes on, and whenever it has finished.
@@ -736,27 +833,33 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate",
-            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the failure digest directly for runs up to ten seconds. Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
+            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the run_status report directly for runs up to ten seconds (else poll run_status). Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
             json!({"wait":{"type":"boolean"},"flow":s,"parallel":{"type":"boolean"},"test":s,"profile":s,"params":{"type":"object","additionalProperties":{"type":"string"}},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
         tool(
             "run_status",
-            "Poll a validation: a short digest that always keeps the end of the run: state, exit, counts, firstFailure (error, status, url, rec, response body start), failures, summary, unfinishedRequest, log (engine/stderr messages), lastEvents. Events are referred to by `index`; read them with run_events / run_event. May contain credentials.",
-            json!({}),
+            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and a screenshot file path; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt), transactions (name, ok, ms, requests), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Events are referred to by `index` (run_event, run_events). May contain credentials.",
+            json!({"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
         tool(
             "run_events",
-            "List captured events of the last run, one short line each (index, name, ok, status, method, url, error, rec, source file and path, variables set). Filter with failedOnly, type (sample, transaction, request, stderr, …) or query (in name/url/error); page with from/limit; `next` is the index to continue from.",
-            json!({"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"failedOnly":{"type":"boolean"},"type":s,"query":s}),
+            "List captured events of the last run, one short line each (index, name, ok, status, method, url, error, rec, source file and path, variables set). Filter with failedOnly, type (sample, transaction, request, stderr, …) or query (in name/url/error); page with from/limit; `next` is the index to continue from. With `transaction` (a name): that transaction's requests as a waterfall, one text line each (index, start, duration, status, method, url, kind, error). `source` as for run_status.",
+            json!({"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"failedOnly":{"type":"boolean"},"type":s,"query":s,"transaction":s,"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
         tool(
             "run_event",
             "Read one event in full: request line and headers, request body, response headers and body (in windows: maxBodyBytes, bodyOffset; `nextOffset` continues), the user's variables after the request (changedOnly for those it set), and whether it has a recording. parts limits to request, response and/or variables. May contain credentials.",
-            json!({"index":{"type":"integer","minimum":0},"parts":{"type":"array","items":{"type":"string","enum":["request","response","variables"]}},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0},"changedOnly":{"type":"boolean"}}),
+            json!({"index":{"type":"integer","minimum":0},"parts":{"type":"array","items":{"type":"string","enum":["request","response","variables"]}},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0},"changedOnly":{"type":"boolean"},"source":{"type":"string","enum":["agent","studio"]}}),
             &["index"],
+        ),
+        tool(
+            "run_log",
+            "The engine log of a validation in full, paged (from, limit; `next` continues): one line per message (`level: message`, script errors with their `at file:line`). level: \"error\" for errors only, \"warn\" for warnings and errors. `source` as for run_status.",
+            json!({"level":{"type":"string","enum":["error","warn","info"]},"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500},"source":{"type":"string","enum":["agent","studio"]}}),
+            &[],
         ),
         tool(
             "recorded_compare",
@@ -791,7 +894,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         tool(
             "response_search",
             "Find text in the last run, in run order: per event the fields (url, headers, bodies, variables, error) and a snippet around each hit. The first response hit is where a value appeared; later request hits are where it is sent back. May contain credentials.",
-            json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100},"source":{"type":"string","enum":["agent","studio"]}}),
             &["query"],
         ),
         tool(

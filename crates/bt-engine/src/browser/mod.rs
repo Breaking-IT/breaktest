@@ -18,7 +18,7 @@ pub(crate) use server::browsers_for;
 pub use server::{Launch, READY_TIMEOUT, Servers};
 pub use version::{PLAYWRIGHT, PLAYWRIGHT_INTEGRITY, PLAYWRIGHT_TARBALL};
 
-use bt_plan::model::BrowserSettings;
+use bt_plan::model::{BrowserSettings, BrowserViewport};
 
 /// The Playwright client bundle, built by `tools/playwright-client/build.sh`.
 pub const CLIENT: &str = include_str!("playwright-client.js");
@@ -29,6 +29,9 @@ pub struct Config {
     pub endpoints: Vec<url::Url>,
     /// `--insecure`: the browser accepts any certificate too.
     pub ignore_https_errors: bool,
+    /// `--viewport`: the page size of every browser flow of the run, instead of what its
+    /// settings say.
+    pub viewport: Option<BrowserViewport>,
 }
 
 impl Config {
@@ -53,6 +56,7 @@ impl Config {
         Ok(Config {
             endpoints,
             ignore_https_errors,
+            viewport: None,
         })
     }
 
@@ -71,7 +75,7 @@ impl Config {
                 _ => None,
             })
             .unwrap_or_default();
-        if let Some(viewport) = &settings.viewport {
+        if let Some(viewport) = self.viewport.as_ref().or(settings.viewport.as_ref()) {
             context.insert(
                 "viewport".into(),
                 serde_json::json!({ "width": viewport.width, "height": viewport.height }),
@@ -85,7 +89,13 @@ impl Config {
         let ms = |d: Option<bt_plan::duration::Dur>| {
             d.map(|d| u64::try_from(d.0.as_millis()).unwrap_or(u64::MAX).max(1))
         };
-        let mut options = serde_json::json!({ "context": context });
+        // Whether a headless browser identifies as the regular Chrome it is: the glue then
+        // gives each page of a context without its own `userAgent` that identity.
+        let mut options =
+            serde_json::json!({ "context": context, "identity": settings.chrome_identity() });
+        if let Some(filter) = request_filter(settings) {
+            options["filter"] = filter;
+        }
         for (key, value) in [
             ("timeout", ms(settings.timeout)),
             ("navigationTimeout", ms(settings.navigation_timeout)),
@@ -96,6 +106,38 @@ impl Config {
         }
         options.to_string()
     }
+}
+
+/// The flow's `block` and `ignore` patterns as the glue matches them (`script/browser.js`):
+/// each with its regular expression, a block pattern also with what Chromium blocks by itself
+/// (`chromium`, for `Network.setBlockedURLs`) or else pauses for the glue to check (`fetch`, for
+/// `Fetch.enable`). None without patterns. A pattern `bt check` rejects is left out; the plan
+/// does not get this far with one.
+fn request_filter(settings: &BrowserSettings) -> Option<serde_json::Value> {
+    use bt_plan::url_pattern::UrlPattern;
+    let (block, ignore) = (settings.block_patterns(), settings.ignore_patterns());
+    if block.is_empty() && ignore.is_empty() {
+        return None;
+    }
+    let parsed = |list: &[String]| -> Vec<UrlPattern> {
+        list.iter()
+            .filter_map(|p| UrlPattern::parse(p).ok())
+            .collect()
+    };
+    let block: Vec<serde_json::Value> = parsed(block)
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "pattern": p.source, "regex": p.regex(),
+                "chromium": p.chromium_pattern(), "fetch": p.fetch_patterns(),
+            })
+        })
+        .collect();
+    let ignore: Vec<serde_json::Value> = parsed(ignore)
+        .iter()
+        .map(|p| serde_json::json!({ "pattern": p.source, "regex": p.regex() }))
+        .collect();
+    Some(serde_json::json!({ "block": block, "ignore": ignore }))
 }
 
 /// Milliseconds on a monotonic clock, for the client's `performance.now()`.

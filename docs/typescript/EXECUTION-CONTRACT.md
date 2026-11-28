@@ -378,7 +378,7 @@ rather than inheriting a stale attempt. It must not use closed attempt handles.
 
 ## Browser sessions
 
-A flow that calls `vu.page()`, `vu.browserContext()` or `vu.browser()` drives a Playwright
+A flow that calls `vu.page()`, `vu.browserContext()`, `vu.browser()` or a cookie copy drives a Playwright
 browser server. Playwright's own client runs in the worker's isolate; the engine owns the
 WebSocket. The rules below are what the implementation follows.
 
@@ -392,6 +392,13 @@ WebSocket. The rules below are what the implementation follows.
   teardown, which are scopes of the user's main branch. In `vu.background` (and on a child `vu`)
   they reject with a `TypeError`. A call needs an open flow scope and rejects otherwise. A run without a browser flow has no session and the calls
   reject with a `TypeError` naming the `browser` flow option.
+- **Cookies cross only when asked.** The user's HTTP client and its context keep their own
+  cookies. `vu.cookiesToBrowser()` and `vu.cookiesFromBrowser()` (same rules as `vu.page()`,
+  and they make a flow a browser flow) copy one into the other at the moment of the call, with
+  each cookie's domain scope (a domain cookie gets Chromium's leading dot; a host-only cookie
+  stays host-only), path, `Secure`, `HttpOnly`, expiry and `SameSite`; expired cookies are left
+  out and a cookie of the same name, domain and path is replaced. Nothing is copied otherwise,
+  and Playwright's `context.request` is the context's, never a request sample.
 - **The message pump belongs to the scope.** While a scope is open and the session has a
   connection or a timer, the main branch keeps one pending browser wait that wakes for queued
   messages, the earliest timer or a closed connection, dispatches a bounded batch in arrival
@@ -512,6 +519,46 @@ WebSocket. The rules below are what the implementation follows.
   `report: "last"` holds it and drops it with its attempt; one that finishes after a dropped
   attempt ended is dropped too, and one that finishes after a kept attempt ended is recorded
   without an attempt number.
+- **Block and ignore patterns.** `browser.block` and `browser.ignore` are lists of patterns in
+  one language, implemented once (`bt_plan::url_pattern`): a pattern without `/` is a host
+  pattern (`h` matches host `h` and its subdomains, `*.h` only its subdomains, an optional
+  `:port`, any scheme); any other is a glob on the whole URL without its fragment (`*` is
+  `[^/]*`, `**` is `.*`, every other character literal; `*://` put in front unless it starts
+  with `http://`, `https://`, `*://` or `**`). Scheme and host are lowercased in the pattern
+  (browsers send them lowercase); a port is the URL's, or its scheme's default (80, 443) when
+  it names none. Only http and https are matched. The engine compiles each pattern into one
+  regular expression read alike by Rust's `regex` and JavaScript's `RegExp`; the glue runs
+  those. A flow's override replaces each list whole; `[]` clears it. With no patterns the glue
+  makes no extra DevTools call and matches nothing (`__browserCapture()` has no `FILTER` flag).
+- **Blocking.** On each page session, before `newPage` returns: with the Network domain on
+  (`capture`), host patterns whose port is none or no scheme's default go to
+  `Network.setBlockedURLs` as URLPatterns (`*://{*.}?h:*/*`), which Chromium 145 applies to
+  subresources only (not to documents of the page or its frames, not to WebSockets);
+  `Fetch.enable` pauses, at the request stage, documents matching those host patterns and
+  requests of any type matching the other patterns, through `Fetch` wildcards at least as
+  wide as the pattern; the glue checks each pause with the exact expressions and answers
+  `Fetch.failRequest` (`BlockedByClient`) or `Fetch.continueRequest`. With `capture: false`
+  (no Network domain, on which `setBlockedURLs` depends) a session is attached to each page
+  only when there are block patterns, and every pattern goes through `Fetch`. Popups are
+  blocked from when they are attached; workers, service workers and WebSockets are not
+  blocked. A request failed with `blockedReason: "inspector"` whose URL a block pattern matches
+  is no sample and fails nothing; when it is the main-frame document it is handed to the engine
+  marked `unrecorded` with the error ``blocked by the browser.block pattern `p` ``, which fails
+  the page load as a failed document does (above), and a Playwright error naming
+  `net::ERR_BLOCKED_BY_CLIENT at <url>` gets the matching pattern appended.
+- **Ignoring.** In the capture's translation, as a request hop starts: a hop whose URL an
+  ignore pattern matches and no block pattern does is kept only as a placeholder that takes
+  part in matching raw headers to the request's hops, and never becomes a sample, details or a
+  body fetch. A main-frame document hop that is ignored and fails (status 400 or more, a
+  network error) is handed to the engine marked `unrecorded`: no sample, but the page-load
+  failure rule above applies. Page metrics and page-load marks are unaffected.
+- **Counts.** In a validation run that prints events, each blocked or ignored request is
+  counted per pattern on the transaction owning it when it started (attempt frames count on
+  their transaction); the transaction's event carries
+  `filtered: [{ pattern, blocked, ignored }]`, block patterns first, in settings order, also
+  for a transaction that made no browser call. Requests owned by no transaction are logged as
+  one line at the scope's end. Counts come from the Network domain, so not with
+  `capture: false`. A run counts nothing.
 - **Inspection and bodies.** A validation run that prints events, and a failed request when a
   sink keeps error details, carry the request and response headers (the wire headers Chromium
   reports, else the page's), the request body as Chromium gives it (up to 64 KiB), the response

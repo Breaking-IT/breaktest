@@ -55,6 +55,9 @@ pub struct Options {
     pub browser_launch: Option<crate::browser::Launch>,
     /// A validation's pause switch (`pause` and `resume` control lines); a load run has none.
     pub pause: Option<Arc<crate::Pause>>,
+    /// The page size of every browser flow's context, instead of its `viewport` setting
+    /// (`--viewport`). Contexts a flow makes itself (`newContext`) are not changed.
+    pub viewport: Option<bt_plan::model::BrowserViewport>,
 }
 
 impl Options {
@@ -109,6 +112,10 @@ impl Options {
         self.pause = Some(pause);
         self
     }
+    pub fn viewport(mut self, viewport: bt_plan::model::BrowserViewport) -> Self {
+        self.viewport = Some(viewport);
+        self
+    }
 }
 
 /// The browser servers a run started, and why one stopped during it.
@@ -139,6 +146,7 @@ fn browser_config(
     };
     let mut config = crate::browser::Config::new(&options.browser_endpoints, options.insecure)
         .map_err(EngineError::Setup)?;
+    config.viewport = options.viewport;
     let mut managed = None;
     if config.endpoints.is_empty() {
         let Some(launch) = &options.browser_launch else {

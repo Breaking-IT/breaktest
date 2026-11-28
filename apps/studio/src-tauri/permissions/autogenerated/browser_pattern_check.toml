@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-pattern-check"
+description = "Enables the browser_pattern_check command without any pre-configured scope."
+commands.allow = ["browser_pattern_check"]
+
+[[permission]]
+identifier = "deny-browser-pattern-check"
+description = "Denies the browser_pattern_check command without any pre-configured scope."
+commands.deny = ["browser_pattern_check"]
