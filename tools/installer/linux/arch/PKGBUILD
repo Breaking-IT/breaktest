@@ -1,6 +1,8 @@
 # The Arch Linux package of BreakTest Studio and bt (also for Arch-based systems such as
 # Omarchy). It packs the tree build-linux.sh staged, the same files as the .deb and .rpm:
-# BT_STAGE names it (makepkg-in-container.sh), BT_VERSION the version.
+# BT_STAGE names it (makepkg-in-container.sh), BT_VERSION the version, already in pacman's
+# form (version_pacman in tools/installer/version.sh: 0.1.0-rc.1 -> 0.1.0rc.1, which vercmp
+# sorts below 0.1.0).
 #
 # depends: Studio's WebKitGTK and GTK, what bt and Node link to, and the libraries of
 # Playwright's Chromium: Playwright's own list (playwright-core's nativeDeps, Debian names),

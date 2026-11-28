@@ -5,14 +5,17 @@
 #   tools/installer/build-macos.sh [--version <v>] [--arch arm64|x86_64|universal] [--out <dir>]
 #                                  [--no-build]
 #
-#   --version   default: the workspace version in Cargo.toml
+#   --version   default: the workspace version in Cargo.toml. SemVer: the installer's title
+#               shows it; pkgbuild, the pkg-refs and the app's CFBundleShortVersionString and
+#               CFBundleVersion get MAJOR.MINOR.PATCH (version_macos in version.sh)
 #   --arch      default: universal when the x86_64-apple-darwin Rust target is installed,
 #               else this Mac's architecture
 #   --out       default: target/installer/macos
 #   --no-build  reuse the release bt and Studio app already built for that architecture
 #
-# Output: <out>/BreakTest-<version>-macos-<arch>.pkg, and <out>/work/ with the staged app and
-# the component packages (kept for inspection). Unsigned: see "Signing" below and README.md.
+# Output: <out>/BreakTest-<version>-macos-<arch>.pkg (<version> without build metadata), and
+# <out>/work/ with the staged app and the component packages (kept for inspection). Unsigned:
+# see "Signing" below and README.md.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,6 +23,8 @@ REPO="$(cd "$HERE/../.." && pwd)"
 MACOS="$HERE/macos"
 # shellcheck source=pins.sh
 . "$HERE/pins.sh"
+# shellcheck source=version.sh
+. "$HERE/version.sh"
 
 fail() {
   echo "error: $*" >&2
@@ -48,6 +53,11 @@ if [ -z "$VERSION" ]; then
   VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml")"
   [ -n "$VERSION" ] || fail "cannot read the workspace version from Cargo.toml"
 fi
+version_check "$VERSION" || exit 1
+# Numeric: what Installer and the bundle keys take (a prerelease and its release share it).
+PKG_VERSION="$(version_macos "$VERSION")"
+FILE_VERSION="$(version_file "$VERSION")"
+step "Version $VERSION: package and bundle $PKG_VERSION, file $FILE_VERSION"
 has_target() {
   [ -d "$(rustc --print sysroot)/lib/rustlib/$1" ]
 }
@@ -115,6 +125,10 @@ mkdir -p "$ROOT" "$WORK/pkgs" "$WORK/resources"
 step "Staging the app in $APP"
 # ditto keeps the bundle's modes, links and extended attributes as they are.
 ditto --noextattr --noqtn "$APP_BUILT" "$APP"
+# Tauri writes the version of tauri.conf.json (the workspace's, 0.0.0); the app carries the
+# installer's instead. Before signing: the signature seals Info.plist.
+plutil -replace CFBundleShortVersionString -string "$PKG_VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$PKG_VERSION" "$APP/Contents/Info.plist"
 set -- $TRIPLES
 if [ $# -eq 2 ]; then
   lipo -create "$(bt_of "$1")" "$(bt_of "$2")" -output "$APP/Contents/MacOS/bt"
@@ -170,7 +184,7 @@ scripts() {
   echo "$dir"
 }
 pkgbuild --quiet --root "$ROOT" --component-plist "$plist" --install-location /Applications \
-  --scripts "$(scripts app)" --identifier io.breaktest.studio.pkg.app --version "$VERSION" \
+  --scripts "$(scripts app)" --identifier io.breaktest.studio.pkg.app --version "$PKG_VERSION" \
   --ownership recommended "$WORK/pkgs/app.pkg"
 # The browser choices: scripts only, so they leave no receipt. Installer stops a script after
 # its package's timeout, 600 seconds unless the package says otherwise: too short for 520 MB
@@ -180,7 +194,7 @@ pkgbuild --quiet --root "$ROOT" --component-plist "$plist" --install-location /A
 script_package() {
   local name="$1" expanded="$WORK/expanded-$1"
   pkgbuild --quiet --nopayload --scripts "$(scripts "$name")" \
-    --identifier "io.breaktest.studio.pkg.$name" --version "$VERSION" "$WORK/$name.pkg"
+    --identifier "io.breaktest.studio.pkg.$name" --version "$PKG_VERSION" "$WORK/$name.pkg"
   pkgutil --expand "$WORK/$name.pkg" "$expanded"
   sed -i '' 's/timeout="600"/timeout="3600"/' "$expanded/PackageInfo"
   grep -q 'timeout="3600"' "$expanded/PackageInfo" || fail "cannot set the script timeout of $name.pkg"
@@ -192,7 +206,7 @@ script_package browser-full
 
 step "Building the installer"
 fill() {
-  sed -e "s/@VERSION@/$VERSION/g" -e "s/@MIN_MACOS@/$MIN_MACOS/g" \
+  sed -e "s/@VERSION@/$VERSION/g" -e "s/@PKG_VERSION@/$PKG_VERSION/g" -e "s/@MIN_MACOS@/$MIN_MACOS/g" \
     -e "s/@HOST_ARCHITECTURES@/$HOST_ARCHITECTURES/g" -e "s/@NODE_VERSION@/$NODE_VERSION/g" \
     -e "s/@PLAYWRIGHT@/$PLAYWRIGHT_VERSION/g" "$1"
 }
@@ -201,7 +215,7 @@ for pane in welcome readme conclusion; do
   fill "$MACOS/resources/$pane.txt" >"$WORK/resources/$pane.txt"
 done
 cp "$REPO/LICENSE" "$WORK/resources/license.txt"
-PKG="$OUT/BreakTest-$VERSION-macos-$ARCH.pkg"
+PKG="$OUT/BreakTest-$FILE_VERSION-macos-$ARCH.pkg"
 rm -f "$PKG"
 productbuild --quiet --distribution "$WORK/distribution.xml" --resources "$WORK/resources" \
   --package-path "$WORK/pkgs" "$PKG"

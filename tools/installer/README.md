@@ -6,6 +6,8 @@ pinned `playwright-core`. Chromium is not inside: it is downloaded when browser 
 chosen. The layout is the one `bt` looks for, documented on `Runtime` in
 `crates/bt-cli/src/commands/browser/install.rs`.
 
+- `version.sh` (and `windows/version.ps1`): the version each package format gets; see
+  "Versions". `test-version.sh` checks its table offline.
 - `pins.sh`: the Node version and the SHA-256 of each platform's archive. Playwright's pin
   (version, npm tarball, integrity) stays in `crates/bt-engine/src/browser/version.rs`, the
   version bt's embedded client is built from.
@@ -59,8 +61,8 @@ Builds release `bt` (`cargo build --release -p bt-cli`) and Studio's `.app` (`ta
     BreakTest Studio.app/Contents/Resources/licenses/
     BreakTest Studio.app/Contents/Resources/uninstall.sh
 
-and writes `target/installer/macos/BreakTest-<version>-macos-<arch>.pkg`. The version defaults
-to the workspace version; the architecture to `universal` when both Rust targets
+and writes `target/installer/macos/BreakTest-<version>-macos-<arch>.pkg` (see "Versions"). The
+version defaults to the workspace version; the architecture to `universal` when both Rust targets
 (`aarch64-apple-darwin`, `x86_64-apple-darwin`) are installed, else this Mac's. A universal
 build also needs bt's V8 for x86_64, which the `v8` crate downloads on its first build.
 
@@ -149,7 +151,8 @@ Needs only Docker. Everything is built in containers named `bt-installer-*`:
 
 The architecture defaults to Docker's; the other one is emulated. On Apple silicon Docker
 Desktop runs amd64 containers with Rosetta, which makes an x86_64 build practical (see the
-timings below); with QEMU it is much slower. Output in `target/installer/linux/`:
+timings below); with QEMU it is much slower. Output in `target/installer/linux/` (`<version>`:
+see "Versions"; the packages inside carry `0.1.0~rc.1` or `0.1.0rc.1` for `0.1.0-rc.1`):
 
 | File | For |
 | --- | --- |
@@ -280,13 +283,14 @@ Redistributable; it fails when `bt.exe` or Studio's executable imports `VCRUNTIM
 `target\installer\windows\stage\`, checks that the staged `bt` reports its Node and package as
 `bundled`, writes the overlay `target\installer\windows\tauri-installer.json` and runs
 `tauri build --bundles nsis --config <overlay>`. Output:
-`target\installer\windows\BreakTest-<version>-windows-x64-setup.exe`.
+`target\installer\windows\BreakTest-<version>-windows-x64-setup.exe` (`<version>` as in
+"Versions").
 
 The overlay (the shared `tauri.conf.json` stays as it is):
 
 ```json
 {
-  "version": "<version>",
+  "version": "<version without build metadata>",
   "bundle": {
     "publisher": "Breaking IT",
     "resources": {
@@ -406,6 +410,42 @@ before the setup is built (Node keeps its own signature), and Tauri's
 `bundle.windows.certificateThumbprint` (or `signCommand`), `digestAlgorithm` and `timestampUrl`
 in the overlay for Studio, the uninstaller and the setup.
 
+## Versions
+
+Every script takes one SemVer version (`--version`, `-Version`, the release workflow's input
+or tag) and translates it per format with `version.sh` (`windows/version.ps1` for
+`build-windows.ps1`): MAJOR.MINOR.PATCH, optionally `-PRERELEASE` and `+BUILD`, the prerelease
+being one word of letters followed by numbers only (`alpha`, `beta.2`, `rc.1`, `test`). No
+leading `v`. `rc1`, `rc-1` and `alpha.beta` are refused: SemVer orders them differently from
+rpm and pacman.
+
+| Input | File names | deb, rpm `Version` | pacman `pkgver` | macOS (pkgbuild, pkg-refs, `CFBundle*Version`) | Windows (Tauri `version`; VIProductVersion) |
+| --- | --- | --- | --- | --- | --- |
+| `0.1.0` | `0.1.0` | `0.1.0` | `0.1.0` | `0.1.0` | `0.1.0`; `0.1.0.0` |
+| `0.1.0-rc.1` | `0.1.0-rc.1` | `0.1.0~rc.1` | `0.1.0rc.1` | `0.1.0` | `0.1.0-rc.1`; `0.1.0.0` |
+| `0.1.0-rc.1+abc` | `0.1.0-rc.1` | `0.1.0~rc.1` | `0.1.0rc.1` | `0.1.0` | `0.1.0-rc.1`; `0.1.0.0` |
+
+- **File names** carry the SemVer without build metadata on every platform
+  (`breaktest_0.1.0-rc.1_amd64.deb`, `breaktest-0.1.0-rc.1-1.x86_64.rpm`,
+  `breaktest-0.1.0-rc.1-1-x86_64.pkg.tar.zst`, `BreakTest-0.1.0-rc.1-macos-universal.pkg`,
+  `BreakTest-0.1.0-rc.1-windows-x64-setup.exe`), so one name pattern finds them all; the
+  packages inside carry the translated versions (dpkg, rpm and pacman read those, not the
+  file name).
+- **deb, rpm, pacman**: a prerelease sorts below its release and above the release before, and
+  prereleases among themselves as in SemVer (`dpkg --compare-versions`, `rpm.vercmp` of rpm 6.1
+  and `vercmp` of pacman 7.1 agree on every pair of a 17-version sequence). pacman needs the
+  letters glued to the patch number: its `vercmp` puts `0.1.0~rc.1`, `0.1.0_rc.1` and
+  `0.1.0.rc.1` above `0.1.0`.
+- **macOS**: numeric only, so a prerelease and its release carry the same version (neither is
+  ordered first); harmless, as the app package is not version-checked. The installer's title
+  and Welcome pane show the full input. `CFBundleShortVersionString` and `CFBundleVersion` are
+  set in the staged app before it is signed (Tauri would write `tauri.conf.json`'s `0.0.0`).
+- **Windows**: the setup shows Tauri's `version`, writes it as `DisplayVersion` and compares
+  it with the installed one as SemVer, so prereleases order there; the numeric
+  VIProductVersion Tauri derives is MAJOR.MINOR.PATCH.0 (equal for a prerelease and its
+  release; each part at most 65535, checked).
+- Build metadata is dropped everywhere but the macOS installer's text.
+
 ## The release workflow
 
 `.github/workflows/release.yml` runs only by hand (**Actions > Release > Run workflow**, on a
@@ -415,7 +455,7 @@ publishes nothing, needs no secrets, and uploads the installers as the run's art
 
 | Job | Runner | What it proves |
 | --- | --- | --- |
-| `prepare` | ubuntu-latest | the version (the input, else the tag without `v`, else the workspace version; semantic versions only) and the Rust of `rust-version` |
+| `prepare` | ubuntu-latest | the version (the input, else the tag, else the workspace version; a leading `v` dropped; checked by `version.sh`, whose table `test-version.sh` checks) and the Rust of `rust-version` |
 | `macos` | macos-latest (arm64) | `build-macos.sh --arch universal` (the never-run universal path: x86_64 `bt` and V8 cross-built, Node joined with `lipo`, a universal Studio), then `macos/test-install.sh`: the expanded package (payload, universal binaries, signature), `sudo installer` with Browser support chosen through a choice-changes file, `/usr/local/bin/bt`, `bt browser status`, a headless validation of the local test site, `uninstall.sh --remove-browsers`, nothing left. The Intel half runs on no Intel Mac here |
 | `linux` | ubuntu-22.04 (x86_64), ubuntu-22.04-arm (arm64) | `build-linux.sh` for the runner's architecture, then `linux/test-install.sh` in `debian:stable`, `ubuntu:22.04`, `ubuntu:latest`, `fedora:latest` and, on x86_64, `archlinux:latest` |
 | `windows-tests` | windows-latest | `cargo test` of `bt-engine`, `bt-cli` and `bt-studio`: the Windows code (job objects, process groups, the console handler, verbatim paths, `taskkill`) compiled and its tests run for the first time; then a real headless browser (`bt browser install --headless-only` into a temporary `BT_BROWSER_DIR`, `BT_TEST_BROWSER=1 cargo test -p bt-cli --test browser`); clippy for Windows, reported but not failing |

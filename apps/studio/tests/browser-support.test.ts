@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { headline, idle, KEPT, need, offersChromium, progress, reduce, sizes, usesBrowser, type BrowserStatus, type SupportState } from "../src/lib/browser-support.ts";
+import { endpointText, external, headedNote, headline, idle, KEPT, need, offersChromium, progress, reduce, sizes, usesBrowser, type BrowserStatus, type SupportState } from "../src/lib/browser-support.ts";
 import { mockBrowserSupport } from "../src/lib/mock-browser-support.ts";
 import type { InstallEvent } from "../src/lib/backend.ts";
 
@@ -31,6 +31,27 @@ test("what is missing: support itself, only full Chromium for a headed run, or n
   assert.equal(need(status(true, true), true), "none");
   // Without Node a run fails as well.
   assert.equal(need(status(true, true, "Node.js was not found on PATH: … set BT_NODE"), false), "support");
+});
+
+test("browser servers elsewhere (BT_BROWSER_ENDPOINT): nothing is missing, Show browser is said to have no effect", () => {
+  // Nothing installed here, as bt reports it with servers configured.
+  const elsewhere: BrowserStatus = { ...status(false, false, "no Node"), ready: true, endpoint: { source: "BT_BROWSER_ENDPOINT", count: 2 } };
+  assert.equal(external(elsewhere), true);
+  assert.equal(need(elsewhere, false), "none");
+  assert.equal(need(elsewhere, true), "none", "a headed validation is not held back for full Chromium");
+  assert.equal(offersChromium(elsewhere, true), false);
+  assert.match(headedNote(elsewhere), /no effect/);
+  assert.match(endpointText(elsewhere), /^2 servers from BT_BROWSER_ENDPOINT/);
+  // The notice does not come up for it.
+  assert.equal(reduce(idle(), { type: "status", status: elsewhere, headed: true, pending: { validate: true, test: null } }).phase, "idle");
+  // A value that is no endpoint changes nothing, and the settings say why.
+  const broken: BrowserStatus = { ...status(false, false), endpoint: { source: "BT_BROWSER_ENDPOINT", error: "expected a ws:// or wss:// URL" } };
+  assert.equal(external(broken), false);
+  assert.equal(need(broken, false), "support");
+  assert.equal(headedNote(broken), "");
+  assert.match(endpointText(broken), /^not usable: /);
+  assert.equal(headedNote(status(true, true)), "");
+  assert.equal(endpointText(status(true, true)), "");
 });
 
 test("Show browser offers full Chromium when only the headless shell is installed", () => {

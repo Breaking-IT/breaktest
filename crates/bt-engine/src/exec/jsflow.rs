@@ -84,9 +84,7 @@ impl<'p> User<'p> {
         let promise = match promise {
             Ok(p) => p,
             Err(e) => {
-                self.recorder
-                    .borrow_mut()
-                    .diagnostic("TypeScript flow", &e, None);
+                self.diagnose("TypeScript flow", &e, None);
                 return if engine.borrow().flow_is_poisoned()
                     || e.contains("StateInitializationError")
                 {
@@ -128,6 +126,9 @@ impl<'p> User<'p> {
         // Browser requests can finish after their transaction or attempt ended: the ended
         // transactions of this scope, and the attempts whose results were dropped.
         let mut ended_txs: std::collections::HashMap<i32, Rc<Tx>> = Default::default();
+        // The transactions that ended failed, by index: the one a flow's error names (the
+        // glue marks it) is the transaction its diagnostic is of.
+        let mut failed_txs: std::collections::HashMap<i32, (String, String)> = Default::default();
         let mut dropped_attempts: std::collections::HashSet<i32> = Default::default();
         // A paused validation: the operations held from the first step boundary on, in order,
         // since when, and whether the validation was told where the flow holds.
@@ -169,7 +170,7 @@ impl<'p> User<'p> {
             }
             if let Some(abort) = self.script_stop().or_else(|| self.interrupted()) {
                 if let Some(message) = ops.invalid.take() {
-                    self.recorder.borrow_mut().diagnostic(
+                    self.diagnose(
                         "TypeScript flow",
                         &format!("flow `{}`: {message}", flow.name),
                         None,
@@ -326,6 +327,9 @@ impl<'p> User<'p> {
                     Op::TxEnd { index, failed } => {
                         if let Some(inner) = txs.get(index as usize).and_then(|t| t.as_ref()) {
                             inner.failed.set(inner.failed.get() || failed);
+                            if inner.failed.get() {
+                                failed_txs.insert(index, (inner.id.clone(), inner.name.clone()));
+                            }
                         }
                         let finished = self.finish_js_tx(
                             index,
@@ -385,7 +389,7 @@ impl<'p> User<'p> {
                                 Some(earlier) => earlier.add(end),
                                 empty => *empty = Some(end),
                             },
-                            Err(error) => self.recorder.borrow_mut().diagnostic(
+                            Err(error) => self.diagnose(
                                 "Browser",
                                 &format!("unreadable browser transaction end: {error}"),
                                 None,
@@ -397,7 +401,7 @@ impl<'p> User<'p> {
                             match serde_json::from_str(&records) {
                                 Ok(records) => records,
                                 Err(error) => {
-                                    self.recorder.borrow_mut().diagnostic(
+                                    self.diagnose(
                                         "Browser",
                                         &format!("unreadable browser requests: {error}"),
                                         None,
@@ -851,9 +855,7 @@ impl<'p> User<'p> {
             let state = engine.borrow_mut().flow_state(&promise, &ops);
             if let FlowState::Failed(error) = &state {
                 if !reported_failure && stop.is_none() {
-                    self.recorder
-                        .borrow_mut()
-                        .diagnostic("TypeScript flow", error, None);
+                    self.diagnose("TypeScript flow", error, failed_of(&failed_txs, &ops));
                     reported_failure = true;
                 }
                 if stop.is_none() {
@@ -866,7 +868,7 @@ impl<'p> User<'p> {
             }
             if matches!(state, FlowState::Done) && !waiting.is_empty() && !unawaited {
                 unawaited = true;
-                self.recorder.borrow_mut().diagnostic(
+                self.diagnose(
                     "Flow scope",
                     "flow returned with unawaited operations; draining before cleanup",
                     None,
@@ -900,9 +902,7 @@ impl<'p> User<'p> {
                         break match stop {
                             Some(a) => Err(a),
                             None => {
-                                self.recorder
-                                    .borrow_mut()
-                                    .diagnostic("TypeScript flow", &e, None);
+                                self.diagnose("TypeScript flow", &e, failed_of(&failed_txs, &ops));
                                 if flow.phase == Phase::Setup {
                                     Err(Abort::StopUser)
                                 } else {
@@ -920,7 +920,7 @@ impl<'p> User<'p> {
                         break Err(stop.unwrap());
                     }
                     FlowState::Pending => {
-                        self.recorder.borrow_mut().diagnostic(
+                        self.diagnose(
                             "TypeScript flow",
                             "flow awaits an operation that cannot complete",
                             None,
@@ -981,7 +981,7 @@ impl<'p> User<'p> {
                 () = resumed => continue,
             };
             let Some((resolver, value, abort)) = next else {
-                self.recorder.borrow_mut().diagnostic(
+                self.diagnose(
                     "Flow scope",
                     "scope cleanup exceeded the 5s absolute deadline",
                     None,
@@ -1071,7 +1071,7 @@ impl<'p> User<'p> {
         let metrics: Vec<super::browser_sample::PageMetric> = match serde_json::from_str(records) {
             Ok(metrics) => metrics,
             Err(error) => {
-                self.recorder.borrow_mut().diagnostic(
+                self.diagnose(
                     "Browser",
                     &format!("unreadable page metrics: {error}"),
                     None,
@@ -1128,6 +1128,19 @@ impl<'p> User<'p> {
                 .flat_map(|source| source.slots.iter().copied())
                 .for_each(add);
         }
+    }
+    /// A diagnostic of this user's flow: with the validation's flow, and the transaction
+    /// (`(id, name)`) it is the failure of when that is known.
+    fn diagnose(&self, name: &str, message: &str, transaction: Option<(String, String)>) {
+        self.recorder.borrow_mut().diagnostic(
+            name,
+            message,
+            None,
+            self.validation_flow,
+            transaction
+                .as_ref()
+                .map(|(id, tx)| (id.as_str(), tx.as_str())),
+        );
     }
     fn finish_js_tx(
         &self,
@@ -1231,4 +1244,15 @@ impl<'p> User<'p> {
 pub(crate) fn reset_flow_caches() {
     shape::reset();
     site::reset();
+}
+
+/// The transaction (`(id, name)`) the flow's error came out of, when the glue marked it and
+/// that transaction ended failed in this run of the flow.
+fn failed_of(
+    failed: &std::collections::HashMap<i32, (String, String)>,
+    ops: &FlowOps,
+) -> Option<(String, String)> {
+    ops.error_tx
+        .get()
+        .and_then(|index| failed.get(&index).cloned())
 }

@@ -10,15 +10,22 @@ pub(super) struct Cookie {
     path: String,
     secure: bool,
     /// Kept for a copy into the browser (`vu.cookiesToBrowser()`); the HTTP client sends a
-    /// cookie whatever these say.
+    /// cookie whatever this and `same_site` say.
     http_only: bool,
-    /// When it expires, in seconds since the Unix epoch; none for a session cookie.
+    /// When it expires, in seconds since the Unix epoch; none for a session cookie. From that
+    /// moment it is neither sent, read by scripts, nor copied to the browser, and it leaves the
+    /// jar at the next request.
     expires: Option<f64>,
     same_site: Option<&'static str>,
 }
 
 impl Cookie {
-    /// Whether this cookie goes with a request to `host` and `path`.
+    /// Whether it has not expired at `now` (seconds since the Unix epoch).
+    fn live(&self, now: f64) -> bool {
+        self.expires.is_none_or(|at| at > now)
+    }
+
+    /// Whether this cookie goes with a request to `host` and `path` (whatever its expiry).
     fn matches(&self, host: &str, path: &str, secure: bool) -> bool {
         let domain_ok = if self.host_only {
             host == self.domain
@@ -42,7 +49,10 @@ impl Client {
     }
 
     fn cookies_for(&self, host: &str, path: &str, secure: bool) -> Option<String> {
-        let cookies = self.cookies.borrow();
+        let now = now_seconds();
+        let mut cookies = self.cookies.borrow_mut();
+        // Expired cookies go before a request: none is sent.
+        cookies.retain(|c| c.live(now));
         let mut out = String::new();
         for cookie in cookies.iter() {
             if cookie.matches(host, path, secure) {
@@ -70,6 +80,7 @@ impl Client {
     }
 
     fn store_cookies_for(&self, host: &str, request_path: &str, headers: &HeaderMap) {
+        let now = now_seconds();
         for header in headers.get_all(SET_COOKIE) {
             let Ok(text) = header.to_str() else { continue };
             let mut parts = text.split(';');
@@ -91,7 +102,6 @@ impl Client {
                 expires: None,
                 same_site: None,
             };
-            let mut expired = false;
             let mut max_age = false;
             for attribute in parts {
                 let (key, value) = attribute
@@ -116,8 +126,9 @@ impl Client {
                     }
                     "max-age" => {
                         if let Ok(age) = value.parse::<i64>() {
-                            expired = age <= 0;
-                            cookie.expires = Some(now_seconds() + age as f64);
+                            // Zero or less: expired now (RFC 6265 5.2.2).
+                            cookie.expires =
+                                Some(if age <= 0 { f64::MIN } else { now + age as f64 });
                             max_age = true;
                         }
                     }
@@ -130,7 +141,8 @@ impl Client {
             cookies.retain(|c| {
                 !(c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path)
             });
-            if !expired {
+            // An expiry in the past (Max-Age=0, or an Expires date gone by) removes it.
+            if cookie.live(now) {
                 cookies.push(cookie);
             }
         }
@@ -142,8 +154,9 @@ impl Client {
     /// The value of cookie `name`: the one that would be sent to `url`, or the first of that
     /// name when no URL is given.
     pub fn script_cookie(&self, name: &str, url: Option<&url::Url>) -> Option<String> {
+        let now = now_seconds();
         let cookies = self.cookies.borrow();
-        let mut matching = cookies.iter().filter(|c| c.name == name);
+        let mut matching = cookies.iter().filter(|c| c.name == name && c.live(now));
         match url {
             None => matching.next(),
             Some(url) => {
@@ -189,7 +202,7 @@ impl Client {
         self.cookies
             .borrow()
             .iter()
-            .filter(|c| c.expires.is_none_or(|at| at > now))
+            .filter(|c| c.live(now))
             .map(|c| {
                 let mut out = serde_json::json!({
                     "name": c.name,
@@ -226,8 +239,11 @@ impl Client {
             let host_only = !domain.starts_with('.');
             let domain = domain.trim_start_matches('.').to_ascii_lowercase();
             let path = c["path"].as_str().unwrap_or("/").to_owned();
-            // Playwright gives a session cookie `expires: -1`.
-            let expires = c["expires"].as_f64().filter(|at| *at >= 0.0);
+            // Playwright gives a session cookie `expires: -1`; any expiry is seconds since
+            // the Unix epoch, which the jar keeps and checks at every request.
+            let expires = c["expires"]
+                .as_f64()
+                .filter(|at| at.is_finite() && *at >= 0.0);
             jar.retain(|k| !(k.name == name && k.domain == domain && k.path == path));
             if expires.is_some_and(|at| at <= now) {
                 continue;
@@ -258,7 +274,12 @@ impl Client {
     }
 }
 
+/// The jar's clock: seconds since the Unix epoch. Tests set it with [`tests::at`].
 fn now_seconds() -> f64 {
+    #[cfg(test)]
+    if let Some(now) = tests::NOW.get() {
+        return now;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -278,6 +299,19 @@ fn http_date(value: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The jar's clock in this test, when it sets one.
+        pub(super) static NOW: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    }
+    /// Sets the jar's clock of this test's thread.
+    pub(super) fn at(seconds: f64) {
+        NOW.set(Some(seconds));
+    }
+    fn sent(client: &Client, url: &str) -> Option<String> {
+        let url = url::Url::parse(url).unwrap();
+        client.cookies_for(url.host_str().unwrap(), url.path(), url.scheme() == "https")
+    }
 
     fn client() -> Client {
         Client::new(
@@ -343,6 +377,79 @@ mod tests {
         // An expired cookie is not copied; SameSite=None without Secure is left to the default.
         assert!(cookies.iter().all(|c| c["name"] != "gone"));
         assert!(by_name(&cookies, "lax").get("sameSite").is_none());
+    }
+
+    #[test]
+    fn expiry_from_the_browser_is_kept_checked_at_send_and_copied_back() {
+        let client = client();
+        at(1_000.0);
+        let taken = client.take_browser_cookies(&[
+            serde_json::json!({"name":"gone","value":"0","domain":"shop.test","path":"/","expires":999.5}),
+            serde_json::json!({"name":"soon","value":"1","domain":"shop.test","path":"/","expires":1_010.5}),
+            serde_json::json!({"name":"session","value":"2","domain":"shop.test","path":"/","expires":-1}),
+            serde_json::json!({"name":"later","value":"3","domain":"shop.test","path":"/","expires":5_000.0}),
+        ]);
+        // An expired browser cookie is not copied.
+        assert_eq!(taken, 3);
+        assert_eq!(
+            sent(&client, "https://shop.test/").as_deref(),
+            Some("soon=1; session=2; later=3")
+        );
+        // The round trip keeps each expiry, and a session cookie stays one.
+        let back = client.browser_cookies();
+        assert_eq!(by_name(&back, "soon")["expires"], 1_010.5);
+        assert_eq!(by_name(&back, "later")["expires"], 5_000.0);
+        assert!(by_name(&back, "session").get("expires").is_none());
+        // One that expires between the copy and the request is not sent, read or copied
+        // back, and leaves the jar.
+        at(1_010.5);
+        assert_eq!(
+            sent(&client, "https://shop.test/").as_deref(),
+            Some("session=2; later=3")
+        );
+        assert_eq!(client.script_cookie("soon", None), None);
+        assert!(client.browser_cookies().iter().all(|c| c["name"] != "soon"));
+        assert_eq!(client.cookies.borrow().len(), 2);
+        // Much later the session cookie is still sent.
+        at(1.0e9);
+        assert_eq!(
+            sent(&client, "https://shop.test/").as_deref(),
+            Some("session=2")
+        );
+    }
+
+    #[test]
+    fn a_set_cookie_expiry_is_enforced_when_sending() {
+        let client = client();
+        at(2_000_000_000.0);
+        store(
+            &client,
+            "shop.test",
+            "/",
+            &[
+                "aged=1; Max-Age=10",
+                "past=2; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+                "kept=3; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=100",
+                "zero=4; Max-Age=0",
+                "first=5; Max-Age=100; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            ],
+        );
+        // An Expires in the past is not stored; Max-Age wins over Expires either way.
+        assert_eq!(
+            sent(&client, "http://shop.test/").as_deref(),
+            Some("aged=1; kept=3; first=5")
+        );
+        at(2_000_000_010.0);
+        assert_eq!(
+            sent(&client, "http://shop.test/").as_deref(),
+            Some("kept=3; first=5")
+        );
+        // A later Max-Age=0 removes one.
+        store(&client, "shop.test", "/", &["kept=x; Max-Age=0"]);
+        assert_eq!(
+            sent(&client, "http://shop.test/").as_deref(),
+            Some("first=5")
+        );
     }
 
     #[test]

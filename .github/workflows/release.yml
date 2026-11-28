@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version of the installers (default the tag without its v, else the workspace version)
+        description: Version of the installers, SemVer such as 0.1.0 or 0.1.0-rc.1 (default the tag without its v, else the workspace version)
         required: false
         default: ""
       macos:
@@ -50,6 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      file_version: ${{ steps.version.outputs.file_version }}
       rust: ${{ steps.version.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,21 +61,31 @@ jobs:
           set -euo pipefail
           version="${INPUT_VERSION:-}"
           if [ -z "$version" ] && [ "$GITHUB_REF_TYPE" = tag ]; then
-            version="${GITHUB_REF_NAME#v}"
+            version="$GITHUB_REF_NAME"
           fi
           if [ -z "$version" ]; then
             version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
           fi
-          # Semantic versions only: Tauri, NSIS, dpkg and rpm all take them.
-          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-            echo "::error::version '$version' is not of the form 1.2.3 or 1.2.3-rc.1"
+          # The tag's v, or one typed into the input.
+          version="${version#v}"
+          # SemVer, checked and translated per package format by the scripts' own rules
+          # (tools/installer/version.sh: 0.1.0-rc.1 is 0.1.0~rc.1 for dpkg and rpm, 0.1.0rc.1
+          # for pacman, 0.1.0 for macOS). File names carry the SemVer without build metadata.
+          . tools/installer/version.sh
+          if ! version_check "$version" 2>"$RUNNER_TEMP/check.err"; then
+            echo "::error::$(cat "$RUNNER_TEMP/check.err")"
             exit 1
           fi
+          tools/installer/test-version.sh
+          file_version="$(version_file "$version")"
           rust="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
           [ -n "$rust" ] || { echo "::error::no rust-version in Cargo.toml"; exit 1; }
           echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "file_version=$file_version" >>"$GITHUB_OUTPUT"
           echo "rust=$rust" >>"$GITHUB_OUTPUT"
-          echo "Version $version, Rust $rust" >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "Version $version (files $file_version; deb and rpm $(version_deb "$version"), pacman $(version_pacman "$version"), macOS $(version_macos "$version"), Windows $(version_windows "$version")), Rust $rust"
+          } >>"$GITHUB_STEP_SUMMARY"
 
   macos:
     name: macOS package (universal)
@@ -84,6 +95,7 @@ jobs:
     timeout-minutes: 150
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
       RUST: ${{ needs.prepare.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,7 +130,7 @@ jobs:
       - name: Build the package (build-macos.sh --arch universal)
         run: tools/installer/build-macos.sh --arch universal --version "$VERSION"
       - name: Install, check and remove it (macos/test-install.sh)
-        run: tools/installer/macos/test-install.sh "target/installer/macos/BreakTest-$VERSION-macos-universal.pkg"
+        run: tools/installer/macos/test-install.sh "target/installer/macos/BreakTest-$FILE_VERSION-macos-universal.pkg"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -146,6 +158,7 @@ jobs:
     timeout-minutes: 150
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free disk space for the build volume
@@ -166,13 +179,13 @@ jobs:
           set -uo pipefail
           out=target/installer/linux
           tests=(
-            "$out/breaktest_${VERSION}_${{ matrix.deb }}.deb debian:stable"
-            "$out/breaktest_${VERSION}_${{ matrix.deb }}.deb ubuntu:22.04"
-            "$out/breaktest_${VERSION}_${{ matrix.deb }}.deb ubuntu:latest"
-            "$out/breaktest-${VERSION}-1.${{ matrix.rpm }}.rpm fedora:latest"
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb debian:stable"
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb ubuntu:22.04"
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb ubuntu:latest"
+            "$out/breaktest-${FILE_VERSION}-1.${{ matrix.rpm }}.rpm fedora:latest"
           )
           if [ "${{ matrix.arch }}" = x86_64 ]; then
-            tests+=("$out/breaktest-${VERSION}-1-x86_64.pkg.tar.zst archlinux:latest")
+            tests+=("$out/breaktest-${FILE_VERSION}-1-x86_64.pkg.tar.zst archlinux:latest")
           fi
           failed=()
           for test in "${tests[@]}"; do
@@ -260,6 +273,7 @@ jobs:
     timeout-minutes: 150
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
       RUST: ${{ needs.prepare.outputs.rust }}
     steps:
       - run: git config --global core.autocrlf false
@@ -295,7 +309,7 @@ jobs:
       - name: Build the setup (build-windows.ps1)
         run: ./tools/installer/build-windows.ps1 -Version $env:VERSION
       - name: Install, check and remove it (windows/test-install.ps1)
-        run: ./tools/installer/windows/test-install.ps1 "target/installer/windows/BreakTest-$env:VERSION-windows-x64-setup.exe"
+        run: ./tools/installer/windows/test-install.ps1 "target/installer/windows/BreakTest-$env:FILE_VERSION-windows-x64-setup.exe"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

@@ -7,7 +7,8 @@
 //! `{source, state, exit, outcome, counts, errors[], moreErrors?, transactions[],
 //!   moreTransactions?, log[], moreLog?, summary?, unfinishedRequest?, captureLimits?, trimmed?,
 //!   next}`. `errors[]` entries have a `kind`: `script` (message, flow, transaction, location
-//! {file, line, code}), `transaction` (error, url, flow, location?, page {title, text},
+//! {file, line, code?}; `transaction` null with a `note` when the run does not link it to
+//! one), `transaction` (error, url, flow, location?, page {title, text},
 //! screenshot {path, width, height} | {note}), `request` (method, url, status, error, ms,
 //! flow, transaction, and for the first ones requestHeaders, responseHeaders, responseBody
 //! {text, totalBytes, more}), `engine` (an error line of the run's log). Every entry that is an
@@ -168,14 +169,64 @@ pub struct Context<'a> {
     pub screenshots: Option<&'a Path>,
 }
 
-fn location(context: &Context, file: &str, line: u64) -> Value {
-    let mut out = json!({"file":file,"line":line});
-    if let Some(project) = context.project
-        && !file.split('/').any(|part| part == "..")
-        && let Ok(text) = std::fs::read_to_string(project.join(file))
-        && let Some(code) = text.lines().nth(line.saturating_sub(1) as usize)
+/// The largest source file whose line the report reads.
+const SOURCE_BYTES: u64 = 1024 * 1024;
+/// What a project's own source files end with.
+const SOURCE_EXTENSIONS: [&str; 6] = ["ts", "mts", "cts", "js", "mjs", "cjs"];
+
+/// Line `line` of `file`, a path the engine wrote in run output: read only when it names one
+/// of the project's own source files. It is relative to the project (no root, drive, `..` or
+/// `.`), stays inside the project after symlinks are resolved, is a regular file with a source
+/// extension outside `node_modules` and `.bt`, and is at most [`SOURCE_BYTES`].
+fn source_line(project: &Path, file: &str, line: u64) -> Option<String> {
+    use std::path::Component;
+    let relative = Path::new(file);
+    if line == 0
+        || file.is_empty()
+        || file.contains('\\')
+        || file.contains('\0')
+        || !relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        || relative
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("node_modules" | ".bt")))
+        || !relative
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| SOURCE_EXTENSIONS.contains(&e))
     {
-        out["code"] = short(code.trim(), 200).into();
+        return None;
+    }
+    let root = project.canonicalize().ok()?;
+    let path = root.join(relative).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > SOURCE_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    use std::io::Read;
+    std::fs::File::open(&path)
+        .ok()?
+        .take(SOURCE_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    let code = text.lines().nth(usize::try_from(line - 1).ok()?)?;
+    Some(short(code.trim(), 200))
+}
+
+/// Where an error was thrown: the file and line as text, and the line's code when the file is
+/// one of the project's sources (see [`source_line`]).
+fn location(context: &Context, file: &str, line: u64) -> Value {
+    let mut out = json!({"file":short(file, 300),"line":line});
+    if let Some(code) = context
+        .project
+        .and_then(|project| source_line(project, file, line))
+    {
+        out["code"] = code.into();
     }
     out
 }
@@ -235,8 +286,24 @@ fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
     match (context.screenshots, shot["base64"].as_str()) {
         (Some(dir), Some(data)) => {
             let path = dir.join(format!("{index}.{ext}"));
+            // Written only inside the project: a `.bt` or `.bt/validation` that is a symlink
+            // out of it is refused, as is a file of that name that is a symlink.
+            let inside = |dir: &Path| {
+                context.project.is_none_or(|project| {
+                    match (project.canonicalize(), dir.canonicalize()) {
+                        (Ok(root), Ok(dir)) => dir.starts_with(root),
+                        _ => false,
+                    }
+                })
+            };
             match base64(data).map(|bytes| {
-                std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
+                std::fs::create_dir_all(dir)?;
+                let linked = std::fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.file_type().is_symlink());
+                if !inside(dir) || linked {
+                    return Err(std::io::Error::other("outside the project"));
+                }
+                std::fs::write(&path, bytes)
             }) {
                 Some(Ok(())) => out["path"] = path.to_string_lossy().into_owned().into(),
                 _ => out["note"] = "the screenshot could not be written".into(),
@@ -274,37 +341,24 @@ pub fn report(
         .filter(|&i| events[i]["type"] == "diagnostic" && level(&events[i]) == "error")
         .collect();
 
-    // Script errors go with the failed transaction they belong to: the browser error a
-    // transaction already reports (the diagnostic adds where it was thrown), else the next
-    // failed transaction without an error of its own.
+    // A script error goes with the failed transaction it came out of: the one whose sample
+    // has the `transactionId` the engine gave the diagnostic. Nothing else links them (names
+    // repeat, flows and branches interleave, retries repeat), so without that id the error is
+    // listed on its own as not attributed.
     let mut paired: Vec<Option<(String, Option<(String, u64)>)>> = vec![None; events.len()];
     let mut standalone = Vec::new();
     for &d in &diagnostics {
         let (message, place) = split_location(events[d]["message"].as_str().unwrap_or(""));
-        let first = |e: &Value| {
-            e["error"]
-                .as_str()
-                .and_then(|t| t.lines().next())
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned)
-        };
-        let same = (0..events.len()).find(|&t| {
-            transaction(&events[t])
-                && failed(&events[t])
-                && paired[t].is_none()
-                && first(&events[t]).is_some_and(|line| message.contains(&line))
-        });
-        let without = || {
+        let id = events[d]["transactionId"].as_str();
+        let of = id.and_then(|id| {
             (0..events.len()).find(|&t| {
                 transaction(&events[t])
                     && failed(&events[t])
                     && paired[t].is_none()
-                    && first(&events[t]).is_none()
-                    && events[t]["error"].as_str().is_none_or(str::is_empty)
+                    && events[t]["transactionId"].as_str() == Some(id)
             })
-        };
-        match same.or_else(without) {
+        });
+        match of {
             Some(t) => paired[t] = Some((message, place)),
             None => standalone.push((d, message, place)),
         }
@@ -324,10 +378,7 @@ pub fn report(
                     errors.push(entry);
                 }
                 // A transaction that failed with a failure inside it, which is listed.
-                (None, None)
-                    if events[..i]
-                        .iter()
-                        .any(|c| failed(c) && c["transaction"] == e["name"]) => {}
+                (None, None) if events[..i].iter().any(|c| failed(c) && inside(c, e)) => {}
                 _ => {
                     let mut entry = json!({"kind":"transaction","index":i,"flow":flow_of[i],"name":e["name"],"error":own.map(|t| short(t, 1500)),"ms":e["ms"]});
                     if let Some(Some((file, line))) = paired[i].as_ref().map(|(_, p)| p) {
@@ -384,8 +435,12 @@ pub fn report(
         }
     }
     for (d, message, place) in standalone {
-        let mut entry =
-            json!({"kind":"script","index":d,"flow":flow_of[d],"message":short(&message, 1500)});
+        let mut entry = json!({"kind":"script","index":d,"flow":flow_of[d],"transaction":Value::Null,"message":short(&message, 1500)});
+        entry["note"] = match (events[d]["transactionId"].as_str(), events[d]["transaction"].as_str()) {
+            (Some(_), Some(name)) => format!("Not attributed: it came out of transaction {name}, whose result is not among these events.").into(),
+            (Some(_), None) => "Not attributed: the transaction it came out of is not among these events.".into(),
+            _ => "Not attributed to a transaction: it was raised outside one, or the run does not say which.".into(),
+        };
         if let Some((file, line)) = place {
             entry["location"] = location(context, &file, line);
         }
@@ -471,6 +526,24 @@ pub fn report(
             "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log; open a screenshot `path` if you can read images.",
     });
     fit(out)
+}
+
+/// Whether `event` ran inside transaction `tx`: a request by the transaction's id, a nested
+/// transaction (whose id is its own) by the name of its parent and starting within it. Without
+/// an id (an older engine), by name.
+fn inside(event: &Value, tx: &Value) -> bool {
+    let id = &tx["transactionId"];
+    if !id.is_string() {
+        return event["transaction"] == tx["name"];
+    }
+    if transaction(event) {
+        let start = |e: &Value| e["startMs"].as_f64();
+        event["transaction"] == tx["name"]
+            && event["flowName"] == tx["flowName"]
+            && matches!((start(event), start(tx)), (Some(a), Some(b)) if a >= b)
+    } else {
+        event["transactionId"] == *id
+    }
 }
 
 /// How many requests (and failed ones) ran in transaction `tx`.
@@ -633,7 +706,9 @@ pub fn log_page(events: &[Value], args: &Value) -> Value {
 }
 
 /// Studio's validation (its bridge snapshot) as the events of a run: its samples and flow
-/// headings in run order, then its log lines.
+/// headings in run order, its diagnostics as the engine wrote them (with the flow and
+/// transaction they came from), then its log lines. A Studio without `diagnostics` gives only
+/// log lines: their script errors are read from them, not attributed to a transaction.
 pub fn studio_events(validation: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for item in validation["samples"].as_array().into_iter().flatten() {
@@ -641,6 +716,19 @@ pub fn studio_events(validation: &Value) -> Vec<Value> {
             out.push(json!({"type":"flow","name":item["flow"]}));
         } else {
             out.push(item.clone());
+        }
+    }
+    let diagnostics = validation["diagnostics"].as_array();
+    // The log lines Studio wrote for those diagnostics, which are not listed twice.
+    let mut written = std::collections::HashSet::new();
+    for d in diagnostics.into_iter().flatten() {
+        if d["type"] == "diagnostic" && d["message"].is_string() {
+            written.insert(format!(
+                "{}: {}",
+                d["name"].as_str().unwrap_or(""),
+                d["message"].as_str().unwrap_or("")
+            ));
+            out.push(d.clone());
         }
     }
     for line in validation["logs"].as_array().into_iter().flatten() {
@@ -659,8 +747,12 @@ pub fn studio_events(validation: &Value) -> Vec<Value> {
         } else {
             level
         };
+        if level == "error" && written.contains(message) {
+            continue;
+        }
         // A script error of the flow, as the engine wrote it.
         if level == "error"
+            && diagnostics.is_none()
             && let Some(rest) = message.strip_prefix("TypeScript flow: ")
         {
             out.push(json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":rest}));
@@ -702,7 +794,7 @@ mod tests {
         let events = vec![
             json!({"type":"flow","name":"Login"}),
             json!({"type":"sample","kind":"transaction","name":"Sign in","ok":false,"status":0,"ms":0.2,"error":null,"url":null,"transactionId":"t1","flowName":"Login"}),
-            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TypeError: Cannot read properties of undefined (reading 'foo')\n    at flows/login.ts:4"}),
+            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TypeError: Cannot read properties of undefined (reading 'foo')\n    at flows/login.ts:4","transactionId":"t1","transaction":"Sign in","flowName":"Login"}),
             json!({"type":"summary","requests":0,"errors":0,"scriptErrors":1}),
         ];
         let context = Context {
@@ -744,7 +836,7 @@ mod tests {
                 "error":"Timeout 2000ms exceeded.\nCall log:\n  - waiting for getByLabel('Password')\n","url":"https://shop.test/login",
                 "page":{"title":"Access denied","text":"Access denied\nRequest blocked by firewall. Reference #123"},
                 "screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":3,"base64":"/9j/"}}),
-            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 2000ms exceeded.\nCall log:\n  - waiting for getByLabel('Password')\n    at flows/br.ts:6"}),
+            json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 2000ms exceeded.\nCall log:\n  - waiting for getByLabel('Password')\n    at flows/br.ts:6","transactionId":"t1"}),
         ];
         let context = Context {
             project: None,
@@ -835,16 +927,29 @@ mod tests {
     #[test]
     fn studios_snapshot_reads_as_events() {
         let validation = json!({
-            "samples":[{"flow":"Login"},{"type":"sample","kind":"transaction","name":"Sign in","ok":false,"error":null}],
+            "samples":[{"flow":"Login"},
+                {"type":"sample","kind":"transaction","name":"Sign in","ok":false,"error":null,"transactionId":"t1","flowName":"Login"},
+                {"type":"sample","kind":"transaction","name":"Sign in","ok":false,"error":null,"transactionId":"t2","flowName":"Login"}],
+            "diagnostics":[{"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"ReferenceError: user is not defined\n    at flows/login.ts:9","flowName":"Login","transactionId":"t2","transaction":"Sign in"}],
             "logs":["12:00:01.234 [info] Checking and compiling the project…","12:00:01.300 [error] TypeScript flow: ReferenceError: user is not defined\n    at flows/login.ts:9"],
             "summary":{"requests":0,"errors":0,"scriptErrors":1},
         });
         let events = studio_events(&validation);
         let out = report(&events, "studio", "finished", &None, None, &none());
-        assert_eq!(out["errors"][0]["kind"], "script", "{out}");
-        assert_eq!(out["errors"][0]["transaction"], "Sign in");
-        assert_eq!(out["errors"][0]["flow"], "Login");
-        assert_eq!(out["errors"][0]["location"]["line"], 9);
+        let errors = out["errors"].as_array().unwrap();
+        // The first `Sign in` failed without an error of its own; the script error is the second's.
+        assert_eq!(errors.len(), 2, "{out}");
+        assert_eq!(errors[0]["kind"], "transaction", "{out}");
+        assert_eq!(errors[0]["index"], 1);
+        assert_eq!(errors[1]["kind"], "script", "{out}");
+        assert_eq!(errors[1]["index"], 2);
+        assert_eq!(errors[1]["transaction"], "Sign in");
+        assert_eq!(errors[1]["flow"], "Login");
+        assert_eq!(errors[1]["location"]["line"], 9);
+        assert_eq!(
+            out["counts"]["scriptErrors"], 1,
+            "its log line is not counted again"
+        );
         assert_eq!(
             log_page(&events, &json!({"level":"error"}))["lines"]
                 .as_array()
@@ -852,6 +957,246 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A Studio that sends only log lines: their script error is listed, not attributed.
+    #[test]
+    fn studios_log_only_snapshot_does_not_guess_the_transaction() {
+        let validation = json!({
+            "samples":[{"flow":"Login"},{"type":"sample","kind":"transaction","name":"Sign in","ok":false,"error":null}],
+            "logs":["12:00:01.300 [error] TypeScript flow: ReferenceError: user is not defined\n    at flows/login.ts:9"],
+        });
+        let out = report(
+            &studio_events(&validation),
+            "studio",
+            "finished",
+            &None,
+            None,
+            &none(),
+        );
+        let script = out["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "script")
+            .unwrap();
+        assert_eq!(script["transaction"], Value::Null, "{out}");
+        assert!(
+            script["note"]
+                .as_str()
+                .unwrap()
+                .starts_with("Not attributed"),
+            "{out}"
+        );
+        assert_eq!(script["flow"], "Login");
+        assert_eq!(script["location"]["line"], 9);
+    }
+
+    fn tx(name: &str, id: &str, flow: &str, ok: bool, start: f64) -> Value {
+        json!({"type":"sample","kind":"transaction","name":name,"ok":ok,"error":null,"transactionId":id,"flowName":flow,"startMs":start,"ms":1.0})
+    }
+    fn script_error(message: &str, id: Option<(&str, &str)>, flow: &str) -> Value {
+        let mut d = json!({"type":"diagnostic","severity":"error","name":"TypeScript flow","message":message,"flowName":flow});
+        if let Some((id, name)) = id {
+            d["transactionId"] = id.into();
+            d["transaction"] = name.into();
+        }
+        d
+    }
+    fn scripts(out: &Value) -> Vec<Value> {
+        out["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "script")
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_script_error_goes_to_the_transaction_whose_id_it_names() {
+        // Two transactions of one name, the second fails: the error is the second's, and the
+        // first, which passed, has none.
+        let events = vec![
+            json!({"type":"flow","name":"A"}),
+            tx("Step", "s1", "A", true, 0.0),
+            tx("Step", "s2", "A", false, 5.0),
+            script_error("Error: second", Some(("s2", "Step")), "A"),
+        ];
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let s = scripts(&out);
+        assert_eq!(s.len(), 1, "{out}");
+        assert_eq!(
+            (s[0]["index"].as_u64(), &s[0]["transaction"]),
+            (Some(2), &json!("Step"))
+        );
+
+        // Two flows, each with a failed `Step`, and an error of the first flow's listed after
+        // the second's results (flows interleave, parallel branches finish out of order).
+        let events = vec![
+            json!({"type":"flow","name":"A"}),
+            tx("Step", "a1", "A", false, 0.0),
+            json!({"type":"flow","name":"B"}),
+            tx("Step", "b1", "B", false, 1.0),
+            script_error("Error: b", Some(("b1", "Step")), "B"),
+            script_error("Error: in a branch", Some(("a1", "Step")), "A"),
+        ];
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let s = scripts(&out);
+        assert_eq!(s.len(), 2, "{out}");
+        assert_eq!(
+            (s[0]["index"].as_u64(), &s[0]["flow"], &s[0]["message"]),
+            (Some(1), &json!("A"), &json!("Error: in a branch"))
+        );
+        assert_eq!(
+            (s[1]["index"].as_u64(), &s[1]["flow"], &s[1]["message"]),
+            (Some(3), &json!("B"), &json!("Error: b"))
+        );
+    }
+
+    #[test]
+    fn a_script_error_without_its_transaction_is_not_attributed() {
+        // Raised after the last transaction, which failed without an error of its own: not
+        // given to it.
+        let events = vec![
+            tx("Step", "s1", "A", false, 0.0),
+            script_error("Error: after the last", None, "A"),
+        ];
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let s = scripts(&out);
+        assert_eq!(s.len(), 1, "{out}");
+        assert_eq!(s[0]["index"], 1);
+        assert_eq!(s[0]["transaction"], Value::Null);
+        assert!(s[0]["note"].as_str().unwrap().contains("outside"), "{out}");
+        assert_eq!(out["errors"][0]["kind"], "transaction", "{out}");
+        // Naming a transaction whose result is not among the events (trimmed, or a retry's
+        // dropped attempt): said so.
+        let events = vec![script_error("Error: x", Some(("gone", "Pay")), "A")];
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        assert!(
+            scripts(&out)[0]["note"]
+                .as_str()
+                .unwrap()
+                .contains("transaction Pay"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_failure_inside_a_transaction_is_matched_by_its_id_not_its_name() {
+        // The first `Step` failed with a request inside it; the second failed with nothing
+        // listed for it, so it is listed itself.
+        let events = vec![
+            json!({"type":"sample","kind":"request","name":"GET /","ok":false,"status":500,"transaction":"Step","transactionId":"s1","flowName":"A","startMs":0.0}),
+            tx("Step", "s1", "A", false, 0.0),
+            tx("Step", "s2", "A", false, 5.0),
+        ];
+        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let kinds: Vec<(&str, u64)> = out["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["kind"].as_str().unwrap(), e["index"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(kinds, [("request", 0), ("transaction", 2)], "{out}");
+    }
+
+    #[test]
+    fn a_source_line_is_read_only_from_the_projects_own_sources() {
+        let dir = bt_test_support::TestDir::new("report-confine");
+        let project = dir.join("project");
+        std::fs::create_dir_all(project.join("flows")).unwrap();
+        std::fs::create_dir_all(project.join("node_modules/x")).unwrap();
+        std::fs::write(
+            project.join("flows/a.ts"),
+            "one
+  two();
+",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("node_modules/x/i.js"),
+            "dep
+",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("notes.txt"),
+            "secret
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("outside.ts"),
+            "secret outside
+",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("big.ts"),
+            "x
+"
+            .repeat(SOURCE_BYTES as usize),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("outside.ts"), project.join("flows/link.ts"))
+                .unwrap();
+            std::os::unix::fs::symlink(&dir, project.join("up")).unwrap();
+        }
+        let context = Context {
+            project: Some(&project),
+            screenshots: None,
+        };
+        let code = |file: &str, line: u64| location(&context, file, line).get("code").cloned();
+        assert_eq!(code("flows/a.ts", 2), Some(json!("two();")));
+        let outside = dir.join("outside.ts").to_string_lossy().into_owned();
+        for (file, line) in [
+            (outside.as_str(), 1),
+            ("../outside.ts", 1),
+            ("flows/../../outside.ts", 1),
+            ("./flows/a.ts", 2),
+            ("flows/link.ts", 1),
+            ("up/outside.ts", 1),
+            ("notes.txt", 1),
+            ("node_modules/x/i.js", 1),
+            ("big.ts", 1),
+            ("flows/a.ts", 0),
+            ("flows\\a.ts", 2),
+            ("missing.ts", 1),
+        ] {
+            let at = location(&context, file, line);
+            assert!(at.get("code").is_none(), "{file}: {at}");
+            // The place is still given, as text.
+            assert_eq!(at["line"], line, "{file}");
+            assert!(at["file"].is_string(), "{file}");
+        }
+        // Without a project nothing is read.
+        assert!(location(&none(), "flows/a.ts", 2).get("code").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_screenshot_is_not_written_through_a_symlink_out_of_the_project() {
+        let dir = bt_test_support::TestDir::new("report-shot-link");
+        let project = dir.join("project");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, project.join(".bt")).unwrap();
+        let shots = project.join(".bt/validation");
+        let context = Context {
+            project: Some(&project),
+            screenshots: Some(&shots),
+        };
+        let out = screenshot(
+            &context,
+            3,
+            &json!({"mimeType":"image/png","width":1,"height":1,"base64":"/9j/"}),
+        );
+        assert!(out.get("path").is_none(), "{out}");
+        assert!(!elsewhere.join("validation/3.png").exists());
     }
 
     #[test]

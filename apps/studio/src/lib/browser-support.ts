@@ -19,6 +19,9 @@ export type BrowserStatus = {
   node: { path?: string | null; version?: string | null; source?: string | null; required?: string | null; error?: string | null };
   headless: BrowserState | null;
   chromium: BrowserState | null;
+  /** Browser servers elsewhere that runs use (`BT_BROWSER_ENDPOINT` in the engine's
+   * environment): how many, or why the value is not usable. Absent when not set. */
+  endpoint?: { source?: string | null; count?: number | null; error?: string | null } | null;
 };
 /** Which flows drive a browser, and which tests run one of them (the engine's check). */
 export type BrowserUse = { flows: string[]; tests: string[] };
@@ -38,9 +41,24 @@ export function usesBrowser(use: BrowserUse | null | undefined, run: { validate:
 
 /** What is missing: support itself (headless runs fail), only full Chromium (headed runs fail), or nothing. */
 export type Need = "none" | "support" | "chromium";
+/** Runs use browser servers elsewhere: nothing needs installing here, and Show browser has no effect. */
+export const external = (status: BrowserStatus | null | undefined) => !!status?.endpoint && !status.endpoint.error && (status.endpoint.count ?? 0) > 0;
 export function need(status: BrowserStatus, headed: boolean): Need {
+  if (external(status)) return "none";
   if (!status.ready) return "support";
   return headed && status.missingHeaded ? "chromium" : "none";
+}
+
+/** What turning Show browser on does with browser servers elsewhere: nothing, said once. */
+export const headedNote = (status: BrowserStatus | null) => external(status) ? "Show browser has no effect: the browsers run on the servers BT_BROWSER_ENDPOINT names, which decide whether they have a window" : "";
+
+/** The browser servers, as the settings show them. */
+export function endpointText(status: BrowserStatus | null): string {
+  const endpoint = status?.endpoint;
+  if (!endpoint) return "";
+  if (endpoint.error) return `not usable: ${endpoint.error}`;
+  const count = endpoint.count ?? 0;
+  return `${count} ${count === 1 ? "server" : "servers"} from ${endpoint.source ?? "BT_BROWSER_ENDPOINT"}: browser flows run there, nothing needs installing here`;
 }
 
 /** Turning Show browser on offers full Chromium when only the headless shell is there. */

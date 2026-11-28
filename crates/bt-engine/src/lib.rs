@@ -26,8 +26,9 @@ mod websocket;
 mod xpath;
 
 pub use browser::{
-    Launch as BrowserLaunch, PLAYWRIGHT, PLAYWRIGHT_INTEGRITY, PLAYWRIGHT_TARBALL,
-    READY_TIMEOUT as BROWSER_READY_TIMEOUT, Servers as BrowserServers, probe as probe_browser,
+    Config as BrowserConfig, Launch as BrowserLaunch, PLAYWRIGHT, PLAYWRIGHT_INTEGRITY,
+    PLAYWRIGHT_TARBALL, READY_TIMEOUT as BROWSER_READY_TIMEOUT, Servers as BrowserServers,
+    probe as probe_browser,
 };
 pub use bt_sink as sink;
 pub use error::EngineError;

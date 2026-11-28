@@ -305,8 +305,34 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("cannot download {url}: {e}"))
 }
 
-/// `bt browser status`; with `probe`, a headless browser is started once to check it.
+/// The browser servers `BT_BROWSER_ENDPOINT` names, as `bt run`/`bt validate` read it (their
+/// `--browser-endpoint`): how many, or why the value is not usable; none when it is unset.
+/// With one, runs use those servers and need nothing installed here.
+fn external_endpoints() -> Option<Result<usize, String>> {
+    let raw = std::env::var("BT_BROWSER_ENDPOINT").ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    Some(
+        bt_engine::BrowserConfig::new(&[raw], false)
+            .map(|config| config.endpoints.len())
+            .and_then(|count| {
+                if count == 0 {
+                    Err("BT_BROWSER_ENDPOINT names no endpoint".to_owned())
+                } else {
+                    Ok(count)
+                }
+            }),
+    )
+}
+
+/// `bt browser status`; with `probe`, a headless browser is started once to check it. With
+/// `BT_BROWSER_ENDPOINT` set to usable endpoints it is ready whatever is installed (runs use
+/// those servers), and says so in `endpoint`; nothing is probed then.
 fn status(format: Format, probe_it: bool) -> ExitCode {
+    let external = external_endpoints();
+    let external_ok = matches!(external, Some(Ok(_)));
+    let probe_it = probe_it && !external_ok;
     let layout = Layout::new();
     let state = State::find();
     let node =
@@ -317,7 +343,8 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
         (None, Ok(_)) if probe_it => Some(probe()),
         _ => None,
     };
-    let ready = missing.is_none() && node.is_ok() && (!probe_it || matches!(probe, Some(Ok(_))));
+    let ready = external_ok
+        || missing.is_none() && node.is_ok() && (!probe_it || matches!(probe, Some(Ok(_))));
     let browser = |name: &str| state.browser(name);
     let system = state
         .folders
@@ -372,11 +399,23 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
                     Ok(seconds) => serde_json::json!({"ok": true, "seconds": seconds}),
                     Err(error) => serde_json::json!({"ok": false, "error": error}),
                 }),
+                "endpoint": external.as_ref().map(|e| match e {
+                    Ok(count) => serde_json::json!({"source": "BT_BROWSER_ENDPOINT", "count": count}),
+                    Err(error) => serde_json::json!({"source": "BT_BROWSER_ENDPOINT", "error": error}),
+                }),
                 "ready": ready,
             })
         );
     } else {
         println!("Playwright {} (bt's client)", bt_engine::PLAYWRIGHT);
+        match &external {
+            Some(Ok(count)) => println!(
+                "Browser servers   {count} from BT_BROWSER_ENDPOINT: runs use {}, nothing below is needed",
+                if *count == 1 { "it" } else { "them" }
+            ),
+            Some(Err(error)) => println!("Browser servers   not usable: {error}"),
+            None => {}
+        }
         println!("Install folder    {}", layout.root.display());
         if let Some(system) = &system {
             println!(
@@ -442,6 +481,9 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
                 println!("Launch probe      ok, a headless browser started in {seconds:.1}s")
             }
             Some(Err(error)) => println!("Launch probe      failed: {error}"),
+            None if external_ok => {
+                println!("Launch probe      not run: the browsers run on the servers")
+            }
             None if !probe_it => println!("Launch probe      not run (--no-probe)"),
             None => println!(
                 "Launch probe      not run: {}",

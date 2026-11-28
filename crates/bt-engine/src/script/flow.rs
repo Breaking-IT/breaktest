@@ -222,6 +222,10 @@ pub struct FlowOps {
     /// The browser glue takes a screenshot after its error policy ended the scope: the
     /// stopping flow still answers the pump's wait until it is taken.
     pub browser_hold: Cell<bool>,
+    /// The transaction whose failure the flow's error came out of (its index, the innermost
+    /// one), as the glue marks the error when a transaction ends with it: read when the flow
+    /// fails, `None` for an error raised outside any transaction or one that is no object.
+    pub error_tx: Cell<Option<i32>>,
 }
 /// A value for `vu.vars` or `response.extracted`: a text, or every match of an extractor with
 /// `which: "all"`, which JavaScript sees as an array of strings.

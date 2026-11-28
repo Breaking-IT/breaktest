@@ -61,6 +61,16 @@ pub struct NodeState {
     pub error: Option<String>,
 }
 
+/// Browser servers elsewhere that runs use (`BT_BROWSER_ENDPOINT` in the environment Studio
+/// gives the engine): how many, or why the value is not usable.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndpointState {
+    pub source: Option<String>,
+    pub count: Option<u32>,
+    pub error: Option<String>,
+}
+
 /// What the interface gets of `bt browser status --no-probe --format json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -78,6 +88,8 @@ pub struct Status {
     pub node: NodeState,
     pub headless: Option<BrowserState>,
     pub chromium: Option<BrowserState>,
+    /// Set when runs use browser servers elsewhere: then `ready` holds whatever is installed.
+    pub endpoint: Option<EndpointState>,
 }
 
 /// Reads the engine's status. It exits with failure when browser support is incomplete,
@@ -110,6 +122,7 @@ pub fn parse_status(stdout: &[u8], stderr: &[u8]) -> Result<Status, String> {
         node: field(&value, "node"),
         headless: browser("chromium-headless-shell"),
         chromium: browser("chromium"),
+        endpoint: field(&value, "endpoint"),
     })
 }
 
@@ -331,6 +344,15 @@ mod tests {
         assert!(status.node.error.unwrap().contains("BT_NODE"));
         assert_eq!(status.headless, None);
         assert!(!status.package.installed);
+        assert_eq!(status.endpoint, None);
+        // Browser servers elsewhere: ready with nothing installed.
+        let external = br#"{"playwright":"1.58.2","root":"/u","package":{"installed":false},"browsers":{"chromium-headless-shell":null,"chromium":null},
+            "node":{"error":"no Node"},"missing":"the browser is not installed","missingHeaded":"the browser is not installed",
+            "endpoint":{"source":"BT_BROWSER_ENDPOINT","count":2},"ready":true}"#;
+        let status = parse_status(external, b"").unwrap();
+        assert!(status.ready);
+        let endpoint = status.endpoint.unwrap();
+        assert_eq!((endpoint.count, endpoint.error), (Some(2), None));
     }
 
     #[test]

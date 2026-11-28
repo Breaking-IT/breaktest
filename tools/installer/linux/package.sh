@@ -3,6 +3,9 @@
 #
 #   package.sh <stage> <repo> <out> <version>
 #
+#   <version>          SemVer; ../version.sh gives the deb and rpm Version (0.1.0-rc.1 ->
+#                      0.1.0~rc.1) and the file names (SemVer without build metadata)
+#
 #   <stage>/root/      the installation as it lands under /
 #   <stage>/licenses/  node/, playwright/, breaktest/ (fetch-runtime.sh)
 #   <stage>/info       STUDIO_BIN and GLIBC_NEEDED
@@ -25,6 +28,12 @@ VERSION="$4"
 HERE="$REPO/tools/installer/linux"
 ROOT="$STAGE/root"
 . "$STAGE/info"
+# shellcheck source=../version.sh
+. "$REPO/tools/installer/version.sh"
+version_check "$VERSION" || exit 1
+DEB_VERSION="$(version_deb "$VERSION")"
+RPM_VERSION="$(version_rpm "$VERSION")"
+FILE_VERSION="$(version_file "$VERSION")"
 
 fail() {
   echo "error: $*" >&2
@@ -94,7 +103,7 @@ DEB_RECOMMENDS="$(pw_deps deb-recommends)"
 DEB_SUGGESTS="$(pw_deps deb-suggests)"
 cat >"$DEB_ROOT/DEBIAN/control" <<EOF
 Package: breaktest
-Version: $VERSION
+Version: $DEB_VERSION
 Architecture: $DEB_ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$DEB_ROOT" | cut -f1)
@@ -110,7 +119,7 @@ EOF
 for script in postinst postrm; do
   install -m 755 "$HERE/deb/$script" "$DEB_ROOT/DEBIAN/$script"
 done
-DEB="$OUT/breaktest_${VERSION}_$DEB_ARCH.deb"
+DEB="$OUT/breaktest_${FILE_VERSION}_$DEB_ARCH.deb"
 rm -f "$DEB"
 # SIGNING GOES HERE (deb): Debian packages are not signed one by one; an apt repository signs
 # its Release file. For a single .deb, debsigs --sign=origin, or ship a detached signature
@@ -141,7 +150,7 @@ cat >"$TOP/SPECS/breaktest.spec" <<EOF
 %global __provides_exclude_from ^/usr/lib/breaktest/.*$
 
 Name: breaktest
-Version: $VERSION
+Version: $RPM_VERSION
 Release: 1
 Summary: $SUMMARY
 License: LicenseRef-BreakTest-Beta
@@ -175,9 +184,10 @@ $(sed -n '/^# BEGIN post/,/^# END post/p' "$HERE/rpm/scripts.sh" | sed '1d;$d')
 $(sed -n '/^# BEGIN postun/,/^# END postun/p' "$HERE/rpm/scripts.sh" | sed '1d;$d')
 EOF
 rpmbuild --quiet --define "_topdir $TOP" -bb "$TOP/SPECS/breaktest.spec" >/dev/null
-RPM="$OUT/breaktest-$VERSION-1.$RPM_ARCH.rpm"
+RPM="$OUT/breaktest-$FILE_VERSION-1.$RPM_ARCH.rpm"
 rm -f "$RPM"
-mv "$TOP/RPMS/$RPM_ARCH/breaktest-$VERSION-1.$RPM_ARCH.rpm" "$RPM"
+# rpmbuild names it after the rpm Version (breaktest-0.1.0~rc.1-1.x86_64.rpm).
+mv "$TOP/RPMS/$RPM_ARCH/breaktest-$RPM_VERSION-1.$RPM_ARCH.rpm" "$RPM"
 # SIGNING GOES HERE (rpm): rpmsign --addsign --key-id <key> "$RPM" (or rpm --addsign), with
 # the public key published for rpm --import.
 echo "  $RPM" >&2

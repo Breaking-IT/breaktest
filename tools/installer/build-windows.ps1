@@ -3,13 +3,15 @@
 #
 #   tools\installer\build-windows.ps1 [-Version <v>] [-Out <dir>] [-NoBuild]
 #
-#   -Version   default: the workspace version in Cargo.toml
+#   -Version   default: the workspace version in Cargo.toml. SemVer; windows\version.ps1 drops
+#              build metadata for Tauri's version (the setup's DisplayVersion and upgrade
+#              check) and checks the numeric VIProductVersion Tauri derives (MAJOR.MINOR.PATCH.0)
 #   -Out       default: target\installer\windows
 #   -NoBuild   reuse the release bt.exe already built (Studio is always built: Tauri makes the
 #              setup in the same step)
 #
-# Output: <out>\BreakTest-<version>-windows-x64-setup.exe, and <out>\stage\ (bt.exe, runtime\,
-# licenses\: what the setup carries besides Studio) and <out>\tauri-installer.json (the
+# Output: <out>\BreakTest-<version>-windows-x64-setup.exe (<version> without build metadata),
+# and <out>\stage\ (bt.exe, runtime\, licenses\: what the setup carries besides Studio) and <out>\tauri-installer.json (the
 # config overlay). Unsigned: see "SIGNING GOES HERE" below.
 #
 # Written for a windows-latest GitHub runner (see .github/workflows/release.yml). Needs: the
@@ -61,6 +63,10 @@ if (-not $Version) {
     $Version = [regex]::Match($section, '(?m)^version = "([^"]+)"').Groups[1].Value
     if (-not $Version) { Fail 'cannot read the workspace version from Cargo.toml' }
 }
+. (Join-Path $PSScriptRoot 'windows\version.ps1')
+$FileVersion = Get-BtFileVersion $Version
+$NumericVersion = Get-BtWindowsVersion $Version
+Step "Version ${Version}: setup $FileVersion, VIProductVersion $NumericVersion"
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     Fail "the setup is built for x64 (this machine is $env:PROCESSOR_ARCHITECTURE)"
 }
@@ -134,7 +140,7 @@ Write-Host "  bt $((& (Join-Path $Stage 'bt.exe') --version) -join ' '), Node $(
 
 $Overlay = Join-Path $Out 'tauri-installer.json'
 $config = [ordered]@{
-    version = $Version
+    version = $FileVersion
     bundle  = [ordered]@{
         publisher = 'Breaking IT'
         resources = [ordered]@{
@@ -172,7 +178,7 @@ $studioExe = @(Get-ChildItem -LiteralPath (Join-Path $Repo 'target\release') -Fi
         Where-Object { $_.Name -in @('bt-studio.exe', 'BreakTest Studio.exe') })
 foreach ($exe in $studioExe) { Assert-NoVcRuntime $exe.FullName }
 
-$Setup = Join-Path $Out "BreakTest-$Version-windows-x64-setup.exe"
+$Setup = Join-Path $Out "BreakTest-$FileVersion-windows-x64-setup.exe"
 Copy-Item -LiteralPath $built[0].FullName -Destination $Setup -Force
 # SIGNING GOES HERE as well when the setup is signed outside Tauri (signtool on $Setup).
 

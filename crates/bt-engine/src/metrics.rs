@@ -494,14 +494,30 @@ impl Recorder {
         at.saturating_duration_since(self.origin).as_secs_f64() * 1000.0
     }
 
-    pub fn diagnostic(&mut self, name: &str, message: &str, source_path: Option<&[String]>) {
+    /// A diagnostic, with where it came from: the validation's flow (`flowId`, `flowName`) and
+    /// the transaction whose failure it is (`transactionId`, `transaction`: its name), each
+    /// left out when not known. `transactionId` is the id of that transaction's sample.
+    pub fn diagnostic(
+        &mut self,
+        name: &str,
+        message: &str,
+        source_path: Option<&[String]>,
+        flow: Option<(&str, &str)>,
+        transaction: Option<(&str, &str)>,
+    ) {
         self.script_errors += 1;
         crate::run_log::record(format_args!("[error] {name}: {message}"));
         if self.json {
-            println!(
-                "{}",
-                serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path})
-            );
+            let mut event = serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path});
+            if let Some((id, flow)) = flow {
+                event["flowId"] = id.into();
+                event["flowName"] = flow.into();
+            }
+            if let Some((id, tx)) = transaction {
+                event["transactionId"] = id.into();
+                event["transaction"] = tx.into();
+            }
+            println!("{event}");
         } else {
             eprintln!("{name}: {message}");
         }

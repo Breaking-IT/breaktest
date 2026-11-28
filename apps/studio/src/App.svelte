@@ -16,7 +16,7 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
-  import { idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
+  import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
@@ -416,7 +416,11 @@
         storeOptions(localStorage, command.options);
         dispatch({ type: "patch", fields: { options: command.options } });
         // Show browser with only the headless shell: offer full Chromium now, not a failed run later.
-        if (turningOn && api?.browserStatus) void api.browserStatus().then((status) => { if (offersChromium(status, true)) changeSupport({ type: "status", status, headed: true, pending: null }); }).catch(() => {});
+        // With browser servers elsewhere it has no effect, which is said instead.
+        if (turningOn && api?.browserStatus) void api.browserStatus().then((status) => {
+          if (offersChromium(status, true)) changeSupport({ type: "status", status, headed: true, pending: null });
+          else if (headedNote(status)) dispatch({ type: "patch", fields: { notice: headedNote(status) } });
+        }).catch(() => {});
         break;
       }
       case "navigate": {
@@ -600,7 +604,7 @@
       if (sample.screenshot?.base64) { const { base64: _, ...shot } = sample.screenshot; light.screenshot = shot; }
       return light;
     });
-    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, exitCode: runMode === "validate" ? validation.exitCode : null } };
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -638,6 +642,7 @@
       dispatch({
         type: "replace",
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
+        diagnostics: result.events.filter(e=>e.type==="diagnostic"),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
         logs: result.events.flatMap(e => {
           const lines = e.type === "stderr" || e.type === "stdout" ? [String(e.message)] : eventLogLines(e);
@@ -718,11 +723,11 @@
       });
     } catch (error) { changeSupport({ type: "done", ok: false, cancelled: false, error: String(error) }); }
   }
-  function continueAfterSupport() {
+  function continueAfterSupport(anyway = false) {
     const pending = support.pending;
     changeSupport({ type: "dismiss" });
     supportShown = false;
-    if (pending) void start(pending.validate, pending.test);
+    if (pending) void start(pending.validate, pending.test, anyway);
   }
 
   async function openSettings() {
@@ -1617,7 +1622,8 @@
 
   /** Validate runs every flow once, in the validation window; a load run runs `test`. */
   let starting = false;
-  async function start(validate: boolean, test: string | null = null) {
+  /** `supportChecked`: browser support was looked at already (the notice's Run anyway). */
+  async function start(validate: boolean, test: string | null = null, supportChecked = false) {
     if (validate) openValidation();
     if (!api || path === null || running || starting) return;
     if (!validate && !test) { runPressed(); return; }
@@ -1628,7 +1634,7 @@
       return;
     }
     const target = validationTarget;
-    if (usesBrowser(checked.browser, { validate, target, test })) {
+    if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
       starting = true;
       const ready = await browserReady(validate && validation.options.headed, { validate, test }).finally(() => { starting = false; });
       if (!ready) {
@@ -2766,7 +2772,7 @@
   </dialog>
 {/if}
 {#if supportShown && support.phase !== "idle" && !settingsOpen}
-  <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : continueAfterSupport} />
+  <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>

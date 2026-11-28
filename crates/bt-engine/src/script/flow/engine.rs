@@ -357,6 +357,17 @@ impl Engine {
                 promise.mark_as_handled();
                 let error = promise.result(scope);
                 let mut text = error.to_rust_string_lossy(scope);
+                // The transaction it failed (see `vu.transaction` in the prelude).
+                ops.error_tx.set(
+                    v8::Local::<v8::Object>::try_from(error)
+                        .ok()
+                        .and_then(|object| {
+                            let key = v8::String::new(scope, "__btTransaction")?;
+                            let value = object.get(scope, key.into())?;
+                            v8::Local::<v8::Int32>::try_from(value).ok()
+                        })
+                        .map(|index| index.value()),
+                );
                 // Where in the project's sources it was thrown, from its stack.
                 if let (Some((before, table)), Ok(object)) =
                     (&self.lines, v8::Local::<v8::Object>::try_from(error))

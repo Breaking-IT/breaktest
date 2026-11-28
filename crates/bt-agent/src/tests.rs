@@ -945,7 +945,8 @@ fn the_validation_studio_shows_is_read_through_its_bridge() {
             {"type":"sample","kind":"request","name":"/api/products","ok":false,"status":500,"error":"status 500","url":"http://127.0.0.1:9/api/products","transaction":"Browse","transactionId":"t1","requestHeaders":"GET /api/products HTTP/1.1\nhost: x\n","responseHeaders":"HTTP/1.1 500\n","responseBody":"upstream timeout","flowName":"Shop"},
             {"type":"sample","kind":"transaction","name":"Browse","ok":false,"error":"Timeout 1000ms exceeded.","url":"http://127.0.0.1:9/","protocol":"browser","transactionId":"t1","flowName":"Shop",
              "page":{"title":"Sign in","text":"Sign in\nUser"},"screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":9}}
-        ],"logs":["10:00:00.000 [info] Starting the browser…","10:00:01.000 [error] TypeScript flow: TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4"]}}),
+        ],"diagnostics":[{"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4","flowName":"Shop","transactionId":"t1","transaction":"Browse"}],
+        "logs":["10:00:00.000 [info] Starting the browser…","10:00:01.000 [error] TypeScript flow: TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4"]}}),
     ));
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

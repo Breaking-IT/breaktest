@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -177,6 +177,21 @@ test('the log keeps its last lines only', () => {
   applyAction(state, { type: 'events', events: Array.from({ length: MAX_LOG_LINES + 20 }, (_, i) => ({ type: 'log' as const, line: `line ${i}` })) });
   assert.equal(state.logs.length, MAX_LOG_LINES);
   assert.equal(state.logs.at(-1), `line ${MAX_LOG_LINES + 19}`);
+});
+
+test('diagnostics are kept as the engine wrote them, with their transaction, for the chat; a new run clears them', () => {
+  const state = emptyValidation();
+  const d = { type: 'diagnostic' as const, severity: 'error' as const, name: 'TypeScript flow', message: 'Error: second\n    at flows/a.ts:5', flowName: 'A', transactionId: 'two', transaction: 'Step' };
+  applyAction(state, { type: 'events', events: [transaction({ transactionId: 'one', name: 'Step' }), transaction({ transactionId: 'two', name: 'Step', ok: false }), d] });
+  assert.deepEqual(state.diagnostics, [d]);
+  applyAction(state, { type: 'events', events: Array.from({ length: MAX_DIAGNOSTICS + 5 }, (_, i) => ({ ...d, message: `m${i}` })) });
+  assert.equal(state.diagnostics.length, MAX_DIAGNOSTICS);
+  assert.equal(state.diagnostics.at(-1)?.message, `m${MAX_DIAGNOSTICS + 4}`);
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.deepEqual(state.diagnostics, []);
+  applyAction(state, { type: 'replace', samples: [], diagnostics: [d], logs: [], summary: null, running: false, phase: '', exitCode: 1 });
+  assert.deepEqual(state.diagnostics, [d], 'the chat\'s run brings its own');
+  assert.deepEqual(lightState(state).diagnostics, [d], 'a detached window has them too');
 });
 
 test('a run reported whole (from the chat) replaces the results and keeps its number while it grows', () => {

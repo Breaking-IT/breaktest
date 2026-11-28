@@ -645,8 +645,12 @@ impl Server {
     }
     /// Where screenshots of failed transactions are written for the agent: `.bt/validation`
     /// of the project, ignored by git, emptied when a validation starts.
+    /// None when `.bt` or `.bt/validation` leads out of the project (a symlink).
     fn screenshot_dir(&self) -> Option<PathBuf> {
-        self.project_dir().map(|p| p.join(".bt/validation"))
+        let project = self.project_dir()?.canonicalize().ok()?;
+        let dir = project.join(".bt").canonicalize().ok()?.join("validation");
+        let linked = fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink());
+        (dir.starts_with(&project) && !linked).then_some(dir)
     }
     fn ensure_studio_idle(&self) -> Result<()> {
         if let Some(snapshot) = self.bridge("snapshot", json!({}))?
@@ -661,6 +665,9 @@ impl Server {
         Ok(())
     }
     fn spawn(&mut self, mut cmd: Command, timeout: u64) -> Result<Value> {
+        if let Some(project) = self.project_dir() {
+            let _ = fs::create_dir_all(project.join(".bt"));
+        }
         if let Some(dir) = self.screenshot_dir() {
             // The last validation's screenshots go; the folder is never committed.
             let _ = fs::remove_dir_all(&dir);

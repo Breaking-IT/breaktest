@@ -10,6 +10,8 @@
 // as a `ValidationCommand`, and the details of a result it shows it asks the main window for.
 
 import type { EngineEvent, Sample, Summary } from "./backend.ts";
+
+export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
 import type { PageMetric } from "./page-metrics.ts";
 import { parseViewport } from "./browser-settings.ts";
@@ -45,6 +47,9 @@ export type ValidationState = {
   /** Names of the requests sent and not yet answered. */
   pending: string[];
   samples: ValidationItem[];
+  /** The engine's diagnostics (script errors), as it wrote them: with the flow and the
+   * transaction (`transactionId`) each came out of. The last MAX_DIAGNOSTICS. */
+  diagnostics: Diagnostic[];
   logs: string[];
   summary: Summary | null;
   exitCode: number | null;
@@ -81,13 +86,14 @@ export type Action =
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
-  | { type: "replace"; samples: ValidationItem[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
+  | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
   | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
+export const MAX_DIAGNOSTICS = 100;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
-  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
+  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -98,7 +104,7 @@ export function heldText(event: { at?: string; name?: string | null; flowName?: 
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.paused = false; state.held = "";
+  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.paused = false; state.held = "";
   state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = ""; state.stale = false;
 }
 
@@ -136,6 +142,10 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
         const index = state.pending.indexOf(event.name);
         if (index >= 0) state.pending.splice(index, 1);
       }
+      break;
+    case "diagnostic":
+      state.diagnostics.push(event);
+      if (state.diagnostics.length > MAX_DIAGNOSTICS) state.diagnostics.splice(0, state.diagnostics.length - MAX_DIAGNOSTICS);
       break;
     case "tick": state.seconds = event.seconds; break;
     case "paused": state.paused = true; state.held = ""; break;
@@ -185,6 +195,7 @@ export function applyAction(state: ValidationState, action: Action): void {
         addMetric(state, item);
         return false;
       });
+      state.diagnostics = (action.diagnostics ?? []).slice(-MAX_DIAGNOSTICS);
       state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
       state.seconds = action.summary?.seconds ?? 0;

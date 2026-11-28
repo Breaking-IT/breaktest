@@ -4,7 +4,8 @@
 #   tools/installer/build-linux.sh [--version <v>] [--arch arm64|x86_64] [--out <dir>]
 #                                  [--no-build] [--no-pacman]
 #
-#   --version    default: the workspace version in Cargo.toml
+#   --version    default: the workspace version in Cargo.toml. SemVer, translated per format
+#                by version.sh (0.1.0-rc.1: deb and rpm 0.1.0~rc.1, pacman 0.1.0rc.1)
 #   --arch       default: the architecture of the Docker host. The other one runs emulated
 #                (on Apple silicon Docker Desktop's Rosetta makes x86_64 practical; QEMU is
 #                much slower)
@@ -13,7 +14,8 @@
 #   --no-pacman  skip the Arch Linux package (built for x86_64 only: the official archlinux
 #                image is x86_64 only)
 #
-# Output in <out>:
+# Output in <out>, <version> being the SemVer without build metadata (version_file in
+# version.sh; the packages inside carry the translated versions):
 #   breaktest_<version>_<amd64|arm64>.deb         Debian 12+, Ubuntu 22.04+
 #   breaktest-<version>-1.<x86_64|aarch64>.rpm    Fedora 36+ and other glibc 2.35+ rpm systems
 #   breaktest-<version>-1-x86_64.pkg.tar.zst      Arch Linux (and Arch-based: Omarchy, ...)
@@ -28,6 +30,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 LINUX="$HERE/linux"
+# shellcheck source=version.sh
+. "$HERE/version.sh"
 
 fail() {
   echo "error: $*" >&2
@@ -58,6 +62,8 @@ if [ -z "$VERSION" ]; then
   VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml")"
   [ -n "$VERSION" ] || fail "cannot read the workspace version from Cargo.toml"
 fi
+version_check "$VERSION" || exit 1
+step "Version $VERSION: deb and rpm $(version_deb "$VERSION"), pacman $(version_pacman "$VERSION"), files $(version_file "$VERSION")"
 if [ -z "$ARCH" ]; then
   case "$(docker info --format '{{.Architecture}}')" in
     aarch64 | arm64) ARCH=arm64 ;;

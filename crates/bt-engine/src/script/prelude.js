@@ -541,7 +541,14 @@ const FlowVu = freeze({
         // and a screenshot, taken after its end.
         if (frame) { const ending = browserFlows.frameClose(frame, t, failed, error); if (ending) await ending; }
         __txEnd(t, failed);
-        if (failed) throw error;
+        if (failed) {
+            // Which transaction the error came out of, for the engine's diagnostic: the
+            // innermost one that failed with it (a transaction around it leaves the mark).
+            if (error !== null && (typeof error === "object" || typeof error === "function") && !Object.prototype.hasOwnProperty.call(error, "__btTransaction")) {
+                try { Object.defineProperty(error, "__btTransaction", {value: t, enumerable: false, configurable: true}); } catch(_) {}
+            }
+            throw error;
+        }
         return value;
     },
     async parallel(branches, options = {}) {

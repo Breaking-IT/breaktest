@@ -2985,3 +2985,48 @@ export default async function () {{
         "{asked:?}"
     );
 }
+
+/// With `BT_BROWSER_ENDPOINT` naming browser servers, `bt browser status` is ready with nothing
+/// installed here and says why (`endpoint`), as runs then use those servers; a value that is
+/// no endpoint is reported and changes nothing. Runs without a browser.
+#[test]
+fn browser_status_is_ready_with_an_external_endpoint_and_nothing_installed() {
+    let dir = TestDir::new("browser-status-endpoint");
+    let status = |endpoint: Option<&str>| {
+        let mut command = bt();
+        command
+            .args(["browser", "status", "--format", "json"])
+            .env("HOME", dir.join("home"))
+            .env("BT_BROWSER_DIR", dir.join("none"))
+            .env("BT_SYSTEM_BROWSER_DIR", dir.join("none-system"))
+            .env_remove("BT_BROWSER_ENDPOINT");
+        if let Some(endpoint) = endpoint {
+            command.env("BT_BROWSER_ENDPOINT", endpoint);
+        }
+        let out = command.output().unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.success(), value)
+    };
+    let (ok, value) = status(Some("ws://127.0.0.1:9/a, ws://127.0.0.1:9/b"));
+    assert!(ok, "{value:#}");
+    assert_eq!(value["ready"], true);
+    assert_eq!(value["endpoint"]["count"], 2, "{value:#}");
+    assert_eq!(value["endpoint"]["source"], "BT_BROWSER_ENDPOINT");
+    assert!(value["probe"].is_null(), "nothing is started: {value:#}");
+    // What is installed is still reported as it is.
+    assert!(value["missing"].is_string(), "{value:#}");
+    let (ok, value) = status(Some("http://not-a-browser-server"));
+    assert!(!ok, "{value:#}");
+    assert_eq!(value["ready"], false);
+    assert!(
+        value["endpoint"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("ws://"),
+        "{value:#}"
+    );
+    let (ok, value) = status(None);
+    assert!(!ok, "{value:#}");
+    assert!(value["endpoint"].is_null(), "{value:#}");
+}

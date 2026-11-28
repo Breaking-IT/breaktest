@@ -2,9 +2,9 @@
   /** The browser-support notice: what is missing, the two install choices, the install's
    * progress, and how it ended. Floating in the main window, or `inline` in the settings,
    * where it also shows what is installed. */
-  import { headline, installCommand, progress, sizes, sourceLabel, type Choice, type SupportState } from "./browser-support";
+  import { endpointText, headline, installCommand, progress, sizes, sourceLabel, type Choice, type SupportState } from "./browser-support";
 
-  let { state, inline = false, onInstall, onCancel, onDismiss, onContinue, onRefresh }: {
+  let { state, inline = false, onInstall, onCancel, onDismiss, onContinue, onRunAnyway, onRefresh }: {
     state: SupportState;
     inline?: boolean;
     onInstall: (choice: Choice) => void;
@@ -12,6 +12,8 @@
     onDismiss?: () => void;
     /** Starts what waited on browser support (a validation or a run). */
     onContinue?: () => void;
+    /** Starts what waited without the check: bt says what is missing if it cannot start a browser. */
+    onRunAnyway?: () => void;
     onRefresh?: () => void;
   } = $props();
 
@@ -57,6 +59,7 @@
       <dt>Playwright</dt><dd>{status.package.installed ? `${status.package.version} (${sourceLabel(status.package.source)})` : "not installed"}{status.package.ignored ? ` — ${status.package.ignored}` : ""}</dd>
       <dt>Node</dt><dd>{status.node.error ? status.node.error : `${status.node.version} (${sourceLabel(status.node.source)}) — ${status.node.path}`}</dd>
       <dt>Installs into</dt><dd>{status.root}</dd>
+      {#if status.endpoint}<dt>Browser servers</dt><dd class:bad={!!status.endpoint.error}>{endpointText(status)}</dd>{/if}
     </dl>
   {:else if inline && !status}
     <p class="dim">Checking what is installed…</p>
@@ -66,6 +69,7 @@
     {#if status?.node.error && !inline}<p class="bad">{status.node.error}</p>{/if}
     {@render choices()}
     {@render commands()}
+    {#if onRunAnyway && state.pending && !inline}<div class="row"><button class="ghost" onclick={onRunAnyway} title="Starts without checking: bt says what is missing if it cannot start a browser, and uses BT_BROWSER_ENDPOINT's servers when that is set">{state.pending.validate ? "Validate anyway" : "Run anyway"}</button></div>{/if}
   {:else if state.phase === "installing"}
     <progress max="100" value={percent ?? undefined} aria-label="Download progress"></progress>
     <p class="line" title={last}>{last}</p>

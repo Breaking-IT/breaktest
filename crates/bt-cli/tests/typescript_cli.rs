@@ -1527,3 +1527,94 @@ fn openapi_request_functions_run_from_a_flow() {
     let refused = f.bt(&["import-openapi", "shop.json", "--out", "shop"]);
     assert_eq!(refused.status.code(), Some(2));
 }
+
+/// A flow's script error says which flow and transaction it came out of (`flowName`,
+/// `transactionId`, `transaction`): the id of that transaction's own sample, also when an
+/// earlier transaction has the same name, in a `vu.parallel` branch, from the inner one of
+/// nested transactions, and per flow when a validation runs two. An error raised after the
+/// last transaction names none.
+#[test]
+fn a_script_error_names_the_flow_and_transaction_it_came_from() {
+    let f = Fixture::new();
+    let base = &f.base;
+    f.write(
+        "flows/a.ts",
+        &format!("import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'A' }}, async (vu) => {{\n  const mode = vu.vars.mode;\n  await vu.transaction('Step', async () => {{ await vu.get('{base}/one'); }});\n  if (mode === 'same') await vu.transaction('Step', async () => {{ throw new Error('second step'); }});\n  if (mode === 'parallel') await vu.transaction('Par', async () => {{ await vu.parallel([() => vu.get('{base}/p'), async () => {{ throw new Error('in a branch'); }}]); }});\n  if (mode === 'nested') await vu.transaction('Outer', async () => {{ await vu.transaction('Inner', async () => {{ throw new Error('inner'); }}); }});\n  if (mode === 'after') throw new Error('after the last');\n}});\n"),
+    );
+    f.write(
+        "flows/b.ts",
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'B' }, async (vu) => {\n  await vu.transaction('Step', async () => { if (vu.vars.mode === 'two') throw new Error('b fails'); });\n});\n",
+    );
+    f.write(
+        "breaktest.config.ts",
+        "import { defineProject, env } from 'breaktest';\nimport a from './flows/a';\nimport b from './flows/b';\nexport default defineProject({ name: 'Where', profiles: { p: { default: true, variables: { mode: env('MODE', 'same') } } }, tests: { t: { duration: '1m', flows: [{ flow: a, loops: 1 }, { flow: b, loops: 1 }] } } });\n",
+    );
+    // mode → (flow, transaction name, which of the same-named failed ones, message part)
+    for (mode, flow, transaction, message) in [
+        ("same", "A", Some("Step"), "second step"),
+        ("parallel", "A", Some("Par"), "in a branch"),
+        ("nested", "A", Some("Inner"), "inner"),
+        ("after", "A", None, "after the last"),
+        ("two", "B", Some("Step"), "b fails"),
+    ] {
+        let out = f.bt(&[
+            "validate",
+            ".",
+            "--events",
+            "--param",
+            &format!("MODE={mode}"),
+        ]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let events: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .collect();
+        let diagnostics: Vec<&serde_json::Value> = events
+            .iter()
+            .filter(|e| e["type"] == "diagnostic")
+            .collect();
+        assert_eq!(diagnostics.len(), 1, "{mode}: {text}");
+        let d = diagnostics[0];
+        assert!(
+            d["message"].as_str().unwrap().contains(message),
+            "{mode}: {d}"
+        );
+        assert_eq!(d["flowName"], flow, "{mode}: {d}");
+        let failed: Vec<&serde_json::Value> = events
+            .iter()
+            .filter(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["ok"] == false)
+            .collect();
+        match transaction {
+            Some(name) => {
+                assert_eq!(d["transaction"], name, "{mode}: {d}");
+                let tx = events
+                    .iter()
+                    .find(|e| {
+                        e["type"] == "sample"
+                            && e["transactionId"] == d["transactionId"]
+                            && e["kind"] == "transaction"
+                    })
+                    .unwrap_or_else(|| panic!("{mode}: no sample of {d}: {text}"));
+                assert_eq!(tx["name"], name, "{mode}: {tx}");
+                assert_eq!(tx["ok"], false, "{mode}: {tx}");
+                assert_eq!(tx["flowName"], flow, "{mode}: {tx}");
+            }
+            None => {
+                assert!(d.get("transactionId").is_none(), "{mode}: {d}");
+                assert!(failed.is_empty(), "{mode}: {failed:?}");
+            }
+        }
+        if mode == "same" {
+            // The first `Step` passed; the error is of the second.
+            let steps: Vec<&serde_json::Value> = events
+                .iter()
+                .filter(|e| {
+                    e["kind"] == "transaction" && e["name"] == "Step" && e["flowName"] == "A"
+                })
+                .collect();
+            assert_eq!(steps.len(), 2, "{text}");
+            assert_eq!(steps[0]["ok"], true);
+            assert_eq!(steps[1]["transactionId"], d["transactionId"]);
+        }
+    }
+}
