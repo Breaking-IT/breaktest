@@ -19,6 +19,14 @@ export function looksBinary(body: string): boolean {
   return odd * 50 > length;
 }
 
+/** The first `limit` UTF-16 units of `text`, one fewer when that would split a surrogate pair:
+ * half a pair is not text, and JSON readers such as serde_json reject it. */
+export function cutText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 /** The part of `text` on page `page` (from 0), and where it starts. */
 export function bodyPage(text: string, page: number): { text: string; from: number; pages: number } {
   const pages = Math.max(1, Math.ceil(text.length / BODY_PAGE));
@@ -32,8 +40,9 @@ export function responseViewFormat(body: string, contentType: string): 'html' | 
   if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'html';
   const jsonType = mime === 'application/json' || mime === 'text/json' || mime.endsWith('+json');
   // A large body is taken at its word: the JSON view says so when it is not JSON after all.
-  if (body.length > PARSE_LIMIT) { if (jsonType) return 'json'; }
-  else if (jsonType || /^\s*[\[{]/.test(body)) {
+  const jsonLike = jsonType || /^\s*[\[{]/.test(body);
+  if (body.length > PARSE_LIMIT) { if (jsonLike) return 'json'; }
+  else if (jsonLike) {
     try { JSON.parse(body); return 'json'; } catch { return null; }
   }
   return /^\s*(?:<!doctype\s+html\b|<(?:html|head|body|main|article|section|div|p|h[1-6]|table|ul|ol|form)\b)/i.test(body) ? 'html' : null;
