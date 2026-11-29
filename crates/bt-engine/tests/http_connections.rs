@@ -199,14 +199,15 @@ fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<Atomi
     (format!("http://{}", rx.recv().unwrap()), connections)
 }
 #[test]
-fn an_idle_timeout_408_that_crosses_a_request_is_not_its_answer() {
+fn an_idle_timeout_408_that_crosses_a_request_is_reported_as_its_response() {
+    // Resending would hide a 408 the server meant, so the user sees what came back.
     let (url, connections) = server_that_tires_after_one_reply(
         "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     );
     let result = run(&plan(&url, json!({}), "await vu.get('/one');\nawait vu.get('/two');"));
     assert_eq!(result.requests(), 2);
-    assert_eq!(result.errors(), 0, "{result}");
-    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    assert_eq!(result.errors(), 1, "{result}");
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 #[test]
 fn an_upload_the_server_hung_up_on_is_sent_again_on_a_new_connection() {

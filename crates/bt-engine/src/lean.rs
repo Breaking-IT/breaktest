@@ -296,12 +296,6 @@ impl LeanConn {
                 parser.end_of_stream()?;
             }
             if parser.done() {
-                // Servers such as HAProxy announce an idle timeout with a 408 just before
-                // they hang up. When it crosses a request on a kept-alive socket it is not
-                // the answer to that request; browsers send the request again, and so do we.
-                if reused && parser.status == 408 {
-                    return Err(Failure::Stale);
-                }
                 self.closed = read.eof || !parser.keep_alive;
                 if !self.closed
                     && let Some(tls) = self.tls.as_mut()
