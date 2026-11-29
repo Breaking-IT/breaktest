@@ -105,6 +105,59 @@ fn connection_close_retires_the_http1_socket_even_if_the_server_keeps_it_open() 
     );
 }
 
+/// A keep-alive server that hangs up on a connection once it has been idle for `idle`.
+fn idle_closing_server(delay: Duration, idle: Duration) -> (String, Arc<AtomicUsize>) {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let count = connections.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    count.fetch_add(1, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        loop {
+                            let mut head = Vec::new();
+                            let mut byte = [0];
+                            while !head.ends_with(b"\r\n\r\n") {
+                                match tokio::time::timeout(idle, socket.read_exact(&mut byte)).await
+                                {
+                                    Ok(Ok(_)) => head.push(byte[0]),
+                                    _ => return,
+                                }
+                            }
+                            tokio::time::sleep(delay).await;
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                            if socket.write_all(reply).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    (format!("http://{}", rx.recv().unwrap()), connections)
+}
+#[test]
+fn every_idle_socket_the_server_closed_is_replaced_after_a_long_pause() {
+    // Three parallel requests leave three kept-alive sockets; the server closes all of them
+    // during the pause. The next request must skip every dead one, not just the first.
+    let (url, connections) =
+        idle_closing_server(Duration::from_millis(40), Duration::from_millis(60));
+    let body = "await vu.parallel([1,2,3].map(n=>()=>vu.get('/warm'+n)),{concurrency:3});\nawait vu.sleep('300ms');\nawait vu.get('/after');";
+    let result = run(&plan(&url, json!({"maxConnectionsPerHost":3}), body));
+    assert_eq!(result.requests(), 4);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert_eq!(connections.load(Ordering::Relaxed), 4);
+}
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
     let s = server(Duration::ZERO, "ok", 200);
