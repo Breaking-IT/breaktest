@@ -7,12 +7,18 @@ impl Client {
         let mut idle = self.idle.borrow_mut();
         let conns = &mut idle.get_mut(origin)?.connections;
         loop {
-            let conn = conns.last()?;
-            match &conn.transport {
-                Transport::H2(sender) if !sender.is_closed() => return conn.share(),
-                Transport::H3(_) if origin.version == Versions::Http3 => return conn.share(),
-                Transport::Lean(lean) if !lean.closed => return conns.pop(),
-                _ => {}
+            let conn = conns.last_mut()?;
+            let usable = match &mut conn.transport {
+                Transport::H2(sender) => !sender.is_closed(),
+                Transport::H3(_) => origin.version == Versions::Http3,
+                // Drop sockets the server already closed, so no request is spent finding out.
+                Transport::Lean(lean) => !lean.closed && lean.is_alive(),
+            };
+            if usable {
+                return match &conn.transport {
+                    Transport::Lean(_) => conns.pop(),
+                    _ => conn.share(),
+                };
             }
             conns.pop();
         }
