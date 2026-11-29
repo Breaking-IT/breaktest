@@ -454,6 +454,7 @@ async function previewSourcePaths(file: string, text: string): Promise<string[][
 // `?stream=<requests>` makes the preview's validation take its time: that many requests, in
 // transactions, arriving one after the other.
 const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get("stream")) || 0;
+const BIG_MB = Number(new URLSearchParams(globalThis.location?.search ?? "").get("big")) || 0;
 
 let previewRules: unknown = null;
 
@@ -602,7 +603,7 @@ function previewBackend(): Transport {
       clearInterval(timer);
       stopStream?.();
       if (validate && STREAM > 0) {
-        stopStream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime });
+        stopStream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, bigMb: BIG_MB });
         return;
       }
       if (validate) {

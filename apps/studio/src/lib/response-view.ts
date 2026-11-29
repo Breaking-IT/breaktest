@@ -1,9 +1,39 @@
 export type ResponseImage = { mimeType: string; size: number; base64?: string };
 
+/** Characters of a body put on screen at a time. A browser lays out a block of text as a
+ * whole, and megabytes of it (worst on one line) stall the window for seconds. */
+export const BODY_PAGE = 100_000;
+/** Above this a body is not parsed just to decide which views to offer. */
+const PARSE_LIMIT = 200_000;
+
+/** Whether a body decoded as text is binary data: the start of it has a NUL, or more than a
+ * few characters that text does not have (what could not be decoded, control characters). */
+export function looksBinary(body: string): boolean {
+  const length = Math.min(body.length, 4096);
+  let odd = 0;
+  for (let i = 0; i < length; i++) {
+    const c = body.charCodeAt(i);
+    if (c === 0) return true;
+    if (c === 0xfffd || c < 9 || (c > 13 && c < 32 && c !== 27) || (c >= 0x7f && c <= 0x9f)) odd++;
+  }
+  return odd * 50 > length;
+}
+
+/** The part of `text` on page `page` (from 0), and where it starts. */
+export function bodyPage(text: string, page: number): { text: string; from: number; pages: number } {
+  const pages = Math.max(1, Math.ceil(text.length / BODY_PAGE));
+  if (pages === 1) return { text, from: 0, pages };
+  const from = Math.min(Math.max(page, 0), pages - 1) * BODY_PAGE;
+  return { text: text.slice(from, from + BODY_PAGE), from, pages };
+}
+
 export function responseViewFormat(body: string, contentType: string): 'html' | 'json' | null {
   const mime = contentType.split(';', 1)[0].trim().toLowerCase();
   if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'html';
-  if (mime === 'application/json' || mime === 'text/json' || mime.endsWith('+json') || /^\s*[\[{]/.test(body)) {
+  const jsonType = mime === 'application/json' || mime === 'text/json' || mime.endsWith('+json');
+  // A large body is taken at its word: the JSON view says so when it is not JSON after all.
+  if (body.length > PARSE_LIMIT) { if (jsonType) return 'json'; }
+  else if (jsonType || /^\s*[\[{]/.test(body)) {
     try { JSON.parse(body); return 'json'; } catch { return null; }
   }
   return /^\s*(?:<!doctype\s+html\b|<(?:html|head|body|main|article|section|div|p|h[1-6]|table|ul|ol|form)\b)/i.test(body) ? 'html' : null;
