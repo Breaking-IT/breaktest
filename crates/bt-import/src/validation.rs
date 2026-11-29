@@ -15,10 +15,14 @@
 //!   named `<name> (continued)`, and a note says so. Nesting itself is not rebuilt.
 //! - `log._breaktest`: `source: "validation"`, `flowId`, `flowName`, `inputs` (profile
 //!   variables, data-file rows with the transaction of their read, and secrets) and `notes`.
-//!   Every secret value is replaced everywhere in the HAR, raw and URL-, form-, JSON- and
-//!   HTML-encoded and inside base64 bodies and `Basic` credentials, by its token
-//!   `__bt_secret_<name>__`, which those encodings leave as it is; the import writes
-//!   `vu.secret(name)` where a token is.
+//!   Every secret value is replaced in every captured text of the HAR (URLs, header values,
+//!   bodies, messages, cookie and input values; never names, markers or the bindings), raw,
+//!   percent-encoded in any way, form-, JSON- and HTML-encoded and inside base64 bodies, base64
+//!   header values and `Basic` credentials, by a token `<base><kind>__`: the base
+//!   (`__bt_<nonce>_<n>_`, the nonce made of the events, so captured text cannot hold one) is
+//!   the secret's `token` in `inputs`, the kind (`raw`, `url`, `form`, `json`, `html`) how the
+//!   browser had encoded it. The import reads the secret encoded the same way where a token is.
+//!   A validation that does not give a secret's value is not converted.
 //!
 //! - The flow's pauses: a validation skips `vu.sleep` and prints a `pause` event instead. Every
 //!   time after a skipped pause moves on by its `ms`, so the HAR looks as if the validation had
@@ -231,11 +235,14 @@ struct Transaction {
 /// Where a request goes: the marker of a transaction, `outside`, `before`.
 type Marker = (String, String, bool, bool);
 
-/// Secret values and their tokens, replaced in every text of the HAR, wherever they are.
+/// Secret values and their tokens, replaced in every captured text of the HAR, wherever they
+/// are. A secret's token is `<base><kind>__`, `kind` saying how the browser sent it: `raw`,
+/// `url` (percent-encoded), `form` (form-encoded, space as `+`), `json` (JSON-escaped) or
+/// `html` (HTML-escaped), so the import can encode the secret the same way where it was.
 struct Secrets {
-    /// Each value with its token.
+    /// Each value with its token base, the longest value first.
     values: Vec<(String, String)>,
-    /// Each form of each value (raw, encoded, escaped) with its token, longest first.
+    /// Each form of each value with its token, the longest form first.
     forms: Vec<(String, String)>,
 }
 
@@ -289,47 +296,57 @@ fn decode_map(text: &str, plus: bool) -> (Vec<u8>, Vec<(usize, usize)>) {
     (out, from)
 }
 
-impl Secrets {
-    const PREFIX: &'static str = "__bt_secret_";
+fn html_escape(value: &str, apostrophe: bool) -> String {
+    let escaped = value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    if apostrophe {
+        escaped.replace('\'', "&#39;")
+    } else {
+        escaped
+    }
+}
 
+/// A piece of scrubbed text, and whether it is a token the scrubber put in.
+type Piece = (String, bool);
+
+impl Secrets {
     fn new(secrets: &[(String, String, String)]) -> Secrets {
         let mut forms: Vec<(String, String)> = Vec::new();
         let mut values = Vec::new();
-        for (_, value, token) in secrets {
+        for (_, value, base) in secrets {
             if value.is_empty() {
                 continue;
             }
-            values.push((value.clone(), token.clone()));
+            values.push((value.clone(), base.clone()));
             let json = serde_json::to_string(value).unwrap_or_default();
             let unreserved = percent_encode(value, b"-._~", "%20");
             // `URLSearchParams` and form submissions; `encodeURIComponent`.
             let form = percent_encode(value, b"*-._", "+");
             let component = percent_encode(value, b"-_.!~*'()", "%20");
-            for form in [
-                value.clone(),
-                json[1..json.len() - 1].to_owned(),
-                unreserved.clone(),
-                unreserved.replace("%20", "+"),
-                lower_hex(&unreserved),
-                lower_hex(&unreserved).replace("%20", "+"),
-                form.clone(),
-                lower_hex(&form),
-                component.clone(),
-                lower_hex(&component),
-                value
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('"', "&quot;"),
-                value
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('"', "&quot;")
-                    .replace('\'', "&#39;"),
-            ] {
-                if !forms.iter().any(|(f, _)| *f == form) {
-                    forms.push((form, token.clone()));
+            let mut add = |text: String, kind: &str| {
+                let kind = if text == *value { "raw" } else { kind };
+                if !forms.iter().any(|(f, _)| *f == text) {
+                    forms.push((text, format!("{base}{kind}__")));
+                }
+            };
+            add(value.clone(), "raw");
+            add(json[1..json.len() - 1].to_owned(), "json");
+            add(html_escape(value, false), "html");
+            add(html_escape(value, true), "html");
+            for encoded in [unreserved, form, component] {
+                for text in [encoded.clone(), lower_hex(&encoded)] {
+                    let kind = if value.contains(' ') && text.contains('+') {
+                        "form"
+                    } else {
+                        "url"
+                    };
+                    add(text.clone(), kind);
+                    if value.contains(' ') && !text.contains('+') {
+                        add(text.replace("%20", "+"), "form");
+                    }
                 }
             }
         }
@@ -338,87 +355,96 @@ impl Secrets {
         Secrets { values, forms }
     }
 
-    /// The spans of the tokens in `text`, which stay as they are.
-    fn tokens_in(text: &str) -> Vec<(usize, usize)> {
-        let mut spans = Vec::new();
-        let mut from = 0;
-        while let Some(at) = text[from..].find(Self::PREFIX) {
-            let start = from + at;
-            let end = text[start + Self::PREFIX.len()..]
-                .find("__")
-                .map_or(text.len(), |e| start + Self::PREFIX.len() + e + 2);
-            spans.push((start, end));
-            from = end;
-        }
-        spans
-    }
-
-    /// `text` with every secret replaced by its token: each form of it, then each span that
-    /// percent-decodes (with and without `+` as a space) to it, however it was encoded.
+    /// `text` with every secret replaced by its token: each listed form of it, then each span
+    /// that percent-decodes (with and without `+` as a space) to it, however it was encoded.
+    /// What the scrubber put in is never looked at again; nothing in `text` is trusted.
     fn scrub(&self, text: &str) -> String {
-        let mut out = self.scrub_forms(text);
-        // Each round replaces one encoded occurrence; a token never decodes to a secret.
-        while let Some(next) = self.scrub_decoded(&out) {
-            out = next;
-        }
-        out
-    }
-
-    fn scrub_forms(&self, text: &str) -> String {
-        if !self.forms.iter().any(|(f, _)| text.contains(f.as_str())) {
+        if self.values.is_empty() {
             return text.to_owned();
         }
-        let mut out = String::with_capacity(text.len());
+        let mut pieces: Vec<Piece> = self.scrub_forms(text);
+        loop {
+            let mut changed = false;
+            let mut next = Vec::with_capacity(pieces.len());
+            for (piece, put) in pieces {
+                match (!put).then(|| self.scrub_decoded(&piece)).flatten() {
+                    Some(split) => {
+                        changed = true;
+                        next.extend(split);
+                    }
+                    None => next.push((piece, put)),
+                }
+            }
+            pieces = next;
+            if !changed {
+                break;
+            }
+        }
+        pieces.into_iter().map(|(piece, _)| piece).collect()
+    }
+
+    fn scrub_forms(&self, text: &str) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        let mut kept = String::new();
         let mut i = 0;
         'scan: while i < text.len() {
             let rest = &text[i..];
-            if let Some(after) = rest.strip_prefix(Self::PREFIX) {
-                let end = after
-                    .find("__")
-                    .map_or(rest.len(), |e| Self::PREFIX.len() + e + 2);
-                out.push_str(&rest[..end]);
-                i += end;
-                continue;
-            }
             for (form, token) in &self.forms {
                 if rest.starts_with(form.as_str()) {
-                    out.push_str(token);
+                    if !kept.is_empty() {
+                        pieces.push((std::mem::take(&mut kept), false));
+                    }
+                    pieces.push((token.clone(), true));
                     i += form.len();
                     continue 'scan;
                 }
             }
             let c = rest.chars().next().expect("text left");
-            out.push(c);
+            kept.push(c);
             i += c.len_utf8();
         }
-        out
+        if !kept.is_empty() {
+            pieces.push((kept, false));
+        }
+        pieces
     }
 
-    /// `text` with the first encoded occurrence of a secret replaced, if there is one.
-    fn scrub_decoded(&self, text: &str) -> Option<String> {
+    /// `text` split around its first encoded occurrence of a secret, if it has one.
+    fn scrub_decoded(&self, text: &str) -> Option<Vec<Piece>> {
         if !text.contains(['%', '+']) {
             return None;
         }
-        let tokens = Self::tokens_in(text);
         for plus in [false, true] {
             let (bytes, from) = decode_map(text, plus);
-            for (value, token) in &self.values {
+            for (value, base) in &self.values {
                 let needle = value.as_bytes();
-                let mut at = 0;
-                while at + needle.len() <= bytes.len() {
-                    let Some(found) = bytes[at..]
-                        .windows(needle.len())
-                        .position(|w| w == needle)
-                        .map(|p| at + p)
-                    else {
-                        break;
-                    };
+                for found in bytes
+                    .windows(needle.len())
+                    .enumerate()
+                    .filter(|(_, w)| *w == needle)
+                    .map(|(at, _)| at)
+                {
                     let (start, end) = (from[found].0, from[found + needle.len() - 1].1);
-                    let in_token = tokens.iter().any(|(s, e)| start < *e && *s < end);
-                    if !in_token && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                        return Some(format!("{}{token}{}", &text[..start], &text[end..]));
+                    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                        continue;
                     }
-                    at = found + 1;
+                    let span = &text[start..end];
+                    let kind = if plus && span.contains('+') && value.contains(' ') {
+                        "form"
+                    } else if span == value {
+                        "raw"
+                    } else {
+                        "url"
+                    };
+                    let mut out = Vec::new();
+                    if start > 0 {
+                        out.push((text[..start].to_owned(), false));
+                    }
+                    out.push((format!("{base}{kind}__"), true));
+                    if end < text.len() {
+                        out.push((text[end..].to_owned(), false));
+                    }
+                    return Some(out);
                 }
             }
         }
@@ -457,11 +483,7 @@ impl Secrets {
         if let Some((scheme, _)) = crate::correlate::basic_header(value) {
             return format!("{scheme}{}", self.scrub_base64(&value[scheme.len()..]));
         }
-        let base64 = value.len() >= 8
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
-        let decoded = if base64 {
+        let decoded = if crate::correlate::base64_text(value).is_some() {
             self.scrub_base64(value)
         } else {
             value.to_owned()
@@ -469,36 +491,88 @@ impl Secrets {
         self.scrub(&decoded)
     }
 
-    /// Every text in `value` scrubbed: base64 bodies, base64 header values and `Basic`
-    /// credentials decoded first.
-    fn scrub_all(&self, value: &mut Value) {
+    fn text(&self, value: &mut Value) {
+        if let Value::String(text) = value {
+            *text = self.scrub(text);
+        }
+    }
+
+    /// The captured parts of a HAR entry: URLs, header values, query names and values, bodies,
+    /// messages and cookie values. Its structure (methods, header names, markers, kinds) stays.
+    fn scrub_entry(&self, entry: &mut Value) {
         if self.values.is_empty() {
             return;
         }
-        match value {
-            Value::String(text) => *text = self.scrub(text),
-            Value::Array(items) => items.iter_mut().for_each(|item| self.scrub_all(item)),
-            Value::Object(map) => {
-                let base64 = map.get("encoding").or(map.get("_encoding")) == Some(&json!("base64"));
-                let binary = map.get("opcode") == Some(&json!(2));
-                let header = map.get("name").is_some_and(Value::is_string);
-                for (key, item) in map.iter_mut() {
-                    match item {
-                        Value::String(text) if key == "text" && base64 => {
-                            *text = self.scrub_base64(text)
-                        }
-                        // A binary WebSocket message.
-                        Value::String(text) if key == "data" && binary => {
-                            *text = self.scrub_base64(text)
-                        }
-                        Value::String(text) if key == "value" && header => {
-                            *text = self.scrub_header(text)
-                        }
-                        _ => self.scrub_all(item),
-                    }
+        for path in [
+            "/request/url",
+            "/response/statusText",
+            "/response/redirectURL",
+            "/_initiator/url",
+        ] {
+            if let Some(value) = entry.pointer_mut(path) {
+                self.text(value);
+            }
+        }
+        for (path, header) in [
+            ("/request/headers", true),
+            ("/request/queryString", false),
+            ("/response/headers", true),
+        ] {
+            for pair in entry
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(value) = pair["value"].as_str() {
+                    pair["value"] = json!(if header {
+                        self.scrub_header(value)
+                    } else {
+                        self.scrub(value)
+                    });
+                }
+                if !header && let Some(name) = pair.get_mut("name") {
+                    self.text(name);
                 }
             }
-            _ => {}
+        }
+        for (path, flag) in [
+            ("/request/postData", "_encoding"),
+            ("/response/content", "encoding"),
+        ] {
+            if let Some(node) = entry.pointer_mut(path)
+                && let Some(body) = node["text"].as_str()
+            {
+                node["text"] = json!(if node[flag] == "base64" {
+                    self.scrub_base64(body)
+                } else {
+                    self.scrub(body)
+                });
+            }
+        }
+        for message in entry
+            .get_mut("_webSocketMessages")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(data) = message["data"].as_str() {
+                message["data"] = json!(if message["opcode"] == 2 {
+                    self.scrub_base64(data)
+                } else {
+                    self.scrub(data)
+                });
+            }
+        }
+        for cookie in entry
+            .pointer_mut("/_breaktest/setCookies")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(value) = cookie.get_mut("value") {
+                self.text(value);
+            }
         }
     }
 }
@@ -533,30 +607,35 @@ fn replace_bytes(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A token for each secret: `__bt_secret_<name>__`, or numbered when the name holds a secret
-/// value or another secret has the same token.
-fn tokens(secrets: &[(String, String)]) -> Vec<(String, String, String)> {
-    let mut out: Vec<(String, String, String)> = Vec::new();
-    for (number, (name, value)) in secrets.iter().enumerate() {
-        let safe: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let named = format!("{}{safe}__", Secrets::PREFIX);
-        let token = if safe.is_empty()
-            || safe.contains("__")
-            || secrets
-                .iter()
-                .any(|(_, v)| !v.is_empty() && named.contains(v.as_str()))
-            || out.iter().any(|(_, _, t)| *t == named)
-        {
-            format!("{}{}__", Secrets::PREFIX, number + 1)
-        } else {
-            named
-        };
-        out.push((name.clone(), value.clone(), token));
+/// The token base of each secret, `__bt_<nonce>_<n>_`: the nonce is made of the validation's
+/// events, so captured text cannot hold a token before the scrubber puts one in.
+fn tokens(secrets: &[(String, String)], nonce: &str) -> Vec<(String, String, String)> {
+    secrets
+        .iter()
+        .enumerate()
+        .map(|(number, (name, value))| {
+            (
+                name.clone(),
+                value.clone(),
+                format!("__bt_{nonce}_{}_", number + 1),
+            )
+        })
+        .collect()
+}
+
+/// Ten hex digits of the SHA-256 of `events`.
+fn nonce(events: &[&Value]) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    for event in events {
+        hash.update(event.to_string().as_bytes());
+        hash.update(b"\n");
     }
-    out
+    hash.finalize()
+        .iter()
+        .take(5)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A list of sample names for a note: at most three, and how many more.
@@ -601,6 +680,37 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         .map(|(_, _, event)| event)
         .collect();
     let mut notes = Vec::new();
+
+    // Secrets first: their values are replaced in every captured text below. A secret whose
+    // value the events do not give cannot be replaced, so the validation is not converted.
+    let mut secrets: Vec<(String, String)> = Vec::new();
+    for &event in &events {
+        if event["type"] == "inputs" && event["source"] == "secret" {
+            let name = text(&event["name"]);
+            let Some(value) = scalar(&event["value"]) else {
+                return Err(format!("the validation does not give the value of the secret `{name}`, so it cannot be kept out of the HTTP flow; run the validation from Studio (or with the option that shows secret values) to save it as an HTTP flow").into());
+            };
+            if !name.is_empty() && !secrets.iter().any(|(n, _)| *n == name) {
+                secrets.push((name, value));
+            }
+        }
+    }
+    let secrets = tokens(&secrets, &nonce(&events));
+    let scrubber = Secrets::new(&secrets);
+    let scrubbed = |mut values: Map<String, Value>| {
+        for value in values.values_mut() {
+            scrubber.text(value);
+        }
+        values
+    };
+    let short: Vec<String> = secrets
+        .iter()
+        .filter(|(_, value, _)| value.chars().count() < 5)
+        .map(|(name, _, _)| format!("`{name}`"))
+        .collect();
+    if !short.is_empty() {
+        notes.push(format!("the secret(s) {} are very short; they were replaced wherever they occur, also inside other text, so check the requests that changed", short.join(", ")));
+    }
 
     // The run's clock to the wall clock.
     let offset = events
@@ -653,10 +763,12 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         }
         if event["status"].as_u64().unwrap_or(0) == 0 {
             let name = text(&event["name"]).or(&text(&event["url"]));
-            failed.push(match event["error"].as_str().filter(|e| !e.is_empty()) {
-                Some(error) => format!("{name} ({error})"),
-                None => name,
-            });
+            failed.push(
+                scrubber.scrub(&match event["error"].as_str().filter(|e| !e.is_empty()) {
+                    Some(error) => format!("{name} ({error})"),
+                    None => name,
+                }),
+            );
         } else {
             requests.push(event);
         }
@@ -832,30 +944,6 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         messages.push(message);
     }
 
-    // Secrets first: their values are replaced in everything below.
-    let mut secrets: Vec<(String, String)> = Vec::new();
-    for &event in &events {
-        if event["type"] == "inputs" && event["source"] == "secret" {
-            let name = text(&event["name"]);
-            if let Some(value) = scalar(&event["value"])
-                && !name.is_empty()
-                && !secrets.iter().any(|(n, _)| *n == name)
-            {
-                secrets.push((name, value));
-            }
-        }
-    }
-    let secrets = tokens(&secrets);
-    let scrubber = Secrets::new(&secrets);
-    let short: Vec<String> = secrets
-        .iter()
-        .filter(|(_, value, _)| value.chars().count() < 5)
-        .map(|(name, _, _)| format!("`{name}`"))
-        .collect();
-    if !short.is_empty() {
-        notes.push(format!("the secret(s) {} are very short; they were replaced wherever they occur, also inside other text, so check the requests that changed", short.join(", ")));
-    }
-
     let mut inputs: Vec<Value> = secrets
         .iter()
         .map(|(name, _, token)| json!({ "source": "secret", "name": name, "token": token }))
@@ -868,7 +956,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         }
         match event["source"].as_str() {
             Some("variables") => {
-                variables.extend(values(&event["values"]));
+                variables.extend(scrubbed(values(&event["values"])));
                 too_long.extend(
                     event["truncated"]
                         .as_array()
@@ -898,7 +986,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
                     "transactionId": transaction_id,
                     "transactionName": transaction_name,
                     "startedDateTime": iso(offset + at),
-                    "values": values(&event["values"]),
+                    "values": scrubbed(values(&event["values"])),
                 }));
             }
             _ => {}
@@ -946,7 +1034,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         .enumerate()
         .map(|(position, (&event, marker))| {
             if event["requestBodyTruncated"] == true {
-                cut.push(text(&event["name"]));
+                cut.push(scrubber.scrub(&text(&event["name"])));
             }
             let mut node = entry(
                 event,
@@ -966,6 +1054,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
             if let Some(cookies) = set_cookies.get(&position).filter(|c| !c.is_empty()) {
                 node["_breaktest"]["setCookies"] = json!(cookies);
             }
+            scrubber.scrub_entry(&mut node);
             node
         })
         .collect();
@@ -973,7 +1062,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         notes.push(format!("the browser hands over at most 64 KiB of a request body, so {} request(s) send a cut body: {}; give them the whole body", cut.len(), some(&cut)));
     }
 
-    let mut root = json!({
+    let root = json!({
         "log": {
             "version": "1.2",
             "creator": { "name": "BreakTest validation", "version": env!("CARGO_PKG_VERSION") },
@@ -989,16 +1078,6 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
             },
         }
     });
-    scrubber.scrub_all(&mut root);
-    // The tokens are what the import looks for; scrubbing leaves them as they are.
-    for (input, (_, _, token)) in root["log"]["_breaktest"]["inputs"]
-        .as_array_mut()
-        .expect("inputs")
-        .iter_mut()
-        .zip(&secrets)
-    {
-        input["token"] = json!(token);
-    }
     Ok(root)
 }
 
@@ -1298,27 +1377,38 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_replaced_in_every_encoding_and_tokens_stay() {
-        let secrets = tokens(&[("password".into(), "p@ss word\"1".into())]);
-        assert_eq!(secrets[0].2, "__bt_secret_password__");
+    fn secrets_are_replaced_in_every_encoding_with_a_token_of_its_kind() {
+        let secrets = tokens(&[("password".into(), "p@ss word\"1".into())], "n0nce");
+        assert_eq!(secrets[0].2, "__bt_n0nce_1_");
         let scrubber = Secrets::new(&secrets);
-        for sent in [
-            "p@ss word\"1",
-            "p%40ss%20word%221",
-            "p%40ss+word%221",
-            "p@ss word\\\"1",
-            "p%40ss%20word%221".to_ascii_lowercase().as_str(),
+        for (sent, kind) in [
+            ("p@ss word\"1", "raw"),
+            ("p%40ss%20word%221", "url"),
+            ("p%40ss+word%221", "form"),
+            ("p@ss word\\\"1", "json"),
+            ("p%40ss%20word%221".to_ascii_lowercase().as_str(), "url"),
+            ("p%40ss%20w%6Frd%221", "url"),
+            ("p@ss word&quot;1", "html"),
         ] {
             assert_eq!(
                 scrubber.scrub(&format!("x={sent}&y")),
-                "x=__bt_secret_password__&y",
+                format!("x=__bt_n0nce_1_{kind}__&y"),
                 "{sent}"
             );
         }
-        let short = Secrets::new(&tokens(&[("pin".into(), "12".into())]));
+        let short = Secrets::new(&tokens(&[("pin".into(), "12".into())], "n0nce"));
         assert_eq!(
             short.scrub("a=12&b=123&__bt_secret_12__"),
-            "a=__bt_secret_pin__&b=__bt_secret_pin__3&__bt_secret_12__"
+            "a=__bt_n0nce_1_raw__&b=__bt_n0nce_1_raw__3&__bt_secret___bt_n0nce_1_raw____"
+        );
+    }
+
+    #[test]
+    fn captured_text_cannot_mark_a_secret_as_scrubbed() {
+        let scrubber = Secrets::new(&tokens(&[("key".into(), "hunter22".into())], "n0nce"));
+        assert_eq!(
+            scrubber.scrub("__bt_secret_ hunter22 and __bt_n0nce_1_raw hunter22"),
+            "__bt_secret_ __bt_n0nce_1_raw__ and __bt_n0nce_1_raw __bt_n0nce_1_raw__"
         );
     }
 }

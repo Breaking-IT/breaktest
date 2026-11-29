@@ -3440,7 +3440,23 @@ fn a_browser_validation_saved_as_an_http_flow_sends_what_the_browser_sent() {
     let secret = "s3cret-user-77";
     let binding = format!("LOGIN={secret}");
 
+    // By default a validation names the secret the flow read, without its value.
     let output = validate(&plan, &["--secret", &binding]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let secrets: Vec<Value> = lines(&output)
+        .into_iter()
+        .filter(|e| e["type"] == "inputs" && e["source"] == "secret")
+        .collect();
+    assert!(!secrets.is_empty(), "{}", describe(&output));
+    for event in &secrets {
+        assert_eq!(event["name"], "LOGIN", "{event:#}");
+        assert!(event.get("value").is_none(), "{event:#}");
+        assert!(!event.to_string().contains(secret), "{event:#}");
+    }
+    site.clear_requests();
+
+    // Studio's validation asks for the values, to replace them.
+    let output = validate(&plan, &["--secret", &binding, "--secret-inputs"]);
     assert!(output.status.success(), "{}", describe(&output));
     let sent = |requests: Vec<Request>| {
         let mut sent: Vec<String> = requests

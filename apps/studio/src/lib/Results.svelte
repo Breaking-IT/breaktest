@@ -18,7 +18,7 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { errorsOfTypes } from "./run-errors";
+  import { errorsOfTypes, nothingPicked } from "./run-errors";
   import { browserNote,formatChartMetric,runSeries,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
@@ -278,7 +278,9 @@
     errorQueryMessage = "";
     liveQuery = null;
     const types = errorTypes;
-    if ((!sharedZoom && !types) || !api || !plan) return;
+    // No series picked shows no errors; the store and the engine read an empty list of types
+    // as all of them, so they are not asked.
+    if (nothingPicked(types) || (!sharedZoom && !types) || !api || !plan) return;
     let current = true;
     const backend = api;
     const failed = (error:unknown) => { if (current) errorQueryMessage = String(error); };
@@ -299,6 +301,7 @@
   const liveErrorWindow = $derived(!resultId && liveQuery && errorHistory?.range[0] === liveQuery.range[0]
     && errorHistory.range[1] === liveQuery.range[1] && (errorHistory.types ?? []).join("\n") === liveQuery.types.join("\n") ? errorHistory : null);
   const visibleErrors = $derived.by(() => {
+    if (nothingPicked(errorTypes)) return [];
     if (storedErrors) return storedErrors;
     const typed = errorsOfTypes(runErrors, errorTypes);
     const since = liveQuery?.since;

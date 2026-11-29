@@ -56,8 +56,9 @@ fn holds(text: &str, value: &str) -> bool {
     })
 }
 
-/// What a request sends, as the importer writes it, with the credentials of `Basic` headers
-/// and the messages a socket sent. An `exact` value (a secret's token) counts wherever it is.
+/// What a request sends, as the importer writes it, with base64 header values decoded
+/// (`Basic` credentials and the like) and the messages a socket sent, binary ones as bytes. An
+/// `exact` value (a secret's token) counts wherever it is.
 fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
     let found = |text: &str| {
         if exact {
@@ -69,7 +70,9 @@ fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
     exchange.request.iter().any(|(_, text)| found(text))
         || entry.headers.iter().any(|(_, header)| {
             crate::correlate::basic_header(header)
-                .is_some_and(|(_, credentials)| found(&credentials))
+                .map(|(_, credentials)| credentials)
+                .or_else(|| crate::correlate::base64_text(header))
+                .is_some_and(|decoded| found(&decoded))
         })
         || entry
             .websocket
@@ -78,11 +81,15 @@ fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
             .filter(|m| m["type"] == "send")
             .any(|m| {
                 let data = m["data"].as_str().unwrap_or("");
-                found(data)
-                    || (m["opcode"] == 2
-                        && super::base64_decode(data)
-                            .and_then(|bytes| String::from_utf8(bytes).ok())
-                            .is_some_and(|text| found(&text)))
+                if m["opcode"] != 2 {
+                    return found(data);
+                }
+                let bytes = super::base64_decode(data).unwrap_or_default();
+                if exact {
+                    bytes.windows(value.len()).any(|w| w == value.as_bytes())
+                } else {
+                    String::from_utf8(bytes).is_ok_and(|text| found(&text))
+                }
             })
 }
 
@@ -326,11 +333,13 @@ pub(super) fn cookie_value(template: &str, recorded: &str, chosen: &[&Proposal])
 
 /// A variable or a secret as TypeScript.
 fn read(name: &str) -> String {
-    match name.strip_prefix(bt_codegen::SECRET_PREFIX) {
-        Some(secret) => format!("vu.secret({})", quote(secret)),
-        None if bt_plan::ts_syntax::is_identifier(name) => format!("vu.vars.{name}"),
-        None => format!("vu.vars[{}]", quote(name)),
-    }
+    bt_codegen::secret_expression(name).unwrap_or_else(|| {
+        if bt_plan::ts_syntax::is_identifier(name) {
+            format!("vu.vars.{name}")
+        } else {
+            format!("vu.vars[{}]", quote(name))
+        }
+    })
 }
 
 /// `cookies.set({ name, value, domain, path, secure? });`, `value` being TypeScript.
@@ -353,7 +362,7 @@ pub(super) fn payload(text: &str, chosen: &[&Proposal]) -> String {
             chosen
                 .iter()
                 .filter(|p| matches!(p.input, Some("secret" | "variables")))
-                .map(|p| (p.value.clone(), template(p), p.input == Some("secret")))
+                .flat_map(|p| replaced(p))
                 .collect(),
         )]),
         ..Default::default()
@@ -375,10 +384,17 @@ pub(super) fn stream_field(key: &str, value: &Value, chosen: &[&Proposal]) -> St
                 .iter()
                 .filter_map(|b| b.as_u64().map(|b| b as u8))
                 .collect();
-            let secrets: Vec<(&str, &str)> = chosen
+            // Each token of a chosen secret, with the TypeScript that reads the secret encoded so.
+            let secrets: Vec<(String, String)> = chosen
                 .iter()
                 .filter(|p| p.input == Some("secret"))
-                .map(|p| (p.value.as_str(), p.variable.as_str()))
+                .flat_map(|p| replaced(p))
+                .map(|(token, template, _)| {
+                    (
+                        token,
+                        read(template.trim_start_matches("${").trim_end_matches('}')),
+                    )
+                })
                 .collect();
             let mut parts = Vec::new();
             let (mut start, mut i) = (0, 0);
@@ -387,12 +403,9 @@ pub(super) fn stream_field(key: &str, value: &Value, chosen: &[&Proposal]) -> St
                     .iter()
                     .find(|(token, _)| bytes[i..].starts_with(token.as_bytes()))
                 {
-                    Some((token, name)) => {
+                    Some((token, secret)) => {
                         parts.push(format!("...{}", list(&bytes[start..i])));
-                        parts.push(format!(
-                            "...new TextEncoder().encode(vu.secret({}))",
-                            quote(name)
-                        ));
+                        parts.push(format!("...new TextEncoder().encode({secret})"));
                         i += token.len();
                         start = i;
                     }
@@ -437,9 +450,11 @@ fn list(bytes: &[u8]) -> String {
     )
 }
 
-/// Makes sure no secret's token is left in the plan: a text gets the secret's variable, a
-/// script reads it with `vu.secret` (scripts hold the token only inside a string). Each place
-/// is a note; the converter puts every token there itself, so none should be left.
+/// Makes sure no secret's token is left in the plan: a text gets the secret's variable (encoded
+/// as the token says), a script reads it with `vu.secret` (scripts hold tokens only inside a
+/// string), a step's name names the secret. A request whose base64 text holds a token (a
+/// binary body) is marked with a TODO. Each such place is a note; the converter puts every
+/// token where it belongs itself, so none should be left.
 pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
     let secrets: Vec<(&str, &str)> = har
         .validation
@@ -464,23 +479,31 @@ pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
     fn walk(value: &mut Value, place: Place, secrets: &[(&str, &str)], found: &mut Vec<String>) {
         match value {
             Value::String(text) => {
-                for (token, name) in secrets {
-                    if !text.contains(token) {
+                for (base, name) in secrets {
+                    if !text.contains(base) {
                         continue;
                     }
-                    let template = format!("{}{name}", bt_codegen::SECRET_PREFIX);
-                    let with = match place {
-                        Place::Name => format!("{{secret {name}}}"),
-                        Place::Script => format!("\" + vu.secret({}) + \"", quote(name)),
-                        Place::Template if bt_plan::template::is_name(&template) => {
-                            format!("${{{template}}}")
+                    for (kind, prefix) in bt_codegen::SECRET_ENCODINGS {
+                        let token = format!("{base}{kind}__");
+                        if !text.contains(&token) {
+                            continue;
                         }
-                        Place::Template => String::new(),
-                    };
+                        let variable = format!("{prefix}{name}");
+                        let with = match place {
+                            Place::Name => format!("{{secret {name}}}"),
+                            Place::Script => format!("\" + {} + \"", read(&variable)),
+                            Place::Template if bt_plan::template::is_name(&variable) => {
+                                format!("${{{variable}}}")
+                            }
+                            Place::Template => String::new(),
+                        };
+                        *text = text.replace(&token, &with);
+                    }
+                    // What is left of a token, cut or of no known kind, is removed.
+                    *text = text.replace(base, "");
                     if place != Place::Name {
                         found.push((*name).to_owned());
                     }
-                    *text = text.replace(token, &with);
                 }
             }
             Value::Array(items) => items
@@ -503,6 +526,49 @@ pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
             _ => {}
         }
     }
+    /// Whether a text of `value` is base64 of bytes that hold a token.
+    fn encoded(value: &Value, secrets: &[(&str, &str)]) -> Option<String> {
+        match value {
+            Value::String(text) => {
+                let bytes = super::base64_decode(text)?;
+                secrets
+                    .iter()
+                    .find(|(base, _)| bytes.windows(base.len()).any(|w| w == base.as_bytes()))
+                    .map(|(_, name)| (*name).to_owned())
+            }
+            Value::Array(items) => items.iter().find_map(|i| encoded(i, secrets)),
+            Value::Object(map) => map.values().find_map(|v| encoded(v, secrets)),
+            _ => None,
+        }
+    }
+    /// Requests holding an encoded token, each in a group whose name is a TODO comment.
+    fn mark(value: &mut Value, secrets: &[(&str, &str)], marked: &mut Vec<String>) {
+        match value {
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    if let Some(name) = item.get("request").and_then(|r| encoded(r, secrets)) {
+                        let step = item.take();
+                        *item = json!({ "group": {
+                            "name": format!("TODO(bt import): this request's body holds the secret `{name}` in bytes it sends as recorded; it sends a placeholder there until the body is built with vu.secret(\"{name}\")"),
+                            "steps": [step],
+                        }});
+                        marked.push(name);
+                    } else {
+                        mark(item, secrets, marked);
+                    }
+                }
+            }
+            Value::Object(map) => map.values_mut().for_each(|v| mark(v, secrets, marked)),
+            _ => {}
+        }
+    }
+    let mut marked = Vec::new();
+    mark(plan, &secrets, &mut marked);
+    marked.sort();
+    marked.dedup();
+    if !marked.is_empty() {
+        notes.push(format!("TODO: {} request(s) send the secret(s) {} inside a binary body; the body sends a placeholder there, so rebuild it with `vu.secret`", marked.len(), marked.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+    }
     let mut found = Vec::new();
     walk(plan, Place::Template, &secrets, &mut found);
     debug_assert!(
@@ -521,11 +587,26 @@ pub(super) fn prefer(inputs: &[&Proposal], correlations: &mut Vec<Proposal>) {
     correlations.retain(|c| !inputs.iter().any(|i| i.value == c.value.trim()));
 }
 
-/// The template that stands for an input.
-fn template(proposal: &Proposal) -> String {
+/// What stands for an input in recorded text, with its template and whether it is exact: each
+/// token of a secret (one per way the browser encoded it) with the secret encoded the same way,
+/// the value of other input data with its variable.
+fn replaced(proposal: &Proposal) -> Vec<(String, String, bool)> {
     match proposal.input {
-        Some("secret") => format!("${{{}{}}}", bt_codegen::SECRET_PREFIX, proposal.variable),
-        _ => format!("${{{}}}", proposal.variable),
+        Some("secret") => bt_codegen::SECRET_ENCODINGS
+            .iter()
+            .map(|(kind, prefix)| {
+                (
+                    format!("{}{kind}__", proposal.value),
+                    format!("${{{prefix}{}}}", proposal.variable),
+                    true,
+                )
+            })
+            .collect(),
+        _ => vec![(
+            proposal.value.clone(),
+            format!("${{{}}}", proposal.variable),
+            false,
+        )],
     }
 }
 
@@ -534,11 +615,7 @@ pub(super) fn substitutions(chosen: &[&Proposal]) -> BTreeMap<usize, Vec<(String
     let mut out: BTreeMap<usize, Vec<(String, String, bool)>> = BTreeMap::new();
     for proposal in chosen {
         for &target in &proposal.targets {
-            out.entry(target).or_default().push((
-                proposal.value.clone(),
-                template(proposal),
-                proposal.input == Some("secret"),
-            ));
+            out.entry(target).or_default().extend(replaced(proposal));
         }
     }
     out

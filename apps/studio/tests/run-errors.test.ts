@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
+import { errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
 import { runSeries } from '../src/lib/live-chart.ts';
 import type { RunError } from '../src/lib/backend.ts';
 
@@ -60,6 +60,11 @@ test('the error list narrows to the series picked in the errors chart, by the sa
   assert.deepEqual(errorsOfTypes(errors, ['Timeout']), [failedStep], 'a failed browser transaction by its type');
   assert.deepEqual(errorsOfTypes(errors, ['HTTP 500', 'Unclassified']), [http, untyped]);
   assert.deepEqual(errorsOfTypes(errors, ['DNS']), []);
+  // Every series switched off shows nothing, and is not the same as all of them.
+  assert.deepEqual(errorsOfTypes(errors, []), []);
+  assert.equal(nothingPicked([]), true);
+  assert.equal(nothingPicked(null), false);
+  assert.equal(nothingPicked(['DNS']), false);
 });
 
 test('the error list says which types it shows', () => {

@@ -305,7 +305,7 @@ fn a_validation_becomes_a_har_without_its_secret() {
     assert_eq!(log["_breaktest"]["flowName"], "Shop");
     assert_eq!(
         log["_breaktest"]["inputs"][0],
-        json!({"source": "secret", "name": "password", "token": "__bt_secret_password__"})
+        json!({"source": "secret", "name": "password", "token": token(&root)})
     );
     let notes = log["_breaktest"]["notes"].to_string();
     assert!(notes.contains("1 request(s) failed in the browser and were left out: GET http://shop.test/ads.js (net::ERR_BLOCKED_BY_CLIENT)"), "{notes}");
@@ -455,7 +455,7 @@ fn the_har_converts_into_transactions_waves_comments_and_inputs() {
     );
     assert_eq!(
         login["headers"]["authorization"],
-        "Basic ${base64(${user}:${__bt_secret.password})}"
+        "Basic ${base64('${user}:${__bt_secret.password}')}"
     );
     assert_eq!(
         list[1]["steps"][2]["request"]["query"],
@@ -905,7 +905,7 @@ fn a_socket_and_the_cookies_of_the_pages_script_are_taken_over() {
         messages[3]["_breaktest"],
         json!({"transactionId": "t1", "transactionName": "Chat", "outside": true})
     );
-    assert_eq!(messages[4]["data"], "auth __bt_secret_password__");
+    assert_eq!(messages[4]["data"], format!("auth {}raw__", token(&root)));
     assert_eq!(messages[6]["opcode"], 8);
     let set = |path: &str| {
         entries
@@ -926,7 +926,7 @@ fn a_socket_and_the_cookies_of_the_pages_script_are_taken_over() {
         set("/api/msg"),
         json!([
             {"name": "pref", "value": "b", "domain": "shop.test", "path": "/"},
-            {"name": "token", "value": "__bt_secret_password__", "domain": "shop.test", "path": "/"},
+            {"name": "token", "value": format!("{}raw__", token(&root)), "domain": "shop.test", "path": "/"},
         ])
     );
     assert_eq!(set("/socket"), Value::Null, "nothing new on the handshake");
@@ -1048,6 +1048,21 @@ fn without_the_cookie_list_the_cookie_header_says_what_was_sent() {
     assert!(entries[1].get("_breaktest").is_none(), "{:#}", entries[1]);
 }
 
+/// The token base of the first secret of a validation HAR: its tokens are this, the kind and `__`.
+fn token(root: &Value) -> String {
+    let base = root["log"]["_breaktest"]["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["source"] == "secret")
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(base.starts_with("__bt_") && base.ends_with('_'), "{base}");
+    base
+}
+
 fn secret_input(name: &str, value: &str) -> Value {
     json!({"type": "inputs", "source": "secret", "name": name, "value": value, "startMs": 0.0, "flowId": "shop", "flowName": "Shop"})
 }
@@ -1071,14 +1086,26 @@ export default defineProject({
     )
     .unwrap();
     let har_file = dir.join("validation.har");
-    std::fs::write(
-        &har_file,
-        validation::har(events, None).unwrap().to_string(),
-    )
-    .unwrap();
+    let root = validation::har(events, None).unwrap();
+    std::fs::write(&har_file, root.to_string()).unwrap();
     let imported = bt_import::har_project::import(&har_file, &config, "http", options()).unwrap();
     let module = std::fs::read_to_string(&imported.path).unwrap();
-    assert!(!module.contains("__bt_secret_"), "a token in {module}");
+    let has_secret = root["log"]["_breaktest"]["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["source"] == "secret");
+    if has_secret {
+        let base = token(&root);
+        assert!(!module.contains(&base), "a token in {module}");
+        for file in all_files(&dir) {
+            let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            for event in events.iter().filter(|e| e["source"] == "secret") {
+                let value = event["value"].as_str().unwrap();
+                assert!(!text.contains(value), "{value} in {}", file.display());
+            }
+        }
+    }
     bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}\n{module}"));
     (module, imported.notes)
 }
@@ -1242,11 +1269,13 @@ fn a_secret_is_found_in_urls_and_forms_however_the_browser_encoded_it() {
         }
     }
     assert!(
-        root.to_string().contains("p/__bt_secret_password__/end"),
+        root.to_string()
+            .contains(&format!("p/{}url__/end", token(&root))),
         "{root:#}"
     );
     assert!(
-        root.to_string().contains("password=__bt_secret_password__"),
+        root.to_string()
+            .contains(&format!("password={}url__", token(&root))),
         "{root:#}"
     );
 }
@@ -1277,7 +1306,7 @@ fn basic_credentials_are_scrubbed_in_any_case_and_read_in_the_flow() {
     let plan = har::convert(&har::from_root(&root).unwrap(), &options()).plan;
     let request = &transactions(&plan)[0]["steps"][0]["request"];
     assert_eq!(
-        request["headers"]["authorization"], "basic ${base64(alice:${__bt_secret.password})}",
+        request["headers"]["authorization"], "basic ${base64('alice:${__bt_secret.password}')}",
         "{request:#}"
     );
     let (module, _) = import_module("basic", &events);
@@ -1336,7 +1365,7 @@ fn socket_connections_read_secrets_and_variables_in_their_url_and_headers() {
         .unwrap();
     assert!(
         connect.contains(
-            "\"ws://shop.test/socket?key=\" + vu.secret(\"password\") + \"&u=\" + vu.vars.username"
+            "\"ws://shop.test/socket?key=\" + encodeURIComponent(vu.secret(\"password\")) + \"&u=\" + vu.vars.username"
         ),
         "{connect}"
     );
@@ -1413,5 +1442,353 @@ fn a_secret_inside_other_text_is_read_in_the_request() {
     assert!(
         module.contains("`v1${vu.secret(\"password\")}z`"),
         "{module}"
+    );
+}
+
+fn all_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            out.extend(all_files(&entry.path()));
+        } else {
+            out.push(entry.path());
+        }
+    }
+    out
+}
+
+#[test]
+fn captured_placeholders_neither_hide_a_secret_nor_become_one() {
+    let events = vec![
+        secret_input("password", SECRET),
+        request(
+            "POST",
+            "http://shop.test/a",
+            0.0,
+            10.0,
+            json!({
+            "requestHeaders": format!("POST http://shop.test/a\nContent-Type: text/plain\nX-A: __bt_secret_password {SECRET}"),
+            "requestBody": format!("__bt_secret_password__ then {SECRET}")}),
+        ),
+    ];
+    let root = validation::har(&events, None).unwrap();
+    assert!(!root.to_string().contains(SECRET), "{root:#}");
+    let plan = har::convert(&har::from_root(&root).unwrap(), &options()).plan;
+    let request = &transactions(&plan)[0]["steps"][0]["request"];
+    assert_eq!(
+        request["headers"]["x-a"],
+        "__bt_secret_password ${__bt_secret.password}"
+    );
+    assert_eq!(
+        request["body"],
+        "__bt_secret_password__ then ${__bt_secret.password}"
+    );
+}
+
+#[test]
+fn binding_names_markers_and_structure_are_never_scrubbed() {
+    let flow = json!({"flowId": "shop", "flowName": "Shopping"});
+    let events = vec![
+        merged(secret_input("a", "secret"), flow.clone()),
+        merged(secret_input("b", "data"), flow.clone()),
+        merged(secret_input("password", "password"), flow.clone()),
+        merged(secret_input("verb", "GET"), flow.clone()),
+        merged(secret_input("kind", "text"), flow.clone()),
+        merged(secret_input("part", "Shop"), flow.clone()),
+        merged(
+            json!({"type": "inputs", "source": "data", "file": "data/x.csv", "options": {}, "values": {"col": "password"}, "startMs": 1.0, "transactionId": "t1"}),
+            flow.clone(),
+        ),
+        merged(
+            request(
+                "GET",
+                "http://shop.test/api?q=data",
+                5.0,
+                10.0,
+                merged(
+                    inside("t1", "Shop text", 0.0),
+                    json!({
+            "requestHeaders": "GET http://shop.test/api?q=data\nX-Note: secret password GET",
+            "responseHeaders": "HTTP/1.1 200 OK\nContent-Type: text/plain",
+            "responseBody": "Shop data"}),
+                ),
+            ),
+            flow.clone(),
+        ),
+        merged(
+            transaction("t1", "Shop text", 0.0, 20.0, None),
+            flow.clone(),
+        ),
+    ];
+    let root = validation::har(&events, None).unwrap();
+    let log = &root["log"];
+    assert_eq!(log["_breaktest"]["flowName"], "Shopping");
+    assert_eq!(log["_breaktest"]["source"], "validation");
+    let inputs = log["_breaktest"]["inputs"].as_array().unwrap();
+    let names: Vec<&str> = inputs
+        .iter()
+        .filter(|i| i["source"] == "secret")
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a", "b", "password", "verb", "kind", "part"]);
+    let data = inputs.iter().find(|i| i["source"] == "data").unwrap();
+    assert_eq!(data["file"], "data/x.csv");
+    assert!(
+        data["values"]["col"].as_str().unwrap().starts_with("__bt_"),
+        "{data}"
+    );
+    let entry = &log["entries"][0];
+    assert_eq!(entry["request"]["method"], "GET");
+    assert_eq!(entry["_resourceType"], "fetch");
+    assert_eq!(entry["_breaktest"]["transactionName"], "Shop text");
+    assert_eq!(entry["request"]["headers"][0]["name"], "X-Note");
+    let note = entry["request"]["headers"][0]["value"].as_str().unwrap();
+    for word in ["secret", "password", "GET"] {
+        assert!(!note.contains(word), "{note}");
+    }
+    let parsed = har::from_root(&root).unwrap();
+    let secrets = har::analyze(&parsed)
+        .inputs
+        .iter()
+        .filter(|i| i.source == "secret")
+        .count();
+    assert_eq!(secrets, 6);
+}
+
+#[test]
+fn an_encoded_secret_is_encoded_again_where_it_was() {
+    let secret = "a/b&c=d e";
+    let events = vec![
+        secret_input("password", secret),
+        request(
+            "GET",
+            "http://shop.test/files/a%2Fb%26c%3Dd%20e/x",
+            0.0,
+            10.0,
+            json!({}),
+        ),
+        request(
+            "POST",
+            "http://shop.test/q?k=a%2Fb%26c%3Dd+e",
+            20.0,
+            30.0,
+            json!({
+            "requestHeaders": "POST http://shop.test/q?k=a%2Fb%26c%3Dd+e\nContent-Type: application/x-www-form-urlencoded",
+            "requestBody": "k=a%2Fb%26c%3Dd%20e&k=2"}),
+        ),
+        request(
+            "GET",
+            "http://shop.test/t?k=a%2Fb%26c%3Dd+e",
+            40.0,
+            50.0,
+            json!({}),
+        ),
+    ];
+    let plan = har::convert(
+        &har::from_root(&validation::har(&events, None).unwrap()).unwrap(),
+        &options(),
+    )
+    .plan;
+    let steps = &transactions(&plan)[0]["steps"];
+    assert_eq!(
+        steps[0]["request"]["path"],
+        "/files/${__bt_secret_url.password}/x"
+    );
+    assert_eq!(
+        steps[1]["request"]["path"],
+        "/q?k=${__bt_secret_form.password}"
+    );
+    assert_eq!(
+        steps[1]["request"]["body"],
+        "k=${__bt_secret_url.password}&k=2"
+    );
+    // A query table is encoded when it is sent: the secret as it is.
+    assert_eq!(
+        steps[2]["request"]["query"],
+        json!({"k": "${__bt_secret.password}"})
+    );
+    let (module, _) = import_module("encoded-again", &events);
+    assert!(
+        module.contains("`/files/${encodeURIComponent(vu.secret(\"password\"))}/x`"),
+        "{module}"
+    );
+    assert!(
+        module.contains(
+            "`/q?k=${encodeURIComponent(vu.secret(\"password\")).replace(/%20/g, \"+\")}`"
+        ),
+        "{module}"
+    );
+    assert!(
+        module.contains("query: { k: vu.secret(\"password\") }"),
+        "{module}"
+    );
+}
+
+#[test]
+fn a_secret_only_in_the_binary_bytes_of_a_frame_is_read() {
+    use base64::Engine;
+    let mut bytes = vec![0xffu8, 0xfe];
+    bytes.extend_from_slice(SECRET.as_bytes());
+    bytes.push(0);
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let events = vec![
+        secret_input("password", SECRET),
+        request(
+            "GET",
+            "ws://shop.test/socket",
+            0.0,
+            10.0,
+            json!({"resourceType": "websocket", "status": 101, "requestId": "p1:ws",
+            "responseHeaders": "HTTP/1.1 101 Switching Protocols"}),
+        ),
+        frame(20.0, "sent", &data, json!({"opcode": 2})),
+    ];
+    let (module, _) = import_module("binary-frame", &events);
+    assert!(
+        module.contains("payload: Uint8Array.from([...[255,254], ...new TextEncoder().encode(vu.secret(\"password\")), ...[0]])"),
+        "{module}"
+    );
+}
+
+#[test]
+fn basic_credentials_with_template_punctuation_are_rebuilt() {
+    use base64::Engine;
+    let secret = "pa:ss'$1";
+    let basic =
+        base64::engine::general_purpose::STANDARD.encode(format!("o'brien,(x)${{y}}\\:{secret}"));
+    let events = vec![
+        secret_input("password", secret),
+        request(
+            "GET",
+            "http://shop.test/a",
+            0.0,
+            10.0,
+            json!({"requestHeaders": format!("GET http://shop.test/a\nAuthorization: Basic {basic}")}),
+        ),
+    ];
+    let plan = har::convert(
+        &har::from_root(&validation::har(&events, None).unwrap()).unwrap(),
+        &options(),
+    )
+    .plan;
+    let header = transactions(&plan)[0]["steps"][0]["request"]["headers"]["authorization"].clone();
+    assert_eq!(
+        header,
+        "Basic ${base64('o\\'brien,(x)$${y}\\\\:${__bt_secret.password}')}"
+    );
+    let (module, _) = import_module("basic-punctuation", &events);
+    let line = module
+        .lines()
+        .find(|l| l.contains("authorization"))
+        .unwrap();
+    assert!(
+        line.contains("btoa(`o'brien,(x)\\${y}\\\\:${vu.secret(\"password\")}`)"),
+        "{line}"
+    );
+}
+
+#[test]
+fn every_encoding_the_scrubber_replaces_comes_back_encoded_or_marked() {
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let secret = "p@ss \"w&rd\"";
+    let json_escaped = "p@ss \\\"w&rd\\\"";
+    let html = "p@ss &quot;w&amp;rd&quot;";
+    let mut binary = vec![0xffu8];
+    binary.extend_from_slice(secret.as_bytes());
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "raw in a header",
+            json!({"requestHeaders": format!("GET http://shop.test/1\nX-Raw: {secret}")}),
+            "\"x-raw\": vu.secret(\"password\")",
+        ),
+        (
+            "percent-encoded in a path",
+            json!({"url": "http://shop.test/2/p%40ss%20%22w%26rd%22"}),
+            "encodeURIComponent(vu.secret(\"password\"))",
+        ),
+        (
+            "form-encoded in a kept query",
+            json!({"method": "POST", "url": "http://shop.test/3?k=p%40ss+%22w%26rd%22", "requestBody": "x"}),
+            "encodeURIComponent(vu.secret(\"password\")).replace(/%20/g, \"+\")",
+        ),
+        (
+            "JSON-escaped in a text body",
+            json!({"method": "POST", "requestHeaders": "POST http://shop.test/4\nContent-Type: text/plain", "requestBody": format!("{{\"pw\":\"{json_escaped}\",\"n\":1.0}}")}),
+            "JSON.stringify(vu.secret(\"password\")).slice(1, -1)",
+        ),
+        (
+            "JSON-escaped in a JSON body",
+            json!({"method": "POST", "requestHeaders": "POST http://shop.test/5\nContent-Type: application/json", "requestBody": format!("{{\"pw\":\"{json_escaped}\"}}")}),
+            "json: { pw: vu.secret(\"password\") }",
+        ),
+        (
+            "HTML-escaped in a body",
+            json!({"method": "POST", "requestHeaders": "POST http://shop.test/6\nContent-Type: text/html", "requestBody": format!("<p>{html}</p>")}),
+            ".replace(/&/g, \"&amp;\")",
+        ),
+        (
+            "Basic credentials",
+            json!({"requestHeaders": format!("GET http://shop.test/7\nAuthorization: Basic {}", engine.encode(format!("u:{secret}")))}),
+            "`Basic ${btoa(`u:${vu.secret(\"password\")}`)}`",
+        ),
+        (
+            "a base64 header",
+            json!({"requestHeaders": format!("GET http://shop.test/8\nX-Blob: {}", engine.encode(format!("pw={secret}")))}),
+            "\"x-blob\": btoa(`pw=${vu.secret(\"password\")}`)",
+        ),
+        (
+            "a binary body",
+            json!({"method": "POST", "requestHeaders": "POST http://shop.test/9\nContent-Type: application/octet-stream", "requestBodyBase64": engine.encode(&binary)}),
+            "// TODO(bt import): this request's body holds the secret `password`",
+        ),
+    ];
+    let mut events = vec![secret_input("password", secret)];
+    for (number, (_, more, _)) in cases.iter().enumerate() {
+        let method = more["method"].as_str().unwrap_or("GET");
+        let url = more["url"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or(format!("http://shop.test/{}", number + 1));
+        let start = number as f64 * 20.0;
+        events.push(request(method, &url, start, start + 10.0, more.clone()));
+    }
+    // Messages a socket sent, as text (percent-encoded) and as bytes.
+    events.push(request("GET", "ws://shop.test/socket", 300.0, 310.0, json!({"resourceType": "websocket", "status": 101, "requestId": "p1:ws", "responseHeaders": "HTTP/1.1 101 Switching Protocols"})));
+    events.push(frame(320.0, "sent", "k=p%40ss%20%22w%26rd%22", json!({})));
+    events.push(frame(
+        330.0,
+        "sent",
+        &engine.encode(&binary),
+        json!({"opcode": 2}),
+    ));
+    let (module, notes) = import_module("every-encoding", &events);
+    for (what, _, expected) in &cases {
+        assert!(module.contains(expected), "{what}: {expected} in {module}");
+    }
+    assert!(
+        module.contains("payload: \"k=\" + encodeURIComponent(vu.secret(\"password\"))"),
+        "{module}"
+    );
+    assert!(
+        module.contains("...new TextEncoder().encode(vu.secret(\"password\"))"),
+        "{module}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("inside a binary body")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_secret_without_its_value_is_not_converted() {
+    let events = vec![
+        json!({"type": "inputs", "source": "secret", "name": "password", "startMs": 0.0, "flowId": "shop", "flowName": "Shop"}),
+        request("GET", "http://shop.test/a", 0.0, 10.0, json!({})),
+    ];
+    let error = validation::har(&events, None).unwrap_err().to_string();
+    assert!(
+        error.contains("`password`") && error.contains("Studio"),
+        "{error}"
     );
 }

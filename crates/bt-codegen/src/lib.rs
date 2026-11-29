@@ -20,5 +20,33 @@ pub use error::Error;
 
 /// A plan variable named with this prefix is the secret after it: `${__bt_secret.API_KEY}` in a
 /// template is written as `vu.secret("API_KEY")`. Importers use it for values a project keeps
-/// as secrets; no plan names a variable so.
+/// as secrets; no plan names a variable so. [`SECRET_ENCODINGS`] name the secret encoded.
 pub const SECRET_PREFIX: &str = "__bt_secret.";
+
+/// How a secret stood in recorded text, with the prefix of its plan variable:
+/// `${__bt_secret_url.API_KEY}` is `encodeURIComponent(vu.secret("API_KEY"))`.
+pub const SECRET_ENCODINGS: [(&str, &str); 5] = [
+    ("raw", "__bt_secret."),
+    ("url", "__bt_secret_url."),
+    ("form", "__bt_secret_form."),
+    ("json", "__bt_secret_json."),
+    ("html", "__bt_secret_html."),
+];
+
+/// The TypeScript that reads the secret a plan variable names, encoded as the variable says;
+/// none for another variable.
+pub fn secret_expression(variable: &str) -> Option<String> {
+    let (kind, name) = SECRET_ENCODINGS
+        .iter()
+        .find_map(|(kind, prefix)| Some((*kind, variable.strip_prefix(prefix)?)))?;
+    let read = format!("vu.secret({})", bt_plan::ts_syntax::quote(name));
+    Some(match kind {
+        "url" => format!("encodeURIComponent({read})"),
+        "form" => format!("encodeURIComponent({read}).replace(/%20/g, \"+\")"),
+        "json" => format!("JSON.stringify({read}).slice(1, -1)"),
+        "html" => format!(
+            "{read}.replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\").replace(/\"/g, \"&quot;\")"
+        ),
+        _ => read,
+    })
+}

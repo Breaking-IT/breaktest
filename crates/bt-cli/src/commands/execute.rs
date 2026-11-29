@@ -15,6 +15,10 @@ pub struct Validate {
     /// workload's `pacing` never applies to a validation run.
     #[arg(long)]
     think_time: bool,
+    /// Print the values of the secrets the flows read in their `inputs` events: for Studio's
+    /// "Save as HTTP flow", which keeps them in memory; never for logs or CI.
+    #[arg(long, hide = true)]
+    secret_inputs: bool,
     /// Validate only this flow ID.
     #[arg(long, conflicts_with = "test")]
     flow: Option<String>,
@@ -29,6 +33,7 @@ impl Validate {
             project,
             mut target,
             think_time,
+            secret_inputs,
             flow,
             parallel,
         } = self;
@@ -42,6 +47,7 @@ impl Validate {
             None,
             Default::default(),
             think_time,
+            secret_inputs,
             flow,
             parallel,
         )
@@ -92,6 +98,7 @@ impl Run {
             quiet,
             Some(store),
             overrides,
+            false,
             false,
             None,
             false,
@@ -428,6 +435,7 @@ fn execute(
     store: Option<Store>,
     overrides: bt_engine::Overrides,
     think_time: bool,
+    secret_inputs: bool,
     flow: Option<String>,
     parallel: bool,
 ) -> ExitCode {
@@ -558,6 +566,7 @@ fn execute(
                 program.flows.retain(|id, _| unique.contains(id));
             }
             program.think_time = think_time;
+            program.secret_inputs = secret_inputs;
             program.info_log = studio_info_log;
             std::sync::Arc::new(program)
         }

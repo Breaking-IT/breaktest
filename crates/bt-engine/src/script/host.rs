@@ -205,12 +205,15 @@ pub(super) fn secret_callback(
     match call.params.and_then(|params| params.get(&key)) {
         Some(value) => {
             if call.verbose {
-                // A validation shows it as an `inputs` event of the transaction that read it.
+                // A validation shows it as an `inputs` event of the transaction that read it:
+                // by name, and with its value only when asked to (Studio's export).
                 let index = args.get(1).int32_value(scope).unwrap_or(-1);
                 let mut event = serde_json::Map::new();
                 event.insert("source".into(), "secret".into());
                 event.insert("name".into(), name.as_str().into());
-                event.insert("value".into(), value.as_str().into());
+                if call.secret_inputs {
+                    event.insert("value".into(), value.as_str().into());
+                }
                 super::flow::show_inputs(scope, index, event);
             }
             set_text(scope, &mut rv, value)

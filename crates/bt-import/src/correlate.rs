@@ -324,6 +324,26 @@ pub enum Context {
     Raw,
     /// Encoded by the engine when sent: a query table, form and multipart fields.
     Decoded,
+    /// Inside a JSON body the plan writes as `json`, which the engine serializes when sent.
+    Json,
+}
+
+/// A template for `context`: where the engine encodes the text when it sends it, a secret
+/// recorded URL-encoded (or JSON-escaped in a `json` body) is read as it is.
+fn in_context(template: &str, context: Context) -> String {
+    let raw = bt_codegen::SECRET_PREFIX;
+    let encoded: &[&str] = match context {
+        Context::Raw => &[],
+        Context::Decoded => &["url", "form"],
+        Context::Json => &["json"],
+    };
+    let mut out = template.to_owned();
+    for (kind, prefix) in bt_codegen::SECRET_ENCODINGS {
+        if encoded.contains(&kind) {
+            out = out.replace(&format!("${{{prefix}"), &format!("${{{raw}"));
+        }
+    }
+    out
 }
 
 /// One request as recorded, with its response.
@@ -552,7 +572,7 @@ fn forms(value: &str, variable: &str, context: Context) -> Vec<(String, String)>
         format!("${{urlDecode({plain})}}"),
     );
     add(unescape_html(value), format!("${{unescapeHtml({plain})}}"));
-    if context == Context::Raw {
+    if context != Context::Decoded {
         add(
             crate::curl::form_encode(value),
             format!("${{urlEncode({plain})}}"),
@@ -984,15 +1004,26 @@ pub struct Applied {
 impl Applied {
     /// `text`, as written in the plan (with `$${` for a literal `${`), with correlated values
     /// and input data replaced by their variables, the longest value first and never inside
-    /// a variable put in before. Input data wins over a correlation of the same length. The
-    /// credentials of an `Authorization: Basic` value are replaced inside it.
+    /// a variable put in before. Input data wins over a correlation of the same length. A header
+    /// value that is base64 of text (`Basic` credentials, or all of it) is replaced inside.
     pub fn substitute(&self, target: usize, text: &str, context: Context) -> String {
+        if context == Context::Raw
+            && let Some(encoded) = self.base64(target, text)
+        {
+            return encoded;
+        }
         let mut all: Vec<(String, String, bool)> = self
             .inputs
             .get(&target)
             .into_iter()
             .flatten()
-            .map(|(value, template, exact)| (value.replace("${", "$${"), template.clone(), !exact))
+            .map(|(value, template, exact)| {
+                (
+                    value.replace("${", "$${"),
+                    in_context(template, context),
+                    !exact,
+                )
+            })
             .collect();
         for (value, variable) in self.replacements.get(&target).into_iter().flatten() {
             all.extend(
@@ -1005,11 +1036,6 @@ impl Applied {
             return text.to_owned();
         }
         all.sort_by_key(|(literal, _, _)| std::cmp::Reverse(literal.len()));
-        if context == Context::Raw
-            && let Some(basic) = self.basic(target, text, &all)
-        {
-            return basic;
-        }
         // Pieces of the text, and whether each is a variable put in.
         let mut pieces = vec![(text.to_owned(), false)];
         for (literal, template, whole) in &all {
@@ -1056,23 +1082,27 @@ impl Applied {
         pieces.into_iter().map(|(piece, _)| piece).collect()
     }
 
-    /// `Basic <base64>` with values replaced in the credentials: `Basic ${base64(...)}`.
-    fn basic(&self, target: usize, text: &str, all: &[(String, String, bool)]) -> Option<String> {
-        let (scheme, decoded) = basic_header(text)?;
-        if !all
-            .iter()
-            .any(|(literal, _, _)| decoded.contains(literal.as_str()))
-        {
-            return None;
-        }
+    /// A header value that is base64 of text, `Basic` credentials or all of it, with the input
+    /// data replaced inside: `${base64('...')}` after the scheme, the text a quoted argument so
+    /// that no character of it ends the call.
+    fn base64(&self, target: usize, text: &str) -> Option<String> {
+        let inputs = self.inputs.get(&target)?;
+        let (scheme, decoded) = match basic_header(text) {
+            Some((scheme, credentials)) => (scheme, credentials),
+            None => ("", base64_text(text)?),
+        };
         let inner = Applied {
-            inputs: BTreeMap::from([(0, self.inputs.get(&target).cloned().unwrap_or_default())]),
+            inputs: BTreeMap::from([(0, inputs.clone())]),
             ..Default::default()
         };
-        let replaced = inner.substitute(0, &decoded, Context::Decoded);
-        // The credentials become an argument of `base64`, which commas and brackets would end.
-        (replaced != decoded && !decoded.contains([',', '(', ')', '{', '}', '"', '\'', '\\', '$']))
-            .then(|| format!("{scheme}${{base64({replaced})}}"))
+        let escaped = decoded.replace("${", "$${");
+        let replaced = inner.substitute(0, &escaped, Context::Decoded);
+        (replaced != escaped).then(|| {
+            format!(
+                "{scheme}${{base64({})}}",
+                bt_plan::template::quote_argument(&replaced)
+            )
+        })
     }
 
     /// Source of each target's correlations, for keeping a source and its target out of one parallel group.
@@ -1173,6 +1203,22 @@ pub fn basic_header(value: &str) -> Option<(&str, String)> {
     let encoded = after.trim_start();
     let scheme = &value[..value.len() - encoded.len()];
     Some((scheme, basic_credentials(encoded)?))
+}
+
+/// The text a header value is base64 of, when all of it is (at least 8 characters).
+pub fn base64_text(value: &str) -> Option<String> {
+    if value.len() < 8
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+    {
+        return None;
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The text of `Basic` credentials (`user:password`), when they are base64 of UTF-8.

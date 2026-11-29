@@ -39,6 +39,8 @@ pub struct Call<'a> {
     pub iteration: u64,
     /// Print `log.info` and `log.debug` too (validation runs).
     pub verbose: bool,
+    /// A validation's `inputs` event of a secret carries its value (`Program::secret_inputs`).
+    pub secret_inputs: bool,
     /// Print `log.info` even when not `verbose`.
     pub info_log: bool,
     /// The user's HTTP client, for `cookies`.

@@ -679,6 +679,9 @@ fn start(
         }
     }
     if validate {
+        // The values of the secrets the flows read, for "Save as HTTP flow" to replace: Studio
+        // reads them from this pipe and keeps them in memory only.
+        command.arg("--secret-inputs");
         if let Some(flow) = flow {
             command.args(["--flow", &flow]);
         }

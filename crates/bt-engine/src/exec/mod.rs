@@ -279,6 +279,7 @@ impl<'p> User<'p> {
             user: self.id,
             iteration: self.iteration.get(),
             verbose: self.verbose,
+            secret_inputs: self.program.secret_inputs,
             info_log: self.program.info_log,
             client: Some(&self.client),
             state: self.script.as_deref(),

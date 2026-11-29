@@ -572,7 +572,9 @@ the samples. `source: "variables"` comes as setup and as the iteration start (`p
 bytes (`truncated: [names]` lists those cut). `source: "data"` comes at each `vu.csv(file,
 options)` with `file`, `options` as the flow passed them and `values`, the row. `source:
 "secret"` comes the first time a run of the flow reads a secret with `vu.secret(name)`, with
-`name` and `value`. Each `vu.sleep` (also the wait between `vu.retry` attempts) shows as
+its `name` only. Its `value` is printed only with `bt validate --secret-inputs`, which Studio
+passes for its own validations (its "Save as HTTP flow" replaces the value and keeps the events
+in memory); do not use it where output is logged or kept, as in CI. Each `vu.sleep` (also the wait between `vu.retry` attempts) shows as
 `{"type": "pause", "ms", "waited", "startMs", "transactionId"?, "flowId", "flowName"}`: `ms` is
 what the flow asked for (for a range, the value picked), `waited` whether the validation waited
 for it (only with think time on). A load run shows none of it.
@@ -1559,9 +1561,12 @@ new flow goes into the same project and runs under the same profile. What is tak
   values and words such as `true` are listed in the wizard's correlation step under
   **Input data** but left as recorded unless switched on; secrets are always replaced. Input
   data the requests never send as it is is named in the import report.
-- **Secrets never reach the disk**: the HAR, `recorded/` and the flow hold a token
-  `__bt_secret_<name>__` wherever the browser sent the value, raw or URL-, form-, JSON- or
-  HTML-encoded, in base64 bodies and in `Basic` credentials.
+- **Secrets never reach the disk**: the HAR, `recorded/` and the flow hold a token wherever
+  the browser sent the value, raw or percent-, form-, JSON- or HTML-encoded, in base64 bodies,
+  base64 header values and `Basic` credentials; the flow reads the secret with `vu.secret`
+  encoded as it was there (`encodeURIComponent(vu.secret("x"))` in a path, `btoa(...)` in
+  `Basic` credentials). A binary request body holding a secret gets a TODO. Only a validation
+  that shows secret values (Studio's) can be saved as an HTTP flow.
 - **Think time**: a validation skips `vu.sleep` but shows each as a `pause` event; the HAR
   moves every later request on by it, so the flow's pauses between transactions become the
   transactions' pauses under **as recorded** (a pause between the requests of one transaction

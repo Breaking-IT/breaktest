@@ -21,6 +21,12 @@ export function errorsOfTypes<T extends Pick<RunError, "errorType">>(errors: T[]
   return types ? errors.filter((error) => types.includes(errorSeries(error))) : errors;
 }
 
+/** Every series of the chart is switched off: the list shows no error. (`null` is all of them;
+ * the results store and the engine read an empty list as all too, so they are not asked.) */
+export function nothingPicked(types: readonly string[] | null): boolean {
+  return types !== null && types.length === 0;
+}
+
 /** What the list says it shows of the chart's picked series: `Timeout`, `Timeout and DNS`, … */
 export function typesText(types: readonly string[]): string {
   return types.length > 3 ? `${types.length} error types` : types.length > 1 ? `${types.slice(0, -1).join(", ")} and ${types.at(-1)}` : types[0] ?? "";

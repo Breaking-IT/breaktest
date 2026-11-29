@@ -926,6 +926,8 @@ fn typescript_validation_runs_the_project_on_disk_and_names_unsaved_files() {
         "{status}"
     );
     let args = fs::read_to_string(root.join("args.txt")).unwrap();
+    // The chat's validation never asks for the values of secrets in its events.
+    assert!(!args.contains("--secret-inputs"), "{args}");
     assert_eq!(
         args,
         format!(

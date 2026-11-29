@@ -279,9 +279,10 @@ pub(super) fn request(
                 .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
                 .map(|(_, v)| v.as_str());
             let templated = correlated.text(entry, body, Raw);
+            let in_json = correlated.text(entry, body, crate::correlate::Context::Json);
             if let Some(json) = content_type
                 .filter(|c| says_json(c))
-                .and_then(|_| exact_json(body, &templated))
+                .and_then(|_| exact_json(body, &in_json))
             {
                 // The content type is written with the headers as recorded, so the request sends it unchanged.
                 out.insert("body".into(), json!({ "json": json }));

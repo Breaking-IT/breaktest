@@ -97,12 +97,9 @@ impl Emitter<'_> {
         }
     }
     /// A variable of the user: extracted, or from the profile; a secret, `${__bt_secret.NAME}`,
-    /// as `vu.secret("NAME")`.
+    /// as `vu.secret("NAME")` (encoded as [`crate::SECRET_ENCODINGS`] say).
     pub(super) fn read(&self, key: &str) -> String {
-        match key.strip_prefix(crate::SECRET_PREFIX) {
-            Some(name) => format!("vu.secret({})", quote(name)),
-            None => vars_member(key),
-        }
+        crate::secret_expression(key).unwrap_or_else(|| vars_member(key))
     }
     /// A plan function as the TypeScript that gives the same text, when there is one.
     fn call(&self, name: &str, arguments: &[Vec<Segment>]) -> Option<String> {

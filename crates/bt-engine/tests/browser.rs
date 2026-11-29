@@ -1844,6 +1844,8 @@ fn validation_events_identify_requests_and_show_the_flows_inputs() {
         program
             .params
             .insert("__bt_secret_pw".into(), "s3cret".into());
+        // As Studio's validation asks: with the secrets' values.
+        program.secret_inputs = true;
         let summary = bt_engine::run(
             Arc::new(program),
             &Options::new()
@@ -1970,6 +1972,76 @@ fn validation_events_show_the_pauses_the_flow_asked_for() {
     assert!((2000.0..=3000.0).contains(&ms), "{ms}");
     assert_eq!(pauses[1]["transactionId"], browse["transactionId"]);
     assert!(pauses[1]["startMs"].as_f64().unwrap() >= pauses[0]["startMs"].as_f64().unwrap());
+}
+
+/// A validation's `inputs` event names a secret the flow read; its value is printed only when
+/// the run asks for it (`secret_inputs`, Studio's export), nowhere else in the output.
+#[test]
+fn a_validation_prints_a_secrets_value_only_when_asked() {
+    if let Ok(asked) = std::env::var("BT_BROWSER_EVENTS_CHILD") {
+        let dir = bt_test_support::TestDir::new("validation-secret-inputs");
+        let loaded = plan(
+            &dir,
+            r#"const pw = vu.secret("pw");
+            await vu.transaction("login", () => vu.sleep("1ms"));
+            if (pw.length !== 14) throw new Error("wrong secret");"#,
+            json!({}),
+            json!({"flow": "main", "loops": 1}),
+        );
+        let mut program = bt_engine::compile(&loaded).unwrap();
+        program
+            .params
+            .insert("__bt_secret_pw".into(), "Hunter2-secret".into());
+        program.secret_inputs = asked == "with-values";
+        let summary = bt_engine::run(
+            Arc::new(program),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true),
+        )
+        .unwrap();
+        // The flow read the secret and sent it nowhere.
+        assert_eq!(summary.script_errors, 0);
+        return;
+    }
+    let output = |asked: &str| {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_validation_prints_a_secrets_value_only_when_asked",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("BT_BROWSER_EVENTS_CHILD", asked)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout
+    };
+    let secret_events = |stdout: &str| -> Vec<Value> {
+        stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|e| e["type"] == "inputs" && e["source"] == "secret")
+            .collect()
+    };
+    let plain = output("name-only");
+    assert!(!plain.contains("Hunter2-secret"), "{plain}");
+    let events = secret_events(&plain);
+    assert_eq!(events.len(), 1, "{plain}");
+    assert_eq!(events[0]["name"], "pw");
+    assert!(events[0].get("value").is_none(), "{:#}", events[0]);
+    let asked = output("with-values");
+    let events = secret_events(&asked);
+    assert_eq!(events.len(), 1, "{asked}");
+    assert_eq!(events[0]["value"], "Hunter2-secret");
 }
 
 /// Flow code (after [`REQUESTS`]) whose page opens WebSockets: `ws1` in `connect`, which

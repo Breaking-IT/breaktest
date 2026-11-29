@@ -32,6 +32,9 @@ pub struct Program {
     pub params: std::collections::HashMap<String, String>,
     /// Validation runs skip think time, delays and pacing unless this is set.
     pub think_time: bool,
+    /// A validation's `inputs` event of a secret the flow read carries its value, for Studio's
+    /// "Save as HTTP flow"; without it the event names the secret only.
+    pub secret_inputs: bool,
     /// Print `log.info` of scripts on standard error in every run, not only in validation
     /// runs and with `--verbose`. The Studio sets it to show them.
     pub info_log: bool,
@@ -413,6 +416,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         think_time: false,
+        secret_inputs: false,
         info_log: false,
         csv_sources: if c.csv_sources == 0 {
             0
