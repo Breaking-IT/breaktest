@@ -168,7 +168,7 @@ impl Client {
         let mut connecting = true;
         tokio::time::timeout(remaining, async {
             let mut prior = Duration::ZERO;
-            // A kept-alive connection can have been closed by the server; retry once on a new one.
+            // A kept-alive connection can have been closed by the server; retry on another one.
             let mut attempt = 0;
             let mut force_dedicated = false;
             loop {
@@ -407,14 +407,21 @@ impl Client {
                                 wire,
                             });
                         }
-                        Err(Failure::Stale) if attempt == 1 => {
+                        // Only a reused socket is ever stale, and each try takes one out of
+                        // the pool. After a long pause every idle socket can be dead, so keep
+                        // going until one is alive or a new connection is opened.
+                        Err(Failure::Stale) => {
                             prior += begin.elapsed();
                             continue;
                         }
-                        Err(Failure::Stale) => {
-                            return Err("the server closed the connection".into());
+                        // The server may have acted on the part of the body it received.
+                        Err(Failure::Upload(_)) if request.method.is_idempotent() => {
+                            prior += begin.elapsed();
+                            continue;
                         }
-                        Err(Failure::Error(message)) => return Err(message),
+                        Err(Failure::Upload(message) | Failure::Error(message)) => {
+                            return Err(message);
+                        }
                     }
                 }
                 let (built, sent) = self.build_h2(request, &origin)?;

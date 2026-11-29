@@ -10,6 +10,7 @@
 // as a `ValidationCommand`, and the details of a result it shows it asks the main window for.
 
 import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
+import { bridgeSample } from "./bridge-sample.ts";
 
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -362,11 +363,12 @@ export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
   const from = Math.max(0, all.length - 100);
   const earlier = all.slice(0, from).filter((sample) => !("flow" in sample) && sample.ok === false).slice(-100);
   return [...earlier, ...all.slice(from)].map((sample) => {
-    if ("flow" in sample || (!sample.responseImage?.base64 && !sample.screenshot?.base64)) return sample;
-    const light = { ...sample };
-    if (sample.responseImage?.base64) { const { mimeType, size } = sample.responseImage; light.responseImage = { mimeType, size }; }
-    if (sample.screenshot?.base64) { const { base64: _, ...shot } = sample.screenshot; light.screenshot = shot; }
-    return light;
+    if ("flow" in sample) return sample;
+    // Bodies cut and image and upload bytes left out, as `bridgeSample` says; a screenshot too.
+    const light = bridgeSample(sample);
+    if (!light.screenshot?.base64) return light;
+    const { base64: _, ...shot } = light.screenshot;
+    return { ...light, screenshot: shot };
   });
 }
 

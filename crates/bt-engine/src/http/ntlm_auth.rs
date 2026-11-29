@@ -109,7 +109,7 @@ impl Client {
                 .await
                 .map_err(|error| match error {
                     Failure::Stale => "NTLM connection closed during handshake".into(),
-                    Failure::Error(message) => message,
+                    Failure::Error(message) | Failure::Upload(message) => message,
                 })?;
             sent += reply.sent;
             received += reply.received;
