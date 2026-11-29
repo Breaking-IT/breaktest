@@ -7,6 +7,7 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { bridgeSample } from "./lib/bridge-sample";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
@@ -573,11 +574,8 @@
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
     // The editor bridge needs response text and image metadata, not the image bytes.
-    const samples = validation.samples.slice(-100).map(sample => {
-      if ("flow" in sample || !sample.responseImage?.base64) return sample;
-      const { mimeType, size } = sample.responseImage;
-      return { ...sample, responseImage: { mimeType, size } };
-    });
+    // Nor megabytes of every large body again on each change: the start of one is enough.
+    const samples = validation.samples.slice(-100).map(sample => ("flow" in sample ? sample : bridgeSample(sample)));
     return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {

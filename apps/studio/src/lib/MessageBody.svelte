@@ -1,6 +1,6 @@
 <script lang="ts">
   import { bodyFormat, layOutBody, prettyJson, type Laid } from './format-body';
-  import { htmlPreview, responseViewFormat, type ResponseImage } from './response-view';
+  import { BODY_PAGE, bodyPage, htmlPreview, looksBinary, responseViewFormat, type ResponseImage } from './response-view';
   import ResponseMenu from './ResponseMenu.svelte';
   import { bodySelection, menuHeadSelection, type ResponseActions, type ResponseSelection } from './response-actions';
   import { headerValue } from './recorded';
@@ -15,28 +15,45 @@
     image?: ResponseImage | null;
   } = $props();
   let formatted = $state<{ text: string; laid: Laid | null } | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
-  const format = $derived(!response && body ? bodyFormat(body, headers ?? '') : null);
+  // Binary data is megabytes of noise as text: it is shown only when asked for.
+  let asText = $state(false);
+  const hidden = $derived(!image && !!body && !asText && looksBinary(body));
+  const format = $derived(!response && body && !hidden ? bodyFormat(body, headers ?? '') : null);
+  /** Lets the window paint (a busy label, the click itself) before long work on a large body. */
+  const settle = () => (body && body.length > BODY_PAGE ? new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done))) : Promise.resolve());
   async function toggle() {
-    if (pretty) { pretty = false; return; }
+    if (pretty) { pretty = false; page = 0; return; }
     busy = true; error = '';
-    try { formatted = await layOutBody(body ?? '', headers ?? ''); pretty = true; }
+    await settle();
+    try { formatted = await layOutBody(body ?? '', headers ?? ''); pretty = true; page = 0; }
     catch { error = 'Cannot format this body. It may be incomplete or invalid; the original data is shown.'; }
     finally { busy = false; }
   }
 
   const headText = $derived(headers?.trimEnd() || '');
   const contentType = $derived(headerValue(headText.split(/\r?\n/), 'content-type'));
-  const responseFormat = $derived(response && !image && body ? responseViewFormat(body, contentType) : null);
+  const responseFormat = $derived(response && !image && body && !hidden ? responseViewFormat(body, contentType) : null);
   let view = $state<'text' | 'html' | 'json'>('text');
   let imageFailed = $state(false);
   const viewOption = $derived(responseFormat === 'json' && bodyTruncated ? null : responseFormat);
   const renderedHtml = $derived(view === 'html' && body ? htmlPreview(body) : '');
-  const json = $derived.by(() => {
-    if (view !== 'json' || !body) return null;
-    try { return prettyJson(body); } catch { return null; }
-  });
+  let json = $state.raw<Laid | null>(null);
+  async function show(next: 'text' | 'html' | 'json') {
+    if (next === 'json') {
+      busy = true;
+      await settle();
+      try { json = prettyJson(body ?? ''); } catch { json = null; }
+      busy = false;
+    } else json = null;
+    view = next; page = 0;
+  }
   const imageSrc = $derived(image?.base64 && /^image\/[a-z0-9.+-]+$/i.test(image.mimeType) ? `data:${image.mimeType};base64,${image.base64}` : null);
   const bodyText = $derived(json?.text ?? (pretty ? formatted?.text ?? '' : body || ''));
+  // A large body is on screen one part at a time, so opening it costs the same at any size.
+  let page = $state(0);
+  const part = $derived(bodyPage(bodyText, page));
+  let copied = $state(false);
+  function copyAll() { void navigator.clipboard?.writeText(bodyText).then(() => { copied = true; setTimeout(() => (copied = false), 1500); }).catch(() => {}); }
   let headPre = $state<HTMLPreElement>(), bodyPre = $state<HTMLPreElement>();
   let menu = $state<{ x: number; y: number; selection: ResponseSelection | { part: 'headerName'; name: string } | null; text: string; why?: string } | null>(null);
 
@@ -77,9 +94,11 @@
       if (!selection) why = 'Select text within one header line to add an assertion or an extractor.';
     } else {
       if (!body) return;
-      text = bodyText.slice(start, end);
+      // The block holds one part of the body: its offsets start at that part.
+      const from = part.from + start, to = part.from + end;
+      text = bodyText.slice(from, to);
       // What the selection is in the body as received: checks and extractors work on that.
-      selection = bodySelection(bodyText, body, json ?? (pretty ? formatted?.laid ?? null : null), start, end, contentType, bodyTruncated);
+      selection = bodySelection(bodyText, body, json ?? (pretty ? formatted?.laid ?? null : null), from, to, contentType, bodyTruncated);
       if (!selection) why = 'Only layout is selected.';
     }
     event.preventDefault();
@@ -95,9 +114,9 @@
     <h5>Body</h5>
     {#if viewOption}
       {#if view === 'text'}
-        <button class="ghost" onclick={() => { if (viewOption) view = viewOption; }}>{viewOption === 'html' ? 'HTML View' : 'JSON View'}</button>
+        <button class="ghost" disabled={busy} onclick={() => { if (viewOption) void show(viewOption); }}>{busy ? 'Formatting…' : viewOption === 'html' ? 'HTML View' : 'JSON View'}</button>
       {:else}
-        <button class="ghost" onclick={() => view = 'text'}>Text View</button>
+        <button class="ghost" onclick={() => void show('text')}>Text View</button>
       {/if}
     {:else if format}
       <button class="ghost" disabled={busy} aria-pressed={pretty} onclick={toggle}>{busy ? 'Formatting…' : pretty ? 'Show raw' : 'Pretty print'}</button>
@@ -112,11 +131,26 @@
     {/if}
   {:else if renderedHtml}
     <iframe title="HTML response" sandbox="" srcdoc={renderedHtml}></iframe>
+  {:else if hidden}
+    <div class="binary">
+      <span>Binary data{contentType ? ` (${contentType.split(';', 1)[0].trim()})` : ''}. It is not shown as text.</span>
+      <button class="ghost" onclick={() => (asText = true)}>Show as text</button>
+    </div>
   {:else}
     {#if view === 'json' && !json}<p role="alert">This JSON could not be formatted.</p>{/if}
-    <pre class="body" bind:this={bodyPre}>{bodyText || 'No body captured.'}</pre>
+    {#if part.pages > 1}
+      <div class="pager" role="group" aria-label="Parts of the body">
+        <span>Part {part.from / BODY_PAGE + 1} of {part.pages} · {bodyText.length.toLocaleString()} characters</span>
+        <button class="ghost" disabled={part.from === 0} onclick={() => (page = 0)}>First</button>
+        <button class="ghost" disabled={part.from === 0} onclick={() => (page = part.from / BODY_PAGE - 1)}>Previous</button>
+        <button class="ghost" disabled={part.from / BODY_PAGE + 1 >= part.pages} onclick={() => (page = part.from / BODY_PAGE + 1)}>Next</button>
+        <button class="ghost" disabled={part.from / BODY_PAGE + 1 >= part.pages} onclick={() => (page = part.pages - 1)}>Last</button>
+        <button class="ghost" onclick={copyAll} title="Copy the whole body, every part of it">{copied ? 'Copied' : 'Copy all'}</button>
+      </div>
+    {/if}
+    <pre class="body" bind:this={bodyPre}>{part.text || 'No body captured.'}</pre>
   {/if}
-  {#if actions}<p class="hint dim">Select text {image || renderedHtml ? 'in a header' : 'in a header or the body'} and right-click to add an assertion or an extractor.</p>{/if}
+  {#if actions && !hidden}<p class="hint dim">Select text {image || renderedHtml ? 'in a header' : 'in a header or the body'} and right-click to add an assertion or an extractor.</p>{/if}
 </section>
 {#if menu && actions}<ResponseMenu {...menu} {actions} onClose={() => (menu = null)} />{/if}
 <style>
@@ -129,4 +163,8 @@
   iframe { display:block; width:100%; height:35vh; border:1px solid var(--line); border-radius:6px; background:white; }
   p { color:var(--warn); font-size:12px; }
   p.hint { color:var(--dim); font-size:11px; margin:6px 0 0; }
+  .binary, .pager { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--dim); font-size:12px; }
+  .binary { padding:12px; border:1px solid var(--line); border-radius:6px; background:var(--bg); justify-content:space-between; }
+  .pager { margin:0 0 6px; }
+  .pager span { margin-right:auto; }
 </style>
