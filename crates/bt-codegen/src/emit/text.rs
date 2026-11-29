@@ -97,7 +97,7 @@ impl Emitter<'_> {
         }
     }
     /// A variable of the user: extracted, or from the profile; a secret, `${__bt_secret.NAME}`,
-    /// as `vu.secret("NAME")` (encoded as [`crate::SECRET_ENCODINGS`] say).
+    /// as `vu.secret("NAME")` (encoded as [`crate::secret_variable`] says).
     pub(super) fn read(&self, key: &str) -> String {
         crate::secret_expression(key).unwrap_or_else(|| vars_member(key))
     }

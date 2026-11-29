@@ -342,8 +342,17 @@ fn read(name: &str) -> String {
     })
 }
 
-/// `cookies.set({ name, value, domain, path, secure? });`, `value` being TypeScript.
+/// `cookies.set({ name, value, domain, path, secure? });`, `value` being TypeScript, or
+/// `cookies.delete({ name, domain, path });` for a cookie the page removed.
 pub(super) fn cookie_call(cookie: &super::ScriptCookie, value: &str) -> String {
+    if cookie.removed {
+        return format!(
+            "cookies.delete({{ name: {}, domain: {}, path: {} }});",
+            quote(&cookie.name),
+            quote(&cookie.domain),
+            quote(&cookie.path)
+        );
+    }
     let secure = if cookie.secure { ", secure: true" } else { "" };
     format!(
         "cookies.set({{ name: {}, value: {value}, domain: {}, path: {}{secure} }});",
@@ -385,28 +394,29 @@ pub(super) fn stream_field(key: &str, value: &Value, chosen: &[&Proposal]) -> St
                 .filter_map(|b| b.as_u64().map(|b| b as u8))
                 .collect();
             // Each token of a chosen secret, with the TypeScript that reads the secret encoded so.
-            let secrets: Vec<(String, String)> = chosen
+            // Each token of a chosen secret, with the TypeScript that reads the secret encoded so.
+            let secrets: Vec<(&str, &str)> = chosen
                 .iter()
                 .filter(|p| p.input == Some("secret"))
-                .flat_map(|p| replaced(p))
-                .map(|(token, template, _)| {
-                    (
-                        token,
-                        read(template.trim_start_matches("${").trim_end_matches('}')),
-                    )
-                })
+                .map(|p| (p.value.as_str(), p.variable.as_str()))
                 .collect();
             let mut parts = Vec::new();
             let (mut start, mut i) = (0, 0);
             while i < bytes.len() {
-                match secrets
-                    .iter()
-                    .find(|(token, _)| bytes[i..].starts_with(token.as_bytes()))
-                {
-                    Some((token, secret)) => {
+                let found = secrets.iter().find_map(|(base, name)| {
+                    let rest = bytes[i..].strip_prefix(base.as_bytes())?;
+                    let end = rest.windows(2).position(|w| w == b"__")?;
+                    let kind = std::str::from_utf8(&rest[..end]).ok()?;
+                    Some((
+                        base.len() + end + 2,
+                        read(&bt_codegen::secret_variable(kind, name)),
+                    ))
+                });
+                match found {
+                    Some((length, secret)) => {
                         parts.push(format!("...{}", list(&bytes[start..i])));
                         parts.push(format!("...new TextEncoder().encode({secret})"));
-                        i += token.len();
+                        i += length;
                         start = i;
                     }
                     None => i += 1,
@@ -483,12 +493,12 @@ pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
                     if !text.contains(base) {
                         continue;
                     }
-                    for (kind, prefix) in bt_codegen::SECRET_ENCODINGS {
-                        let token = format!("{base}{kind}__");
-                        if !text.contains(&token) {
-                            continue;
-                        }
-                        let variable = format!("{prefix}{name}");
+                    let tokens: Vec<(String, String)> = crate::correlate::secret_tokens(text, base)
+                        .into_iter()
+                        .map(|(token, kind)| (token.to_owned(), kind.to_owned()))
+                        .collect();
+                    for (token, kind) in tokens {
+                        let variable = bt_codegen::secret_variable(&kind, name);
                         let with = match place {
                             Place::Name => format!("{{secret {name}}}"),
                             Place::Script => format!("\" + {} + \"", read(&variable)),
@@ -592,16 +602,15 @@ pub(super) fn prefer(inputs: &[&Proposal], correlations: &mut Vec<Proposal>) {
 /// the value of other input data with its variable.
 fn replaced(proposal: &Proposal) -> Vec<(String, String, bool)> {
     match proposal.input {
-        Some("secret") => bt_codegen::SECRET_ENCODINGS
-            .iter()
-            .map(|(kind, prefix)| {
-                (
-                    format!("{}{kind}__", proposal.value),
-                    format!("${{{prefix}{}}}", proposal.variable),
-                    true,
-                )
-            })
-            .collect(),
+        // The token base: `Applied::substitute` reads each token's kind where it is.
+        Some("secret") => vec![(
+            proposal.value.clone(),
+            format!(
+                "${{{}}}",
+                bt_codegen::secret_variable("raw", &proposal.variable)
+            ),
+            true,
+        )],
         _ => vec![(
             proposal.value.clone(),
             format!("${{{}}}", proposal.variable),

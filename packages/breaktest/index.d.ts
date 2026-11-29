@@ -178,6 +178,8 @@ declare module "breaktest" {
         get(name: string, url?: string): string | undefined;
         /** Add a cookie, or replace the one with the same name, domain and path. */
         set(cookie: CookieInit): void;
+        /** Remove the cookie with this name, domain and path (default "/"). */
+        delete(cookie: Pick<CookieInit, "name" | "domain" | "path">): void;
         /** Remove every cookie. */
         clear(): void;
     }

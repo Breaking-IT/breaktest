@@ -341,6 +341,10 @@ check(vu.cookies.get("session", "http://127.0.0.1/any") === "s3cr3t", "cookie fo
 check(vu.cookies.get("session", "http://elsewhere.example/") === undefined, "not for another host");
 vu.cookies.set({ name: "token", value: "t1", domain: "127.0.0.1" });
 vu.cookies.set({ name: "admin", value: "x", domain: "127.0.0.1", path: "/admin" });
+vu.cookies.set({ name: "gone", value: "g", domain: "127.0.0.1" });
+cookies.delete({ name: "gone", domain: "127.0.0.1" });
+cookies.delete({ name: "admin", domain: "127.0.0.1" });
+check(cookies.get("admin") === "x", "another path is another cookie");
 await vu.get('/with');
 vu.cookies.clear();
 await vu.get('/without');
@@ -352,7 +356,8 @@ check(cookies.get("session") === undefined, "the global cookies are the same jar
     assert!(
         seen[1].1.contains("session=s3cr3t")
             && seen[1].1.contains("token=t1")
-            && !seen[1].1.contains("admin"),
+            && !seen[1].1.contains("admin")
+            && !seen[1].1.contains("gone"),
         "{:?}",
         seen[1]
     );

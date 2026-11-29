@@ -269,6 +269,14 @@ impl Client {
         taken
     }
 
+    /// Removes the cookie with this name, domain and path, host-only or not.
+    pub fn script_delete_cookie(&self, name: &str, domain: &str, path: &str) {
+        let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+        self.cookies
+            .borrow_mut()
+            .retain(|c| !(c.name == name && c.domain == domain && c.path == path));
+    }
+
     pub fn script_clear_cookies(&self) {
         self.cookies.borrow_mut().clear();
     }

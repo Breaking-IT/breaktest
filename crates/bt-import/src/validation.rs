@@ -15,14 +15,18 @@
 //!   named `<name> (continued)`, and a note says so. Nesting itself is not rebuilt.
 //! - `log._breaktest`: `source: "validation"`, `flowId`, `flowName`, `inputs` (profile
 //!   variables, data-file rows with the transaction of their read, and secrets) and `notes`.
-//!   Every secret value is replaced in every captured text of the HAR (URLs, header values,
-//!   bodies, messages, cookie and input values; never names, markers or the bindings), raw,
-//!   percent-encoded in any way, form-, JSON- and HTML-encoded and inside base64 bodies, base64
-//!   header values and `Basic` credentials, by a token `<base><kind>__`: the base
-//!   (`__bt_<nonce>_<n>_`, the nonce made of the events, so captured text cannot hold one) is
-//!   the secret's `token` in `inputs`, the kind (`raw`, `url`, `form`, `json`, `html`) how the
-//!   browser had encoded it. The import reads the secret encoded the same way where a token is.
-//!   A validation that does not give a secret's value is not converted.
+//!   Every secret value is replaced in every captured text of the HAR (URLs, header and query
+//!   values, bodies, messages, cookies, input values, the server's address), raw, percent-,
+//!   JSON- or HTML-encoded however it was spelled, and inside base64 bodies, base64 header
+//!   values and `Basic` credentials, by a token `<base><kind>__`: the base (`__bt_<nonce>_<n>_`,
+//!   the nonce made of the events, so captured text cannot hold one) is the secret's `token` in
+//!   `inputs`, the kind (`raw`, or `url`/`json`/`html` with the characters spelled otherwise
+//!   than the canonical encoder does) how the browser had written it, so the import writes it
+//!   the same way. Names and labels (the flow's, transactions', requests' in notes, data files',
+//!   header names, cookie names, domains and paths, error texts) name the secret instead,
+//!   `{secret NAME}`, and are never replayed with it. Ids, kinds, methods, statuses, the
+//!   protocol and binding names are structure and are left as they are. A validation that does
+//!   not give a secret's value is not converted.
 //!
 //! - The flow's pauses: a validation skips `vu.sleep` and prints a `pause` event instead. Every
 //!   time after a skipped pause moves on by its `ms`, so the HAR looks as if the validation had
@@ -236,35 +240,20 @@ struct Transaction {
 type Marker = (String, String, bool, bool);
 
 /// Secret values and their tokens, replaced in every captured text of the HAR, wherever they
-/// are. A secret's token is `<base><kind>__`, `kind` saying how the browser sent it: `raw`,
-/// `url` (percent-encoded), `form` (form-encoded, space as `+`), `json` (JSON-escaped) or
-/// `html` (HTML-escaped), so the import can encode the secret the same way where it was.
+/// are. A secret's token is `<base><kind>__`, `kind` saying how the browser sent it: `raw`, or
+/// an encoding (`url`, `json`, `html`) with the characters it spelled otherwise than the
+/// canonical encoder does (`bt_codegen::secret_variable`), so the import can write the secret
+/// exactly as it was spelled there.
 struct Secrets {
-    /// Each value with its token base, the longest value first.
-    values: Vec<(String, String)>,
-    /// Each form of each value with its token, the longest form first.
-    forms: Vec<(String, String)>,
+    /// Each value with its token base and the secret's name, the longest value first.
+    values: Vec<(String, String, String)>,
 }
 
-/// `text` percent-encoded, keeping the bytes `keep` names as they are and writing a space as
-/// `space`.
-fn percent_encode(text: &str, keep: &[u8], space: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || keep.contains(&byte) {
-            out.push(byte as char);
-        } else if byte == b' ' {
-            out.push_str(space);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+/// A decoder: the decoded bytes of a text, each with the span of the text it came from.
+type Decoded = (Vec<u8>, Vec<(usize, usize)>);
 
-/// Percent-decoded bytes of `text` (with `+` as a space when `plus`), each with the span of
-/// `text` it came from.
-fn decode_map(text: &str, plus: bool) -> (Vec<u8>, Vec<(usize, usize)>) {
+/// Percent-decoded bytes of `text`, with `+` as a space when `plus`.
+fn decode_url(text: &str, plus: bool) -> Decoded {
     let bytes = text.as_bytes();
     let (mut out, mut from) = (
         Vec::with_capacity(bytes.len()),
@@ -296,17 +285,164 @@ fn decode_map(text: &str, plus: bool) -> (Vec<u8>, Vec<(usize, usize)>) {
     (out, from)
 }
 
-fn html_escape(value: &str, apostrophe: bool) -> String {
-    let escaped = value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;");
-    if apostrophe {
-        escaped.replace('\'', "&#39;")
-    } else {
-        escaped
+/// Pushes `c`'s UTF-8 bytes, each from `span`.
+fn push_char(out: &mut Decoded, c: char, span: (usize, usize)) {
+    let mut buffer = [0; 4];
+    for byte in c.encode_utf8(&mut buffer).bytes() {
+        out.0.push(byte);
+        out.1.push(span);
     }
+}
+
+/// The JSON string escapes of `text` decoded (`\"`, `\/`, `\n`, `\uXXXX` with surrogate pairs).
+fn decode_json(text: &str) -> Decoded {
+    let mut out: Decoded = (
+        Vec::with_capacity(text.len()),
+        Vec::with_capacity(text.len()),
+    );
+    let hex = |at: usize| {
+        text.get(at..at + 4)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+    };
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let c = rest.chars().next().expect("text left");
+        if c == '\\' {
+            let simple = match rest[1..].chars().next() {
+                Some('"') => Some('"'),
+                Some('\\') => Some('\\'),
+                Some('/') => Some('/'),
+                Some('b') => Some('\u{8}'),
+                Some('f') => Some('\u{c}'),
+                Some('n') => Some('\n'),
+                Some('r') => Some('\r'),
+                Some('t') => Some('\t'),
+                _ => None,
+            };
+            if let Some(decoded) = simple {
+                push_char(&mut out, decoded, (i, i + 2));
+                i += 2;
+                continue;
+            }
+            if rest[1..].starts_with('u')
+                && let Some(high) = hex(i + 2)
+            {
+                // A surrogate pair is one character from two escapes.
+                if (0xD800..0xDC00).contains(&high)
+                    && text[i + 6..].starts_with("\\u")
+                    && let Some(low) = hex(i + 8).filter(|l| (0xDC00..0xE000).contains(l))
+                    && let Some(decoded) =
+                        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+                {
+                    push_char(&mut out, decoded, (i, i + 12));
+                    i += 12;
+                    continue;
+                }
+                if let Some(decoded) = char::from_u32(high) {
+                    push_char(&mut out, decoded, (i, i + 6));
+                    i += 6;
+                    continue;
+                }
+            }
+        }
+        push_char(&mut out, c, (i, i + c.len_utf8()));
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// The HTML character references of `text` decoded (the entities of `& < > " '`, and
+/// numeric ones).
+fn decode_html(text: &str) -> Decoded {
+    let mut out: Decoded = (
+        Vec::with_capacity(text.len()),
+        Vec::with_capacity(text.len()),
+    );
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let c = rest.chars().next().expect("text left");
+        if c == '&'
+            && let Some(end) = rest[..rest.len().min(12)].find(';')
+        {
+            let entity = &rest[1..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                    .map(|h| u32::from_str_radix(h, 16).ok())
+                    .unwrap_or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
+                    .and_then(char::from_u32),
+            };
+            if let Some(decoded) = decoded {
+                push_char(&mut out, decoded, (i, i + end + 1));
+                i += end + 1;
+                continue;
+            }
+        }
+        push_char(&mut out, c, (i, i + c.len_utf8()));
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// `c` as the canonical encoder of `encoding` writes it: `encodeURIComponent`,
+/// `JSON.stringify`, or `& < > "` as entities.
+fn canonical(encoding: &str, c: char) -> String {
+    match encoding {
+        "url" => {
+            if c.is_ascii_alphanumeric() || "-_.!~*'()".contains(c) {
+                c.to_string()
+            } else {
+                let mut buffer = [0; 4];
+                c.encode_utf8(&mut buffer)
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect()
+            }
+        }
+        "json" => {
+            let quoted = serde_json::to_string(&c.to_string()).unwrap_or_default();
+            quoted[1..quoted.len() - 1].to_owned()
+        }
+        _ => match c {
+            '&' => "&amp;".into(),
+            '<' => "&lt;".into(),
+            '>' => "&gt;".into(),
+            '"' => "&quot;".into(),
+            c => c.to_string(),
+        },
+    }
+}
+
+/// The kind of a recorded spelling of `value` in `encoding`: the encoding, and the characters
+/// spelled otherwise than its canonical encoder does, as `<encoding>-<hex of [canonical,
+/// recorded] pairs>`. `starts[i]` and `ends[i]` are the span of `value`'s i-th byte in `text`.
+fn kind(encoding: &str, value: &str, text: &str, spans: &[(usize, usize)]) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut at = 0;
+    for c in value.chars() {
+        let n = c.len_utf8();
+        let recorded = &text[spans[at].0..spans[at + n - 1].1];
+        let written = canonical(encoding, c);
+        if recorded != written && !pairs.iter().any(|(w, _)| *w == written) {
+            pairs.push((written, recorded.to_owned()));
+        }
+        at += n;
+    }
+    if pairs.is_empty() {
+        return encoding.to_owned();
+    }
+    let json = serde_json::to_string(&pairs).unwrap_or_default();
+    let hex: String = json.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("{encoding}-{hex}")
 }
 
 /// A piece of scrubbed text, and whether it is a token the scrubber put in.
@@ -314,55 +450,24 @@ type Piece = (String, bool);
 
 impl Secrets {
     fn new(secrets: &[(String, String, String)]) -> Secrets {
-        let mut forms: Vec<(String, String)> = Vec::new();
-        let mut values = Vec::new();
-        for (_, value, base) in secrets {
-            if value.is_empty() {
-                continue;
-            }
-            values.push((value.clone(), base.clone()));
-            let json = serde_json::to_string(value).unwrap_or_default();
-            let unreserved = percent_encode(value, b"-._~", "%20");
-            // `URLSearchParams` and form submissions; `encodeURIComponent`.
-            let form = percent_encode(value, b"*-._", "+");
-            let component = percent_encode(value, b"-_.!~*'()", "%20");
-            let mut add = |text: String, kind: &str| {
-                let kind = if text == *value { "raw" } else { kind };
-                if !forms.iter().any(|(f, _)| *f == text) {
-                    forms.push((text, format!("{base}{kind}__")));
-                }
-            };
-            add(value.clone(), "raw");
-            add(json[1..json.len() - 1].to_owned(), "json");
-            add(html_escape(value, false), "html");
-            add(html_escape(value, true), "html");
-            for encoded in [unreserved, form, component] {
-                for text in [encoded.clone(), lower_hex(&encoded)] {
-                    let kind = if value.contains(' ') && text.contains('+') {
-                        "form"
-                    } else {
-                        "url"
-                    };
-                    add(text.clone(), kind);
-                    if value.contains(' ') && !text.contains('+') {
-                        add(text.replace("%20", "+"), "form");
-                    }
-                }
-            }
-        }
-        forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
-        values.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
-        Secrets { values, forms }
+        let mut values: Vec<(String, String, String)> = secrets
+            .iter()
+            .filter(|(_, value, _)| !value.is_empty())
+            .map(|(name, value, base)| (value.clone(), base.clone(), name.clone()))
+            .collect();
+        values.sort_by_key(|(value, _, _)| std::cmp::Reverse(value.len()));
+        Secrets { values }
     }
 
-    /// `text` with every secret replaced by its token: each listed form of it, then each span
-    /// that percent-decodes (with and without `+` as a space) to it, however it was encoded.
-    /// What the scrubber put in is never looked at again; nothing in `text` is trusted.
+    /// `text` with every secret replaced by its token: each occurrence as it is, then each span
+    /// that percent-decodes (with and without `+` as a space), JSON-unescapes or HTML-unescapes
+    /// to it, however it was spelled. What the scrubber put in is never looked at again;
+    /// nothing in `text` is trusted.
     fn scrub(&self, text: &str) -> String {
         if self.values.is_empty() {
             return text.to_owned();
         }
-        let mut pieces: Vec<Piece> = self.scrub_forms(text);
+        let mut pieces: Vec<Piece> = self.scrub_raw(text);
         loop {
             let mut changed = false;
             let mut next = Vec::with_capacity(pieces.len());
@@ -383,19 +488,35 @@ impl Secrets {
         pieces.into_iter().map(|(piece, _)| piece).collect()
     }
 
-    fn scrub_forms(&self, text: &str) -> Vec<Piece> {
+    /// `text` as a label (a transaction or flow name, a note): every secret in it named,
+    /// `{secret NAME}`, as no token is replayed there.
+    fn label(&self, text: &str) -> String {
+        let mut out = self.scrub(text);
+        for (_, base, name) in &self.values {
+            let tokens: Vec<String> = crate::correlate::secret_tokens(&out, base)
+                .into_iter()
+                .map(|(token, _)| token.to_owned())
+                .collect();
+            for token in tokens {
+                out = out.replace(&token, &format!("{{secret {name}}}"));
+            }
+        }
+        out
+    }
+
+    fn scrub_raw(&self, text: &str) -> Vec<Piece> {
         let mut pieces = Vec::new();
         let mut kept = String::new();
         let mut i = 0;
         'scan: while i < text.len() {
             let rest = &text[i..];
-            for (form, token) in &self.forms {
-                if rest.starts_with(form.as_str()) {
+            for (value, base, _) in &self.values {
+                if rest.starts_with(value.as_str()) {
                     if !kept.is_empty() {
                         pieces.push((std::mem::take(&mut kept), false));
                     }
-                    pieces.push((token.clone(), true));
-                    i += form.len();
+                    pieces.push((format!("{base}raw__"), true));
+                    i += value.len();
                     continue 'scan;
                 }
             }
@@ -411,31 +532,39 @@ impl Secrets {
 
     /// `text` split around its first encoded occurrence of a secret, if it has one.
     fn scrub_decoded(&self, text: &str) -> Option<Vec<Piece>> {
-        if !text.contains(['%', '+']) {
-            return None;
-        }
-        for plus in [false, true] {
-            let (bytes, from) = decode_map(text, plus);
-            for (value, base) in &self.values {
+        let decoders: [(&str, fn(&str) -> Decoded, &[char]); 4] = [
+            ("url", |t| decode_url(t, false), &['%']),
+            ("url", |t| decode_url(t, true), &['%', '+']),
+            ("json", decode_json, &['\\']),
+            ("html", decode_html, &['&']),
+        ];
+        for (encoding, decode, marks) in decoders {
+            if !text.contains(marks) {
+                continue;
+            }
+            let (bytes, from) = decode(text);
+            for (value, base, _) in &self.values {
                 let needle = value.as_bytes();
+                if needle.len() > bytes.len() {
+                    continue;
+                }
                 for found in bytes
                     .windows(needle.len())
                     .enumerate()
                     .filter(|(_, w)| *w == needle)
                     .map(|(at, _)| at)
                 {
-                    let (start, end) = (from[found].0, from[found + needle.len() - 1].1);
-                    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                    let spans = &from[found..found + needle.len()];
+                    let (start, end) = (spans[0].0, spans[needle.len() - 1].1);
+                    // A character from part of an escape is no occurrence.
+                    if (found > 0 && from[found - 1] == spans[0])
+                        || from.get(found + needle.len()) == Some(&spans[needle.len() - 1])
+                        || !text.is_char_boundary(start)
+                        || !text.is_char_boundary(end)
+                    {
                         continue;
                     }
-                    let span = &text[start..end];
-                    let kind = if plus && span.contains('+') && value.contains(' ') {
-                        "form"
-                    } else if span == value {
-                        "raw"
-                    } else {
-                        "url"
-                    };
+                    let kind = kind(encoding, value, text, spans);
                     let mut out = Vec::new();
                     if start > 0 {
                         out.push((text[..start].to_owned(), false));
@@ -469,8 +598,9 @@ impl Secrets {
             }
             Err(error) => {
                 let mut bytes = error.into_bytes();
-                for (form, token) in &self.forms {
-                    bytes = replace_bytes(&bytes, form.as_bytes(), token.as_bytes());
+                for (value, base, _) in &self.values {
+                    bytes =
+                        replace_bytes(&bytes, value.as_bytes(), format!("{base}raw__").as_bytes());
                 }
                 engine.encode(bytes)
             }
@@ -497,8 +627,9 @@ impl Secrets {
         }
     }
 
-    /// The captured parts of a HAR entry: URLs, header values, query names and values, bodies,
-    /// messages and cookie values. Its structure (methods, header names, markers, kinds) stays.
+    /// The captured parts of a HAR entry: URLs, header names and values, query names and values,
+    /// bodies, messages, the server's address and cookies. Its structure (methods, statuses,
+    /// kinds, request ids, markers' ids) stays; the markers' names are labels already.
     fn scrub_entry(&self, entry: &mut Value) {
         if self.values.is_empty() {
             return;
@@ -512,6 +643,10 @@ impl Secrets {
             if let Some(value) = entry.pointer_mut(path) {
                 self.text(value);
             }
+        }
+        // No token is replayed in a header name or as the server's address: they are labels.
+        if let Some(Value::String(address)) = entry.get_mut("serverIPAddress") {
+            *address = self.label(address);
         }
         for (path, header) in [
             ("/request/headers", true),
@@ -531,8 +666,12 @@ impl Secrets {
                         self.scrub(value)
                     });
                 }
-                if !header && let Some(name) = pair.get_mut("name") {
-                    self.text(name);
+                if let Some(Value::String(name)) = pair.get_mut("name") {
+                    *name = if header {
+                        self.label(name)
+                    } else {
+                        self.scrub(name)
+                    };
                 }
             }
         }
@@ -573,20 +712,13 @@ impl Secrets {
             if let Some(value) = cookie.get_mut("value") {
                 self.text(value);
             }
+            for key in ["name", "domain", "path"] {
+                if let Some(Value::String(text)) = cookie.get_mut(key) {
+                    *text = self.label(text);
+                }
+            }
         }
     }
-}
-
-fn lower_hex(encoded: &str) -> String {
-    let mut out = String::with_capacity(encoded.len());
-    let mut chars = encoded.chars();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '%' {
-            out.extend(chars.by_ref().take(2).map(|h| h.to_ascii_lowercase()));
-        }
-    }
-    out
 }
 
 fn replace_bytes(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
@@ -764,7 +896,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         if event["status"].as_u64().unwrap_or(0) == 0 {
             let name = text(&event["name"]).or(&text(&event["url"]));
             failed.push(
-                scrubber.scrub(&match event["error"].as_str().filter(|e| !e.is_empty()) {
+                scrubber.label(&match event["error"].as_str().filter(|e| !e.is_empty()) {
                     Some(error) => format!("{name} ({error})"),
                     None => name,
                 }),
@@ -793,7 +925,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
             transactions.insert(
                 id.to_owned(),
                 Transaction {
-                    name: text(&event["name"]),
+                    name: scrubber.label(&text(&event["name"])),
                     start,
                     end: shift(
                         event["startMs"].as_f64().unwrap_or(0.0)
@@ -807,7 +939,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         if let Some(id) = event["transactionId"].as_str().filter(|id| !id.is_empty()) {
             let end = start_of(event) + total_of(event);
             let transaction = transactions.entry(id.to_owned()).or_insert(Transaction {
-                name: text(&event["transaction"]),
+                name: scrubber.label(&text(&event["transaction"])),
                 start: event["transactionStartMs"]
                     .as_f64()
                     .map_or(start_of(event), shift),
@@ -817,6 +949,16 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
                 transaction.end = transaction.end.max(end);
             }
         }
+    }
+    let mut secret_names: Vec<String> = transactions
+        .values()
+        .filter(|t| t.name.contains("{secret "))
+        .map(|t| format!("\"{}\"", t.name))
+        .collect();
+    secret_names.sort();
+    secret_names.dedup();
+    if !secret_names.is_empty() {
+        notes.push(format!("the name of transaction(s) {} held a secret: a result name never shows one, so it says which secret instead", secret_names.join(", ")));
     }
     let transaction_name = |id: &str| {
         transactions
@@ -967,6 +1109,10 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
             }
             Some("data") => {
                 let at = start_of(event);
+                let file = scrubber.label(&text(&event["file"]));
+                if file != text(&event["file"]) {
+                    notes.push(format!("the name of a data file the flow read holds a secret, so the HTTP flow reads `{file}`: give it the file's name"));
+                }
                 let (transaction_id, transaction_name) =
                     match event["transactionId"].as_str().filter(|id| !id.is_empty()) {
                         Some(id) => run_at(id, at),
@@ -981,8 +1127,19 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
                     };
                 inputs.push(json!({
                     "source": "data",
-                    "file": text(&event["file"]),
-                    "options": event["options"].as_object().cloned().unwrap_or_default(),
+                    "file": file,
+                    "options": event["options"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(key, value)| {
+                            let value = match value {
+                                Value::String(text) => json!(scrubber.label(text)),
+                                other => other.clone(),
+                            };
+                            (key.clone(), value)
+                        })
+                        .collect::<Map<String, Value>>(),
                     "transactionId": transaction_id,
                     "transactionName": transaction_name,
                     "startedDateTime": iso(offset + at),
@@ -1034,7 +1191,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         .enumerate()
         .map(|(position, (&event, marker))| {
             if event["requestBodyTruncated"] == true {
-                cut.push(scrubber.scrub(&text(&event["name"])));
+                cut.push(scrubber.label(&text(&event["name"])));
             }
             let mut node = entry(
                 event,
@@ -1071,7 +1228,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
             "_breaktest": {
                 "source": "validation",
                 "flowId": chosen.id,
-                "flowName": chosen.name,
+                "flowName": scrubber.label(&chosen.name),
                 "inputs": inputs,
                 "thinkTime": think_time,
                 "notes": notes,
@@ -1111,9 +1268,75 @@ fn script_cookies(requests: &[&Value]) -> HashMap<usize, Vec<Value>> {
     let mut served: Vec<(String, String, String)> = Vec::new();
     // The value each cookie (name, domain, path) has in the flow so far.
     let mut current: HashMap<(String, String, String), String> = HashMap::new();
+    // Cookies a request's cookie list named (not `HttpOnly`): whether `Secure`, and the hosts
+    // that sent them.
+    let mut known: HashMap<(String, String, String), (bool, std::collections::BTreeSet<String>)> =
+        HashMap::new();
     for (position, &event) in requests.iter().enumerate() {
         let url = text(&event["url"]);
         let host = crate::har::host_of(&url);
+        // A cookie that applies to this request and was sent by its host before, but is not
+        // sent now and no response removed it: the page's script removed it.
+        if let Some(list) = event["cookies"].as_array() {
+            let https = url.starts_with("https:") || url.starts_with("wss:");
+            let path = url
+                .split_once("://")
+                .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+                .unwrap_or("/")
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("/");
+            let sent: Vec<(&str, String, String)> = list
+                .iter()
+                .filter_map(|c| {
+                    Some((
+                        c["name"].as_str()?,
+                        text(&c["domain"])
+                            .trim_start_matches('.')
+                            .to_owned()
+                            .or(&host),
+                        c["path"].as_str().unwrap_or("/").to_owned(),
+                    ))
+                })
+                .collect();
+            let mut removed: Vec<(String, String, String)> = known
+                .iter()
+                .filter(|((name, domain, cookie_path), (secure, hosts))| {
+                    hosts.contains(&host)
+                        && domain_matches(&host, domain)
+                        && path_matches(path, cookie_path)
+                        && (!secure || https)
+                        && !sent
+                            .iter()
+                            .any(|(n, d, p)| n == name && d == domain && p == cookie_path)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            removed.sort();
+            for key in removed {
+                known.remove(&key);
+                current.remove(&key);
+                let (name, domain, path) = key;
+                out.entry(position)
+                    .or_default()
+                    .push(json!({ "name": name, "domain": domain, "path": path, "removed": true }));
+            }
+            for c in list.iter().filter(|c| c["httpOnly"] != true) {
+                if let Some(name) = c["name"].as_str() {
+                    let key = (
+                        name.to_owned(),
+                        text(&c["domain"])
+                            .trim_start_matches('.')
+                            .to_owned()
+                            .or(&host),
+                        c["path"].as_str().unwrap_or("/").to_owned(),
+                    );
+                    let entry = known.entry(key).or_default();
+                    entry.0 = c["secure"] == true;
+                    entry.1.insert(host.clone());
+                }
+            }
+        }
         let (_, sent) = headers(event["requestHeaders"].as_str().unwrap_or(""));
         let mut values = cookie_pairs(&sent);
         let listed: Vec<(String, String, String, String, bool)> = match event["cookies"].as_array()
@@ -1175,15 +1398,82 @@ fn script_cookies(requests: &[&Value]) -> HashMap<usize, Vec<Value>> {
         {
             let pair = set.split(';').next().unwrap_or("");
             if let Some((name, value)) = pair.split_once('=') {
-                served.push((
-                    name.trim().to_owned(),
-                    value.trim().to_owned(),
-                    host.clone(),
-                ));
+                let name = name.trim().to_owned();
+                // A removal the HTTP client replays from the same `Set-Cookie` itself.
+                if expired(set, event["startEpochMs"].as_f64()) {
+                    known.retain(|(n, d, _), _| !(*n == name && domain_matches(&host, d)));
+                    current.retain(|(n, d, _), _| !(*n == name && domain_matches(&host, d)));
+                    continue;
+                }
+                served.push((name, value.trim().to_owned(), host.clone()));
             }
         }
     }
     out
+}
+
+/// Whether a request to `path` sends a cookie of `cookie_path` (RFC 6265 5.1.4).
+fn path_matches(path: &str, cookie_path: &str) -> bool {
+    path == cookie_path
+        || (path.starts_with(cookie_path)
+            && (cookie_path.ends_with('/') || path[cookie_path.len()..].starts_with('/')))
+}
+
+/// Whether a `Set-Cookie` removes its cookie: `Max-Age` of zero or less, or an `Expires` before
+/// `now` (milliseconds since the epoch; a date before 2000 when it is not known).
+fn expired(set: &str, now: Option<f64>) -> bool {
+    let mut expires = None;
+    for attribute in set.split(';').skip(1) {
+        let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+        match key.trim().to_ascii_lowercase().as_str() {
+            "max-age" => return value.trim().parse::<i64>().is_ok_and(|age| age <= 0),
+            "expires" => expires = http_date(value.trim()),
+            _ => {}
+        }
+    }
+    expires.is_some_and(|at| at < now.unwrap_or(946_684_800_000.0))
+}
+
+/// An HTTP date (`Thu, 01 Jan 1970 00:00:00 GMT`, also with `-` between the date's parts) in
+/// milliseconds since the epoch.
+fn http_date(text: &str) -> Option<f64> {
+    let words: Vec<&str> = text
+        .split([' ', '-', ','])
+        .filter(|w| !w.is_empty())
+        .collect();
+    let at = words
+        .iter()
+        .position(|w| w.bytes().all(|b| b.is_ascii_digit()))?;
+    let day: i64 = words.get(at)?.parse().ok()?;
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|m| {
+        words
+            .get(at + 1)
+            .is_some_and(|w| w.to_ascii_lowercase().starts_with(m))
+    })? as i64
+        + 1;
+    let mut year: i64 = words.get(at + 2)?.parse().ok()?;
+    if year < 100 {
+        year += if year < 70 { 2000 } else { 1900 };
+    }
+    let mut clock = words.get(at + 3).unwrap_or(&"0:0:0").split(':');
+    let mut part = || {
+        clock
+            .next()
+            .and_then(|p| p.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let (hours, minutes, seconds) = (part(), part(), part());
+    // Days since 1970-01-01 (Howard Hinnant).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(((days * 86_400 + hours * 3600 + minutes * 60 + seconds) * 1000) as f64)
 }
 
 /// One request sample as a HAR entry.
@@ -1381,26 +1671,53 @@ mod tests {
         let secrets = tokens(&[("password".into(), "p@ss word\"1".into())], "n0nce");
         assert_eq!(secrets[0].2, "__bt_n0nce_1_");
         let scrubber = Secrets::new(&secrets);
-        for (sent, kind) in [
+        // Each spelling gets a token whose kind, replayed, spells the secret as it was.
+        for (sent, encoding) in [
             ("p@ss word\"1", "raw"),
             ("p%40ss%20word%221", "url"),
-            ("p%40ss+word%221", "form"),
+            ("p%40ss+word%221", "url"),
             ("p@ss word\\\"1", "json"),
             ("p%40ss%20word%221".to_ascii_lowercase().as_str(), "url"),
             ("p%40ss%20w%6Frd%221", "url"),
             ("p@ss word&quot;1", "html"),
+            ("p&#64;ss word&#34;1", "html"),
+            ("p\\u0040ss word\\u00221", "json"),
         ] {
-            assert_eq!(
-                scrubber.scrub(&format!("x={sent}&y")),
-                format!("x=__bt_n0nce_1_{kind}__&y"),
-                "{sent}"
-            );
+            let scrubbed = scrubber.scrub(&format!("x={sent}&y"));
+            let token = scrubbed
+                .strip_prefix("x=__bt_n0nce_1_")
+                .and_then(|t| t.strip_suffix("__&y"))
+                .unwrap_or_else(|| panic!("{sent}: {scrubbed}"));
+            assert_eq!(token.split('-').next(), Some(encoding), "{sent}: {token}");
+            assert_eq!(replay(token, "p@ss word\"1"), sent, "{token}");
         }
         let short = Secrets::new(&tokens(&[("pin".into(), "12".into())], "n0nce"));
         assert_eq!(
             short.scrub("a=12&b=123&__bt_secret_12__"),
             "a=__bt_n0nce_1_raw__&b=__bt_n0nce_1_raw__3&__bt_secret___bt_n0nce_1_raw____"
         );
+    }
+
+    /// A secret spelled as a token's kind says, as the generated TypeScript writes it.
+    fn replay(kind: &str, value: &str) -> String {
+        let encoding = kind.split('-').next().unwrap();
+        if encoding == "raw" {
+            return value.to_owned();
+        }
+        let mut out: String = value.chars().map(|c| canonical(encoding, c)).collect();
+        if let Some((_, hex)) = kind.split_once('-') {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+                .collect();
+            let pairs: Vec<(String, String)> = serde_json::from_slice(&bytes).unwrap();
+            for (canonical, recorded) in pairs {
+                out = out
+                    .split(canonical.as_str())
+                    .collect::<Vec<_>>()
+                    .join(&recorded);
+            }
+        }
+        out
     }
 
     #[test]

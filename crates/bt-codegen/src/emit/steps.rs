@@ -263,7 +263,9 @@ impl Emitter<'_> {
             Step::Script(script) => match script.inline.as_deref() {
                 Some(code)
                     // A call of the flow's API (`vu`, the `cookies` global), written as it is.
-                    if (code.starts_with("await vu.") || code.starts_with("cookies.set("))
+                    if (code.starts_with("await vu.")
+                        || code.starts_with("cookies.set(")
+                        || code.starts_with("cookies.delete("))
                         && bt_plan::typescript::standalone_expression(
                             code,
                             &["vu", "Uint8Array", "TextEncoder", "cookies"],

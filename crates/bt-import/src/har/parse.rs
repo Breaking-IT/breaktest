@@ -242,6 +242,7 @@ pub fn from_root(root: &Value) -> Result<Har, Error> {
                     domain: text(&c["domain"]).trim_start_matches('.').to_owned(),
                     path: c["path"].as_str().unwrap_or("/").to_owned(),
                     secure: c["secure"] == true,
+                    removed: c["removed"] == true,
                 })
                 .collect(),
         });

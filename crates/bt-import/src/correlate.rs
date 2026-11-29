@@ -328,19 +328,33 @@ pub enum Context {
     Json,
 }
 
-/// A template for `context`: where the engine encodes the text when it sends it, a secret
-/// recorded URL-encoded (or JSON-escaped in a `json` body) is read as it is.
-fn in_context(template: &str, context: Context) -> String {
-    let raw = bt_codegen::SECRET_PREFIX;
-    let encoded: &[&str] = match context {
-        Context::Raw => &[],
-        Context::Decoded => &["url", "form"],
-        Context::Json => &["json"],
-    };
-    let mut out = template.to_owned();
-    for (kind, prefix) in bt_codegen::SECRET_ENCODINGS {
-        if encoded.contains(&kind) {
-            out = out.replace(&format!("${{{prefix}"), &format!("${{{raw}"));
+/// The template of secret `name` recorded as `kind` for `context`: where the engine encodes the
+/// text when it sends it, a secret recorded URL-encoded (or JSON-escaped in a `json` body) is
+/// read as it is.
+fn secret_template(kind: &str, name: &str, context: Context) -> String {
+    let encoding = bt_codegen::secret_encoding(kind);
+    let raw = matches!(
+        (context, encoding),
+        (Context::Decoded, "url") | (Context::Json, "json")
+    );
+    let kind = if raw { "raw" } else { kind };
+    format!("${{{}}}", bt_codegen::secret_variable(kind, name))
+}
+
+/// Each token of a secret in `text`: the secret's token base followed by its kind and `__`.
+pub fn secret_tokens<'t>(text: &'t str, base: &str) -> Vec<(&'t str, &'t str)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(base) {
+        let start = from + at;
+        let rest = &text[start + base.len()..];
+        match rest.find("__") {
+            Some(end) if !rest[..end].is_empty() => {
+                let token = &text[start..start + base.len() + end + 2];
+                out.push((token, &rest[..end]));
+                from = start + token.len();
+            }
+            _ => from = start + base.len(),
         }
     }
     out
@@ -1012,19 +1026,26 @@ impl Applied {
         {
             return encoded;
         }
-        let mut all: Vec<(String, String, bool)> = self
-            .inputs
-            .get(&target)
-            .into_iter()
-            .flatten()
-            .map(|(value, template, exact)| {
-                (
-                    value.replace("${", "$${"),
-                    in_context(template, context),
-                    !exact,
-                )
-            })
-            .collect();
+        let mut all: Vec<(String, String, bool)> = Vec::new();
+        for (value, template, exact) in self.inputs.get(&target).into_iter().flatten() {
+            // A secret's token base: each token of it in the text, encoded as its kind says.
+            if let Some(name) = template
+                .strip_prefix("${")
+                .and_then(|t| t.strip_suffix('}'))
+                .and_then(|t| t.strip_prefix(bt_codegen::SECRET_PREFIX))
+                .filter(|_| *exact)
+            {
+                for (token, kind) in secret_tokens(text, value) {
+                    all.push((
+                        token.to_owned(),
+                        secret_template(kind, name, context),
+                        false,
+                    ));
+                }
+                continue;
+            }
+            all.push((value.replace("${", "$${"), template.clone(), !exact));
+        }
         for (value, variable) in self.replacements.get(&target).into_iter().flatten() {
             all.extend(
                 forms(value, variable, context)
