@@ -2218,6 +2218,10 @@ fn validation_events_show_websocket_frames_and_the_cookies_of_a_request() {
             {"name": "theme", "domain": "127.0.0.1", "path": "/", "httpOnly": false, "secure": false, "session": true},
         ])
     );
+    assert_eq!(
+        sample("GET /cart")["cookiesBlocked"],
+        json!([{"name": "other", "domain": "127.0.0.1", "path": "/", "reasons": ["SameSiteStrict"]}])
+    );
     assert!(sample("GET /").get("cookies").is_none());
 }
 

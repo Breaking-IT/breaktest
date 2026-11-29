@@ -1073,7 +1073,10 @@ Only such requests are samples, in a run and in a validation alike:
   Chromium names none. A navigation the flow makes has no `initiator`. `cookies` lists the
   cookies Chromium sent with it (`requestWillBeSentExtraInfo`, those it did not leave out):
   `[{ name, domain, path, httpOnly, secure, sameSite?, session }]`, without values (the
-  `Cookie` header has them); none when it sent none. A run adds none of this.
+  `Cookie` header has them); `[]` when Chromium reported sending none, absent when it did not
+  report. `cookiesBlocked` lists those it had for the request but withheld:
+  `[{ name, domain, path, reasons }]` (Chromium's `blockedReasons`, such as `SameSiteStrict`),
+  no values; `[]` for none. A run adds none of this.
 - **WebSockets.** A WebSocket a page opens is a request sample for its handshake, in a run and
   in a validation: `resourceType: "websocket"`, `GET` and the `ws://`/`wss://` URL, named as
   other requests, in the transaction open when the page created it, from the handshake's
@@ -1564,9 +1567,11 @@ new flow goes into the same project and runs under the same profile. What is tak
 - **Secrets never reach the disk**: the HAR, `recorded/` and the flow hold a token wherever
   the browser sent the value, raw or percent-, form-, JSON- or HTML-encoded, in base64 bodies,
   base64 header values and `Basic` credentials; the flow reads the secret with `vu.secret`
-  spelled as it was there: `encodeURIComponent(vu.secret("x"))` in a path, with `.split(…).join(…)`
-  for each character the page spelled otherwise (`+` for a space, lower-case hex, `&#39;` or
-  `&apos;` for `'`, `\/` or `\u0027` in JSON), `btoa(...)` in `Basic` credentials. Names (of the
+  spelled as it was there, by one of a fixed set of spellings (`encodeURIComponent`, lower-case
+  hex, `+` for a space, `URLSearchParams`, RFC 3986, `encodeURI`; `JSON.stringify`, `\/`,
+  non-ASCII or every character as `\uXXXX`; HTML with `'` as `&#39;`, `&#x27;` or `&apos;`, `"` as
+  `&#34;`), each a fixed function of the secret: `encodeURIComponent(vu.secret("x"))` in a path,
+  `btoa(...)` in `Basic` credentials. Names (of the
   flow, a transaction, a data file, a header) name the secret instead, `{secret x}`: a result
   name never shows one. A binary request body holding a secret gets a TODO. Only a validation
   that shows secret values (Studio's) can be saved as an HTTP flow.
@@ -1600,7 +1605,11 @@ new flow goes into the same project and runs under the same profile. What is tak
 Limits: Chromium hands over at most 64 KiB of a request body (the report names cut bodies);
 binary response bodies other than images are not stored; requests that got no response are left
 out (the report counts them); `context.request` and `page.request` calls are not browser requests
-and are not captured.
+and are not captured. A secret sent in a spelling none of the fixed ones gives exactly (HTML-safe
+JSON's `\u003c`, one character escaped otherwise than the rest) is sent in the standard encoding
+of its kind, and the report counts those occurrences. A cookie the browser withheld is never read
+as removed when Chromium says so; from events without that list, no removal is read on a request
+to another host than the page's document.
 
 ## Where to look next
 

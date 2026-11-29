@@ -3787,7 +3787,14 @@ fn a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent() {
         cookies,
         [("sid".to_owned(), true), ("theme".to_owned(), false)]
     );
-    assert!(find("GET /chat").get("cookies").is_none());
+    // The first document sent none: Chromium says so (`[]`), or did not report.
+    assert!(
+        find("GET /chat")["cookies"]
+            .as_array()
+            .is_none_or(|c| c.is_empty()),
+        "{}",
+        describe(&output)
+    );
 
     // Saved as an HTTP flow: the socket is opened and written to, and the cookie the page's
     // script set is set on the user, so the request after it sends both cookies.
