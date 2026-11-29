@@ -1,0 +1,674 @@
+//! The input data of a browser validation ([`super::Validation`]) as proposals in the list of
+//! correlations, labelled `Input data`: where a request sends the value of a profile variable
+//! or of a column of a data-file row, it becomes `${name}`; a data-file read becomes a `csv`
+//! step at the start of its transaction; a secret's token becomes `vu.secret(name)`.
+//!
+//! A value is replaced only where it stands as it is, with no letter or digit right before or
+//! after it. Short values and plain words (`true`, a four-digit pin) are listed but off unless
+//! switched on; a secret is always replaced. A value that is both input data and found by a
+//! correlation is input data.
+use super::plan::Transaction;
+use super::{Entry, Har, Input};
+use crate::correlate::{Exchange, Proposal};
+use bt_plan::ts_syntax::quote;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+
+/// Values shorter than this are off by default.
+const MIN_LENGTH: usize = 4;
+/// Numbers shorter than this are off by default.
+const MIN_NUMBER_LENGTH: usize = 6;
+/// The `csv()` options a data-file read keeps.
+const CSV_OPTIONS: [&str; 8] = [
+    "header",
+    "quoted",
+    "order",
+    "seed",
+    "variables",
+    "delimiter",
+    "sharing",
+    "onEnd",
+];
+
+/// Whether a value is distinct enough to replace without looking.
+fn distinct(value: &str) -> bool {
+    let value = value.trim();
+    let number = value
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-');
+    value.chars().count()
+        >= if number {
+            MIN_NUMBER_LENGTH
+        } else {
+            MIN_LENGTH
+        }
+        && !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "undefined"
+        )
+}
+
+/// Whether `text` holds `value` with no letter or digit right before or after it.
+fn holds(text: &str, value: &str) -> bool {
+    let alone = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    text.match_indices(value).any(|(at, _)| {
+        alone(text[..at].chars().last()) && alone(text[at + value.len()..].chars().next())
+    })
+}
+
+/// What a request sends, as the importer writes it, with the credentials of `Basic` headers
+/// and the messages a socket sent. An `exact` value (a secret's token) counts wherever it is.
+fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
+    let found = |text: &str| {
+        if exact {
+            text.contains(value)
+        } else {
+            holds(text, value)
+        }
+    };
+    exchange.request.iter().any(|(_, text)| found(text))
+        || entry.headers.iter().any(|(_, header)| {
+            crate::correlate::basic_header(header)
+                .is_some_and(|(_, credentials)| found(&credentials))
+        })
+        || entry
+            .websocket
+            .iter()
+            .flat_map(|messages| messages.iter())
+            .filter(|m| m["type"] == "send")
+            .any(|m| {
+                let data = m["data"].as_str().unwrap_or("");
+                found(data)
+                    || (m["opcode"] == 2
+                        && super::base64_decode(data)
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                            .is_some_and(|text| found(&text)))
+            })
+}
+
+/// The `csv` step of a data-file read, or why there is none.
+fn csv_step(file: &str, options: &serde_json::Map<String, Value>) -> Result<Value, String> {
+    let mut csv = serde_json::Map::new();
+    csv.insert("file".into(), json!(file));
+    let unknown: Vec<&String> = options
+        .keys()
+        .filter(|k| !CSV_OPTIONS.contains(&k.as_str()))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "its options {} are not `csv()` options",
+            unknown
+                .iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    csv.extend(options.clone());
+    serde_json::from_value::<bt_plan::model::Csv>(Value::Object(csv.clone()))
+        .map_err(|e| format!("its options do not read: {e}"))?;
+    Ok(json!({ "csv": csv }))
+}
+
+/// The transaction a data-file read goes in: the one it names, else the first that starts at
+/// its time or later, else the last.
+fn read_transaction(id: &str, at_ms: Option<f64>, transactions: &[Transaction]) -> Option<usize> {
+    let start = |t: &Transaction| {
+        t.before
+            .iter()
+            .chain(&t.entries)
+            .chain(&t.after)
+            .map(|e| e.start_ms)
+            .fold(f64::INFINITY, f64::min)
+    };
+    (!id.is_empty())
+        .then(|| transactions.iter().position(|t| t.id == id))
+        .flatten()
+        .or_else(|| at_ms.and_then(|at| transactions.iter().position(|t| start(t) >= at)))
+        .or_else(|| transactions.len().checked_sub(1))
+}
+
+/// When a row was read: its time, else when its transaction started.
+fn read_at(at_ms: Option<f64>, transaction: &Transaction) -> f64 {
+    at_ms.unwrap_or_else(|| {
+        transaction
+            .before
+            .iter()
+            .chain(&transaction.entries)
+            .chain(&transaction.after)
+            .map(|e| e.start_ms)
+            .fold(f64::INFINITY, f64::min)
+    })
+}
+
+/// Each input of the validation that can be replaced: its proposal id, label, variable and
+/// where it may be replaced (all requests, or those after a data-file read).
+struct Candidate {
+    id: String,
+    name: String,
+    kind: &'static str,
+    variable: String,
+    value: String,
+    label: String,
+    /// When the row was read, and when the next row of the same file was: the requests that
+    /// started in between send it.
+    scope: Option<(f64, Option<f64>)>,
+}
+
+fn candidates(har: &Har, transactions: &[Transaction]) -> Vec<Candidate> {
+    let Some(validation) = &har.validation else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for input in &validation.inputs {
+        if let Input::Secret { name, token } = input
+            && bt_plan::template::is_name(&format!("{}{name}", bt_codegen::SECRET_PREFIX))
+        {
+            out.push(Candidate {
+                id: format!("input-secret:{name}"),
+                name: format!("secret `{name}`"),
+                kind: "secret",
+                variable: name.clone(),
+                value: token.clone(),
+                label: "secrets".into(),
+                scope: None,
+            });
+        }
+    }
+    let reads: Vec<(usize, &String, Option<f64>)> = validation
+        .inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(number, input)| match input {
+            Input::Data {
+                file,
+                options,
+                transaction_id,
+                at_ms,
+                ..
+            } if csv_step(file, options).is_ok() => Some((
+                number,
+                file,
+                read_transaction(transaction_id, *at_ms, transactions)
+                    .map(|at| read_at(*at_ms, &transactions[at])),
+            )),
+            _ => None,
+        })
+        .collect();
+    for (position, (number, file, at)) in reads.iter().enumerate() {
+        let Input::Data { values, .. } = &validation.inputs[*number] else {
+            continue;
+        };
+        let Some(at) = *at else { continue };
+        let next = reads[position + 1..]
+            .iter()
+            .find(|(_, other, _)| other == file)
+            .and_then(|(_, _, at)| *at);
+        for (column, value) in values {
+            if bt_plan::template::is_name(column) && !value.is_empty() {
+                out.push(Candidate {
+                    id: format!("input-data:{}:{column}", position + 1),
+                    name: format!("column `{column}` of {file}"),
+                    kind: "data",
+                    variable: column.clone(),
+                    value: value.clone(),
+                    label: (*file).clone(),
+                    scope: Some((at, next)),
+                });
+            }
+        }
+    }
+    for input in &validation.inputs {
+        if let Input::Variables { values } = input {
+            for (name, value) in values {
+                if bt_plan::template::is_name(name)
+                    && !value.is_empty()
+                    && !out
+                        .iter()
+                        .any(|c| c.kind == "variables" && c.variable == *name)
+                {
+                    out.push(Candidate {
+                        id: format!("input-variables:{name}"),
+                        name: format!("profile variable `{name}`"),
+                        kind: "variables",
+                        variable: name.clone(),
+                        value: value.clone(),
+                        label: "profile variables".into(),
+                        scope: None,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The input data as proposals over the kept requests (`exchanges` are theirs, in order): the
+/// secrets, the columns of each data-file read, then the profile variables. Only values some
+/// request sends are proposed.
+pub(super) fn proposals(
+    har: &Har,
+    kept: &[&Entry],
+    transactions: &[Transaction],
+    exchanges: &[Exchange],
+) -> Vec<Proposal> {
+    candidates(har, transactions)
+        .into_iter()
+        .filter_map(|candidate| {
+            let targets: Vec<usize> = kept
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    candidate.scope.is_none_or(|(read, next)| {
+                        entry.start_ms >= read && next.is_none_or(|next| entry.start_ms < next)
+                    })
+                })
+                .filter(|(position, entry)| {
+                    sends(
+                        &exchanges[*position],
+                        entry,
+                        &candidate.value,
+                        candidate.kind == "secret",
+                    )
+                })
+                .map(|(position, _)| position)
+                .collect();
+            let first = *targets.first()?;
+            Some(Proposal {
+                id: candidate.id,
+                rule: "input".into(),
+                group: "Input data".into(),
+                name: candidate.name,
+                variable: candidate.variable,
+                enabled: candidate.kind == "secret" || distinct(&candidate.value),
+                value: candidate.value,
+                source: first,
+                source_label: candidate.label,
+                target_labels: targets
+                    .iter()
+                    .map(|&t| exchanges[t].label.clone())
+                    .collect(),
+                targets,
+                generic: false,
+                extract: Value::Null,
+                input: Some(candidate.kind),
+            })
+        })
+        .collect()
+}
+
+/// A plan template of text and variables as TypeScript, and whether it is text only; none for
+/// a template with functions.
+fn expression(template: &str) -> Option<(String, bool)> {
+    use bt_plan::template::Segment;
+    let segments = bt_plan::template::parse(template).ok()?;
+    let mut parts = Vec::new();
+    for segment in &segments {
+        match segment {
+            Segment::Text(text) => parts.push(quote(text)),
+            Segment::Variable(name) => parts.push(read(name)),
+            _ => return None,
+        }
+    }
+    let literal = segments.iter().all(|s| matches!(s, Segment::Text(_)));
+    Some(match parts.len() {
+        0 => (quote(""), true),
+        _ => (parts.join(" + "), literal),
+    })
+}
+
+/// A cookie's value, a plan template, as TypeScript, and whether it is the recorded value as
+/// it is: variables and secrets are read; a template with functions is the recorded value with
+/// its secrets and chosen variables read.
+pub(super) fn cookie_value(template: &str, recorded: &str, chosen: &[&Proposal]) -> (String, bool) {
+    expression(template).unwrap_or_else(|| (payload(recorded, chosen), true))
+}
+
+/// A variable or a secret as TypeScript.
+fn read(name: &str) -> String {
+    match name.strip_prefix(bt_codegen::SECRET_PREFIX) {
+        Some(secret) => format!("vu.secret({})", quote(secret)),
+        None if bt_plan::ts_syntax::is_identifier(name) => format!("vu.vars.{name}"),
+        None => format!("vu.vars[{}]", quote(name)),
+    }
+}
+
+/// `cookies.set({ name, value, domain, path, secure? });`, `value` being TypeScript.
+pub(super) fn cookie_call(cookie: &super::ScriptCookie, value: &str) -> String {
+    let secure = if cookie.secure { ", secure: true" } else { "" };
+    format!(
+        "cookies.set({{ name: {}, value: {value}, domain: {}, path: {}{secure} }});",
+        quote(&cookie.name),
+        quote(&cookie.domain),
+        quote(&cookie.path)
+    )
+}
+
+/// The text of a WebSocket message as TypeScript: secrets and the chosen profile variables
+/// read where the message holds them as they are (data-file columns stay as recorded).
+pub(super) fn payload(text: &str, chosen: &[&Proposal]) -> String {
+    let applied = crate::correlate::Applied {
+        inputs: BTreeMap::from([(
+            0,
+            chosen
+                .iter()
+                .filter(|p| matches!(p.input, Some("secret" | "variables")))
+                .map(|p| (p.value.clone(), template(p), p.input == Some("secret")))
+                .collect(),
+        )]),
+        ..Default::default()
+    };
+    let escaped = text.replace("${", "$${");
+    let template = applied.substitute(0, &escaped, crate::correlate::Context::Raw);
+    if template == escaped {
+        return quote(text);
+    }
+    expression(&template).map_or_else(|| quote(text), |(code, _)| code)
+}
+
+/// A field of a socket step as TypeScript: every text with its secrets and chosen profile
+/// variables read; bytes as a `Uint8Array`, a secret in them encoded where it was.
+pub(super) fn stream_field(key: &str, value: &Value, chosen: &[&Proposal]) -> String {
+    match value {
+        Value::Array(items) if matches!(key, "payload" | "body") => {
+            let bytes: Vec<u8> = items
+                .iter()
+                .filter_map(|b| b.as_u64().map(|b| b as u8))
+                .collect();
+            let secrets: Vec<(&str, &str)> = chosen
+                .iter()
+                .filter(|p| p.input == Some("secret"))
+                .map(|p| (p.value.as_str(), p.variable.as_str()))
+                .collect();
+            let mut parts = Vec::new();
+            let (mut start, mut i) = (0, 0);
+            while i < bytes.len() {
+                match secrets
+                    .iter()
+                    .find(|(token, _)| bytes[i..].starts_with(token.as_bytes()))
+                {
+                    Some((token, name)) => {
+                        parts.push(format!("...{}", list(&bytes[start..i])));
+                        parts.push(format!(
+                            "...new TextEncoder().encode(vu.secret({}))",
+                            quote(name)
+                        ));
+                        i += token.len();
+                        start = i;
+                    }
+                    None => i += 1,
+                }
+            }
+            if parts.is_empty() {
+                return format!("new Uint8Array({value})");
+            }
+            parts.push(format!("...{}", list(&bytes[start..])));
+            format!("Uint8Array.from([{}])", parts.join(", "))
+        }
+        Value::String(text) => payload(text, chosen),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|item| stream_field("", item, chosen))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{ {} }}",
+            map.iter()
+                .map(|(k, v)| format!("{}: {}", quote(k), stream_field("", v, chosen)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => other.to_string(),
+    }
+}
+
+/// Bytes as a list, as JSON writes it.
+fn list(bytes: &[u8]) -> String {
+    format!(
+        "[{}]",
+        bytes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+/// Makes sure no secret's token is left in the plan: a text gets the secret's variable, a
+/// script reads it with `vu.secret` (scripts hold the token only inside a string). Each place
+/// is a note; the converter puts every token there itself, so none should be left.
+pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
+    let secrets: Vec<(&str, &str)> = har
+        .validation
+        .iter()
+        .flat_map(|v| &v.inputs)
+        .filter_map(|input| match input {
+            Input::Secret { name, token } => Some((token.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    if secrets.is_empty() {
+        return;
+    }
+    /// Where a text is: a template, a script, or the name of a step (shown in the results,
+    /// so it never gets the secret's value: it names the secret instead).
+    #[derive(Clone, Copy, PartialEq)]
+    enum Place {
+        Template,
+        Script,
+        Name,
+    }
+    fn walk(value: &mut Value, place: Place, secrets: &[(&str, &str)], found: &mut Vec<String>) {
+        match value {
+            Value::String(text) => {
+                for (token, name) in secrets {
+                    if !text.contains(token) {
+                        continue;
+                    }
+                    let template = format!("{}{name}", bt_codegen::SECRET_PREFIX);
+                    let with = match place {
+                        Place::Name => format!("{{secret {name}}}"),
+                        Place::Script => format!("\" + vu.secret({}) + \"", quote(name)),
+                        Place::Template if bt_plan::template::is_name(&template) => {
+                            format!("${{{template}}}")
+                        }
+                        Place::Template => String::new(),
+                    };
+                    if place != Place::Name {
+                        found.push((*name).to_owned());
+                    }
+                    *text = text.replace(token, &with);
+                }
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|i| walk(i, place, secrets, found)),
+            Value::Object(map) => {
+                let step = map.contains_key("steps")
+                    || map.contains_key("method")
+                    || map.contains_key("path")
+                    || map.contains_key("url");
+                for (key, item) in map.iter_mut() {
+                    let inner = match key.as_str() {
+                        "inline" => Place::Script,
+                        "name" if step && item.is_string() => Place::Name,
+                        _ => place,
+                    };
+                    walk(item, inner, secrets, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(plan, Place::Template, &secrets, &mut found);
+    debug_assert!(
+        found.is_empty(),
+        "secret tokens left in the plan: {found:?}"
+    );
+    found.sort();
+    found.dedup();
+    if !found.is_empty() {
+        notes.push(format!("TODO: the secret(s) {} were left in a place the import does not write a secret in; they are read with `vu.secret` there, or left out where a variable cannot be written: check the flow", found.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+    }
+}
+
+/// Leaves out the correlations of a value that is input data.
+pub(super) fn prefer(inputs: &[&Proposal], correlations: &mut Vec<Proposal>) {
+    correlations.retain(|c| !inputs.iter().any(|i| i.value == c.value.trim()));
+}
+
+/// The template that stands for an input.
+fn template(proposal: &Proposal) -> String {
+    match proposal.input {
+        Some("secret") => format!("${{{}{}}}", bt_codegen::SECRET_PREFIX, proposal.variable),
+        _ => format!("${{{}}}", proposal.variable),
+    }
+}
+
+/// The chosen input data by the position of the requests that send it.
+pub(super) fn substitutions(chosen: &[&Proposal]) -> BTreeMap<usize, Vec<(String, String, bool)>> {
+    let mut out: BTreeMap<usize, Vec<(String, String, bool)>> = BTreeMap::new();
+    for proposal in chosen {
+        for &target in &proposal.targets {
+            out.entry(target).or_default().push((
+                proposal.value.clone(),
+                template(proposal),
+                proposal.input == Some("secret"),
+            ));
+        }
+    }
+    out
+}
+
+/// The `csv` steps of the data-file reads with a chosen column, by transaction, each with
+/// when it was read: it goes before the first wave with a request that started then or later.
+pub(super) fn reads(
+    har: &Har,
+    transactions: &[Transaction],
+    chosen: &[&Proposal],
+) -> HashMap<usize, Vec<(f64, Value)>> {
+    let mut out: HashMap<usize, Vec<(f64, Value)>> = HashMap::new();
+    let Some(validation) = &har.validation else {
+        return out;
+    };
+    let mut position = 0;
+    for input in &validation.inputs {
+        let Input::Data {
+            file,
+            options,
+            transaction_id,
+            at_ms,
+            ..
+        } = input
+        else {
+            continue;
+        };
+        let Ok(step) = csv_step(file, options) else {
+            continue;
+        };
+        position += 1;
+        let prefix = format!("input-data:{position}:");
+        if chosen.iter().any(|p| p.id.starts_with(&prefix))
+            && let Some(at) = read_transaction(transaction_id, *at_ms, transactions)
+        {
+            let when = read_at(*at_ms, &transactions[at]);
+            out.entry(at).or_default().push((when, step));
+        }
+    }
+    out
+}
+
+/// What the import report says about the input data: what was replaced, what is off, and
+/// what no request sends.
+pub(super) fn notes(
+    har: &Har,
+    proposals: &[Proposal],
+    chosen: &[&Proposal],
+    notes: &mut Vec<String>,
+) {
+    let Some(validation) = &har.validation else {
+        return;
+    };
+    let quoted = |list: Vec<String>| list.join(", ");
+    if !chosen.is_empty() {
+        notes.push(format!(
+            "input data replaced by variables: {}",
+            quoted(chosen.iter().map(|p| p.name.clone()).collect())
+        ));
+    }
+    let secrets: Vec<String> = chosen
+        .iter()
+        .filter(|p| p.input == Some("secret"))
+        .map(|p| format!("`{}`", p.variable))
+        .collect();
+    if !secrets.is_empty() {
+        notes.push(format!("the flow reads the secret(s) {} with `vu.secret`; the project declares them in `secrets` and gets their values at run time, as for the browser flow", secrets.join(", ")));
+    }
+    let off: Vec<String> = proposals
+        .iter()
+        .filter(|p| p.input.is_some() && !chosen.iter().any(|c| c.id == p.id))
+        .map(|p| p.name.clone())
+        .collect();
+    if !off.is_empty() {
+        notes.push(format!("input data left as recorded (short values match by accident; switch them on in the import wizard): {}", quoted(off)));
+    }
+    let mut missing = Vec::new();
+    let mut unusable = Vec::new();
+    let mut position = 0;
+    let proposed = |id: &str| proposals.iter().any(|p| p.id == id);
+    for input in &validation.inputs {
+        match input {
+            Input::Variables { values } => {
+                for (name, value) in values {
+                    if !bt_plan::template::is_name(name) {
+                        unusable.push(format!("profile variable `{name}` (not a variable name)"));
+                    } else if !value.is_empty() && !proposed(&format!("input-variables:{name}")) {
+                        missing.push(format!("profile variable `{name}`"));
+                    }
+                }
+            }
+            Input::Data {
+                file,
+                options,
+                values,
+                ..
+            } => match csv_step(file, options) {
+                Err(why) => unusable.push(format!("the row read from {file} ({why})")),
+                Ok(_) => {
+                    position += 1;
+                    for (column, value) in values {
+                        if !bt_plan::template::is_name(column) {
+                            unusable
+                                .push(format!("column `{column}` of {file} (not a variable name)"));
+                        } else if !value.is_empty()
+                            && !proposed(&format!("input-data:{position}:{column}"))
+                        {
+                            missing.push(format!("column `{column}` of {file}"));
+                        }
+                    }
+                }
+            },
+            Input::Secret { name, .. } => {
+                if !bt_plan::template::is_name(&format!("{}{name}", bt_codegen::SECRET_PREFIX)) {
+                    unusable.push(format!("secret `{name}` (its name cannot be written in a request; the requests send a placeholder instead of it, write `vu.secret(\"{name}\")` there)"));
+                } else if !proposed(&format!("input-secret:{name}")) {
+                    missing.push(format!("secret `{name}`"));
+                }
+            }
+        }
+    }
+    missing.dedup();
+    if !missing.is_empty() {
+        notes.push(format!("input data no request sends as it is, so left out (the page may use it only in the browser, or send it changed): {}", quoted(missing)));
+    }
+    if !unusable.is_empty() {
+        notes.push(format!(
+            "input data that cannot be replaced: {}",
+            quoted(unusable)
+        ));
+    }
+}

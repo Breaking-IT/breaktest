@@ -53,6 +53,13 @@ impl Compiler<'_> {
                 .clone()
                 .filter(|url| !url.contains("${"));
         }
+        // The profile's proxy is the browser's too, per context (Playwright's `proxy`).
+        browser.proxy = self.contexts[self.context]
+            .settings
+            .http
+            .proxy
+            .clone()
+            .filter(|proxy| !proxy.url.contains("${"));
         for pattern in browser
             .block_patterns()
             .iter()

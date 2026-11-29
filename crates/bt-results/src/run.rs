@@ -116,18 +116,21 @@ impl Run {
         )
     }
 
-    /// Read the latest error details from an active run, bounded by epoch milliseconds.
+    /// Read the latest error details from an active run, bounded by epoch milliseconds, and
+    /// of the given types only when there are any (the errors chart's series).
+    #[allow(clippy::type_complexity)]
     pub fn error_history(
         &self,
-        publish: impl Fn([i64; 2], Result<Vec<Value>, Error>) + Send + 'static,
-    ) -> std::sync::mpsc::Sender<Option<[i64; 2]>> {
+        publish: impl Fn(&([i64; 2], Vec<String>), Result<Vec<Value>, Error>) + Send + 'static,
+    ) -> std::sync::mpsc::Sender<Option<([i64; 2], Vec<String>)>> {
         let pg_time = |ms: i64| ms.saturating_sub(PG_EPOCH_MS).saturating_mul(1000);
         self.history_selection(
-            move |range: &[i64; 2]| pg_time(range[1]),
-            move |db, path, range, until| {
+            move |(range, _): &([i64; 2], Vec<String>)| pg_time(range[1]),
+            move |db, path, selection, until| {
+                let (range, types) = selection;
                 publish(
-                    *range,
-                    super::dashboard::latest_errors(db, path, pg_time(range[0]), until)
+                    selection,
+                    super::dashboard::latest_errors(db, path, pg_time(range[0]), until, types)
                         .map_err(Error::from),
                 );
             },

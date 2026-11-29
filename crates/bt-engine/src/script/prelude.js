@@ -632,10 +632,11 @@ const FlowVu = freeze({
         throw new Error("ScopeClosedError: " + scope);
     },
     fail(message) { throw new Error(text(message)); },
-    secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name)); },
+    secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name),c.tx); },
     csv(path, options = {}) {
-        flowScope(this);
-        const row = __flowCsv(text(path), JSON.stringify(options));
+        const c = flowScope(this);
+        // The transaction: a validation shows the row as read in it.
+        const row = __flowCsv(text(path), JSON.stringify(options), c.tx);
         // Load runs get the plain row. Validation runs (marked with a leading "!") get a guard
         // that names the file and columns when code reads a column the file does not have.
         return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);

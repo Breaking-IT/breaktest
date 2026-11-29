@@ -21,11 +21,9 @@
             pending: Object.create(null), timers: new Map(), pumpRoot: null, waiting: false,
             // Request capture: open transactions and attempts, pages with a CDP session,
             // finished records not yet handed to the engine, body fetches under way.
-            frames: new Set(), pages: new WeakMap(), out: [], fetching: new Set(), failedDocument: false,
-            // Transaction ends: frames whose main document failed outside a retry attempt
-            // since the last hand-over, the errors reported in this scope, and screenshots
-            // under way after the error policy ended the scope.
-            failedFrames: [], reported: undefined, holding: 0,
+            frames: new Set(), pages: new WeakMap(), out: [], fetching: new Set(),
+            // Transaction ends: the errors reported in this scope.
+            reported: undefined,
             // Page metrics: the pages measured, and per flow scope the frame of what runs
             // outside any transaction.
             // and when the last interaction whose entry is still to come started.
@@ -42,10 +40,10 @@
     const plain = value => String(value).replace(ANSI, "");
     const firstLine = e => plain(e && e.message || e).split("\n")[0];
     // The flow context the client runs in, which must be a user's main branch with its scope
-    // open, or the screenshot taken as its error policy closed it (`shot`).
+    // open.
     const mainContext = what => {
         const c = flowContextGet();
-        if (!c || !c.vu || !c.root || c.root.closed && !c.shot) throw __flowError("ScopeClosedError: " + what + " needs an active flow scope");
+        if (!c || !c.vu || !c.root || c.root.closed) throw __flowError("ScopeClosedError: " + what + " needs an active flow scope");
         if (c.vu.__background) throw background(what);
         return c;
     };
@@ -90,8 +88,8 @@
     delete globalThis.__btPlaywrightClient;
 
     // ---- the pump ----
-    // A closed scope stops the pump, unless a screenshot is being taken as it closed.
-    const pumping = (s, root) => (!root.closed || s.holding > 0) && s.pumpRoot === root;
+    // A closed scope stops the pump.
+    const pumping = (s, root) => !root.closed && s.pumpRoot === root;
     async function pump(s, root) {
         try {
             while (pumping(s, root) && (s.conn || s.timers.size)) {
@@ -216,8 +214,8 @@
         const f = {
             parent, root: c.root, depth: parent ? parent.depth + 1 : 1, children: 0, closed: false,
             // A transaction's own frame (not a retry attempt's); whether a browser call was
-            // made in it or in a frame inside; its failed main document; what it reported.
-            own: tx >= 0, used: false, docFailed: undefined, reported: false, shooting: undefined,
+            // made in it or in a frame inside; whether it reported.
+            own: tx >= 0, used: false, reported: false,
             tx: tx >= 0 ? tx : c.tx === undefined ? -1 : c.tx,
             name: name !== undefined ? name : parent ? parent.name : undefined,
             attempt: attempt || c.attempt, pending: null, session: s,
@@ -240,14 +238,15 @@
         s.frames.delete(f);
         if (f.parent) f.parent.children--;
         const bodies = f.pending && f.pending.size ? [...f.pending] : undefined;
-        const report = f.own && !f.reported && (f.used || f.docFailed !== undefined);
+        const report = f.own && !f.reported && f.used;
+        if (f.own) consoleDropped(f, f.tx);
         // What was blocked or ignored in a transaction that reports nothing else.
         if (f.filtered && !report && f.own && f.tx >= 0) {
             try { __browserTxEnd(f.tx, JSON.stringify({filtered: tallied(f.filtered)})); }
             catch (e) { log.error("browser: " + (e && e.stack || e)); }
         }
         // What it waits for starts now: the screenshot's call is only queued for the pump.
-        const ending = report ? finish(s, f, failed, error, SHOT_TIMEOUT) : f.shooting;
+        const ending = report ? finish(s, f, failed, error, SHOT_TIMEOUT) : undefined;
         const entry = f.own && f.used && interacting(s);
         if (!bodies && !ending && !entry) return undefined;
         if (tx >= 0) __browserTxMark(tx);
@@ -273,21 +272,13 @@
         return found;
     };
 
+    // Request samples never fail the flow, its transactions or its retry attempts, a failed
+    // main document included: only what the flow throws does (a locator or navigation that
+    // times out, a failed check). A sample keeps its own status and error.
     const flush = s => {
         if (!s.out.length) return;
-        const root = s.vu.__scope;
-        let closes;
-        try { closes = __browserSamples(JSON.stringify(s.out), s.failedDocument); s.out = []; s.failedDocument = false; }
-        catch (e) { if (s.out.length > 10000) s.out = []; return; }
-        const failed = s.failedFrames;
-        s.failedFrames = [];
-        // A failed main document under a policy that ends the scope: the flow stops where it
-        // is, as after a failed request; nothing is thrown into it. Its transaction reports
-        // the failure now, while the page still shows it.
-        if (closes && root) {
-            for (const f of failed) if (!f.closed && !f.reported && f.root === root) hold(s, f);
-            root.closed = true;
-        }
+        try { __browserSamples(JSON.stringify(s.out)); s.out = []; }
+        catch (e) { if (s.out.length > 10000) s.out = []; }
     };
     const withTimeout = (promise, ms, what) => new Promise((resolve, reject) => {
         const timer = timers.setTimeout(() => reject(new Error(`no ${what} within ${ms} ms`)), ms);
@@ -307,21 +298,6 @@
         sample.parent = frame ? frame.name : undefined;
         // One that started in an earlier scope (a returning user's page) belongs to none here.
         if (!current) sample.stale = true;
-        if (sample.error && sample.document && current && !(frame && frame.closed)) {
-            // A failed main document fails the attempt it ran in, as a failed request does;
-            // outside one the error policy decides (`flush`).
-            const attempt = frame && frame.attempt;
-            if (attempt) { if (!attempt.closed) attempt.failed = true; }
-            else s.failedDocument = true;
-            // It fails the transaction it ran in, which reports it as it ends.
-            let own = frame;
-            while (own && !own.own) own = own.parent;
-            if (own && own.docFailed === undefined) {
-                own.docFailed = {message: sample.name + ": " + sample.error, url: sample.url};
-                if (!attempt) s.failedFrames.push(own);
-            }
-        }
-        if (sample.unrecorded) { s.out.push(sample); return; }
         const inspect = flags & INSPECT || sample.error && flags & ERROR_DETAILS;
         if (!inspect) { s.out.push(sample); return; }
         const d = capture.details(r);
@@ -331,10 +307,14 @@
         sample.requestBodyBase64 = d.bodyBase64;
         sample.requestBodySize = d.bodySize;
         sample.contentType = d.contentType;
+        if (flags & INSPECT) Object.assign(sample, capture.links(ps.page, r));
         const status = sample.status;
         // A 304 sent no body: the page used its cached copy, which is not shown.
         if (status === 304) sample.bodyError = "none was sent: the server answered 304 Not Modified and the browser used its cached copy";
-        const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD";
+        // A response the browser refused (CORS, CORP): it keeps its status and headers only.
+        else if (!r.response && r.responseExtra) sample.bodyError = "the browser refused this response (see the error) and keeps no body of it";
+        const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
+            || r.type === "websocket";
         if (bodyless) { s.out.push(sample); return; }
         // Asked for after the request finished, on the pump: the flow does not wait for it,
         // but the transaction's end and the flow's end do, up to BODY_TIMEOUT.
@@ -360,12 +340,52 @@
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
             if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
+            // A validation follows the frames of a WebSocket it records.
+            if (ps.sockets && started.type === "websocket" && started.ignored === undefined) {
+                ps.sockets.set(started.id, {key: capture.links(ps.page, started).requestId, frames: 0});
+            }
         }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
         if (done.length) {
             const flags = __browserCapture();
             for (const r of done) if (r.start) emit(s, ps, r, flags);
         }
+    };
+
+    // ---- WebSocket frames, in a validation ----
+    // Each text or binary message a recorded WebSocket sends or receives, and its close, as a
+    // validation event of what is open when it comes (`__browserSocket`), on the browser's wall
+    // clock. A socket shows its first SOCKET_FRAMES messages, then one `dropped` marker. A run
+    // does not listen for them.
+    const SOCKET_EVENTS = ["Network.webSocketFrameSent", "Network.webSocketFrameReceived", "Network.webSocketClosed"];
+    const SOCKET_FRAMES = 2000;
+    const socketEvent = (s, record) => {
+        const frame = owner(s);
+        // Behind the samples that finished before it, the socket's handshake among them.
+        flush(s);
+        // Outside a flow scope (a page closed after it) there is nowhere to show it.
+        try { __browserSocket(frame ? frame.tx : -1, JSON.stringify(record)); } catch (_) {}
+    };
+    const onSocket = (s, ps, method, e) => {
+        const socket = ps.sockets.get(e.requestId);
+        if (!socket) return;
+        const offset = ps.page.offset !== undefined ? ps.page.offset : ps.wall;
+        const epochMs = e.timestamp > 0 && offset !== undefined ? (e.timestamp + offset) * 1000 : Date.now();
+        if (method === "Network.webSocketClosed") {
+            ps.sockets.delete(e.requestId);
+            socketEvent(s, {type: "webSocketClosed", requestId: socket.key, epochMs});
+            return;
+        }
+        const f = e.response;
+        // Messages only: no ping, pong or close frames.
+        if (!f || (f.opcode !== 1 && f.opcode !== 2) || socket.frames > SOCKET_FRAMES) return;
+        const direction = method === "Network.webSocketFrameSent" ? "sent" : "received";
+        if (++socket.frames > SOCKET_FRAMES) {
+            socketEvent(s, {type: "webSocketFrame", requestId: socket.key, direction, dropped: true, epochMs});
+            return;
+        }
+        socketEvent(s, {type: "webSocketFrame", requestId: socket.key, direction, opcode: f.opcode,
+            data: String(f.payloadData == null ? "" : f.payloadData), epochMs});
     };
     // Network buffers Chromium keeps for `getResponseBody`: none when no body is fetched.
     const buffers = flags => flags & INSPECT ? {maxTotalBufferSize: 64 << 20, maxResourceBufferSize: 16 << 20}
@@ -399,18 +419,30 @@
         s.pages.set(page, attached);
         return attached;
     };
+    // Pages with a CDP session so far: a validation's request ids start with the page's number.
+    let capturedPages = 0;
     const capturing = async (s, page, cdp, flags, filter) => {
-        const ps = {cdp, page: capture.page(undefined, filter), inspect: !!(flags & INSPECT)};
+        const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
+        const ps = {cdp, page: capture.page(undefined, filter, prefix), inspect: !!(flags & INSPECT)};
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
         });
+        if (flags & INSPECT) {
+            ps.sockets = new Map();
+            for (const event of SOCKET_EVENTS) cdp.on(event, params => {
+                try { onSocket(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
+            });
+        }
         // In this order: no request is seen before the main frame is known.
         ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
         await cdp.send("Network.enable", {...buffers(flags), maxPostDataSize: 65536});
         if (filter) await filtering(s, cdp, filter, true);
-        if (flags & INSPECT) await marks(s, ps);
+        if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
         page.once("close", () => {
+            // Its sockets close with it.
+            if (ps.sockets) for (const socket of ps.sockets.values()) socketEvent(s, {type: "webSocketClosed", requestId: socket.key, epochMs: Date.now()});
+            if (ps.sockets) ps.sockets.clear();
             capture.clear(ps.page);
             if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
         });
@@ -618,13 +650,83 @@
         await ps.cdp.send("Page.enable");
     };
 
+    // ---- the browser's console, in a validation ----
+    // What the page logs (`console.*`), its uncaught errors, and what Chromium logs about it
+    // (`Log.entryAdded`: a CORS refusal's explanation, "Failed to load resource"), each as a
+    // validation event of the transaction open when it came (`__browserConsole`). A message is
+    // cut at CONSOLE_TEXT characters; a transaction (or what runs outside any in a scope) shows
+    // its first CONSOLE_PER_TX, then says how many more there were.
+    const CONSOLE_TEXT = 2000, CONSOLE_PER_TX = 200;
+    const LEVELS = {error: "error", assert: "error", warning: "warning", debug: "debug", verbose: "debug", trace: "debug"};
+    // An argument as the DevTools console shows it in one line: an object by its preview.
+    const previewText = p => {
+        const parts = (p.properties || []).map(q => p.subtype === "array" ? q.value : `${q.name}: ${q.type === "string" ? JSON.stringify(q.value) : q.value}`);
+        if (p.overflow) parts.push("…");
+        return p.subtype === "array" ? `[${parts.join(", ")}]` : `${p.description && p.description !== "Object" ? p.description + " " : ""}{${parts.join(", ")}}`;
+    };
+    const argText = a => a.type === "string" ? a.value
+        : a.value !== undefined ? JSON.stringify(a.value)
+        : a.preview && a.subtype !== "error" ? previewText(a.preview) : a.unserializableValue || a.description || a.type;
+    const lineOf = n => typeof n === "number" && n >= 0 ? n + 1 : undefined;
+    const consoleOf = async (s, ps) => {
+        const on = (event, entry) => ps.cdp.on(event, params => {
+            try { consoleEntry(s, entry(params)); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
+        });
+        on("Runtime.consoleAPICalled", e => {
+            const top = e.stackTrace && e.stackTrace.callFrames && e.stackTrace.callFrames[0];
+            return {level: LEVELS[e.type] || "info", source: "console", text: (e.args || []).map(argText).join(" "),
+                url: top && top.url, line: top && lineOf(top.lineNumber), epochMs: e.timestamp};
+        });
+        on("Runtime.exceptionThrown", e => {
+            const d = e.exceptionDetails || {};
+            return {level: "error", source: "exception", text: d.exception && d.exception.description || d.text,
+                url: d.url, line: lineOf(d.lineNumber), epochMs: e.timestamp};
+        });
+        on("Log.entryAdded", ({entry}) => ({level: LEVELS[entry.level] || "info", source: entry.source,
+            text: entry.text, url: entry.url, line: lineOf(entry.lineNumber), epochMs: entry.timestamp}));
+        await Promise.all([ps.cdp.send("Runtime.enable"), ps.cdp.send("Log.enable")]);
+    };
+    // The transaction an entry counts toward: the own frame of what is open, or the scope's.
+    const consoleHolder = (s, frame) => {
+        let f = frame;
+        while (f && !f.own) f = f.parent;
+        if (f && !f.closed) return f;
+        const root = s.vu.__scope;
+        if (!s.unownedConsole || s.unownedConsole.root !== root) s.unownedConsole = {root, tx: -1, consoleCount: 0, consoleDropped: 0};
+        return s.unownedConsole;
+    };
+    const consoleEntry = (s, entry) => {
+        const frame = owner(s), holder = consoleHolder(s, frame);
+        holder.consoleCount = (holder.consoleCount || 0) + 1;
+        if (holder.consoleCount > CONSOLE_PER_TX) { holder.consoleDropped = (holder.consoleDropped || 0) + 1; return; }
+        const text = String(entry.text == null ? "" : entry.text);
+        entry.text = text.length > CONSOLE_TEXT ? text.slice(0, CONSOLE_TEXT) + `… (${text.length} characters)` : text;
+        if (typeof entry.url === "string" && entry.url.length > 1000) entry.url = entry.url.slice(0, 1000);
+        if (!(entry.epochMs > 0)) entry.epochMs = Date.now();
+        __browserConsole(frame ? frame.tx : -1, JSON.stringify(entry));
+    };
+    // What was left out of a transaction's (or a scope's) console, as one more entry.
+    const consoleDropped = (holder, tx) => {
+        if (!holder || !holder.consoleDropped) return;
+        const n = holder.consoleDropped;
+        holder.consoleDropped = 0;
+        try {
+            __browserConsole(tx, JSON.stringify({level: "warning", source: "bt", epochMs: Date.now(),
+                text: `${n} more console ${n === 1 ? "message" : "messages"} not shown: a validation shows the first ${CONSOLE_PER_TX} of each transaction`}));
+        } catch (e) { log.warn("browser: " + firstLine(e)); }
+    };
+
     // ---- page metrics: FCP, LCP, CLS, INP, DOMContentLoaded and Load of each page load ----
     // `browser-metrics.js` turns the page's events into metrics. A page load's metrics belong
     // to what was open on the main branch when its navigation started (as its document's
-    // request does); an INP to what was open when its interactions started. They reach the
-    // engine as custom samples (`__browserMetrics`): FCP, DOMContentLoaded and Load as they
-    // come, LCP, CLS and INP when the load is finalised (`browser-metrics.js`), at the latest
-    // when the iteration ends (`finish`, which the engine calls also when it stops the user).
+    // request does), also when they arrive after it ended; an INP to what was open when its
+    // interactions started. They reach the engine (`__browserMetrics`), which records them as
+    // custom samples named after that transaction, or outside any after the page's path
+    // (`page`): FCP, DOMContentLoaded and Load as they come, LCP, CLS and INP when the load is
+    // finalised (`browser-metrics.js`), at the latest when the iteration ends (`finish`, which
+    // the engine calls also when it stops the user).
+    const PATH = /^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*([^?#]*)/i;
+    const pathOf = url => { const m = PATH.exec(url || ""); return m ? m[1] || "/" : String(url || ""); };
     const outside = s => {
         const root = s.vu.__scope;
         if (!s.outside || s.outside.root !== root) s.outside = {root, tx: -1, attempt: undefined, name: undefined};
@@ -692,7 +794,7 @@
             if (!f || f.root !== s.vu.__scope) continue;
             records.push({
                 name: r.name, value: r.value, unit: r.unit, tx: f.tx,
-                retry: f.attempt ? f.attempt.id : -1, parent: f.name,
+                retry: f.attempt ? f.attempt.id : -1, parent: f.name, page: pathOf(r.load.url),
                 // A time from the navigation's start ends at its start plus the time.
                 epochMs: r.unit === "ms" && r.name !== "INP" ? r.load.wall * 1000 + r.value : undefined,
                 url: r.name === "LCP" ? r.url : undefined,
@@ -787,13 +889,10 @@
     };
 
     // ---- what a transaction that used the browser reports as it ends ----
-    // One error per failure: the transaction whose body threw it, or whose main document
-    // failed, reports it; one that passes on an error a nested transaction reported reports
-    // none. With the error (when a sink stores it), and in a validation run for every such
+    // One error per failure: the transaction whose body threw it reports it; one that passes
+    // on an error a nested transaction reported reports none. With the error (when a sink stores it), and in a validation run for every such
     // transaction, a screenshot of the user's page, taken after the transaction's end.
     const SHOT_TIMEOUT = 5000;
-    // After the error policy ended the scope: within the 5 s the stopping flow is given.
-    const HELD_SHOT_TIMEOUT = 4000;
     // A failed transaction's page title and text, in a validation: each call's limit, and how
     // many characters of the text.
     const PAGE_TIMEOUT = 1000, PAGE_TEXT = 2000;
@@ -824,8 +923,6 @@
         f.reported = true;
         let message;
         if (failed && claim(s, error)) message = plain(error instanceof Error ? error.message : error);
-        // A failed main document came first: the rest of the transaction ran on its page.
-        if (f.docFailed !== undefined) message = f.docFailed.message;
         const shot = __browserShots(message !== undefined);
         if (message === undefined && shot === undefined && !f.filtered) return undefined;
         const scope = f.root;
@@ -835,7 +932,7 @@
             const page = userPage(s);
             if (message !== undefined) {
                 record.message = message;
-                record.url = f.docFailed !== undefined ? f.docFailed.url : page ? urlOf(page) : "";
+                record.url = page ? urlOf(page) : "";
             }
             if (shot !== undefined && page) {
                 const options = JSON.parse(shot);
@@ -858,19 +955,6 @@
             if (scope === s.vu.__scope) __browserTxEnd(f.tx, JSON.stringify(record));
         })().catch(e => log.warn("browser: " + firstLine(e)));
     };
-    // The transaction of a failed main document reports as the error policy ends the scope:
-    // its end is now, and the stopping flow goes on pumping until the screenshot is taken.
-    const hold = (s, f) => {
-        if (f.tx >= 0) __browserTxMark(f.tx);
-        const previous = flowContextGet();
-        flowContextSet({vu: s.vu, root: f.root, tx: -1, hook: false, shot: true});
-        let ending;
-        try { ending = finish(s, f, false, undefined, HELD_SHOT_TIMEOUT); } finally { flowContextSet(previous); }
-        if (!ending) return;
-        if (!s.holding++) __browserHold(true);
-        f.shooting = ending.finally(() => { if (--s.holding === 0) __browserHold(false); });
-    };
-
     // ---- the session's browser, context and page ----
     const plainColors = new Proxy(Object.create(null), {get: (_, key) => key === "enabled" ? false : text => text});
     // A browser call in a transaction: it and the transactions around it used the browser.
@@ -957,11 +1041,11 @@
                 log.info("browser: outside any transaction: " + parts.join("; "));
             }
             s.unowned = undefined;
+            consoleDropped(s.unownedConsole, -1);
+            s.unownedConsole = undefined;
             s.frames.clear();
             s.fetching.clear();
-            s.failedFrames = [];
             s.reported = undefined;
-            s.holding = 0;
         },
         frameOpen: open,
         frameClose: close,

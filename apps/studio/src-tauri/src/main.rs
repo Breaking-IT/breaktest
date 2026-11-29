@@ -25,6 +25,7 @@ mod recorded;
 mod recorder_settings;
 mod rules;
 mod translate;
+mod validation_har;
 mod validation_window;
 
 use k6::k6_import;
@@ -828,9 +829,18 @@ async fn result_history(
     range: Option<[f64; 2]>,
     chart_width: Option<f64>,
     errors: Option<bool>,
+    types: Option<Vec<String>>,
+    screenshot: Option<String>,
+    at_us: Option<i64>,
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
+        // The screenshot a failed browser transaction's error names.
+        if let (Some(id), Some(hash), Some(at)) = (id.as_deref(), screenshot.as_deref(), at_us) {
+            return Ok(tauri::ipc::Response::new(json(&bt_results::screenshot(
+                &root, id, hash, at,
+            )?)?));
+        }
         if let (Some(offset), Some(id)) = (log_offset, id.as_deref()) {
             return Ok(tauri::ipc::Response::new(json(&bt_results::log_page(
                 &root, id, offset,
@@ -855,9 +865,9 @@ async fn result_history(
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?
             }
-            (Some(id), None, Some(range), None) if errors == Some(true) => {
-                json(&bt_results::window_errors(&root, &id, range)?)?
-            }
+            (Some(id), None, Some(range), None) if errors == Some(true) => json(
+                &bt_results::window_errors(&root, &id, range, &types.unwrap_or_default())?,
+            )?,
             (Some(id), None, Some(range), None) => {
                 json(&bt_results::window_statistics(&root, &id, range)?)?
             }
@@ -925,12 +935,20 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
 }
 
 #[tauri::command]
-fn error_range(running: State<Running>, range: Option<[i64; 2]>) -> Result<(), String> {
+fn error_range(
+    running: State<Running>,
+    range: Option<[i64; 2]>,
+    types: Option<Vec<String>>,
+) -> Result<(), String> {
     if let Some(engine) = running.0.lock().unwrap().as_mut()
         && let Some(stdin) = &mut engine.child.stdin
     {
-        writeln!(stdin, "{}", serde_json::json!({"errorRange":range}))
-            .map_err(|e| e.to_string())?;
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"errorRange":range,"errorTypes":types.unwrap_or_default()})
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1065,6 +1083,8 @@ fn main() {
             start,
             stop,
             validation_pause,
+            validation_har::validation_har,
+            validation_har::validation_har_discard,
             result_history,
             error_range,
             result_library,

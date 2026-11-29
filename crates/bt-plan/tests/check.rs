@@ -653,3 +653,45 @@ fn block_and_ignore_patterns_are_checked_with_their_place() {
         ["**/collect?*", "https://x.test/#a"]
     );
 }
+
+/// Connection settings the browser does not follow are said once each, where they are set,
+/// and only for browser flows.
+#[test]
+fn browser_flows_are_told_which_connection_settings_they_do_not_follow() {
+    let dir = folder("browser-network", &[]);
+    let mut plan = profile_plan(json!({"p": {"default": true, "http": {
+        "dnsFamily": "ipv4", "dnsServer": "10.0.0.53", "sourceAddress": "10.0.0.2",
+        "hosts": {"shop.test": "127.0.0.1"}, "proxy": {"url": "http://proxy.test:3128"},
+    }}}));
+    let flow = plan["flows"]["main"].clone();
+    plan["flows"]["web"] = flow;
+    plan["flows"]["web"]["browser"] = true.into();
+    plan["flows"]["web"]["overrides"] = json!({"http": {"dnsFamily": "ipv6"}});
+    plan["tests"]["run"]["flows"] =
+        json!([{"flow": "main", "loops": 1}, {"flow": "web", "loops": 1}]);
+    let loaded = from_json(&dir.join("plan.json"), &plan);
+    let said: Vec<String> = loaded
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "browser-network")
+        .map(|d| format!("{} {}", d.path, d.message))
+        .collect();
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(said[0].starts_with("flows.web.overrides.http.dnsFamily `dnsFamily` applies to protocol requests only, not to browser flow `web`"), "{said:#?}");
+    assert!(
+        said[1].starts_with("profiles.p.http.dnsServer "),
+        "{said:#?}"
+    );
+    assert!(
+        said[2].starts_with("profiles.p.http.sourceAddress "),
+        "{said:#?}"
+    );
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != bt_plan::diag::Severity::Error),
+        "{:?}",
+        loaded.diagnostics
+    );
+}

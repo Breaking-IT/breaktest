@@ -201,8 +201,20 @@ pub(super) fn secret_callback(
         return;
     }
     let key = format!("__bt_secret_{name}");
-    match call(&host).params.and_then(|params| params.get(&key)) {
-        Some(value) => set_text(scope, &mut rv, value),
+    let call = call(&host);
+    match call.params.and_then(|params| params.get(&key)) {
+        Some(value) => {
+            if call.verbose {
+                // A validation shows it as an `inputs` event of the transaction that read it.
+                let index = args.get(1).int32_value(scope).unwrap_or(-1);
+                let mut event = serde_json::Map::new();
+                event.insert("source".into(), "secret".into());
+                event.insert("name".into(), name.as_str().into());
+                event.insert("value".into(), value.as_str().into());
+                super::flow::show_inputs(scope, index, event);
+            }
+            set_text(scope, &mut rv, value)
+        }
         None => throw(scope, &format!("missing runtime secret binding: {name}")),
     }
 }

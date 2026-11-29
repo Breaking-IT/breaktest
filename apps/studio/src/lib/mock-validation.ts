@@ -107,14 +107,17 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     error: null, url: null, requestHeaders: null, responseHeaders: null, responseBody: null, flowId, flowName, ...extra,
   });
   const mark = (tx: { id: string }, name: "domContentLoaded" | "load", at: number): EngineEvent => ({ type: "browserMark", transactionId: tx.id, name, startMs: at });
+  // A line of the browser console, as the engine sends it in a validation.
+  const say = (tx: { id: string; name: string }, level: "error" | "warning" | "info", source: string, text: string, at: number, url?: string, line?: number): EngineEvent =>
+    ({ type: "browserConsole", level, source, text, url, line, startMs: at, transactionId: tx.id, transaction: tx.name, flowId, flowName });
   // A page metric as the engine sends it: a custom sample under the transaction, its value in
   // `pageMetric` (a score's `ms` is the score times 1000), `startMs` the navigation's start.
   const metric = (tx: { id: string; name: string }, name: string, value: number, navigation: number, extra: { url?: string; element?: string } = {}): Sample => {
     const unit = name === "CLS" ? "score" : "ms";
     return {
-      type: "sample", kind: "custom", name, ok: true, status: 0, ms: unit === "score" ? value * 1000 : value, startMs: clock,
+      type: "sample", kind: "custom", name: `${tx.name} › ${name}`, ok: true, status: 0, ms: unit === "score" ? value * 1000 : value, startMs: clock,
       sent: 0, received: 0, transaction: tx.name, transactionId: tx.id, error: null, url: null, requestHeaders: null, responseHeaders: null, responseBody: null,
-      flowId, flowName, pageMetric: { value, unit, url: extra.url ?? null, element: extra.element ?? null, navigationStartMs: unit === "ms" && name !== "INP" ? navigation : null },
+      flowId, flowName, pageMetric: { metric: name, value, unit, url: extra.url ?? null, element: extra.element ?? null, navigationStartMs: unit === "ms" && name !== "INP" ? navigation : null },
     };
   };
 
@@ -129,6 +132,7 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     request(shop, "GET", "/assets/logo.svg", "image", s + 52, 9, { status: 304, responseBody: null }),
     request(shop, "GET", "/img/hero.jpg", "image", s + 70, 38),
     mark(shop, "domContentLoaded", s + 84),
+    say(shop, "info", "console", "app 8f3e1c started", s + 85, `${origin}/assets/app.js?v=8f3e1c`, 12),
     metric(shop, "DOMContentLoaded", 84, s),
     metric(shop, "FCP", 62, s),
     request(shop, "GET", "/api/cart", "xhr", s + 86, 19),
@@ -145,7 +149,22 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
 
   // A click without a navigation: no page load, its INP.
   const cart = { id: "b-cart", name: "Add to cart", start: clock };
-  events.push(request(cart, "POST", "/api/cart", "fetch", clock + 20, 26), metric(cart, "INP", 88, clock), transaction(cart, 52, { screenshot: MOCK_SCREENSHOT }));
+  // Its recommendations: a cross-origin fetch whose preflight passes and whose answer CORS
+  // refuses; the console says why.
+  const api = "https://api.example.net/v1/recommendations";
+  events.push(
+    request(cart, "POST", "/api/cart", "fetch", clock + 20, 26),
+    request(cart, "OPTIONS", "api.example.net/v1/recommendations", "preflight", clock + 21, 12, { status: 204, responseBody: null }),
+    request(cart, "GET", "api.example.net/v1/recommendations", "fetch", clock + 34, 15, {
+      ok: false, status: 403, responseBody: null, responseBodyUnavailable: "the browser refused this response (see the error) and keeps no body of it",
+      error: "net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response has no Access-Control-Allow-Origin header",
+      responseHeaders: "HTTP/2 403\ncontent-type: text/html\nserver: edge\n",
+    }),
+    say(cart, "error", "javascript", `Access to fetch at '${api}' from origin '${origin}' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.`, clock + 49, `${origin}/`),
+    say(cart, "error", "network", "Failed to load resource: net::ERR_FAILED", clock + 49.2, api),
+    say(cart, "warning", "console", "recommendations unavailable TypeError: Failed to fetch", clock + 49.5, `${origin}/assets/app.js?v=8f3e1c`, 1042),
+    metric(cart, "INP", 88, clock), transaction(cart, 52, { screenshot: MOCK_SCREENSHOT }),
+  );
   clock += 60;
 
   // A page with many images: as long as the list must stay responsive with.

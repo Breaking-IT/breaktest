@@ -488,7 +488,10 @@ fn ignored_failure_still_stops_the_user_when_requested() {
         "stopUser",
         "await vu.get('/',{name:'ignored',report:'never',check:{contains:'missing'}});\nawait vu.get('/',{name:'never-reached'});",
     );
-    let result = run(&plan_with(&s.url, json!({}), main, 2));
+    // A returning user, so the stop ends the slot instead of starting the next user.
+    let mut plan = plan_with(&s.url, json!({}), main, 2);
+    plan["tests"]["test"]["flows"][0]["newUserEachIteration"] = json!(false);
+    let result = run(&plan);
     assert_eq!(result.requests(), 0);
     assert_eq!(s.heads.lock().unwrap().len(), 1);
 }

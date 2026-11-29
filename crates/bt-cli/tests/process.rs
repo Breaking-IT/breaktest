@@ -2586,10 +2586,11 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
             Some("tick") => {
                 if event["errorTypes"]["Custom sample"] == 24 {
                     let late = event["recentErrors"][0]["endMs"].as_i64().unwrap();
+                    // Of one type: the earlier error, though the range holds the later ones.
                     writeln!(
                         child.stdin.as_mut().unwrap(),
                         "{}",
-                        serde_json::json!({"errorRange":[late-60_000,late-100]})
+                        serde_json::json!({"errorRange":[late-60_000,late+100],"errorTypes":["HTTP 503"]})
                     )
                     .unwrap();
                 }
@@ -2598,6 +2599,7 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
             Some("errorHistory") if event["errors"][0]["name"] == "Early" => {
                 first = event["errors"][0]["endMs"].as_i64();
                 assert_eq!(event["errors"].as_array().unwrap().len(), 1);
+                assert_eq!(event["types"], serde_json::json!(["HTTP 503"]));
                 if !recovered {
                     writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
                 }
@@ -2661,14 +2663,27 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
             .iter()
             .all(|e| e["name"] == "Late")
     );
+    // The errors of a type: the one earlier error, though the latest 20 are of another.
+    let whole = [0., 3600.];
+    let typed = |kind: &str| bt_results::window_errors(&root, &id, whole, &[kind.into()]).unwrap();
+    let early = typed("HTTP 503");
+    assert_eq!(early.len(), 1);
+    assert_eq!(
+        (&early[0]["name"], &early[0]["errorType"]),
+        (&"Early".into(), &"HTTP 503".into())
+    );
+    let late = typed("Custom sample");
+    assert_eq!(late.len(), 20);
+    assert!(late.iter().all(|e| e["errorType"] == "Custom sample"));
+    assert!(typed("DNS").is_empty());
     let start = (first.unwrap() - data["startMs"].as_i64().unwrap()) as f64 / 1000.;
     // The stored origin retains submillisecond precision.
     let range = [start - 0.001, start + 0.002];
-    let errors = bt_results::window_errors(&root, &id, range).unwrap();
+    let errors = bt_results::window_errors(&root, &id, range, &[]).unwrap();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0]["name"], "Early");
     assert!(
-        bt_results::window_errors(&root, &id, [start + 0.01, start + 0.02])
+        bt_results::window_errors(&root, &id, [start + 0.01, start + 0.02], &[])
             .unwrap()
             .is_empty()
     );

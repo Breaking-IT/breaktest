@@ -752,15 +752,12 @@ fn fake_node(
     dir: &bt_test_support::TestDir,
     script: &str,
 ) -> (bt_engine::BrowserLaunch, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let node = dir.join("node");
     let marker = dir.join("marker");
-    std::fs::write(
+    bt_test_support::write_script(
         &node,
-        format!("#!/bin/sh\nMARKER='{}'\n{script}\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\nMARKER='{}'\n{script}\n", marker.display()),
+    );
     (
         bt_engine::BrowserLaunch::new(node, dir.join("package")),
         marker,
@@ -1024,27 +1021,36 @@ fn a_browser_request_belongs_to_the_transaction_open_when_it_started() {
     );
 }
 
+/// A request of the browser fails only its own sample, with its true status: a subresource or a
+/// main document answered 4xx or 5xx, or one that failed on the network. A cancelled one (the
+/// page navigated away) is no sample. None fails its transaction or applies the error policy;
+/// only what the flow throws does.
 #[test]
-fn a_failed_subresource_fails_only_its_sample_and_a_failed_document_its_transaction() {
+fn a_failed_request_of_the_browser_fails_only_its_sample() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-failures");
     let body = format!(
-        r#"{REQUESTS}
+        r##"{REQUESTS}
+        const failed = (id, path, errorText) => [...begin(id, path),
+            ["Network.loadingFailed", {{requestId: id, timestamp: 10.002, type: "Image", errorText}}]];
         await vu.transaction("images", () => emit(request("1", "/missing.png", {{status: 404}})));
         await vu.transaction("page", () => emit(request("2", "/broken", {{status: 500, type: "Document"}})));
-        // The flow goes on: the failure threw nothing.
-        await vu.transaction("after", () => emit(request("3", "/after")));
-        "#
+        await vu.transaction("network", () => emit(failed("3", "/gone.png", "net::ERR_FAILED"),
+            failed("4", "/left.png", "net::ERR_ABORTED")));
+        // The flow goes on: nothing was thrown, and the error policy did not end it.
+        await vu.transaction("after", () => emit(request("5", "/after")));
+        // What the flow throws still fails its transaction, and ends the iteration.
+        await vu.transaction("click", () => page.click("#fail"));
+        await vu.transaction("never", () => emit(request("6", "/never")));
+        "##
     );
-    // `continue`: the flow goes on after the failed document.
     let loaded = plan(
         &dir,
         &body,
-        json!({"browser": true, "onError": "continue"}),
+        json!({"browser": true}),
         json!({"flow": "main", "loops": 1}),
     );
     let (summary, rows) = run_csv(&dir, &loaded, &server);
-    assert_eq!(summary.script_errors, 0);
     let ok = |kind: &str, name: &str| {
         rows.iter()
             .find(|r| r.0 == kind && r.1 == name)
@@ -1052,22 +1058,17 @@ fn a_failed_subresource_fails_only_its_sample_and_a_failed_document_its_transact
             .3
     };
     assert!(!ok("request", "GET /missing.png"));
-    assert!(ok("transaction", "images"));
     assert!(!ok("request", "GET /broken"));
-    assert!(!ok("transaction", "page"));
-    assert!(ok("transaction", "after"));
-
-    // Under the default policy the failed document ends the iteration, as a failed request
-    // does: "after" never runs.
-    let loaded = plan(
-        &dir,
-        &body,
-        json!({"browser": true}),
-        json!({"flow": "main", "loops": 1}),
-    );
-    let (_, rows) = run_csv(&dir, &loaded, &server);
-    assert!(rows.iter().any(|r| r.1 == "page" && !r.3), "{rows:#?}");
-    assert!(!rows.iter().any(|r| r.1 == "after"), "{rows:#?}");
+    assert!(!ok("request", "GET /gone.png"));
+    assert!(!rows.iter().any(|r| r.1 == "GET /left.png"), "{rows:#?}");
+    for passed in ["images", "page", "network", "after"] {
+        assert!(ok("transaction", passed), "{passed}: {rows:#?}");
+    }
+    assert!(!ok("transaction", "click"));
+    assert!(!rows.iter().any(|r| r.1 == "never"), "{rows:#?}");
+    // Request-level errors, all of them of the browser: a validation passes on them.
+    assert_eq!((summary.errors(), summary.browser_errors), (3, 3));
+    assert_eq!(summary.script_errors, 1, "{:#?}", reasons(&summary));
 }
 
 #[test]
@@ -1083,13 +1084,13 @@ fn a_retry_reporting_its_last_attempt_drops_the_browser_requests_of_earlier_ones
             if (attempt < 3) throw new Error("again");
         }});
         if (!result.ok) throw new Error("retry failed");
-        // A failed document fails its attempt, as a failed request does, and is retried.
+        // A failed document fails no attempt: only what the flow throws does.
         let tries = 0;
         await vu.retry({{times: 1, report: "last"}}, async () => {{
             tries++;
-            await emit(request("d" + tries, "/doc" + tries, {{status: tries === 1 ? 500 : 200, type: "Document"}}));
+            await emit(request("d" + tries, "/doc" + tries, {{status: 500, type: "Document"}}));
         }});
-        if (tries !== 2) throw new Error("the failed document did not fail its attempt: " + tries);
+        if (tries !== 1) throw new Error("the failed document failed its attempt: " + tries);
         "#
     );
     let loaded = plan(
@@ -1110,8 +1111,8 @@ fn a_retry_reporting_its_last_attempt_drops_the_browser_requests_of_earlier_ones
         .find(|r| r.1 == "GET /attempt3")
         .expect("last attempt");
     assert_eq!((last.2.as_str(), last.4.as_str()), ("try", "3"));
-    assert!(!names.contains(&"GET /doc1"), "{names:?}");
-    assert!(names.contains(&"GET /doc2"), "{names:?}");
+    assert!(names.contains(&"GET /doc1"), "{names:?}");
+    assert!(!names.contains(&"GET /doc2"), "{names:?}");
 }
 
 #[test]
@@ -1537,18 +1538,18 @@ fn screenshot_settings_and_sinks_decide_what_is_taken() {
     assert!(csv.methods("screenshot").is_empty());
 }
 
-/// A main document that fails under the default error policy ends the iteration at once;
-/// its transaction still reports the failure with the page's screenshot, taken as the flow
-/// stopped and outside its duration.
+/// A main document that fails is no failure of its transaction: a check the flow makes on the
+/// page it left is, and reports its own error with the page's screenshot.
 #[test]
-fn a_failed_document_that_ends_the_iteration_reports_with_a_screenshot() {
+fn a_failed_document_fails_its_transaction_only_through_the_flow() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-document-error");
     let body = format!(
         r##"{REQUESTS}
+        await vu.transaction("shown", () => emit(request("1", "/error-page", {{status: 500, type: "Document"}})));
         await vu.transaction("page", async () => {{
             await emit(request("2", "/broken", {{status: 500, type: "Document"}}));
-            await page.click("a");
+            await page.click("#fail");
         }});
         "##
     );
@@ -1558,21 +1559,28 @@ fn a_failed_document_that_ends_the_iteration_reports_with_a_screenshot() {
         json!({"browser": true}),
         json!({"flow": "main", "loops": 1}),
     );
-    let started = std::time::Instant::now();
-    let rows = kept_transactions(&loaded, &server);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let rows = {
+        let keeper = Keeper::default();
+        run(
+            &loaded,
+            Options::new()
+                .browser_endpoint(&server.url)
+                .sink(Arc::new(keeper.clone())),
+        )
+        .unwrap();
+        let rows = keeper.0.lock().unwrap().clone();
+        rows.into_iter()
+            .filter(|r| r.kind == bt_sink::Kind::Transaction)
+            .collect::<Vec<_>>()
+    };
+    let shown = transaction(&rows, "shown");
+    assert!(shown.ok && shown.detail.is_none(), "{shown:#?}");
     let page = transaction(&rows, "page");
     assert!(!page.ok);
-    assert_eq!(
-        page.detail.clone().unwrap(),
-        (
-            "GET /broken: status 500".to_owned(),
-            "http://127.0.0.1:9/broken".to_owned(),
-            "browser".to_owned()
-        )
-    );
+    let (message, _, protocol) = page.detail.clone().unwrap();
+    assert!(message.contains("Timeout 1000ms exceeded."), "{message:?}");
+    assert_eq!(protocol, "browser");
     assert_eq!(page.screenshot.as_ref().unwrap().0, "image/png");
-    assert!(page.elapsed < SHOT_DELAY, "{:?}", page.elapsed);
 }
 
 /// A retry that reports its last attempt keeps the error and screenshot of that attempt;
@@ -1799,6 +1807,393 @@ fn validation_events_mark_the_page_loads_of_their_transaction() {
     );
 }
 
+/// In a validation run each browser request says which request it is, the hop it was
+/// redirected from and what sent it; `inputs` events show the variables the flow started
+/// with, each data row it read and each secret, once.
+#[test]
+fn validation_events_identify_requests_and_show_the_flows_inputs() {
+    let body = format!(
+        r#"{REQUESTS}
+        const sent = (id, path, type, more) => [["Network.requestWillBeSent", {{requestId: id, frameId: "MAIN",
+            type, timestamp: 10, wallTime: wall, request: {{url: "http://127.0.0.1:9" + path, method: "GET", headers: {{}}}}, ...more}}]];
+        const row = vu.csv("data.csv", {{sharing: "user"}});
+        await vu.transaction("login", async () => {{
+            vu.secret("pw");
+            vu.secret("pw");
+            await emit(
+                sent("js", "/app.js", "Script", {{initiator: {{type: "parser", url: "http://127.0.0.1:9/"}}}}), end("js", {{type: "Script"}}),
+                sent("r", "/old", "Fetch", {{initiator: {{type: "script", stack: {{callFrames: [{{url: "http://127.0.0.1:9/app.js"}}]}}}}}}),
+                sent("r", "/new?u=" + row.user, "Fetch", {{redirectResponse: {{status: 302, headers: {{}}, protocol: "http/1.1"}}}}),
+                end("r", {{type: "Fetch"}}));
+        }});
+        "#
+    );
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-validation-inputs");
+        std::fs::write(dir.join("data.csv"), "user,city\nanna,Utrecht\nbob,Delft\n").unwrap();
+        std::fs::write(dir.join("users.csv"), "account\nacc-1\nacc-2\n").unwrap();
+        let loaded = plan_with(
+            &dir,
+            &body,
+            json!({"browser": true}),
+            json!({"flow": "main", "loops": 1}),
+            json!({"p": {"variables": {"greeting": "hello", "long": "x".repeat(5000)}, "files": ["users.csv"]}}),
+        );
+        let mut program = bt_engine::compile(&loaded).unwrap();
+        program
+            .params
+            .insert("__bt_secret_pw".into(), "s3cret".into());
+        let summary = bt_engine::run(
+            Arc::new(program),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        return;
+    }
+    let events = child_output("validation_events_identify_requests_and_show_the_flows_inputs");
+    let sample = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {events:#?}"))
+    };
+    let login = sample("login");
+    // The stand-in's first page in this run.
+    let script = sample("GET /app.js");
+    assert_eq!(script["requestId"], "p1:js");
+    assert_eq!(
+        script["initiator"],
+        json!({"type": "parser", "url": "http://127.0.0.1:9/"})
+    );
+    assert!(script.get("redirectedFrom").is_none());
+    let old = sample("GET /old");
+    assert_eq!(old["requestId"], "p1:r");
+    assert_eq!(
+        old["initiator"],
+        json!({"type": "script", "url": "http://127.0.0.1:9/app.js"})
+    );
+    let new = sample("GET /new");
+    assert_eq!(new["requestId"], "p1:r:1");
+    assert_eq!(new["redirectedFrom"], "p1:r");
+    // The flow's own navigation: nothing sent it.
+    assert!(sample("GET /").get("initiator").is_none());
+
+    let inputs: Vec<&Value> = events.iter().filter(|e| e["type"] == "inputs").collect();
+    let sources: Vec<&str> = inputs
+        .iter()
+        .map(|e| e["source"].as_str().unwrap())
+        .collect();
+    // Setup's and the iteration's variables; teardown shows none.
+    assert_eq!(
+        sources,
+        ["variables", "variables", "data", "secret"],
+        "{inputs:#?}"
+    );
+    for event in &inputs {
+        assert_eq!(event["flowName"], "main");
+        assert!(event["flowId"].is_string());
+        assert!(event["startMs"].as_f64().is_some());
+    }
+    assert_eq!(inputs[0]["phase"], "setup");
+    let variables = inputs[1];
+    assert_eq!(variables["phase"], "iteration");
+    assert_eq!(variables["values"]["greeting"], "hello");
+    assert_eq!(variables["values"]["account"], "acc-1");
+    assert_eq!(variables["values"]["long"].as_str().unwrap().len(), 4096);
+    assert_eq!(variables["truncated"], json!(["long"]));
+    assert!(variables.get("transactionId").is_none());
+    let data = inputs[2];
+    assert_eq!(data["file"], "data.csv");
+    assert_eq!(data["options"], json!({"sharing": "user"}));
+    assert_eq!(data["values"], json!({"user": "anna", "city": "Utrecht"}));
+    assert!(data.get("transactionId").is_none());
+    // Before the samples of the requests that use it.
+    let at = |e: &Value| events.iter().position(|x| x == e).unwrap();
+    assert!(at(data) < at(sample("GET /new")));
+    let secret = inputs[3];
+    assert_eq!(secret["name"], "pw");
+    assert_eq!(secret["value"], "s3cret");
+    assert_eq!(secret["transactionId"], login["transactionId"]);
+    assert!(secret["startMs"].as_f64().unwrap() >= login["startMs"].as_f64().unwrap());
+}
+
+/// A validation shows each `vu.sleep` of the flow as a `pause` event: what it asked for, in
+/// which transaction, and whether it waited (only with think time on).
+#[test]
+fn validation_events_show_the_pauses_the_flow_asked_for() {
+    let body = r#"
+        await vu.sleep("1500ms");
+        await vu.transaction("browse", async () => {
+            await vu.sleep({ random: { min: "2s", max: "3s" } });
+        });
+    "#;
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let dir = bt_test_support::TestDir::new("validation-pauses");
+        let loaded = plan(&dir, body, json!({}), json!({"flow": "main", "loops": 1}));
+        let mut program = bt_engine::compile(&loaded).unwrap();
+        program.think_time = std::env::var("BT_THINK").is_ok();
+        let started = std::time::Instant::now();
+        let summary = bt_engine::run(
+            Arc::new(program),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        if !std::env::var("BT_THINK").is_ok() {
+            assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+        }
+        return;
+    }
+    let events = child_output("validation_events_show_the_pauses_the_flow_asked_for");
+    let pauses: Vec<&Value> = events.iter().filter(|e| e["type"] == "pause").collect();
+    assert_eq!(pauses.len(), 2, "{events:#?}");
+    assert_eq!(pauses[0]["ms"], 1500.0);
+    assert_eq!(pauses[0]["waited"], false);
+    assert!(pauses[0].get("transactionId").is_none());
+    assert_eq!(pauses[0]["flowName"], "main");
+    let browse = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "browse")
+        .unwrap();
+    let ms = pauses[1]["ms"].as_f64().unwrap();
+    assert!((2000.0..=3000.0).contains(&ms), "{ms}");
+    assert_eq!(pauses[1]["transactionId"], browse["transactionId"]);
+    assert!(pauses[1]["startMs"].as_f64().unwrap() >= pauses[0]["startMs"].as_f64().unwrap());
+}
+
+/// Flow code (after [`REQUESTS`]) whose page opens WebSockets: `ws1` in `connect`, which
+/// sends a text frame there and gets a text, a binary, a cut and a ping frame in `chat`, then
+/// closes outside any transaction; `ws2` gets 2005 frames in `flood`; `ws3`'s handshake fails.
+/// A request in `cart` sends two cookies, a third Chromium did not send.
+const SOCKETS: &str = r#"
+    const ws = (method, id, more) => [["Network." + method, {requestId: id, ...more}]];
+    const open = (id, path) => [...ws("webSocketCreated", id, {url: "ws://127.0.0.1:9" + path,
+            initiator: {type: "script", url: "http://127.0.0.1:9/app.js"}}),
+        ...ws("webSocketWillSendHandshakeRequest", id, {timestamp: 10, wallTime: wall,
+            request: {headers: {Upgrade: "websocket", Cookie: "sid=1"}}}),
+        ...ws("webSocketHandshakeResponseReceived", id, {timestamp: 10.004, response: {status: 101,
+            statusText: "Switching Protocols", headers: {Upgrade: "websocket", Connection: "Upgrade"}}})];
+    const frame = (id, way, opcode, payloadData) => ws("webSocketFrame" + way, id, {timestamp: 10.005,
+        response: {opcode, mask: way === "Sent", payloadData}});
+    await vu.transaction("connect", () => emit(open("ws1", "/socket"), frame("ws1", "Sent", 1, "hello")));
+    await vu.transaction("chat", () => emit(frame("ws1", "Received", 1, "héllo back"),
+        frame("ws1", "Received", 2, "AAEC/w=="), frame("ws1", "Received", 1, "a".repeat(70000)),
+        frame("ws1", "Received", 9, "")));
+    await emit(ws("webSocketClosed", "ws1", {timestamp: 10.01}));
+    await vu.transaction("flood", () => emit(open("ws2", "/flood"),
+        ...Array.from({length: 2005}, (_, i) => frame("ws2", "Received", 1, "n" + i))));
+    await vu.transaction("refused", () => emit(ws("webSocketCreated", "ws3", {url: "ws://127.0.0.1:9/gone"}),
+        ws("webSocketWillSendHandshakeRequest", "ws3", {timestamp: 10, wallTime: wall, request: {headers: {}}}),
+        ws("webSocketFrameError", "ws3", {timestamp: 10.002, errorMessage: "Error during WebSocket handshake: Unexpected response code: 404"}),
+        ws("webSocketClosed", "ws3", {timestamp: 10.003})));
+    const cookie = (name, more) => ({cookie: {name, value: "v", domain: "127.0.0.1", path: "/", expires: -1,
+        size: 2, httpOnly: false, secure: false, session: true, ...more}, blockedReasons: []});
+    await vu.transaction("cart", () => emit(
+        [["Network.requestWillBeSentExtraInfo", {requestId: "cart", headers: {Cookie: "sid=1; theme=dark"},
+            associatedCookies: [cookie("sid", {httpOnly: true, sameSite: "Lax"}), cookie("theme"),
+                {...cookie("other"), blockedReasons: ["SameSiteStrict"]}]}]],
+        request("cart", "/cart", {type: "Fetch"})));
+"#;
+
+/// In a validation run a page's WebSocket is a request sample for its handshake, and its
+/// messages and close are `webSocketFrame` and `webSocketClosed` events of the transactions
+/// open when they came; a request says which cookies it sent.
+#[test]
+fn validation_events_show_websocket_frames_and_the_cookies_of_a_request() {
+    let body = format!("{REQUESTS}{SOCKETS}");
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-validation-sockets");
+        let loaded = plan(
+            &dir,
+            &body,
+            json!({"browser": true}),
+            json!({"flow": "main", "loops": 1}),
+        );
+        let summary = bt_engine::run(
+            Arc::new(bt_engine::compile(&loaded).unwrap()),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        return;
+    }
+    let events =
+        child_output("validation_events_show_websocket_frames_and_the_cookies_of_a_request");
+    let sample = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {events:#?}"))
+    };
+    let tx = |name: &str| sample(name)["transactionId"].clone();
+    let handshake = sample("GET /socket");
+    assert_eq!(handshake["kind"], "request");
+    assert_eq!(handshake["resourceType"], "websocket");
+    assert_eq!(handshake["url"], "ws://127.0.0.1:9/socket");
+    assert_eq!(handshake["status"], 101);
+    assert_eq!(handshake["ok"], true);
+    assert_eq!(handshake["transactionId"], tx("connect"));
+    assert_eq!(handshake["requestId"], "p1:ws1");
+    assert_eq!(
+        handshake["initiator"],
+        json!({"type": "script", "url": "http://127.0.0.1:9/app.js"})
+    );
+    assert!(
+        (handshake["ms"].as_f64().unwrap() - 4.0).abs() < 0.01,
+        "{handshake:#}"
+    );
+    assert_eq!(
+        handshake["requestHeaders"],
+        "GET ws://127.0.0.1:9/socket\nUpgrade: websocket\nCookie: sid=1\n"
+    );
+    assert_eq!(
+        handshake["responseHeaders"],
+        "HTTP/1.1 101 Switching Protocols\nUpgrade: websocket\nConnection: Upgrade\n"
+    );
+    let refused = sample("GET /gone");
+    assert_eq!(refused["ok"], false);
+    assert_eq!(
+        refused["error"],
+        "Error during WebSocket handshake: Unexpected response code: 404"
+    );
+    assert_eq!(refused["transactionId"], tx("refused"));
+
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "webSocketFrame" && e["requestId"] == "p1:ws1")
+        .collect();
+    // The ping is no message.
+    assert_eq!(frames.len(), 4, "{frames:#?}");
+    let strip = |e: &Value| {
+        let mut e = e.clone();
+        let o = e.as_object_mut().unwrap();
+        assert!(o.remove("startMs").unwrap().as_f64().is_some());
+        assert_eq!(o.remove("flowName").unwrap(), "main");
+        o.remove("flowId");
+        e
+    };
+    assert_eq!(
+        strip(frames[0]),
+        json!({"type": "webSocketFrame", "requestId": "p1:ws1", "direction": "sent", "opcode": 1,
+            "data": "hello", "size": 5, "transactionId": tx("connect")})
+    );
+    assert_eq!(
+        strip(frames[1]),
+        json!({"type": "webSocketFrame", "requestId": "p1:ws1", "direction": "received", "opcode": 1,
+            "data": "héllo back", "size": 11, "transactionId": tx("chat")})
+    );
+    assert_eq!(
+        strip(frames[2]),
+        json!({"type": "webSocketFrame", "requestId": "p1:ws1", "direction": "received", "opcode": 2,
+            "data": "AAEC/w==", "size": 4, "transactionId": tx("chat")})
+    );
+    assert_eq!(frames[3]["size"], 70000);
+    assert_eq!(frames[3]["truncated"], true);
+    assert_eq!(frames[3]["data"].as_str().unwrap().len(), 65536);
+    // `ws1` closed outside any transaction, the refused one in its own.
+    let closed: Vec<Value> = events
+        .iter()
+        .filter(|e| e["type"] == "webSocketClosed")
+        .map(strip)
+        .collect();
+    assert_eq!(
+        closed,
+        [
+            json!({"type": "webSocketClosed", "requestId": "p1:ws1"}),
+            json!({"type": "webSocketClosed", "requestId": "p1:ws3", "transactionId": tx("refused")}),
+        ]
+    );
+    // The frames are on the samples' clock, after their socket's handshake.
+    let at = |e: &Value| events.iter().position(|x| x == e).unwrap();
+    assert!(at(handshake) < at(frames[0]));
+    let start = handshake["startMs"].as_f64().unwrap();
+    let first = frames[0]["startMs"].as_f64().unwrap();
+    assert!(first >= start && first < start + 50.0, "{start} {first}");
+    // A flood: the first 2000 messages, then one marker.
+    let flood: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "webSocketFrame" && e["requestId"] == "p1:ws2")
+        .collect();
+    assert_eq!(flood.len(), 2001);
+    assert_eq!(flood[1999]["data"], "n1999");
+    assert_eq!(
+        strip(flood[2000]),
+        json!({"type": "webSocketFrame", "requestId": "p1:ws2", "direction": "received",
+            "dropped": true, "transactionId": tx("flood")})
+    );
+    // The cookies Chromium sent, without values; one it did not send is left out.
+    assert_eq!(
+        sample("GET /cart")["cookies"],
+        json!([
+            {"name": "sid", "domain": "127.0.0.1", "path": "/", "httpOnly": true, "secure": false, "sameSite": "Lax", "session": true},
+            {"name": "theme", "domain": "127.0.0.1", "path": "/", "httpOnly": false, "secure": false, "session": true},
+        ])
+    );
+    assert!(sample("GET /").get("cookies").is_none());
+}
+
+/// A load run records a WebSocket's handshake as a request sample, a failed one as a failed
+/// sample, and follows none of its frames.
+#[test]
+fn a_load_run_records_websocket_handshakes_and_no_frames() {
+    let body = format!("{REQUESTS}{SOCKETS}");
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-run-sockets");
+        let loaded = plan(
+            &dir,
+            &body,
+            json!({"browser": true}),
+            json!({"flow": "main", "loops": 1}),
+        );
+        let (summary, rows) = run_csv(&dir, &loaded, &server);
+        assert_eq!(summary.script_errors, 0);
+        let socket = rows
+            .iter()
+            .find(|r| r.0 == "request" && r.1 == "GET /socket")
+            .unwrap_or_else(|| panic!("{rows:#?}"));
+        assert_eq!((socket.2.as_str(), socket.3), ("connect", true));
+        let refused = rows.iter().find(|r| r.1 == "GET /gone").unwrap();
+        assert_eq!((refused.2.as_str(), refused.3), ("refused", false));
+        // No frame listener: the page's session has none for frames.
+        let summary = bt_engine::run(
+            Arc::new(bt_engine::compile(&loaded).unwrap()),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        return;
+    }
+    let events = child_output("a_load_run_records_websocket_handshakes_and_no_frames");
+    assert!(
+        events
+            .iter()
+            .all(|e| e["type"] != "webSocketFrame" && e["type"] != "webSocketClosed"),
+        "{events:#?}"
+    );
+}
+
 /// Runs a validation of `loaded` on another thread with `pause`, `stop` and `think_time`.
 fn validate_paused(
     loaded: &bt_plan::load::Loaded,
@@ -2000,7 +2395,7 @@ fn sent_methods(server: &Server) -> Vec<String> {
 }
 
 #[test]
-fn page_metrics_are_custom_samples_of_the_transaction_their_page_load_or_interaction_started_in() {
+fn page_metrics_are_named_after_the_transaction_their_page_load_or_interaction_started_in() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-page-metrics");
     let body = format!(
@@ -2010,7 +2405,10 @@ fn page_metrics_are_custom_samples_of_the_transaction_their_page_load_or_interac
         await vu.transaction("Click", () => emit([bound("i", 500), bound("e", 7, 136, 500), bound("e", 7, 120, 500.1)]));
         // The next page load commits: Home's LCP and CLS are final now, under Home.
         await vu.transaction("Next", () => emit(nav("n", "/next"), [life("n", "firstContentfulPaint", 80)]));
-        // The iteration ends: Next's page load is final with it (no LCP came; CLS 0).
+        // Outside any transaction: named after the page's path. Next's page load is final now
+        // (no LCP came; CLS 0), still under Next, which ended before.
+        await emit(nav("o", "/outside?q=1"), [life("o", "firstContentfulPaint", 70)]);
+        // The iteration ends: the last page load is final with it.
         "#
     );
     let all = json!(["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"]);
@@ -2029,21 +2427,25 @@ fn page_metrics_are_custom_samples_of_the_transaction_their_page_load_or_interac
     assert_eq!(
         got,
         [
-            ("DOMContentLoaded", "Home", 120.0),
-            ("Load", "Home", 150.0),
-            ("FCP", "Home", 100.0),
-            ("LCP", "Home", 200.0),
+            ("Home › DOMContentLoaded", "Home", 120.0),
+            ("Home › Load", "Home", 150.0),
+            ("Home › FCP", "Home", 100.0),
+            ("Home › LCP", "Home", 200.0),
             // A score, times 1000.
-            ("CLS", "Home", 50.0),
-            ("INP", "Click", 136.0),
-            ("FCP", "Next", 80.0),
-            ("CLS", "Next", 0.0),
+            ("Home › CLS", "Home", 50.0),
+            ("Click › INP", "Click", 136.0),
+            ("Next › FCP", "Next", 80.0),
+            ("Next › CLS", "Next", 0.0),
+            ("/outside › FCP", "", 70.0),
+            ("/outside › CLS", "", 0.0),
         ],
         "{rows:#?}"
     );
-    // No request among them: the requests are the three documents.
-    assert_eq!(summary.requests(), 3);
-    assert_eq!(count(&summary, "FCP"), 2);
+    // No request among them: the requests are the four documents.
+    assert_eq!(summary.requests(), 4);
+    assert_eq!(count(&summary, "Home › FCP"), 1);
+    // CLS stays a score whatever its context.
+    assert!(bt_sink::is_score("Next › CLS"));
     // What all of them switch on, once per page.
     let sent = sent_methods(&server);
     for method in [
@@ -2074,13 +2476,15 @@ fn page_metrics_are_custom_samples_of_the_transaction_their_page_load_or_interac
     assert_eq!(
         names,
         [
-            "DOMContentLoaded",
-            "Load",
-            "FCP",
-            "LCP",
-            "CLS",
-            "FCP",
-            "CLS"
+            "Home › DOMContentLoaded",
+            "Home › Load",
+            "Home › FCP",
+            "Home › LCP",
+            "Home › CLS",
+            "Next › FCP",
+            "Next › CLS",
+            "/outside › FCP",
+            "/outside › CLS"
         ],
         "{rows:#?}"
     );
@@ -2112,7 +2516,7 @@ fn a_selection_records_only_its_metrics_and_switches_on_only_what_they_need() {
     assert_clean(&summary);
     assert_eq!(
         rows,
-        [("LCP".to_owned(), "Home".to_owned(), 200.0)],
+        [("Home › LCP".to_owned(), "Home".to_owned(), 200.0)],
         "{rows:#?}"
     );
     let sent = sent_methods(&server);
@@ -2185,7 +2589,13 @@ fn a_retry_reporting_its_last_attempt_keeps_only_that_attempts_page_metrics() {
     let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         names,
-        ["DOMContentLoaded", "Load", "FCP", "LCP", "CLS"],
+        [
+            "Open › DOMContentLoaded",
+            "Open › Load",
+            "Open › FCP",
+            "Open › LCP",
+            "Open › CLS"
+        ],
         "{rows:#?}"
     );
 }
@@ -2210,7 +2620,13 @@ fn a_user_stopped_mid_iteration_keeps_the_page_metrics_measured_so_far() {
     let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         names,
-        ["DOMContentLoaded", "Load", "FCP", "LCP", "CLS"],
+        [
+            "Open › DOMContentLoaded",
+            "Open › Load",
+            "Open › FCP",
+            "Open › LCP",
+            "Open › CLS"
+        ],
         "{rows:#?}"
     );
 }
@@ -2383,7 +2799,7 @@ fn block_patterns_reach_the_page_session_before_it_is_used_and_none_without() {
 }
 
 #[test]
-fn ignored_and_blocked_requests_are_no_samples_and_a_blocked_document_fails_its_transaction() {
+fn ignored_and_blocked_requests_are_no_samples_and_fail_nothing() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-filtered-samples");
     let body = format!(
@@ -2416,17 +2832,9 @@ fn ignored_and_blocked_requests_are_no_samples_and_a_blocked_document_fails_its_
             .unwrap()
             .3
     };
-    // A failed ignored request fails nothing; a blocked main document is a failed page load.
+    // A failed ignored request fails nothing, and neither does a blocked main document.
     assert!(ok("page"), "{rows:#?}");
-    assert!(!ok("blocked page"), "{rows:#?}");
-    // Its error names the pattern.
-    let kept = kept_transactions(&loaded, &server);
-    let (message, url, _) = transaction(&kept, "blocked page").detail.clone().unwrap();
-    assert_eq!(
-        message,
-        "GET /ads/page: blocked by the browser.block pattern `**/ads/**`"
-    );
-    assert_eq!(url, "http://127.0.0.1:9/ads/page");
+    assert!(ok("blocked page"), "{rows:#?}");
 }
 
 /// A validation counts what was blocked and ignored per pattern on the transaction the

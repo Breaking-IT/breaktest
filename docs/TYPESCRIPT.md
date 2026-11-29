@@ -176,7 +176,16 @@ Each closed-model iteration starts with a fresh virtual user by default. Set
 `newUserEachIteration: false` on the flow to reuse the user across iterations.
 Each user runs setup and teardown and starts with its configured variables, fresh script state,
 and new connections. A closed test entry can override the flow setting. Open arrivals already
-create one user per arrival. To delay a flow, start its stages with zero users (or zero arrivals)
+create one user per arrival. A closed entry's `users` are slots: each counts as one active
+virtual user from its start until it ends (its stage, `loops`, its own `duration` or the test's),
+including the pacing waits between its new users; "users started/finished" count every new user.
+A failed iteration under the default `onError: "stop"` goes on with the next iteration (a new
+user). A stopped user (`onError: "stopUser"`, `vu.stop("user")` or a failed setup) ends only
+itself when each iteration has a new user: its slot starts the next user after the pacing, and a
+failed setup counts as that user's iteration. A data file's `onEnd: "stopUser"` that ran out ends
+the slot for the rest of the run, as does any stopped returning user
+(`newUserEachIteration: false`).
+To delay a flow, start its stages with zero users (or zero arrivals)
 and a `hold`. Use iteration pacing for closed workloads.
 
 `bt run --test peak --users 100 --ramp-up 30s --duration 5m` replaces the closed flows'
@@ -553,6 +562,20 @@ to set one. A header, query value or path that is `undefined` fails the request 
 that names it, which usually means the extractor that should have set it found nothing.
 `vu.state` is a mutable object of the user's own (give `state: () => ({...})` in the flow's options
 for a typed one). `vu.id` and `vu.iteration` identify the user and the loop.
+
+A validation run that prints events (`bt validate --format json`, Studio's validation) shows a
+flow's input data as `inputs` events, so a recording made from it can put the values back as
+variables: `{"type": "inputs", "source", "flowId", "flowName", "transactionId"?, "startMs"}`,
+`transactionId` being the transaction open where the flow read it and `startMs` on the clock of
+the samples. `source: "variables"` comes as setup and as the iteration start (`phase: "setup" |
+"iteration"`) with `values: { name: value }`, every variable the user has then, each cut at 4096
+bytes (`truncated: [names]` lists those cut). `source: "data"` comes at each `vu.csv(file,
+options)` with `file`, `options` as the flow passed them and `values`, the row. `source:
+"secret"` comes the first time a run of the flow reads a secret with `vu.secret(name)`, with
+`name` and `value`. Each `vu.sleep` (also the wait between `vu.retry` attempts) shows as
+`{"type": "pause", "ms", "waited", "startMs", "transactionId"?, "flowId", "flowName"}`: `ms` is
+what the flow asked for (for a range, the value picked), `waited` whether the validation waited
+for it (only with think time on). A load run shows none of it.
 
 ### Helpers
 
@@ -983,8 +1006,8 @@ Only such requests are samples, in a run and in a validation alike:
   returned) is still that transaction's, by name; it adds nothing to the transaction's time.
 - **Not samples.** A resource Chromium takes from its memory, disk or prefetch cache, or that a
   service worker answers, without sending a request: it is no request, so it appears nowhere,
-  in a run or in a validation. Nor are `data:` and `blob:` URLs, requests cancelled or
-  blocked before any response, and what the flow blocks or ignores (see
+  in a run or in a validation. Nor are `data:` and `blob:` URLs, requests cancelled, aborted
+  or blocked by DevTools before any response, and what the flow blocks or ignores (see
   [Blocking and ignoring requests](#blocking-and-ignoring-requests)). A service worker's own requests run in the worker, which bt does
   not follow, so they are not seen either.
 - **Revalidations are samples.** A cached resource the browser revalidates (`If-None-Match`,
@@ -995,13 +1018,41 @@ Only such requests are samples, in a run and in a validation alike:
   The background request of `stale-while-revalidate` is one too, in the transaction open when
   it starts; the copy the page used meanwhile is not. A range Chromium completes over the
   network from a partly cached resource is a sample with what it fetched.
-- **Failures.** A status of 400 or more, or a network error, fails the sample. A failed image,
-  script or other subresource does not fail its transaction. A failed main document (a page
-  that answers 500, a navigation refused) fails the open transaction and then counts like a
-  failed `vu.get`: the flow's `onError` decides, so by default the iteration ends there, without
-  an error thrown into the flow; with `onError: "continue"` the flow goes on. Inside
-  `vu.retry`, it fails the attempt instead, and `report: "last"` drops the samples of the
-  attempts that did not count.
+- **Failures.** A status of 400 or more, or a network error (`net::ERR_FAILED`, a refused
+  connection), fails the sample: it keeps its true status and error, counts as a failed request
+  in request statistics and error charts, and shows as such on the validation's waterfall. A
+  request the browser cancelled (`net::ERR_ABORTED`, the page navigated away) or bt blocked is
+  no sample and no error. A failed request of the browser, the page's main document included,
+  never fails its transaction, its `vu.retry` attempt, the iteration or a validation, and the
+  flow's `onError` does not apply to it: a browser flow fails only by what it throws (a locator,
+  `waitFor`, navigation or check that times out or fails, an explicit `throw`). A page that
+  answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
+  only when the navigation fails on the network. Error-rate thresholds count the failed
+  requests as for any request.
+- **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
+  line that is the same for every request it hits (so a run groups them; the URL is the
+  sample's, not part of the error):
+  - a response CORS refused: `net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response
+    has no Access-Control-Allow-Origin header`; with the parameter that failed and the
+    preflight's answer when one was sent: `net::ERR_FAILED · CORS:
+    HeaderDisallowedByPreflightResponse (x-custom): the preflight does not allow this request
+    header (Access-Control-Allow-Headers) · preflight OPTIONS 204`. A response that arrived
+    and was refused keeps its status and headers (a `403` without CORS headers shows as
+    `403`); the browser keeps no body of it. Chromium reports such a refusal to the page only
+    as `net::ERR_FAILED` ("Failed to fetch"): its explanation is in the browser console,
+    which a validation shows;
+  - a request the page's own policies blocked (CSP, mixed content, CORP, COEP): `… · blocked:
+    csp, by the page's Content-Security-Policy`. It is a failed sample, unlike what bt blocks;
+  - no connection: `net::ERR_CONNECTION_REFUSED · no connection to 127.0.0.1:8080 (IPv4)`
+    (also `ERR_ADDRESS_UNREACHABLE`, `ERR_CONNECTION_TIMED_OUT`, `ERR_CONNECTION_FAILED`); a
+    name that did not resolve: `net::ERR_NAME_NOT_RESOLVED · shop.test did not resolve`.
+    Chromium gives a specific code for these, never a bare `net::ERR_FAILED`. It reports the
+    server's address only with a response: Studio shows it under Source → destination with
+    its family (`203.0.113.5:443 (IPv4)`, `[2001:db8::1]:443 (IPv6)`), and says when there is
+    none.
+
+  A run's error charts group these as `CORS`, `Blocked`, `DNS`, `Connection timeout`, `TLS`
+  and `Transport error`, or by the status a refused response had (`HTTP 403`).
 - **Inspection.** A validation run shows each request's headers, its request body and its
   response body (text whole, an image as an image, other binaries noted with their size). A run
   keeps headers and bodies of failed requests only, when its results store keeps error details.
@@ -1009,6 +1060,42 @@ Only such requests are samples, in a run and in a validation alike:
   transaction's time, and a transaction (and the flow) waits at most 2 s for the bodies of its
   requests before it is recorded. A body Chromium no longer has (the page navigated away) is
   shown as unavailable. A successful request in a run fetches nothing.
+- **Identity.** In a validation run's events each browser request also says which request it
+  is: `requestId`, unique per hop within the run (`p<page>:<Chromium's id>` for the first hop,
+  `…:<n>` for the nth hop after a redirect), `redirectedFrom` (the `requestId` of the hop it
+  followed, on a redirect's later hop), and `initiator`, when the page sent it:
+  `{ type: "parser", url }` (the document or stylesheet that referenced it),
+  `{ type: "script", url }` (the script at the top of the stack that sent it, through async
+  parents), `{ type: "preflight", requestId }` (a CORS preflight, with the hop it is for), or
+  Chromium's other types (`preload`, `SignedExchange`) with their `url`; `url` is left out when
+  Chromium names none. A navigation the flow makes has no `initiator`. `cookies` lists the
+  cookies Chromium sent with it (`requestWillBeSentExtraInfo`, those it did not leave out):
+  `[{ name, domain, path, httpOnly, secure, sameSite?, session }]`, without values (the
+  `Cookie` header has them); none when it sent none. A run adds none of this.
+- **WebSockets.** A WebSocket a page opens is a request sample for its handshake, in a run and
+  in a validation: `resourceType: "websocket"`, `GET` and the `ws://`/`wss://` URL, named as
+  other requests, in the transaction open when the page created it, from the handshake's
+  request to its response (status 101). A handshake answered otherwise, or ended by an error or
+  a close first, is a failed sample with that status or Chromium's message. Chromium reports no
+  HTTP version, address or phases for it. `ignore` patterns leave a socket out; `block`
+  patterns do not stop one. A validation run's events also show its messages, in the
+  transaction open when each came: `{"type": "webSocketFrame", "requestId", "direction":
+  "sent" | "received", "opcode": 1 | 2, "data", "size", "truncated"?, "startMs",
+  "transactionId"?, "flowId", "flowName"}`, `data` the text of a text message or the base64 of
+  a binary one, cut at 64 KiB (`truncated: true`; `size` is the message's bytes); ping, pong
+  and close frames are left out. After 2000 messages a socket shows one more event with
+  `dropped: true` and no data, then none. `{"type": "webSocketClosed", "requestId", …}` comes
+  when the socket or its page closes. A run follows no message.
+- **Console.** A validation also shows the browser console of each transaction: what its
+  pages logged (`console.*`, with its level, text and source line), their uncaught errors, and
+  what Chromium logged about them (`Access to fetch at … has been blocked by CORS policy: …`,
+  `Failed to load resource: net::ERR_…`), each in the transaction open when it came, with its
+  time. A line is cut at 2,000 characters; a transaction shows its first 200 lines and then
+  how many more there were. Studio marks a transaction whose pages logged errors or warnings
+  with their count, lists the lines in its Console tab, shows the errors of a failed
+  transaction under its error, and beside a failed request of the browser the lines that name
+  its URL or came while it ran. The chat agent's validation report lists them too, errors
+  first. A load run does not follow the console: it costs nothing there.
 
 Capture uses a Chrome DevTools session per page with the Network domain on, so it needs
 Chromium. Pages from `newPage()` (and `vu.page()`) are followed from their first request, in
@@ -1100,18 +1187,19 @@ export default flow(
 **Blocked requests.** bt blocks a request on the page's DevTools session before the page is
 used, so a page from `newPage()` (and `vu.page()`) is covered from its first request, its first
 navigation included, also with `capture: false`. A blocked request is no sample and fails
-nothing, with one exception: when a page's **main document** is blocked, the page load fails.
+nothing by itself. When a page's **main document** is blocked, the navigation fails:
 `page.goto` throws ``net::ERR_BLOCKED_BY_CLIENT at <url> (blocked by the browser.block pattern
-`…`)``, and with `capture` on the transaction fails as for a failed main document (above), with
-the error ``GET /path: blocked by the browser.block pattern `…` ``. A redirect is judged by
-its target: a request redirected to a blocked URL is blocked there (a navigation fails as
-above, naming the pattern). Frames, also from other sites, are blocked like the page, their
+`…`)``, which fails its transaction as any error the flow throws. A redirect is judged by its
+target: a request redirected to a blocked URL is blocked there (a navigation fails as above,
+naming the pattern). Frames, also from other sites, are blocked like the page, their
 documents included. What can slip through:
 
 - the first requests of a page the page opens itself (a popup, `target=_blank`), which bt
   attaches to only when Playwright reports the page;
 - requests of dedicated and shared workers and of service workers, which Chromium runs as
-  targets of their own, and WebSocket connections: neither is blocked (nor recorded).
+  targets of their own: they are neither blocked nor recorded;
+- WebSocket connections: they are not blocked; their handshakes are recorded (see
+  [Browser requests](#browser-requests)), and an `ignore` pattern leaves one out.
 
 Mechanism and cost: a host pattern without a port, or with one that is no default, is handed to
 Chromium (`Network.setBlockedURLs`), which blocks matching subresources by itself, with no round
@@ -1124,9 +1212,7 @@ Without patterns nothing of this is switched on.
 
 **Ignored requests.** An ignored request is no sample, adds no bytes, has no row in a
 validation and on its waterfall, and fails nothing when it fails. Each hop of a redirect is
-judged by its own URL. The one exception again is the page's **main document**: ignoring it
-removes its sample, but a main document that fails (status 400 or more, a network error) still
-fails the page load and its transaction, as above. Page metrics and page-load marks of an
+judged by its own URL, the page's main document's too. Page metrics and page-load marks of an
 ignored main document are recorded as usual. Ignoring costs almost nothing per request: the
 match is one regular expression per pattern on the URL as the request starts; an ignored
 request gets no headers, body or sample. With `capture: false` nothing is recorded, so `ignore`
@@ -1145,18 +1231,16 @@ need `capture` (the requests are seen on its DevTools session). A run counts not
 
 ### Failed transactions and screenshots
 
-A transaction that used the browser and fails (a Playwright call threw in it, the flow threw
-after looking at the page, or its main document failed) is an ordinary failed transaction:
+A transaction that used the browser and fails (a Playwright call threw in it, or the flow threw
+after looking at the page) is an ordinary failed transaction:
 summaries, CSV files, thresholds and Studio count it as any other, and a CSV file gets no extra
 row. It also keeps one error, with the error's message (its first line is the short reason),
 the URL of the page and a screenshot of the page:
 
 - **Once per failure.** The transaction the error was thrown in reports it; the transactions
   around it fail with it and report nothing more. A transaction that catches a nested failure
-  and then throws its own error reports its own. A failed main document is reported by the
-  transaction it ran in, named after the document (`GET /cart: status 500`), also when the
-  error policy ends the iteration there. A transaction that never used the browser fails as
-  before, without an error of this kind.
+  and then throws its own error reports its own. A transaction that never used the browser
+  fails as before, without an error of this kind.
 - **Which page.** The user's page from `vu.page()` when it is open; otherwise the most recently
   opened page of the user's context that is still open, then of the contexts the flow made.
 - **Where it goes.** A run keeps the error where error details are kept: the local results store
@@ -1195,10 +1279,17 @@ other and counts toward its transaction's time.
 Each full page load (a navigation of the main frame to a new document, its redirects included)
 of a page bt captures gives the usual DevTools numbers, recorded as **custom samples** under the
 transaction that was open when the navigation started (the rule its document's request sample
-follows). They never count as requests, add nothing to request counts, rates or bytes, add
-nothing to a `sumSamples` transaction's time, and never fail.
+follows), also when a value arrives after that transaction ended (LCP and CLS when the page
+load is final). Each is **named after that transaction**: `<transaction> › <metric>`, such as
+`Log in › LCP`, so it keeps its context in every result store and is told apart from the flow's
+own custom samples. One measured outside any transaction is named after the path of its page
+instead (`/checkout › FCP`, without the query). They never count as requests, add nothing to
+request counts, rates or bytes, add nothing to a `sumSamples` transaction's time, and never
+fail. Studio's run view shows them in their own *Page metrics* charts, one per transaction (or
+page) with its times and one with the CLS of each, and never in the custom-sample charts. A
+threshold on one names it whole (`Log in › LCP`).
 
-| Sample | What it is | Unit |
+| Metric | What it is | Unit |
 |---|---|---|
 | `FCP` | first contentful paint: the first text or image painted | ms from the navigation's start |
 | `LCP` | largest contentful paint: the largest text block or image in view painted | ms from the navigation's start |
@@ -1254,7 +1345,7 @@ transaction rather than as rows: FCP, LCP, DOMContentLoaded and Load as lines on
 the transaction inspector's *Page metrics* legend, with LCP's element and image URL. A
 validation also shows the lifecycle times the selection did not name when one of them is
 selected (they come for nothing); it switches on nothing the selection does not need. The event
-of a page metric's sample has `pageMetric: { value, unit: "ms" | "score", url?, element?, navigationStartMs? }` (the last for a time from the navigation's start, on the clock of the events' `startMs`).
+of a page metric's sample has `pageMetric: { metric, page, value, unit: "ms" | "score", url?, element?, navigationStartMs? }` (`metric` the metric's own name, `page` its page's path, the last for a time from the navigation's start, on the clock of the events' `startMs`).
 
 ```ts
 // breaktest.config.ts (part)
@@ -1278,6 +1369,17 @@ profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 | `ignore` | patterns of requests sent but not recorded (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `headlessIdentity` | `"chrome"` (default): a headless browser identifies as the regular Chrome it is; `"headless"`: its own headless identity (see [Browser identity](#browser-identity)) |
 | `context` | options of the user's context, named as in Playwright's `newContext`: `locale`, `timezoneId`, `userAgent`, `extraHTTPHeaders`, `ignoreHTTPSErrors`, `javaScriptEnabled`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `colorScheme`, `reducedMotion`, `geolocation`, `permissions`, `offline`, `httpCredentials`, `bypassCSP`, `serviceWorkers`, `baseURL` |
+
+Of the profile's connection settings (`http`), browser flows follow `proxy` (Playwright's
+per-context proxy, credentials and `exclude` included) and `hosts` (Chromium's
+`--host-resolver-rules` in the browser bt starts, for pages, subresources and `fetch` alike,
+with the TLS name and `Host` header unchanged; the run's browser flows share that browser, so a
+name they map differently gets the first mapping and a warning; a browser at
+`--browser-endpoint` is started elsewhere and gets a warning with the switch to start it with).
+They do not follow `dnsFamily` (Chromium has no switch for the address family: it tries IPv6
+and IPv4 as the system offers and falls back between them by itself), `dnsServer` (it resolves
+with the system's DNS servers), `sourceAddress` or `dnsPerUser`; `bt check` says so once per
+setting a browser flow runs with.
 
 A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics`, `block` and `ignore` are replaced whole), except that
 `extraHTTPHeaders` and `permissions` are replaced whole. The context's `baseURL` is the profile's
@@ -1431,6 +1533,62 @@ single-file plan `shop.ts` written by hand keeps its recordings in `shop.recorde
 the rules for keeping the store in step are in [RECORDED-STORE.md](RECORDED-STORE.md). Recordings
 hold what was really sent, cookies and tokens included: look before committing them. `bt pack`
 leaves them out unless `--include 'recorded/*'`.
+
+### A browser validation as an HTTP flow
+
+A validation of a browser flow (`bt validate --events`) holds every request the browser sent.
+`bt_import::validation::har` turns one flow's events into a HAR (`log.creator.name` is
+`BreakTest validation`), which the HAR import and Studio's HAR wizard read like any other; the
+new flow goes into the same project and runs under the same profile. What is taken over:
+
+- **Transactions**: each request is in the innermost transaction it was sent in. A request sent
+  outside every transaction goes at the end of the transaction that ended last before it (one
+  sent before the first transaction, at the start of the first), after a comment
+  `// Captured outside a transaction: the browser sent the following requests after "Open shop" ended.`
+  The pause before the next transaction counts from the transaction's own requests. Nesting is
+  not rebuilt: a transaction that ran another in the middle becomes `<name>`, the inner one, and
+  `<name> (continued)`.
+- **Parallel requests**: requests in flight together become one `vu.parallel`, but a resource
+  whose initiator (the document or script that asked for it) is in that group waits for it, so a
+  document, its stylesheets and scripts, a font the stylesheet loads and a fetch a script makes
+  come out as successive steps. This also holds for Chrome HARs with `_initiator`.
+- **Input data**: values of profile variables become `vu.vars.<name>` where a request sends them
+  as they are; a row read with `vu.csv(file, options)` becomes the same `csv()` read at the start
+  of its transaction (the next one when it was read outside a transaction) with its columns as
+  variables; a secret becomes `vu.secret("<name>")`, also inside `Authorization: Basic`. Short
+  values and words such as `true` are listed in the wizard's correlation step under
+  **Input data** but left as recorded unless switched on; secrets are always replaced. Input
+  data the requests never send as it is is named in the import report.
+- **Secrets never reach the disk**: the HAR, `recorded/` and the flow hold a token
+  `__bt_secret_<name>__` wherever the browser sent the value, raw or URL-, form-, JSON- or
+  HTML-encoded, in base64 bodies and in `Basic` credentials.
+- **Think time**: a validation skips `vu.sleep` but shows each as a `pause` event; the HAR
+  moves every later request on by it, so the flow's pauses between transactions become the
+  transactions' pauses under **as recorded** (a pause between the requests of one transaction
+  is not kept, and the report counts those). Without pause events the gaps are execution time
+  only: pick a fixed or random delay. Gaps under 100 ms never become a pause.
+
+- **WebSockets**: a socket the page opened becomes `vu.wsConnect`, each message the page sent a
+  `vu.wsSend` in the transaction it was sent in (outside every transaction, in the group of
+  requests captured outside one), and the close `vu.wsClose` (a socket still open at the end is
+  closed at the end of the flow). Received messages are kept in `recorded/` with the sent ones
+  but are no steps: the flow does not wait for them. A secret in a sent message is read with
+  `vu.secret`, a profile variable with `vu.vars`; data-file columns and correlations stay as
+  recorded there. After 2000 messages on one socket the capture stops (the import says the
+  trail is incomplete); a cut message is sent as it was cut.
+- **Cookies set by the page's script** (`document.cookie`, CookieStore): a cookie value a request
+  sent that no earlier response set with `Set-Cookie` is set before that request's step, after
+  `// Set by the page's script in the browser, not by a response.`, with
+  `cookies.set({ name, value, domain, path })`, again when the script changes it. `HttpOnly`
+  cookies are the server's and never set. The value is the recorded one unless it is input data
+  or a correlated value; the report lists the cookies set with their recorded values (an
+  analytics id or a time stamp may need a fresh value). `cookies.set` makes a domain cookie, so a
+  cookie the page set for its host only also reaches that host's subdomains.
+
+Limits: Chromium hands over at most 64 KiB of a request body (the report names cut bodies);
+binary response bodies other than images are not stored; requests that got no response are left
+out (the report counts them); `context.request` and `page.request` calls are not browser requests
+and are not captured.
 
 ## Where to look next
 

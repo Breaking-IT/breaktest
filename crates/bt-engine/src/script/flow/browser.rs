@@ -182,21 +182,17 @@ pub(in crate::script) fn browser_capture_callback(
     rv.set(v8::Integer::new(scope, i32::from(flags)).into());
 }
 
-/// `__browserSamples(json, failedDocument)`: requests the browser finished, as a JSON array
-/// of records. With `failedDocument` (a main document among them failed outside a retry
-/// attempt), true when the flow's error policy ends the scope for it.
+/// `__browserSamples(json)`: requests the browser finished, as a JSON array of records.
 pub(in crate::script) fn browser_samples_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
-    mut rv: v8::ReturnValue,
+    _: v8::ReturnValue,
 ) {
     let Some(ops) = ops(scope) else {
         return host::throw(scope, "browser requests need an active flow");
     };
     let records = host::arg(scope, &args, 0);
-    let closes = args.get(1).boolean_value(scope) && ops.error_closes.get();
     ops.ops.borrow_mut().push(Op::BrowserSamples { records });
-    rv.set(v8::Boolean::new(scope, closes).into());
 }
 
 /// `__browserTxMark(index)`: transaction `index` ends now, though it still waits for the
@@ -243,19 +239,6 @@ pub(in crate::script) fn browser_tx_end_callback(
     }
 }
 
-/// `__browserHold(on)`: a screenshot is under way after the flow's error policy ended its
-/// scope; the pump goes on until it is taken.
-pub(in crate::script) fn browser_hold_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
-    _: v8::ReturnValue,
-) {
-    let on = args.get(0).boolean_value(scope);
-    if let Some(ops) = ops(scope) {
-        ops.browser_hold.set(on);
-    }
-}
-
 /// `__browserMark(index, name, epochMs)`: a validation's page-load mark of the main document
 /// that started in transaction `index`, at `epochMs` on the browser's wall clock.
 pub(in crate::script) fn browser_mark_callback(
@@ -287,4 +270,37 @@ pub(in crate::script) fn browser_metrics_callback(
     };
     let records = host::arg(scope, &args, 0);
     ops.ops.borrow_mut().push(Op::BrowserMetrics { records });
+}
+
+/// `__browserSocket(index, json)`: a validation's WebSocket event of the page, `{ type:
+/// "webSocketFrame" | "webSocketClosed", requestId, epochMs, … }`, of transaction `index` (-1
+/// for none).
+pub(in crate::script) fn browser_socket_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    if let Some(ops) = ops(scope) {
+        let index = args.get(0).int32_value(scope).unwrap_or(-1);
+        let record = host::arg(scope, &args, 1);
+        ops.ops
+            .borrow_mut()
+            .push(Op::BrowserSocket { index, record });
+    }
+}
+
+/// `__browserConsole(index, json)`: a validation's console entry of the page, `{ level,
+/// source, text, url?, line?, epochMs }`, of transaction `index` (-1 for none).
+pub(in crate::script) fn browser_console_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    if let Some(ops) = ops(scope) {
+        let index = args.get(0).int32_value(scope).unwrap_or(-1);
+        let record = host::arg(scope, &args, 1);
+        ops.ops
+            .borrow_mut()
+            .push(Op::BrowserConsole { index, record });
+    }
 }

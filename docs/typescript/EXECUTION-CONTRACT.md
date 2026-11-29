@@ -43,6 +43,9 @@ then each invocation gets fresh locals. `vu.state` persists until that user ends
 runs once on normal/graceful user termination, including setup failure, with whatever state
 was initialized. State-factory failure prevents setup, teardown and user startup and is a
 run configuration error. Setup failure ends that user regardless of the flow continue policy.
+With `newUserEachIteration: true` a stopped user (setup failure, `stopUser`, `vu.stop("user")`)
+ends only that user and its closed slot starts the next user after the pacing; a data file's
+`onEnd: "stopUser"` running out ends the slot.
 This includes a failed request, native check, manual after failure or an uncaught setup exception; catching a request
 rejection does not erase that failure. A setup retry that eventually succeeds restores the
 pre-attempt setup verdict just as it restores an enclosing transaction: recovered attempt
@@ -442,8 +445,10 @@ WebSocket. The rules below are what the implementation follows.
   transactions are published; the flow's own end first waits up to 500 ms for selected lifecycle
   metrics (FCP, DOMContentLoaded, Load) a committed page load has not reported yet, and a transaction's end up to 150 ms (not counted in its time) for the
   entry of an interaction it started. Metrics of a page load or interaction of an earlier scope
-  are not recorded in a later one. They are custom samples: under the open transaction, or the
-  ended one keeping its name; inside a retry attempt they are held and dropped with it like its
+  are not recorded in a later one. They are custom samples named
+  `<transaction> › <metric>` (`bt_sink::page_metric_name`), or outside any transaction
+  `<page path> › <metric>` from the load's document URL without its query (`page` in the
+  record): under the open transaction, or the ended one keeping its name; inside a retry attempt they are held and dropped with it like its
   other samples (`report: "last"`); they add nothing to the transaction's counters. A sample's
   end time is when the engine records it (the clock of results stores only moves forward); a
   validation event carries the navigation's start (`pageMetric.navigationStartMs`) to place
@@ -508,13 +513,21 @@ WebSocket. The rules below are what the implementation follows.
   after its transaction ended is recorded with that transaction's name and identity and adds
   nothing to it; one that finishes in a later scope of the user has no transaction and no
   attempt.
-- **Failures.** A status of 400 or more or a network error fails the sample. It fails no
-  transaction, unless the request is the page's main-frame document: then the open
-  transaction it belongs to fails, and the scope's error policy applies as for a failed
-  request, decided as the record reaches the engine. A policy that ends the scope closes it,
-  so the flow stops at its next operation and a pending browser call stays pending until the
-  stop ends it; nothing is thrown into the flow. In a retry attempt the attempt fails instead
-  (and the policy does not apply).
+- **Failures.** A status of 400 or more or a network error fails the sample (`ok: false`, its
+  status and error kept), and it counts in the request-level errors (`Summary.errors`, error
+  types, the live error list); `Sample.browser` marks it, and `Summary.browser_errors` counts
+  those of `errors`. It fails no transaction, retry attempt or iteration, the main-frame
+  document's included, and no error policy applies to it; a validation's verdict leaves the
+  browser's failed requests out (`bt validate` exits 0 when they are its only failed samples,
+  Studio counts them apart). Cancelled requests (`canceled`, `net::ERR_ABORTED`) and those
+  blocked by DevTools (`blockedReason: "inspector"`, bt's `block`) are no sample; one the
+  page's policies blocked (CSP, mixed content, CORP) is a failed one. The error is Chromium's
+  `errorText`, then after ` · ` the cause: the CORS error with its failed parameter and
+  explanation and the linked preflight's status (`initiator.type: "preflight"`), the
+  `blockedReason`, or the host and port no connection was made to; never the URL's path, so
+  `bt_sink::error_type` groups it (`CORS`, `Blocked`, `DNS`, `Connection timeout`, `TLS`,
+  `Transport error`). A response refused after it arrived keeps the status and headers of its
+  `responseReceivedExtraInfo`.
 - **Retries.** A sample is recorded in the attempt scope of the attempt it belongs to, so
   `report: "last"` holds it and drops it with its attempt; one that finishes after a dropped
   attempt ended is dropped too, and one that finishes after a kept attempt ended is recorded
@@ -542,16 +555,13 @@ WebSocket. The rules below are what the implementation follows.
   only when there are block patterns, and every pattern goes through `Fetch`. Popups are
   blocked from when they are attached; workers, service workers and WebSockets are not
   blocked. A request failed with `blockedReason: "inspector"` whose URL a block pattern matches
-  is no sample and fails nothing; when it is the main-frame document it is handed to the engine
-  marked `unrecorded` with the error ``blocked by the browser.block pattern `p` ``, which fails
-  the page load as a failed document does (above), and a Playwright error naming
-  `net::ERR_BLOCKED_BY_CLIENT at <url>` gets the matching pattern appended.
+  is no sample and fails nothing; a Playwright error naming `net::ERR_BLOCKED_BY_CLIENT at
+  <url>` (a blocked navigation) gets the matching pattern appended.
 - **Ignoring.** In the capture's translation, as a request hop starts: a hop whose URL an
   ignore pattern matches and no block pattern does is kept only as a placeholder that takes
   part in matching raw headers to the request's hops, and never becomes a sample, details or a
-  body fetch. A main-frame document hop that is ignored and fails (status 400 or more, a
-  network error) is handed to the engine marked `unrecorded`: no sample, but the page-load
-  failure rule above applies. Page metrics and page-load marks are unaffected.
+  body fetch, the main-frame document's included. Page metrics and page-load marks are
+  unaffected.
 - **Counts.** In a validation run that prints events, each blocked or ignored request is
   counted per pattern on the transaction owning it when it started (attempt frames count on
   their transaction); the transaction's event carries
@@ -572,16 +582,13 @@ WebSocket. The rules below are what the implementation follows.
 - **A failed browser transaction is a failed transaction with an error detail.** A
   transaction's frame is used once a browser call (a Playwright message, `vu.page()` and its
   relatives) is made in it or in a frame inside it. When a used transaction fails of its own
-  (its body threw an error not yet reported in the scope), or a main document failed in it,
-  it reports one error as it ends: the message without ANSI codes (a failed document's is
-  `NAME: error`, and wins over a later throw, which then counts as reported), the page's URL (the
-  document's for a failed document) and a screenshot. The sample is an ordinary
+  (its body threw an error not yet reported in the scope), it reports one error as it ends:
+  the message without ANSI codes, the page's URL and a screenshot. The sample is an ordinary
   `Kind::Transaction` sample, failed, with no error text of its own; its `ErrorDetail` has
   `protocol: "browser"`, which is what marks it: only such a detail on a failed transaction
   makes a sink write more than the transaction's row. An error object (or primitive value) is
   reported once per scope, so the transactions around the one that reported it fail without a
-  detail. A failed document seen by the engine before the glue reports gives the detail
-  without a screenshot.
+  detail.
 - **Which page.** The session's page when open; else the newest open page of the session's
   context, then of the user's other contexts, newest first.
 - **Screenshots.** `__browserShots(failed)` decides as a used transaction ends: in a validation
@@ -594,11 +601,10 @@ WebSocket. The rules below are what the implementation follows.
   later), and one that fails or times out is left out with a log warning. What a transaction
   did after its end (bodies, screenshot) is subtracted from its ancestors' durations as
   merged intervals.
-- **Screenshot as the scope closes.** When the error policy ends the scope for a failed main
-  document, the document's transaction reports at once: its end is marked, and while its
-  screenshot (at most 4 s) is under way the stopping flow still answers the pump's wait
-  (`__browserHold`); new calls of the flow are refused as for any closed scope. The scope's 5 s
-  closing deadline still applies. A report that arrives after its scope ended is dropped.
+- **Only the flow fails it.** A browser transaction fails only when its body throws (a locator,
+  `waitFor`, navigation or check that times out or fails, an explicit `throw`). Its request
+  samples, a failed main document included, never fail it, its retry attempt or the iteration,
+  and never apply the flow's error policy. A report that arrives after its scope ended is dropped.
 - **Retries.** The detail, screenshot included, belongs to the transaction sample, so a held
   attempt (`report: "last"`) keeps it and a dropped attempt drops it.
 - **Storage.** The BreakTest DB writer writes, besides the `transactions` row, a

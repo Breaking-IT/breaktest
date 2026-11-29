@@ -65,10 +65,15 @@
     <p class="dim">Checking what is installed…</p>
   {/if}
   {#if state.phase === "missing"}
-    {#if !inline}<p>{state.need === "chromium" ? "" : "Browser flows drive Chromium, which is downloaded once into your user folder."}</p>{/if}
-    {#if status?.node.error && !inline}<p class="bad">{status.node.error}</p>{/if}
-    {@render choices()}
-    {@render commands()}
+    {#if state.need === "endpoint"}
+      <p class="bad">{status?.endpoint?.error}</p>
+      <p>Runs use the servers this variable names and nothing installed here. Correct it or remove it where Studio was started, then start Studio again.</p>
+    {:else}
+      {#if !inline}<p>{state.need === "chromium" ? "" : "Browser flows drive Chromium, which is downloaded once into your user folder."}</p>{/if}
+      {#if status?.node.error && !inline}<p class="bad">{status.node.error}</p>{/if}
+      {@render choices()}
+      {@render commands()}
+    {/if}
     {#if onRunAnyway && state.pending && !inline}<div class="row"><button class="ghost" onclick={onRunAnyway} title="Starts without checking: bt says what is missing if it cannot start a browser, and uses BT_BROWSER_ENDPOINT's servers when that is set">{state.pending.validate ? "Validate anyway" : "Run anyway"}</button></div>{/if}
   {:else if state.phase === "installing"}
     <progress max="100" value={percent ?? undefined} aria-label="Download progress"></progress>

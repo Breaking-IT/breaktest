@@ -170,16 +170,18 @@
           options={[{value: 'auto', label: 'Auto'}, {value: 'ipv4', label: 'IPv4 only'}, {value: 'ipv6', label: 'IPv6 only'}]}
           onchange={value => act(() => placeKey(data, [...path, 'http'], 'dnsFamily', value))}/>
       </div>
-      <label class="row"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
+      {#if (profile.http?.dnsFamily ?? 'auto') !== 'auto'}<p class="hint">Browser flows: not applied. Chromium has no switch for the address family; it connects over IPv6 or IPv4 as the system offers and falls back between them by itself.</p>{/if}
+      <label class="row" title="Browser flows: not applied, their users share a browser's resolver"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
       <label class="row">DNS server <input class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
         const value = e.currentTarget.value.trim();
         act(() => value ? placeKey(data, [...path, 'http'], 'dnsServer', value) : deleteIn(data, [...path, 'http', 'dnsServer']));
       }}/></label>
-      <p class="hint">Map a request hostname to an IP address or another hostname.</p>
+      {#if profile.http?.dnsServer}<p class="hint">Browser flows: not applied. The browser resolves with the system's DNS servers.</p>{/if}
+      <p class="hint">Map a request hostname to an IP address or another hostname. Browser flows use it too, in the browser bt starts (not in one given with <code>--browser-endpoint</code>).</p>
       <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
     </section>
   {:else if tab in httpFields}
-    <section><SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>
+    <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>
   {/if}
 </div>
 

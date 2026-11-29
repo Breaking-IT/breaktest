@@ -211,7 +211,18 @@ fn record(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let origin = format!("the HAR recording {source}");
+            let marker = &har["log"]["_breaktest"];
+            let origin = if marker["source"] == "validation" {
+                format!(
+                    "a browser validation of flow {}",
+                    marker["flowName"]
+                        .as_str()
+                        .or(marker["flowId"].as_str())
+                        .unwrap_or("?")
+                )
+            } else {
+                format!("the HAR recording {source}")
+            };
             (har, converted, source, origin)
         }
         Source::Curl { text, dir, name } => (

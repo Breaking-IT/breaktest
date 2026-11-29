@@ -257,10 +257,11 @@ fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_e
     let (_dir, p, seen) = fixture_with(flow("stop"), 2, 1);
     run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (6, 0));
-    // `stopUser`: the user stops after the first retry gave up.
+    // `stopUser`: the user stops after the first retry gave up; with a new user each
+    // iteration its slot goes on with the next user, who retries again.
     let (_dir, p, seen) = fixture_with(flow("stopUser"), 2, 1);
     run(&p);
-    assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (3, 0));
+    assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (6, 0));
 }
 
 #[test]

@@ -408,7 +408,14 @@ fn shared_values_cross_users_and_threads() {
 #[test]
 fn stop_ends_the_iteration_the_user_or_the_test() {
     // `vu.stop`: the request after it is not sent, and the flow's teardown runs.
-    for (action, expected) in [("iteration", 3), ("user", 1), ("test", 1)] {
+    // A stopped user ends its slot only as a returning user; with a new user each iteration
+    // the slot goes on with the next one.
+    for (action, new_users, expected) in [
+        ("iteration", true, 3),
+        ("user", true, 3),
+        ("user", false, 1),
+        ("test", true, 1),
+    ] {
         let main = common::module(&format!(
             r#"async function main(vu) {{
     await vu.get('/body');
@@ -419,7 +426,7 @@ main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};
         ));
         let f = fixture(
             &[("main", main)],
-            json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}),
+            json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": new_users}]}),
             json!({}),
         );
         let s = run(&f);

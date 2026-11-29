@@ -598,14 +598,14 @@
           ]
         },
         "sourceAddress": {
-          "description": "Local IP address to send from, on a machine that has several.",
+          "description": "Local IP address to send from, on a machine that has several. Not applied to browser\nflows: Chromium cannot be given one.",
           "type": [
             "string",
             "null"
           ]
         },
         "proxy": {
-          "description": "Send requests through a proxy.",
+          "description": "Send requests through a proxy. Browser flows use it too, per browser context.",
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
@@ -616,7 +616,7 @@
           ]
         },
         "dnsFamily": {
-          "description": "Address family for connections. Auto accepts both IPv4 and IPv6.",
+          "description": "Address family for connections. Auto accepts both IPv4 and IPv6. Not applied to\nbrowser flows: Chromium has no switch for it and falls back between IPv6 and IPv4 by\nitself.",
           "anyOf": [
             {
               "$ref": "#/$defs/DnsFamily"
@@ -627,21 +627,21 @@
           ]
         },
         "dnsPerUser": {
-          "description": "Resolve names independently for each virtual user. Default false.",
+          "description": "Resolve names independently for each virtual user. Default false. Not applied to\nbrowser flows, whose users share a browser's resolver.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "dnsServer": {
-          "description": "DNS server IP address, optionally with a port. Omitted uses the system resolver.",
+          "description": "DNS server IP address, optionally with a port. Omitted uses the system resolver. Not\napplied to browser flows, which use the system's DNS servers.",
           "type": [
             "string",
             "null"
           ]
         },
         "hosts": {
-          "description": "Map a hostname to an IP address or another hostname when connecting.",
+          "description": "Map a hostname to an IP address or another hostname when connecting. Browser flows\nuse it too (Chromium's `--host-resolver-rules`), in the browser bt starts.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

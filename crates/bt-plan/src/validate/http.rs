@@ -3,6 +3,67 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Connection settings a browser flow's browser does not follow: said once where each is
+    /// set (the profile, or the flow's overrides), for each browser flow it applies to.
+    /// `hosts` and `proxy` the browser does follow.
+    pub(super) fn browser_network(&mut self) {
+        let plan = self.plan;
+        let mut said = BTreeSet::new();
+        for (id, flow) in plan.flows.iter().filter(|(_, f)| f.browser == Some(true)) {
+            // The profiles it runs with: its own or the default one in a validation, and
+            // those of the tests that run it.
+            let mut profiles = vec![flow.profile.as_deref().or(plan.default_profile())];
+            for test in plan.tests.values() {
+                let runs = test
+                    .flows
+                    .iter()
+                    .map(|w| &w.flow)
+                    .chain(&test.setup)
+                    .chain(&test.teardown)
+                    .any(|f| f == id);
+                if runs {
+                    profiles.push(test.profile.as_deref().or(plan.default_profile()));
+                }
+            }
+            let own = flow.overrides.as_ref().map(|o| &o.http);
+            for profile in profiles {
+                let base = profile.and_then(|p| plan.profiles.get(p).map(|f| (p, &f.http)));
+                for key in ["dnsFamily", "dnsServer", "sourceAddress"] {
+                    let set = |h: &HttpSettings| match key {
+                        "dnsFamily" => h.dns_family.is_some_and(|f| f != DnsFamily::Auto),
+                        "dnsServer" => h.dns_server.is_some(),
+                        _ => h.source_address.is_some(),
+                    };
+                    let path = if own.is_some_and(set) {
+                        at(&[], &["flows", id, "overrides", "http", key])
+                    } else if let Some((name, _)) = base.filter(|(_, h)| set(h)) {
+                        at(&[], &["profiles", name, "http", key])
+                    } else {
+                        continue;
+                    };
+                    if !said.insert(path.clone()) {
+                        continue;
+                    }
+                    let why = match key {
+                        "dnsFamily" => {
+                            "Chromium has no switch for the address family: it connects over IPv6 or IPv4 as the system offers, falling back from one to the other by itself"
+                        }
+                        "dnsServer" => {
+                            "Chromium resolves names with the system's DNS servers (a server of its own it takes only as DNS over HTTPS)"
+                        }
+                        _ => "Chromium cannot be given a local address to send from",
+                    };
+                    self.warning(
+                        0,
+                        &path,
+                        "browser-network",
+                        format!("`{key}` applies to protocol requests only, not to browser flow `{id}`: {why}"),
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn settings(&mut self) {
         let plan = self.plan;
         for (name, profile) in &plan.profiles {

@@ -54,6 +54,11 @@ pub struct BrowserSettings {
     /// hints are Playwright's for it. A headed browser identifies as regular Chrome anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headless_identity: Option<HeadlessIdentity>,
+    /// Not a setting of its own: the flow's `http.proxy`, which the engine gives its browser
+    /// contexts too.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub proxy: Option<Proxy>,
 }
 
 /// What a headless browser identifies as: the regular Chrome it is, or its own headless identity.
@@ -402,6 +407,7 @@ impl BrowserSettings {
             block: self.block.clone().or_else(|| base.block.clone()),
             ignore: self.ignore.clone().or_else(|| base.ignore.clone()),
             headless_identity: self.headless_identity.or(base.headless_identity),
+            proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
         }
     }
 

@@ -14,8 +14,8 @@ mod version;
 
 pub use connection::Session;
 pub use probe::probe;
-pub(crate) use server::browsers_for;
 pub use server::{Launch, READY_TIMEOUT, Servers};
+pub(crate) use server::{browsers_for, host_rules};
 pub use version::{PLAYWRIGHT, PLAYWRIGHT_INTEGRITY, PLAYWRIGHT_TARBALL};
 
 use bt_plan::model::{BrowserSettings, BrowserViewport};
@@ -80,6 +80,18 @@ impl Config {
                 "viewport".into(),
                 serde_json::json!({ "width": viewport.width, "height": viewport.height }),
             );
+        }
+        // The flow's `http.proxy`: Playwright takes it per context, credentials included.
+        if let Some(proxy) = &settings.proxy {
+            let mut value = serde_json::json!({ "server": proxy.url });
+            if !proxy.exclude.is_empty() {
+                value["bypass"] = proxy.exclude.join(",").into();
+            }
+            if let Some(username) = &proxy.username {
+                value["username"] = username.as_str().into();
+                value["password"] = proxy.password.as_deref().unwrap_or("").into();
+            }
+            context.insert("proxy".into(), value);
         }
         context.insert(
             "ignoreHTTPSErrors".into(),
@@ -224,5 +236,27 @@ mod tests {
             assert!(Config::new(&[wrong.into()], false).is_err(), "{wrong}");
         }
         assert!(Config::new(&[], false).unwrap().endpoint(0).is_none());
+    }
+
+    #[test]
+    fn the_flows_proxy_is_its_contexts_proxy() {
+        let config = Config::new(&[], false).unwrap();
+        let options = |settings: &BrowserSettings| -> serde_json::Value {
+            serde_json::from_str(&config.context_options(settings)).unwrap()
+        };
+        assert!(options(&BrowserSettings::default())["context"]["proxy"].is_null());
+        let settings = BrowserSettings {
+            proxy: Some(bt_plan::model::Proxy {
+                url: "http://proxy.test:3128".into(),
+                username: Some("u".into()),
+                password: Some("p".into()),
+                exclude: vec!["internal.test".into(), ".corp.test".into()],
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            options(&settings)["context"]["proxy"],
+            serde_json::json!({"server": "http://proxy.test:3128", "bypass": "internal.test,.corp.test", "username": "u", "password": "p"})
+        );
     }
 }

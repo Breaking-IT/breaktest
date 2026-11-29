@@ -258,29 +258,25 @@ impl Checker {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// An engine that answers each request with a line of `reply`, and ends after `limit`
     /// requests (0: never). It notes each start in `starts`.
     fn engine(dir: &Path, reply: &str, limit: usize) -> PathBuf {
         let path = dir.join("bt");
-        std::fs::write(
+        bt_test_support::write_script(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\necho started >> '{starts}'\nn=0\nwhile read -r line; do\n  n=$((n+1))\n  if [ {limit} -gt 0 ] && [ $n -gt {limit} ]; then exit 1; fi\n  echo '{reply}'\ndone\n",
                 starts = dir.join("starts").display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
     /// An engine running `body` as its check server.
     fn script(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("bt");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bt_test_support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
@@ -426,8 +422,7 @@ mod tests {
         );
         let other = tempfile::tempdir().unwrap();
         let silent = other.path().join("bt");
-        std::fs::write(&silent, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bt_test_support::write_script(&silent, "#!/bin/sh\nexit 0\n");
         let error = checker
             .diagnostics(&silent, plan, Buffers::new())
             .unwrap_err();

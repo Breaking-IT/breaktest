@@ -161,6 +161,8 @@ pub struct User<'p> {
     pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     pub id: u64,
     pub iteration: Cell<u64>,
+    /// A data file with `onEnd: "stopUser"` ran out for this user.
+    pub data_ended: Cell<bool>,
     pub verbose: bool,
     /// What scripts keep per user (`vu.*`, `stop.*`); `None` when the plan has no script.
     pub script: Option<Box<crate::script::UserState>>,
@@ -256,6 +258,7 @@ impl<'p> User<'p> {
             lists: RefCell::new(std::collections::HashMap::new()),
             id,
             iteration: Cell::new(0),
+            data_ended: Cell::new(false),
             verbose,
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
@@ -288,6 +291,10 @@ impl<'p> User<'p> {
         self.script.as_ref()?.stop.take().map(|stop| match stop {
             crate::script::Stop::Iteration => Abort::NextIteration,
             crate::script::Stop::User => Abort::StopUser,
+            crate::script::Stop::DataEnd => {
+                self.data_ended.set(true);
+                Abort::StopUser
+            }
             crate::script::Stop::Test => Abort::StopTest,
         })
     }

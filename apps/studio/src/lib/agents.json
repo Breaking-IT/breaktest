@@ -3,7 +3,7 @@
   {"id":"claude","label":"Claude Code","commands":["claude"],"translation":true},
   {"id":"pi","label":"Pi","commands":["pi"],"translation":true,"access":"Pi cannot confine its file tools to the project folder, and Studio gives it no shell, so it cannot check or validate."},
   {"id":"opencode","label":"OpenCode","commands":["opencode"]},
-  {"id":"cursor","label":"Cursor CLI","commands":["cursor-agent","agent"],"access":"Cursor runs commands in its sandbox; validation reaches the target host only if Cursor's sandbox network settings allow it."},
-  {"id":"antigravity","label":"Antigravity CLI","commands":["agy"],"access":"Studio cannot restrict Antigravity's tools; its own settings decide what it may read, edit and run."},
+  {"id":"cursor","label":"Cursor CLI","commands":["cursor-agent","agent"],"access":"Cursor gets no BreakTest tools and runs commands in its sandbox, so validation reaches the target only if its domain is allowed in ~/.cursor/sandbox.json; Cursor's own settings decide what it may read outside the project."},
+  {"id":"antigravity","label":"Antigravity CLI","commands":["agy"],"access":"Antigravity gets no BreakTest tools and runs commands in its sandbox, so validation reaches the target only if a read_url permission allows its domain; Antigravity's own settings decide what it may read and edit outside the project."},
   {"id":"copilot","label":"GitHub Copilot CLI","commands":["copilot"]}
 ]

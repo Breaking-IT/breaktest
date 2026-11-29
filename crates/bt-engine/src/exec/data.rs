@@ -29,7 +29,10 @@ impl User<'_> {
         let n = self.next(&s.cursor);
         if n >= s.rows.len() {
             match s.end {
-                bt_plan::model::CsvEnd::StopUser => return Err(Abort::StopUser),
+                bt_plan::model::CsvEnd::StopUser => {
+                    self.data_ended.set(true);
+                    return Err(Abort::StopUser);
+                }
                 bt_plan::model::CsvEnd::StopTest => return Err(Abort::StopTest),
                 _ => {}
             }

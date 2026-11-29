@@ -284,6 +284,7 @@ fn values_are_found_encoded_and_decoded() {
             generic: false,
             enabled: true,
             extract: json!({"regex": "(.*)"}),
+            input: None,
         }],
         &correlate::Choice::default(),
     );

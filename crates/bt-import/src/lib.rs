@@ -23,6 +23,7 @@ pub(crate) mod percent;
 pub mod recorded;
 pub mod registry;
 pub mod report;
+pub mod validation;
 
 pub use convert::{Imported, convert};
 pub use error::Error;

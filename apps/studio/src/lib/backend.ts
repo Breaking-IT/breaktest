@@ -74,11 +74,12 @@ export type Sample = {
   requestBody?: string | null;
   /** Validation runs: the request method as sent. */
   method?: string | null;
-  /** Validation runs: a browser flow's page metric (a custom sample named `FCP`, `LCP`, `CLS`,
-   * `INP`, `DOMContentLoaded` or `Load`): its value in its own unit, for LCP its element and
+  /** Validation runs: a browser flow's page metric (a custom sample named after its transaction
+   * or page, `Log in › LCP`): `metric` is `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` or
+   * `Load`, `page` its page's path; its value in its own unit, for LCP its element and
    * image URL, for a time from the navigation's start where the navigation started (on the
    * clock of `startMs`). Its `ms` holds a score (CLS) times 1000. */
-  pageMetric?: { value: number; unit: "ms" | "score"; url?: string | null; element?: string | null; navigationStartMs?: number | null } | null;
+  pageMetric?: { metric?: string; page?: string | null; value: number; unit: "ms" | "score"; url?: string | null; element?: string | null; navigationStartMs?: number | null } | null;
   /** Validation runs: size in bytes of the request body as sent (absent without a body). */
   requestBodySize?: number | null;
   /** Whether the event lacks the end of the request body. */
@@ -93,6 +94,11 @@ export type Sample = {
   /** Validation runs, a browser request: Chromium's resource type (`document`, `script`,
    * `stylesheet`, `image`, `font`, `xhr`, `fetch`, …). */
   resourceType?: string | null;
+  /** Validation runs, a browser request: Chromium's id of it, the request it redirected from
+   * and what started it. Kept whole: "Save as HTTP flow" passes them to the converter. */
+  requestId?: string | null;
+  redirectedFrom?: string | null;
+  initiator?: unknown;
   /** Validation runs, a browser request without a body to show: Chromium no longer had it,
    * or none went over the wire (a 304). */
   responseBodyUnavailable?: string | null;
@@ -105,7 +111,10 @@ export type Sample = {
 };
 export type Screenshot = { mimeType: string; width: number; height: number; size: number; base64?: string };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
-export type RunError = Sample & {errorType?:string;endMs:number;connectMs?:number|null};
+/** A recent error of a run: a failed request, or a failed browser transaction (`kind`
+ * `transaction`, no times, its error and page URL, `screenshotHash` and `atUs` naming its
+ * screenshot in the saved run). */
+export type RunError = Sample & {errorType?:string;endMs:number;connectMs?:number|null;atUs?:number;screenshotHash?:string|null};
 export type TickRow = {
   points?: RawPoint[]; parent?: string | null; kind: string; name: string;
   count: number; errors: number; avgMs: number; minMs?: number; maxMs: number;
@@ -115,7 +124,8 @@ export type TickRow = {
   latencyBins?: [number, number][];
 };
 export type MetricsPrecision = "milliseconds" | "microseconds";
-export type ErrorHistory = {type:"errorHistory";range:[number,number];errors?:RunError[];message?:string};
+/** The latest errors of a live run in `range`, of `types` only when there are any. */
+export type ErrorHistory = {type:"errorHistory";range:[number,number];types?:string[];errors?:RunError[];message?:string};
 /** Whether a run's browsers were measured: bt started them, or they ran behind --browser-endpoint. Absent without a browser flow. */
 export type BrowserResources = "measured" | "external";
 export type Tick = { logicalCpus?:number|null; browserResources?:BrowserResources;
@@ -128,9 +138,26 @@ export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:numb
    * a flow then holds: before a transaction (`name`), a sleep, or a browser call (`name`). */
   | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
   /** A validation's page-load mark of a browser transaction, on the clock of `startMs`. */
-  | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number };
+  | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
+  /** A validation's browser console line: what the page logged, an uncaught error, or what
+   * Chromium said about it (a CORS refusal's explanation), in the transaction open then. */
+  | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent;
+/** The events a validation keeps for "Save as HTTP flow" and shows nowhere. */
+export type ConverterEvent = InputsEvent | PauseEvent | WebSocketEvent;
+/** A frame a page's WebSocket sent or received, or its close, for the converter; `requestId` is
+ * the handshake's request. */
+export type WebSocketEvent = { type: "webSocketFrame" | "webSocketClosed"; requestId: string; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
+/** What a browser flow was given (`vu.variables`, a data file's row, `vu.secret()`): the converter
+ * puts it back as input data. A `secret` event carries the real value: it stays in the window of
+ * the run, never in the detached window, the chat bridge or a file. */
+export type InputsEvent = { type: "inputs"; source: "variables" | "data" | "secret"; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
+/** A pause (`sleep`) of a browser flow, for the converter. */
+export type PauseEvent = { type: "pause"; ms: number; startMs?: number; flowId?: string; flowName?: string; transactionId?: string };
+export type BrowserConsoleEvent = { type: "browserConsole"; level: "error" | "warning" | "info" | "debug"; source: string; text: string; url?: string; line?: number; startMs: number; transactionId?: string; transaction?: string; flowId?: string; flowName?: string };
 
-export type HarAnalysis = { origins: [string, string][]; requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
+/** An input of a browser flow, as the converter found it: `secret`, `data` (with the data file's name) or `variables`. */
+export type HarInput = { name: string; source: "secret" | "data" | "variables"; file?: string };
+export type HarAnalysis = { origins: [string, string][]; requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean; /** `validation`: the HAR was made of a browser validation, of flow `flowId`. */ source?: "validation"; flowId?: string; flowName?: string; inputs?: HarInput[]; /** False when the validation ran without think time. */ recordedThinkTime?: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 /** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
@@ -138,7 +165,7 @@ export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: stri
 export type ThinkVariables = { min: string; max: string; fixed: string };
 export type HarOptions = { recordedOrigin?: string; baseUrl?: string; name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecHeaders?: boolean; separatePreflights?: boolean; recordIds?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
-export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
+export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> | null; /** Input data of a browser validation: a secret, a data column or a variable. */ input?: "secret" | "data" | "variables" };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
 /** A recording added to a project: `path` is the new flow file. */
 export type HarProjectImported = HarImported & { flow: string };
@@ -256,6 +283,10 @@ export interface Backend {
   recordStatus(): Promise<number>;
   /** Stops the recording and writes it as a HAR file; returns its path. */
   recordStop(): Promise<string>;
+  /** Writes the HAR of one flow of a browser validation (`events`: its samples and inputs) beside the recordings; returns its path. */
+  validationHar(events: unknown[], flow?: string): Promise<string>;
+  /** Deletes a HAR `validationHar` wrote. */
+  validationHarDiscard(path: string): Promise<void>;
   recordCancel(): Promise<void>;
   /** Converts pasted curl commands into a new project at `out`, laid out as `harImport`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
@@ -301,8 +332,12 @@ export interface Backend {
   runDetail(path:string,id:string):Promise<RunDetail>;
   historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
-  errorRange(range:[number,number]|null):Promise<void>;
-  historicalErrors(path:string,id:string,range:[number,number]):Promise<RunError[]>;
+  /** Asks the running engine for its latest errors in `range` (of `types` only, when given). */
+  errorRange(range:[number,number]|null,types?:string[]|null):Promise<void>;
+  /** A saved run's latest errors in `range`, of `types` only when given (the errors chart's series). */
+  historicalErrors(path:string,id:string,range:[number,number],types?:string[]|null):Promise<RunError[]>;
+  /** The screenshot a failed browser transaction's error names, from the saved run `id`. */
+  historicalScreenshot(path:string,id:string,hash:string,atUs:number):Promise<{mimeType:string;base64:string}|null>;
   historicalWindow(path:string,id:string,range:[number,number]):Promise<SummaryRow[]>;
   scatter(series:ScatterSeries|null):Promise<void>;
   stop(force?: boolean): Promise<void>;
@@ -375,6 +410,8 @@ async function tauriBackend(): Promise<Transport> {
     recordMark: (name) => invoke("record_mark", { name }),
     recordStatus: () => invoke("record_status"),
     recordStop: () => invoke("record_stop"),
+    validationHar: (events, flow) => invoke("validation_har", { events, flow: flow ?? null }),
+    validationHarDiscard: (path) => invoke("validation_har_discard", { path }),
     recordCancel: () => invoke("record_cancel"),
     pickRules: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Correlation rules", extensions: ["json"] }] });
@@ -425,8 +462,9 @@ async function tauriBackend(): Promise<Transport> {
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
     historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
-    errorRange: range => invoke("error_range",{range}),
-    historicalErrors: (path,id,range) => invoke("result_history",{path,id,range,errors:true}),
+    errorRange: (range,types) => invoke("error_range",{range,types:types ?? null}),
+    historicalErrors: (path,id,range,types) => invoke("result_history",{path,id,range,errors:true,types:types ?? null}),
+    historicalScreenshot: (path,id,screenshot,atUs) => invoke("result_history",{path,id,screenshot,atUs}),
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
     scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
@@ -601,6 +639,7 @@ function previewBackend(): Transport {
     historicalChart: async () => ({ticks:[],start:0,width:1}),
     errorRange: async () => {},
     historicalErrors: async () => [],
+    historicalScreenshot: async () => null,
     historicalWindow: async () => [],
     scatter: async () => {},
     chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),
@@ -668,6 +707,8 @@ function previewBackend(): Transport {
     recordMark: async () => {},
     recordStatus: async () => (recorded += 3),
     recordStop: async () => "recording.har",
+    validationHar: async () => { throw new Error("Saving a validation as an HTTP flow needs the desktop app: the browser preview has no browser validations."); },
+    validationHarDiscard: async () => {},
     recordCancel: async () => {},
     curlImport: async (text, out, name) => ({ path: standIn(out, name), requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     readFile: async (path) => {
@@ -718,16 +759,35 @@ function previewBackend(): Transport {
         second += 1;
         const rows = names.map((name, i) => {
           const count = 40 + Math.round(Math.random() * 20);
-          const errors = i === 2 && Math.random() < 0.3 ? 1 : 0;
+          const errors = i === 2 && Math.random() < 0.5 ? 1 : 0;
           totals[i].count += count;
           totals[i].errors += errors;
           return { kind: "request", name, count, errors, avgMs: 8 + i * 6 + Math.random() * 6, minMs: 4 + i, maxMs: 40 + Math.random() * 60 };
         });
+        // A browser flow's page metrics, named after their transaction (or page), beside a
+        // custom sample of the flow's own: the preview shows their charts apart.
+        const custom = (name: string, parent: string | null, ms: number) => ({ kind: "custom", name, parent, count: 2, errors: 0, avgMs: ms, minMs: ms * 0.8, maxMs: ms * 1.3 });
+        rows.push(custom("Open homepage › FCP", "Open homepage", 180 + Math.random() * 40), custom("Open homepage › LCP", "Open homepage", 420 + Math.random() * 80),
+          custom("Open homepage › Load", "Open homepage", 650 + Math.random() * 90), custom("Open homepage › CLS", "Open homepage", 40 + Math.random() * 30),
+          custom("/checkout › FCP", null, 240 + Math.random() * 50), custom("Basket total", "Open homepage", 12 + Math.random() * 4));
         // Resources as a run with a browser bt started reports them, so the preview shows its charts.
         const users = Math.min(20, second * 2), mib = 1024 * 1024;
         const resources = { generator_cpu_percent: 6 + Math.random() * 3, generator_rss_bytes: (90 + second) * mib, controller_cpu_percent: 3 + Math.random() * 2, controller_rss_bytes: 210 * mib,
           browser_cpu_percent: users * (4 + Math.random() * 2), browser_footprint_bytes: (180 + users * 38) * mib, browser_processes: 6 + users };
-        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, browserResources: "measured" });
+        // A failed browser transaction, as the results store lists it: no times, its error whole.
+        const recentErrors: RunError[] = second === 3 ? [{ type: "sample", kind: "transaction", ok: false, endMs: Date.now(), transaction: null, name: "Open homepage", ms: null as unknown as number,
+          url: "http://localhost:8080/", status: 0, errorType: "Timeout", error: "Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('[data-test-id=basket]') to be visible\n", screenshotHash: null,
+          startMs: 0, sent: 0, received: 0, requestHeaders: null, responseHeaders: null, responseBody: null }] : [];
+        // The failed requests of the tick, each with its type, which the errors chart counts.
+        const errorTypes: Record<string, number> = {};
+        rows.forEach((row) => {
+          if (!row.errors) return;
+          const [status, errorType, error] = ([[500, "HTTP 500", "Internal Server Error"], [500, "HTTP 500", "Internal Server Error"], [0, "Transport error", "connection reset by peer"], [0, "Timeout", "operation timed out"]] as const)[second % 4];
+          errorTypes[errorType] = (errorTypes[errorType] ?? 0) + row.errors;
+          recentErrors.push({ type: "sample", kind: "request", ok: false, endMs: Date.now(), transaction: "Open homepage", name: row.name, ms: 30, connectMs: 2, url: "http://localhost:8080/" + row.name.toLowerCase(),
+            status, errorType, error, startMs: 0, sent: 0, received: 0, requestHeaders: "GET / HTTP/1.1", responseHeaders: status ? "HTTP/1.1 500 Internal Server Error" : null, responseBody: null });
+        });
+        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
         if (second >= 30) {
           clearInterval(timer);
           onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, minMs: 4 + i, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });

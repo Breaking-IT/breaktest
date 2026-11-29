@@ -77,6 +77,29 @@ test('a transaction with a failed request, or that failed itself, stays expanded
   assert.equal(autoCollapsed(mixed), false);
 });
 
+test('a failed request of the browser fails neither its transaction nor the validation', () => {
+  // A page whose image answered 500, in a transaction that passed: only a check fails it.
+  const image = sample({ name: 'GET /logo.png', ok: false, status: 500, error: 'status 500', resourceType: 'image' });
+  const [page] = waterfalls([image, transaction({ ok: true })]);
+  assert.equal(failed(page), false);
+  assert.equal(groupStatus(page, false), 'ok');
+  const [check] = waterfalls([image, transaction({ ok: false, error: "Timeout 500ms exceeded. waiting for locator('#missing')" })]);
+  assert.equal(groupStatus(check, false), 'failed');
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [image, transaction({ ok: true })] });
+  applyAction(state, { type: 'exit', code: 0 });
+  assert.deepEqual([state.failed, state.browserFailed], [0, 1]);
+  assert.equal(statusText(state), 'Passed · 1 request · 1 failed in the browser');
+  // The detached window counts the same from its light rows.
+  applyAction(state, { type: 'replace', samples: [lightSample(image), transaction({ ok: true })], logs: [], summary: null, running: false, phase: '', exitCode: 0 });
+  assert.deepEqual([state.failed, state.browserFailed], [0, 1]);
+  // A protocol request that fails still fails it.
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [sample({ ok: false, status: 500 })] });
+  assert.equal(state.failed, 1);
+});
+
 test('requests outside a transaction never collapse by themselves', () => {
   const [loose] = waterfalls([sample({ transaction: null, transactionId: null })]);
   assert.equal(autoCollapsed(loose), false);

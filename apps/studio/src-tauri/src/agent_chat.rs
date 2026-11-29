@@ -81,6 +81,8 @@ pub(super) struct Chat {
     path: String,
     agent: String,
     session: Option<String>,
+    /// The project folder `session` was created for.
+    session_root: Option<String>,
     turns: Vec<Value>,
     child: Option<Arc<Mutex<Child>>>,
     blocks: BTreeMap<String, String>,
@@ -103,6 +105,7 @@ impl Chat {
             path: path.into(),
             agent: agent.into(),
             session: saved.as_ref().and_then(|h| h.session.clone()),
+            session_root: saved.as_ref().and_then(|h| h.session_root.clone()),
             turns: saved.map(|h| h.turns).unwrap_or_default(),
             ..Default::default()
         })
@@ -115,8 +118,14 @@ impl Chat {
         {
             return;
         }
-        self.storage_error =
-            history::save(&self.path, &self.agent, &self.session, &self.turns).err();
+        self.storage_error = history::save(
+            &self.path,
+            &self.agent,
+            &self.session,
+            &self.turns,
+            self.session_root.as_deref(),
+        )
+        .err();
         self.last_saved = Some(Instant::now());
     }
 
@@ -414,9 +423,14 @@ fn engine_shell(engine: &Path) -> Vec<String> {
         .collect()
 }
 /// Environment for one turn. OpenCode takes its permissions as JSON: deny every tool, then
-/// allow reading and editing (inside the project; `external_directory` is denied) and only the
-/// engine commands in the shell. Later rules win, so the catch-all comes first.
-fn environment(agent: &str, engine: &Path) -> Vec<(String, String)> {
+/// allow reading and editing (inside the project; `external_directory` is denied), the
+/// BreakTest MCP server's tools (OpenCode names them `breaktest_<tool>`) and only the engine
+/// commands in the shell. Later rules win, so the catch-all comes first. OpenCode 1 reads them
+/// from `OPENCODE_PERMISSION`, 2 only from the `permission` of `OPENCODE_CONFIG_CONTENT` (it
+/// calls the shell tool `shell` but still takes `bash` rules); the server comes from its `mcp`.
+/// The project's own OpenCode config is left out: the agent may edit project files, and one
+/// there would otherwise add its own rules on the next turn.
+fn environment(agent: &str, engine: &Path, root: &Path, plan: &Path) -> Vec<(String, String)> {
     if agent != "opencode" {
         return Vec::new();
     }
@@ -431,22 +445,69 @@ fn environment(agent: &str, engine: &Path) -> Vec<(String, String)> {
     for tool in ["read", "glob", "grep", "list", "edit", "todowrite"] {
         permission.insert(tool.into(), json!("allow"));
     }
+    permission.insert("breaktest_*".into(), json!("allow"));
     permission.insert("bash".into(), Value::Object(bash));
     permission.insert("external_directory".into(), json!("deny"));
-    vec![(
-        "OPENCODE_PERMISSION".into(),
-        Value::Object(permission).to_string(),
-    )]
+    let permission = Value::Object(permission);
+    let server = json!({
+        "type": "local",
+        "command": [engine, "mcp", "--root", root, "--project", plan],
+        "enabled": true,
+        "timeout": 130000
+    });
+    vec![
+        ("OPENCODE_PERMISSION".into(), permission.to_string()),
+        (
+            "OPENCODE_CONFIG_CONTENT".into(),
+            json!({ "permission": permission, "mcp": { "breaktest": server } }).to_string(),
+        ),
+        ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
+    ]
+}
+/// Whether the OpenCode CLI at `executable` is 1.x, asked once (`opencode --version` prints
+/// `1.2.3` there and `opencode v2.4.2` since 2). Unknown counts as current.
+fn opencode_legacy(executable: &Path) -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| {
+        crate::agents::command(executable)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .and_then(|out| opencode_major(&String::from_utf8_lossy(&out.stdout)))
+            .is_some_and(|major| major < 2)
+    })
+}
+fn opencode_major(version: &str) -> Option<u32> {
+    version
+        .split_whitespace()
+        .find_map(|word| word.trim_start_matches('v').split('.').next()?.parse().ok())
+}
+/// OpenCode 2 runs `run` against a shared background service that ignores the environment
+/// (and so the permissions); `--standalone` gives the turn a private server that reads it.
+/// OpenCode 1 has no such flag and takes the project folder as `--dir`.
+fn opencode_legacy_arguments(args: Vec<String>, root: &Path) -> Vec<String> {
+    args.into_iter()
+        .flat_map(|arg| {
+            if arg == "--standalone" {
+                vec!["--dir".into(), root.to_string_lossy().into_owned()]
+            } else {
+                vec![arg]
+            }
+        })
+        .collect()
 }
 /// The command line of one turn. Every agent reads and edits the TypeScript project's files
 /// itself, gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
 /// nothing that would stop to ask. Codex gets a writable sandbox for the project folder with
 /// network (validation reaches the target host); Claude Code the file tools with edits
 /// confined to the project folder plus the engine's `check` and `validate` (`dontAsk` denies
-/// the rest). The others as close as their CLIs allow: Cursor runs in its sandbox confined to the workspace; Copilot
-/// writes within the working directory with only the BreakTest server; Pi has no shell (it
-/// cannot confine one). OpenCode's permissions come from `environment`. Antigravity has no
-/// permission flags Studio could verify; `agents.json` tells the user what each cannot confine.
+/// the rest). The others as close as their CLIs allow: Cursor and Antigravity run commands in
+/// their sandbox confined to the workspace (neither takes an MCP server or permission rules
+/// per run, only from config files in the project or the user's home); Copilot writes within
+/// the working directory with only the BreakTest server; Pi has no shell (it cannot confine
+/// one). OpenCode's permissions and BreakTest server come from `environment`. `agents.json`
+/// tells the user what each cannot confine.
 fn arguments(
     agent: &str,
     engine: &Path,
@@ -494,15 +555,13 @@ fn arguments(
         ]
         .map(String::from)
         .to_vec(),
-        "opencode" => vec![
-            "run".into(),
-            "--format".into(),
-            "json".into(),
-            "--dir".into(),
-            root.to_string_lossy().into(),
-        ],
-        // Without --force, print mode runs only allowlisted commands; the sandbox keeps those
-        // in the workspace too.
+        // The project folder is the working directory (see `opencode_legacy_arguments` for 1.x).
+        "opencode" => ["run", "--standalone", "--format", "json"]
+            .map(String::from)
+            .to_vec(),
+        // Without --force, allowlisted commands run as they are and the rest in the sandbox
+        // (workspace writes, network only to sandbox.json's domains); anything needing more is
+        // refused, as print mode cannot ask.
         "cursor" => vec![
             "--print".into(),
             "--output-format".into(),
@@ -512,7 +571,8 @@ fn arguments(
             "--workspace".into(),
             root.to_string_lossy().into(),
         ],
-        "antigravity" => ["--output-format", "stream-json"]
+        // The terminal sandbox: writes to the workspace and temp folders, no network.
+        "antigravity" => ["--output-format", "stream-json", "--sandbox"]
             .map(String::from)
             .to_vec(),
         "copilot" => vec![
@@ -701,6 +761,7 @@ pub fn agent_send(
     let executable = crate::agents::find(&agent)
         .and_then(|a| a.executable())
         .ok_or("The selected CLI was not found on PATH")?;
+    let legacy_opencode = agent == "opencode" && opencode_legacy(&executable);
     let root = Path::new(&path).parent().ok_or("Plan folder unavailable")?;
     let folder = root.join(".bt");
     if state.0.lock().unwrap().snapshot["path"] != path {
@@ -727,7 +788,21 @@ pub fn agent_send(
     if new_chat {
         inner.chats.remove(&id);
     }
-    let resume = inner.chats.get(&id).and_then(|c| c.session.clone());
+    let mut resume = inner.chats.get(&id).and_then(|c| c.session.clone());
+    // An OpenCode 2 session keeps the folder it was created in, and denies every other one.
+    let mut restarted = false;
+    if agent == "opencode"
+        && !legacy_opencode
+        && let Some(session) = &resume
+    {
+        let recorded = inner.chats.get(&id).and_then(|c| c.session_root.clone());
+        if !model::opencode_session_fits(recorded.as_deref(), root, || {
+            model::opencode_directory(&executable, root, session)
+        }) {
+            resume = None;
+            restarted = true;
+        }
+    }
     if inner
         .chats
         .get(&id)
@@ -740,6 +815,9 @@ pub fn agent_send(
     // Copilot accepts a caller-selected UUID for both new and resumed sessions.
     let resume = resume.or_else(|| (agent == "copilot").then(|| uuid::Uuid::new_v4().to_string()));
     let mut args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
+    if legacy_opencode {
+        args = opencode_legacy_arguments(args, root);
+    }
     let context = tempfile::Builder::new()
         .prefix("context-")
         .suffix(".json")
@@ -752,8 +830,10 @@ pub fn agent_send(
             "diagnostics": inner.snapshot["checked"]["diagnostics"],
             "lastValidation": inner.snapshot["validation"]["summary"],
             // The whole of it is the MCP server's (run_status reads Studio's validation).
-            "lastValidationDetail": if matches!(agent.as_str(), "codex" | "claude" | "copilot") {
+            "lastValidationDetail": if matches!(agent.as_str(), "codex" | "claude" | "copilot" | "opencode") {
                 "call run_status for its errors, failed requests, page context and log"
+            } else if agent == "pi" {
+                "Studio shows its errors; this chat cannot read them"
             } else {
                 "run the validation again to see its errors"
             },
@@ -769,7 +849,15 @@ pub fn agent_send(
     if let Some(file) = &screenshot {
         attach_screenshot(&agent, file.path(), &mut args, &mut instruction);
     }
-    let mut command = turn_command(&executable, &agent, &engine, root, args, instruction);
+    let mut command = turn_command(
+        &executable,
+        &agent,
+        &engine,
+        root,
+        Path::new(&path),
+        args,
+        instruction,
+    );
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -791,6 +879,12 @@ pub fn agent_send(
         agent: agent.clone(),
         ..Default::default()
     });
+    if resume.is_none() {
+        chat.session_root = Some(root.to_string_lossy().into_owned());
+    } else if chat.session_root.is_none() && agent == "opencode" {
+        // Verified above (or created by this Studio): record it so later turns skip the export.
+        chat.session_root = Some(root.to_string_lossy().into_owned());
+    }
     chat.session = resume;
     chat.blocks.clear();
     chat.order.clear();
@@ -803,6 +897,9 @@ pub fn agent_send(
         }
     }
     chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running"}));
+    if restarted && let Some(turn) = chat.turns.last_mut() {
+        turn["activity"] = json!([{"id":"new-session","label":"The earlier conversation was for another folder, so a new OpenCode session was started.","status":"completed"}]);
+    }
     chat.checkpoint(true);
     if let Some(error) = chat.storage_error.clone() {
         chat.stop();
@@ -880,6 +977,7 @@ pub fn agent_send(
         }
     });
     let stderr_thread = std::thread::spawn(move || diagnostic_tail(stderr));
+    let project = root.to_owned();
     std::thread::spawn(move || {
         let outcome = loop {
             match child.lock().unwrap().try_wait() {
@@ -891,12 +989,19 @@ pub fn agent_send(
         };
         let _ = stdout_thread.join();
         let diagnostic = stderr_thread.join().unwrap_or_default();
+        let session = (agent == "opencode" && !legacy_opencode)
+            .then(|| shared.0.lock().unwrap().chats.get(&id)?.session.clone())
+            .flatten();
+        let reported = session.and_then(|s| model::opencode(&executable, &project, &s));
         drop(screenshot);
         drop(context);
         let edits = baseline.finish();
         let mut inner = shared.0.lock().unwrap();
         if let Some(chat) = inner.chats.get_mut(&id) {
             chat.child = None;
+            if let Some(info) = &reported {
+                chat.model_info(info);
+            }
             if let Some(turn) = chat.turns.last_mut() {
                 match edits {
                     Ok(changes) if !changes.files.is_empty() => {
@@ -941,6 +1046,7 @@ fn turn_command(
     agent: &str,
     engine: &Path,
     root: &Path,
+    plan: &Path,
     args: Vec<String>,
     instruction: String,
 ) -> Command {
@@ -952,7 +1058,9 @@ fn turn_command(
             _ => "--",
         })
         .arg(instruction)
-        .envs(environment(agent, engine))
+        .envs(environment(agent, engine, root, plan))
+        // OpenCode 2 takes its project from PWD, not the real working directory.
+        .env("PWD", root)
         .current_dir(root);
     command
 }
@@ -973,15 +1081,48 @@ fn instruction(
             .as_deref()
             .unwrap_or(path),
     );
-    let guide = if matches!(agent, "codex" | "claude" | "copilot") {
+    // OpenCode checks every part of a shell command, so a pipe or redirect is refused too.
+    let shell = if agent == "opencode" {
         format!(
-            "Consult the guide tool (or `{bt} guide`) when you need an API detail. After you change a flow, a module it imports or the project's settings, check it (plan_check or `{bt} check {config} --format json`), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status: it reads Studio's validation when you have not run one, with every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. Never ask the user to paste log lines, errors or requests that these tools return. Alternatively use `{bt} validate {config} --format json [--test <test>]`."
+            " Use the breaktest tools for the guide, check and validate, and the file tools (read, glob, grep, list) for files; do not explore with the shell. The shell only runs `{bt} guide`, `{bt} check …` or `{bt} validate …` as a single command, without pipes, redirects or `&&`; everything else there is refused."
+        )
+    } else {
+        String::new()
+    };
+    // Codex and OpenCode may also run the engine's guide; Claude Code only its check and
+    // validate; Copilot no shell command at all.
+    let cli_guide = if matches!(agent, "codex" | "opencode") {
+        format!(" (or `{bt} guide`)")
+    } else {
+        String::new()
+    };
+    let cli_check = if agent == "copilot" {
+        String::new()
+    } else {
+        format!(" or `{bt} check {config} --format json`")
+    };
+    let alternative = if agent == "copilot" {
+        " This chat runs no shell commands: check and validate with the breaktest tools.".into()
+    } else {
+        format!(" Alternatively use `{bt} validate {config} --format json [--test <test>]`.")
+    };
+    // Cursor and Antigravity run commands in their sandbox, which blocks network by default.
+    let sandbox = match agent {
+        "cursor" => Some("Cursor's sandbox (allow the target's domain in ~/.cursor/sandbox.json)"),
+        "antigravity" => Some("Antigravity's sandbox (allow the target's domain with a read_url permission)"),
+        _ => None,
+    }
+    .map(|sandbox| format!(" Your shell commands run in {sandbox}, which blocks network access by default. If a command is refused, or `{bt} validate` cannot reach the target (connection or DNS errors on every request), do not retry or work around it: say so, and ask the user to validate in Studio or to allow the target there."))
+    .unwrap_or_default();
+    let guide = if matches!(agent, "codex" | "claude" | "copilot" | "opencode") {
+        format!(
+            "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status: it reads Studio's validation when you have not run one, with every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. Never ask the user to paste log lines, errors or requests that these tools return.{alternative}{shell}"
         )
     } else if agent == "pi" {
         "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
     } else {
         format!(
-            "Consult `{bt} guide` when you need an API detail. After you change behavior, check with `{bt} check {config} --format json` and validate what you changed with `{bt} validate {config} --format json [--test <test>]` in the project folder, and read its output before you reply; fix what you broke, and say what you ran and what you did not run. Never ask the user to paste output that this command shows you."
+            "Consult `{bt} guide` when you need an API detail. After you change behavior, check with `{bt} check {config} --format json` and validate what you changed with `{bt} validate {config} --format json [--test <test>]` in the project folder, and read its output before you reply; fix what you broke, and say what you ran and what you did not run. Never ask the user to paste output that this command shows you.{sandbox}"
         )
     };
     format!(
@@ -1009,7 +1150,15 @@ mod tests {
                 .unwrap();
                 let mut prompt = "inspect".to_string();
                 attach_screenshot(agent, Path::new("/shot.png"), &mut args, &mut prompt);
-                let command = turn_command(engine, agent, engine, root, args, prompt);
+                let command = turn_command(
+                    engine,
+                    agent,
+                    engine,
+                    root,
+                    &root.join("breaktest.config.ts"),
+                    args,
+                    prompt,
+                );
                 let argv: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
                 assert!(argv.ends_with(&[flag, "/shot.png", "--", "inspect"]));
                 if session.is_some() {
@@ -1232,9 +1381,9 @@ mod tests {
                 .chain([format!(r#"{{"mcpServers":{{"breaktest":{{"command":"/opt/bt","args":{mcp}}}}}}}"#)])
                 .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "--permission-mode", "dontAsk"].map(String::from)).collect(), &["--resume", "s-1"]),
             ("pi", ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(), &["--session", "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b"]),
-            ("opencode", ["run", "--format", "json", "--dir", "/p"].map(String::from).to_vec(), &["--session", "s-1"]),
+            ("opencode", ["run", "--standalone", "--format", "json"].map(String::from).to_vec(), &["--session", "s-1"]),
             ("cursor", ["--print", "--output-format", "stream-json", "--sandbox", "enabled", "--workspace", "/p"].map(String::from).to_vec(), &["--resume", "s-1"]),
-            ("antigravity", ["--output-format", "stream-json"].map(String::from).to_vec(), &["--conversation", "s-1"]),
+            ("antigravity", ["--output-format", "stream-json", "--sandbox"].map(String::from).to_vec(), &["--conversation", "s-1"]),
             ("copilot", ["--silent", "--allow-tool=breaktest", "--allow-tool=write"].map(String::from).into_iter()
                 .chain([format!(r#"--additional-mcp-config={{"mcpServers":{{"breaktest":{{"type":"local","command":"/opt/bt","args":{mcp},"tools":["*"],"timeout":130000}}}}}}"#)]).collect(), &["--session-id", "s-1"]),
         ];
@@ -1297,6 +1446,7 @@ mod tests {
                 agent,
                 Path::new("/opt/bt"),
                 Path::new("/p"),
+                Path::new("/p/breaktest.config.ts"),
                 fresh.clone(),
                 "Fix it".into(),
             );
@@ -1320,28 +1470,131 @@ mod tests {
             );
             assert_eq!(
                 command.get_envs().count(),
-                1 + usize::from(agent == "opencode"),
+                2 + 3 * usize::from(agent == "opencode"),
+                "{agent}"
+            );
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, v)| k == "PWD" && v == Some(Path::new("/p").as_os_str())),
                 "{agent}"
             );
         }
     }
     #[test]
-    fn opencode_denies_everything_but_project_files_and_the_engine_commands() {
-        let env = environment("opencode", Path::new("/opt/bt"));
-        assert_eq!(env.len(), 1);
-        assert_eq!(env[0].0, "OPENCODE_PERMISSION");
+    fn opencode_denies_everything_but_project_files_the_server_and_the_engine_commands() {
+        let (root, plan) = (Path::new("/p"), Path::new("/p/breaktest.config.ts"));
+        let env = environment("opencode", Path::new("/opt/bt"), root, plan);
+        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow"},"external_directory":"deny"}"#;
+        let server = r#"{"type":"local","command":["/opt/bt","mcp","--root","/p","--project","/p/breaktest.config.ts"],"enabled":true,"timeout":130000}"#;
+        // OpenCode 1 reads the first, 2 only the config content; neither the project's config.
         assert_eq!(
-            env[0].1,
-            r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow"},"external_directory":"deny"}"#
+            env,
+            [
+                ("OPENCODE_PERMISSION".into(), permission.into()),
+                (
+                    "OPENCODE_CONFIG_CONTENT".into(),
+                    format!(r#"{{"permission":{permission},"mcp":{{"breaktest":{server}}}}}"#)
+                ),
+                ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
+            ]
         );
         // A quoted engine path may be run either way; nothing else reaches the shell.
-        let spaced: Value =
-            serde_json::from_str(&environment("opencode", Path::new("/Apps/Break Test/bt"))[0].1)
-                .unwrap();
+        let spaced: Value = serde_json::from_str(
+            &environment("opencode", Path::new("/Apps/Break Test/bt"), root, plan)[0].1,
+        )
+        .unwrap();
         assert_eq!(spaced["bash"]["'/Apps/Break Test/bt' validate *"], "allow");
         assert_eq!(spaced["bash"]["/Apps/Break Test/bt validate *"], "allow");
         assert_eq!(spaced["bash"].as_object().unwrap().len(), 13);
-        assert!(environment("claude", Path::new("/opt/bt")).is_empty());
+        assert!(environment("claude", Path::new("/opt/bt"), root, plan).is_empty());
+    }
+    #[test]
+    fn opencode_is_told_to_use_the_tools_and_a_single_engine_command() {
+        let text = instruction(
+            "opencode",
+            "Fix it",
+            "/p/breaktest.config.ts",
+            Path::new("/p"),
+            Path::new("/p/.bt/context-1.json"),
+            Path::new("/opt/bt"),
+        );
+        for part in [
+            "guide tool",
+            "Use the breaktest tools for the guide, check and validate",
+            "file tools (read, glob, grep, list)",
+            "without pipes, redirects or `&&`",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let codex = instruction(
+            "codex",
+            "Fix it",
+            "/p/breaktest.config.ts",
+            Path::new("/p"),
+            Path::new("/p/.bt/context-1.json"),
+            Path::new("/opt/bt"),
+        );
+        assert!(!codex.contains("without pipes"), "{codex}");
+    }
+    #[test]
+    fn opencode_1_gets_the_project_folder_instead_of_a_private_server() {
+        assert_eq!(opencode_major("opencode v2.4.2\n"), Some(2));
+        assert_eq!(opencode_major("1.14.3\n"), Some(1));
+        assert_eq!(opencode_major(""), None);
+        let resumed = arguments(
+            "opencode",
+            Path::new("/opt/bt"),
+            Path::new("/p"),
+            Path::new("/p/breaktest.config.ts"),
+            Some("s-1"),
+        )
+        .unwrap();
+        assert_eq!(
+            opencode_legacy_arguments(resumed, Path::new("/p")),
+            ["run", "--dir", "/p", "--format", "json", "--session", "s-1"]
+        );
+    }
+    #[test]
+    fn each_agent_is_told_only_the_engine_commands_it_may_run() {
+        let text = |agent| {
+            instruction(
+                agent,
+                "Fix it",
+                "/p/breaktest.config.ts",
+                Path::new("/p"),
+                Path::new("/p/.bt/context-1.json"),
+                Path::new("/opt/bt"),
+            )
+        };
+        // The MCP agents ask for the guide in parts.
+        for agent in ["codex", "claude", "copilot", "opencode"] {
+            assert!(
+                text(agent).contains("ask for the sections you need"),
+                "{agent}"
+            );
+        }
+        // Copilot runs no shell command, Claude Code not the guide.
+        let copilot = text("copilot");
+        assert!(
+            copilot.contains("runs no shell commands") && !copilot.contains("`/opt/bt "),
+            "{copilot}"
+        );
+        assert!(!text("claude").contains("`/opt/bt guide`"));
+        // Cursor and Antigravity validate in a sandbox without network, and stop when refused.
+        for (agent, setting) in [("cursor", "sandbox.json"), ("antigravity", "read_url")] {
+            let text = text(agent);
+            for part in [
+                "`/opt/bt validate breaktest.config.ts --format json [--test <test>]`",
+                "blocks network access by default",
+                "do not retry",
+                "validate in Studio",
+                setting,
+            ] {
+                assert!(text.contains(part), "{agent} {part}: {text}");
+            }
+        }
+        assert!(!text("codex").contains("sandbox.json"));
     }
     #[test]
     fn pi_is_told_it_has_no_shell() {

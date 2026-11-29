@@ -289,7 +289,11 @@ pub fn import(
     recording.recordings(&store, &mut writes)?;
     writes.push((
         module_file.clone(),
-        format!("// Imported from {}.\n{module}", recording.origin).into_bytes(),
+        format!(
+            "// Imported from {}.\n{module}",
+            bt_codegen::comment_text(&recording.origin)
+        )
+        .into_bytes(),
     ));
 
     // The edits of the configuration, each at a position of `text`.

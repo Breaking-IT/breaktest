@@ -68,6 +68,20 @@ impl<'p> User<'p> {
         }
         if callback.is_none() {
             self.seed_vars(instance.borrow().is_none(), flow.phase, &ops);
+            // A validation shows what setup and the iteration start with.
+            let phase = match flow.phase {
+                Phase::Setup => Some("setup"),
+                Phase::Iteration => Some("iteration"),
+                _ => None,
+            };
+            if let Some(phase) = phase
+                && self.verbose
+                && self.recorder.borrow().json
+            {
+                let mut event = self.input_variables();
+                event.insert("phase".into(), phase.into());
+                self.show_flow_event("inputs", event, Instant::now(), outer);
+            }
         }
         let promise = engine.borrow_mut().flow_start(
             flow.script,
@@ -96,11 +110,6 @@ impl<'p> User<'p> {
                 };
             }
         };
-        if self.browser.is_some() {
-            // Set by the flow as it started (`onError`).
-            ops.error_closes
-                .set(flow_error_abort(flow, &ops, self.error_abort().err()).is_some());
-        }
         let _cleanup = FlowCleanup {
             user: self,
             engine: engine.clone(),
@@ -130,6 +139,8 @@ impl<'p> User<'p> {
         // glue marks it) is the transaction its diagnostic is of.
         let mut failed_txs: std::collections::HashMap<i32, (String, String)> = Default::default();
         let mut dropped_attempts: std::collections::HashSet<i32> = Default::default();
+        // The secrets a validation showed: each once per run of the flow.
+        let mut shown_secrets: std::collections::HashSet<String> = Default::default();
         // A paused validation: the operations held from the first step boundary on, in order,
         // since when, and whether the validation was told where the flow holds.
         let pause = self.pause.as_deref();
@@ -301,9 +312,8 @@ impl<'p> User<'p> {
                     }
                     Op::BrowserWait { resolver } => {
                         // A stopping flow no longer waits for the browser. The wait is kept,
-                        // unanswered, so the flow ends with the stop and not as stuck; only
-                        // a screenshot the glue takes as the stop came is waited for.
-                        if stop.is_some() && !ops.browser_hold.get() {
+                        // unanswered, so the flow ends with the stop and not as stuck.
+                        if stop.is_some() {
                             browser_wait.get_or_insert(resolver);
                             continue;
                         }
@@ -380,6 +390,48 @@ impl<'p> User<'p> {
                             }));
                         }
                     }
+                    Op::BrowserConsole { index, record } => {
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        self.show_browser_console(&record, tx.as_deref());
+                    }
+                    Op::BrowserSocket { index, record } => {
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        self.show_browser_socket(&record, tx.as_deref().or(outer));
+                    }
+                    Op::Inputs { index, event } => {
+                        if event.get("source").is_some_and(|s| s == "secret")
+                            && let Some(name) = event.get("name").and_then(|n| n.as_str())
+                            && !shown_secrets.insert(name.to_owned())
+                        {
+                            continue;
+                        }
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        // Now, in the order the flow's operations come: after its transaction began.
+                        self.show_flow_event(
+                            "inputs",
+                            event,
+                            Instant::now(),
+                            tx.as_deref().or(outer),
+                        );
+                    }
                     Op::BrowserTxEnd { index, record } => {
                         let Some(inner) = txs.get(index as usize).and_then(|t| t.as_ref()) else {
                             continue;
@@ -429,39 +481,12 @@ impl<'p> User<'p> {
                                     late.as_deref(),
                                 )
                             };
+                            // A failed request of the browser fails only its own sample: the
+                            // flow, its transaction and its attempt fail only by what the flow
+                            // throws.
                             match &attempt {
-                                _ if request.unrecorded => {}
                                 Some(attempt) => attempt.clone().sync_scope(record),
                                 None => record(),
-                            }
-                            // A failed main document fails its open transaction and, outside
-                            // a retry attempt (whose glue marks the attempt failed), applies
-                            // the error policy as a failed request does. It throws nothing
-                            // into the flow.
-                            if request.document
-                                && request.error.is_some()
-                                && !request.stale
-                                && late.is_none()
-                            {
-                                if let Some(tx) = &open {
-                                    tx.failed.set(true);
-                                    let mut browser = tx.browser.borrow_mut();
-                                    if browser.as_ref().is_none_or(|b| b.message.is_none()) {
-                                        let failure =
-                                            super::browser_sample::BrowserTxEnd::document(request);
-                                        match &mut *browser {
-                                            Some(earlier) => earlier.add(failure),
-                                            empty => *empty = Some(failure),
-                                        }
-                                    }
-                                }
-                                if request.retry < 0
-                                    && stop.is_none()
-                                    && let Some(abort) =
-                                        flow_error_abort(flow, &ops, self.error_abort().err())
-                                {
-                                    stop = Some(abort);
-                                }
                             }
                         }
                     }
@@ -641,9 +666,22 @@ impl<'p> User<'p> {
                             continue;
                         }
                         let transaction = txs.get(tx as usize).and_then(Clone::clone);
+                        let duration = delay.pick(&mut self.rng.borrow_mut());
+                        let skipped = self.skips_pauses();
+                        // A validation says which pause the flow asked for, waited for or not.
+                        if self.verbose && self.recorder.borrow().json {
+                            let mut event = serde_json::Map::new();
+                            event.insert("ms".into(), (duration.as_secs_f64() * 1000.0).into());
+                            event.insert("waited".into(), (!skipped).into());
+                            self.show_flow_event(
+                                "pause",
+                                event,
+                                Instant::now(),
+                                transaction.as_deref().or(outer),
+                            );
+                        }
                         waiting.push(Box::pin(async move {
-                            if !self.skips_pauses() {
-                                let duration = delay.pick(&mut self.rng.borrow_mut());
+                            if !skipped {
                                 let started = Instant::now();
                                 self.pause(duration).await;
                                 if let Some(tx) = transaction.as_deref().or(outer) {
@@ -878,9 +916,10 @@ impl<'p> User<'p> {
             // While the flow waits on the browser, only the browser can wake it: a message, a
             // timer, or the connection closing (the heartbeat closes it when the server is
             // gone). A stopping flow does not wait for it.
-            let browser = self.browser.as_deref().filter(|b| {
-                browser_wait.is_some() && (stop.is_none() || ops.browser_hold.get()) && b.can_wake()
-            });
+            let browser = self
+                .browser
+                .as_deref()
+                .filter(|b| browser_wait.is_some() && stop.is_none() && b.can_wake());
             // Held for a pause, at a step boundary or at a message to the browser: the flow
             // waits for the resume.
             let browser_held = self.browser.as_deref().and_then(|s| s.holding());
@@ -1056,6 +1095,97 @@ impl<'p> User<'p> {
                 record(self, &records);
             }
         }
+    }
+
+    /// Shows a validation's browser console entry (`script/browser.js`) as a `browserConsole`
+    /// event: `{ level, source, text, url?, line?, startMs, transactionId?, transaction?,
+    /// flowId?, flowName? }`, `startMs` on the clock of the samples' (the browser's wall clock,
+    /// as for its requests).
+    fn show_browser_console(&self, record: &str, tx: Option<&Tx>) {
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
+            return;
+        };
+        let at = browser_instant(event.remove("epochMs").and_then(|v| v.as_f64()));
+        let recorder = self.recorder.borrow();
+        event.insert("type".into(), "browserConsole".into());
+        event.insert("startMs".into(), recorder.origin_ms(at).into());
+        if let Some(tx) = tx {
+            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transaction".into(), tx.name.as_str().into());
+        }
+        if let Some((id, flow)) = self.validation_flow {
+            event.insert("flowId".into(), id.into());
+            event.insert("flowName".into(), flow.into());
+        }
+        recorder.show_event(serde_json::Value::Object(event));
+    }
+
+    /// Shows a validation's WebSocket event (`script/browser.js`): `webSocketFrame` `{
+    /// requestId, direction, opcode, data, size, truncated?, … }` or `{ requestId, direction,
+    /// dropped: true, … }` past a socket's limit, and `webSocketClosed` `{ requestId, … }`, with
+    /// `startMs` on the clock of the samples' (the browser's wall clock). `data` is the text of
+    /// a text message, the base64 of a binary one, cut at [`FRAME_LIMIT`] bytes of the message;
+    /// `size` is the message's bytes.
+    fn show_browser_socket(&self, record: &str, tx: Option<&Tx>) {
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
+            return;
+        };
+        let at = browser_instant(event.remove("epochMs").and_then(|v| v.as_f64()));
+        let Some(serde_json::Value::String(kind)) = event.remove("type") else {
+            return;
+        };
+        let binary = event.get("opcode").and_then(|o| o.as_u64()) == Some(2);
+        let mut cut = None;
+        if let Some(serde_json::Value::String(data)) = event.get_mut("data") {
+            let size = if binary {
+                let padding = data.bytes().rev().take_while(|b| *b == b'=').count().min(2);
+                (data.len() / 4 * 3).saturating_sub(padding)
+            } else {
+                data.len()
+            };
+            let truncated = size > FRAME_LIMIT;
+            if truncated {
+                let mut end = if binary {
+                    FRAME_LIMIT / 3 * 4
+                } else {
+                    FRAME_LIMIT
+                };
+                while !data.is_char_boundary(end) {
+                    end -= 1;
+                }
+                data.truncate(end);
+            }
+            cut = Some((size, truncated));
+        }
+        if let Some((size, truncated)) = cut {
+            event.insert("size".into(), size.into());
+            if truncated {
+                event.insert("truncated".into(), true.into());
+            }
+        }
+        self.show_flow_event(&kind, event, at, tx);
+    }
+
+    /// Shows a validation event of the flow, `inputs` (its input data) or `pause` (a sleep):
+    /// `{ type, …, startMs, transactionId?, flowId?, flowName? }`, at `at` in transaction `tx`.
+    fn show_flow_event(
+        &self,
+        kind: &str,
+        mut event: serde_json::Map<String, serde_json::Value>,
+        at: Instant,
+        tx: Option<&Tx>,
+    ) {
+        let recorder = self.recorder.borrow();
+        event.insert("type".into(), kind.into());
+        event.insert("startMs".into(), recorder.origin_ms(at).into());
+        if let Some(tx) = tx {
+            event.insert("transactionId".into(), tx.id.as_str().into());
+        }
+        if let Some((id, flow)) = self.validation_flow {
+            event.insert("flowId".into(), id.into());
+            event.insert("flowName".into(), flow.into());
+        }
+        recorder.show_event(serde_json::Value::Object(event));
     }
 
     /// Records the page metrics of `records` (a JSON array), in the transaction and retry
@@ -1239,6 +1369,24 @@ impl<'p> User<'p> {
         }
         Some(inner)
     }
+}
+
+/// A validation's WebSocket event shows at most this many bytes of a message.
+const FRAME_LIMIT: usize = 64 * 1024;
+
+/// The instant of `epoch_ms` on the browser's wall clock (bt's own when the browser runs on
+/// this machine); now when it is not known.
+fn browser_instant(epoch_ms: Option<f64>) -> Instant {
+    epoch_ms
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| {
+            let wall = std::time::UNIX_EPOCH + Duration::from_secs_f64(ms / 1000.0);
+            let ago = std::time::SystemTime::now()
+                .duration_since(wall)
+                .unwrap_or_default();
+            Instant::now().checked_sub(ago).unwrap_or_else(Instant::now)
+        })
+        .unwrap_or_else(Instant::now)
 }
 
 pub(crate) fn reset_flow_caches() {

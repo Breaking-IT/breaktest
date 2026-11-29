@@ -82,7 +82,7 @@ struct Run {
     events: Arc<Mutex<Capture>>,
     started: Instant,
     timeout: Duration,
-    exit: Option<String>,
+    exit: Option<report::Exit>,
     /// When Studio was last sent the run's events, and how many there were.
     forwarded: Option<(Instant, usize)>,
 }
@@ -349,12 +349,12 @@ impl Server {
                 }
                 Ok(started)
             }
-            "guide" => {
-                Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())}))
-            }
-            "script_api" => {
-                Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE}))
-            }
+            "guide" => Ok(json!({"markdown":typescript::guide_topic(
+                &self.exe,
+                &self.config_word(),
+                args["topic"].as_str()
+            )?})),
+            "script_api" => typescript::script_api(args),
             "run_status" => {
                 if self.source(args) == "studio"
                     && (args["source"].is_string() || self.studio_run()?.is_some())
@@ -448,7 +448,7 @@ impl Server {
                     let mut child = run.child.lock().map_err(err)?;
                     child.kill().map_err(err)?;
                     let status = child.wait().map_err(err)?;
-                    run.exit = Some(format!("cancelled: {status}"));
+                    run.exit = Some(report::Exit::failed(format!("cancelled: {status}")));
                     drop(child);
                     // The child's pipes are closed now; let the readers take the last output.
                     let deadline = Instant::now() + Duration::from_secs(1);
@@ -583,7 +583,7 @@ impl Server {
     }
     /// The validation Studio shows (the user's, or one the chat ran earlier), as events, its
     /// state and its exit; none when Studio is not running or has none.
-    fn studio_run(&self) -> Result<Option<(Vec<Value>, &'static str, Option<String>)>> {
+    fn studio_run(&self) -> Result<Option<(Vec<Value>, &'static str, Option<report::Exit>)>> {
         let Some(snapshot) = self.snapshot()? else {
             return Ok(None);
         };
@@ -597,9 +597,7 @@ impl Server {
         } else {
             "finished"
         };
-        let exit = validation["exitCode"]
-            .as_i64()
-            .map(|code| format!("exit status: {code}"));
+        let exit = validation["exitCode"].as_i64().map(report::Exit::code);
         Ok(Some((report::studio_events(validation), state, exit)))
     }
     fn studio_report(&self) -> Result<Value> {
@@ -611,7 +609,7 @@ impl Server {
             &events,
             "studio",
             state,
-            &exit,
+            exit.as_ref(),
             None,
             &report::Context {
                 project: project.as_deref(),
@@ -762,12 +760,12 @@ impl Server {
         };
         if run.exit.is_none() {
             if let Some(status) = run.child.lock().map_err(err)?.try_wait().map_err(err)? {
-                run.exit = Some(status.to_string())
+                run.exit = Some(report::Exit::of(status))
             } else if run.started.elapsed() >= run.timeout {
                 let mut child = run.child.lock().map_err(err)?;
                 let _ = child.kill();
                 let _ = child.wait();
-                run.exit = Some("timeout".into())
+                run.exit = Some(report::Exit::failed("timeout"))
             }
         }
         let capture = run.refresh()?;
@@ -783,7 +781,7 @@ impl Server {
             &capture.events,
             "agent",
             state,
-            &run.exit,
+            run.exit.as_ref(),
             limits,
             &report::Context {
                 project: project.as_deref(),
@@ -796,7 +794,7 @@ impl Server {
             || run.forwarded.is_none_or(|(at, count)| {
                 count != capture.events.len() && at.elapsed() >= Duration::from_secs(1)
             });
-        let studio = due.then(|| json!({"state":state,"exit":run.exit,"events":results::for_studio(&capture.events, &capture.sizes),"truncated":capture.truncated || capture.slimmed > 0}));
+        let studio = due.then(|| json!({"state":state,"exit":run.exit.as_ref().map(|e| e.text.as_str()),"events":results::for_studio(&capture.events, &capture.sizes),"truncated":capture.truncated || capture.slimmed > 0}));
         let count = capture.events.len();
         drop(capture);
         if due {
@@ -846,7 +844,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "run_status",
-            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and a screenshot file path; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt), transactions (name, ok, ms, requests), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Events are referred to by `index` (run_event, run_events). May contain credentials.",
+            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and a screenshot file path; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Events are referred to by `index` (run_event, run_events). May contain credentials.",
             json!({"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
@@ -882,8 +880,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "guide",
-            "The full TypeScript guide: project layout, the API how-to, the repair recipe and the declarations. Call it first.",
-            json!({}),
+            "The TypeScript guide, in parts. Without topic: how to work in this project (validate, read the result, rules) and the list of its sections, a few KB; call it first. topic: the sections the task needs, comma-separated (layout, requests, variables, control, profile, browser, repair, tools), or \"all\" for every section (about 13 KB). The API declarations are script_api's.",
+            json!({"topic":s}),
             &[],
         ),
         tool(
@@ -906,8 +904,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "script_api",
-            "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts).",
-            json!({}),
+            "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file (\"breaktest\" about 40 KB, \"breaktest/native\" about 32 KB).",
+            json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/native"]}}),
             &[],
         ),
     ];

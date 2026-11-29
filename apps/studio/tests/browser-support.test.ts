@@ -33,6 +33,18 @@ test("what is missing: support itself, only full Chromium for a headed run, or n
   assert.equal(need(status(true, true, "Node.js was not found on PATH: … set BT_NODE"), false), "support");
 });
 
+test("BT_BROWSER_ENDPOINT set to a value the engine refuses: not ready with everything installed, and no install is offered", () => {
+  // As bt reports it: the variable decides, whatever is installed here.
+  const refused: BrowserStatus = { ...status(true, true), ready: false, endpoint: { source: "BT_BROWSER_ENDPOINT", error: "a browser endpoint is ws://host:port/path, not http://invalid.example" } };
+  assert.equal(external(refused), false);
+  assert.equal(need(refused, false), "endpoint");
+  assert.equal(need(refused, true), "endpoint");
+  const state = reduce(idle(), { type: "status", status: refused, headed: false });
+  assert.equal(state.phase, "missing");
+  assert.equal(headline(state), "The browser servers of BT_BROWSER_ENDPOINT are not usable");
+  assert.match(endpointText(refused), /not usable: a browser endpoint is/);
+});
+
 test("browser servers elsewhere (BT_BROWSER_ENDPOINT): nothing is missing, Show browser is said to have no effect", () => {
   // Nothing installed here, as bt reports it with servers configured.
   const elsewhere: BrowserStatus = { ...status(false, false, "no Node"), ready: true, endpoint: { source: "BT_BROWSER_ENDPOINT", count: 2 } };
@@ -44,10 +56,10 @@ test("browser servers elsewhere (BT_BROWSER_ENDPOINT): nothing is missing, Show 
   assert.match(endpointText(elsewhere), /^2 servers from BT_BROWSER_ENDPOINT/);
   // The notice does not come up for it.
   assert.equal(reduce(idle(), { type: "status", status: elsewhere, headed: true, pending: { validate: true, test: null } }).phase, "idle");
-  // A value that is no endpoint changes nothing, and the settings say why.
+  // A value that is no endpoint is what is wrong, not what is installed; the settings say why.
   const broken: BrowserStatus = { ...status(false, false), endpoint: { source: "BT_BROWSER_ENDPOINT", error: "expected a ws:// or wss:// URL" } };
   assert.equal(external(broken), false);
-  assert.equal(need(broken, false), "support");
+  assert.equal(need(broken, false), "endpoint");
   assert.equal(headedNote(broken), "");
   assert.match(endpointText(broken), /^not usable: /);
   assert.equal(headedNote(status(true, true)), "");

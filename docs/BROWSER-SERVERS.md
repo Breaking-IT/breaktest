@@ -36,6 +36,10 @@ bt run my-test --test load --browser-endpoint ws://browsers:9300/<id>,ws://brows
 `--browser-endpoint` (repeatable, or a comma list) and `BT_BROWSER_ENDPOINT` (a comma list)
 take `ws://` or `wss://` URLs. With an endpoint, bt starts nothing: it needs no Node and no
 `bt browser install`, and `--headed` and `--users-per-browser` have no effect (`--headed` warns).
+Nor do the browser flows' `http.hosts`, which bt passes to the browsers it starts as
+`--host-resolver-rules`: a run warns and names the switch to start that server's browser with
+(`chromium.launchServer({ args: ["--host-resolver-rules=MAP shop.test 10.0.0.5"] })`). The
+profile's `proxy` works with any server: it is a per-context option.
 `bt browser serve` prints one endpoint per server (`--format json`: `{"playwright", "endpoints"}`)
 and runs until Ctrl+C, SIGTERM or the end of its standard input when that is a terminal or a
 pipe (a `/dev/null` stdin, as in a container without `-i`, is not watched); `--port` is the first
@@ -166,7 +170,11 @@ memory, the page cache) that decide when a host runs out.
 - **Requests.** Every request a page sends over the network is an ordinary request sample, named
   `METHOD path` on the origin of the page's main document and `METHOD host/path` elsewhere,
   without the query; one redirect hop is one sample. It is in the transaction open when it
-  started, and lands in the same tables, CSV files and summaries as a `vu.get`.
+  started, and lands in the same tables, CSV files and summaries as a `vu.get`. A failed one
+  (status 400 or more, a network error) is a failed request there, with its true status, but
+  fails neither its transaction nor the run's or a validation's verdict: a browser flow fails
+  only by what it throws. One the browser cancelled is no row. A WebSocket's handshake is one
+  (`resourceType: "websocket"`, status 101, `Network.webSocket*`); its messages are not.
 - **Only wired requests.** A resource Chromium takes from its memory, disk or prefetch cache, or
   that a service worker answers, produces nothing, in runs and in validation alike. A
   revalidation the server answers `304 Not Modified` is a successful sample, with the headers
@@ -178,9 +186,11 @@ memory, the page cache) that decide when a host runs out.
   sampler name, NULL code and times, the page URL, the message, and in `response_data` the
   `screenshot_hash`, or the text `null` without a screenshot.
 - **Page metrics** are custom rows, one per metric per page load (INP: per transaction with
-  interactions), named `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`, under the
-  transaction the navigation (or interaction) started in. In `requests_raw`: `transaction_name`
-  that transaction, `sampler_name` the metric, `success` true, `response_code` `CUSTOM`, sizes
+  interactions), under the transaction the navigation (or interaction) started in, and named
+  after it: `<transaction> › <metric>` (`Log in › LCP`; the metrics are `FCP`, `LCP`, `CLS`,
+  `INP`, `DOMContentLoaded` and `Load`), or outside any transaction after the page's path
+  (`/checkout › FCP`, with no `transaction_name`). In `requests_raw`: `transaction_name` that
+  transaction, `sampler_name` that name, `success` true, `response_code` `CUSTOM`, sizes
   0, `latency` 0, `response_time` the value in milliseconds, `time` when bt recorded it (FCP,
   DOMContentLoaded and Load as they happen, LCP, CLS and INP when the page load is final; the
   store's times only move forward, so it is not the navigation's start plus the value). **CLS is a score stored
@@ -200,9 +210,8 @@ memory, the page cache) that decide when a host runs out.
   metric names, `true` (the default set) or `false`.
 - **Blocked and ignored requests** (`browser.block`, `browser.ignore`; see
   [Blocking and ignoring requests](TYPESCRIPT.md#blocking-and-ignoring-requests)) produce no
-  row at all: no request sample, no error row, no bytes in the transaction. A blocked or ignored
-  main document that fails still fails its transaction, whose error row then names the document
-  (`GET /path: status 500`, or ``GET /path: blocked by the browser.block pattern `p` ``).
+  row at all: no request sample, no error row, no bytes in the transaction. A blocked main
+  document fails only through the flow: `page.goto` throws, naming the pattern.
 
 ## Validation-only features
 
@@ -212,9 +221,14 @@ An integration running load tests need not support these; they serve `bt validat
   decides).
 - `--control` lines `pause` and `resume` (a load run ignores them; `stop` works in both).
 - The per-transaction screenshot in each transaction's event, `browserMark` page-load events
-  (DOMContentLoaded and load), `pageMetric` in the events of page-metric samples, and
-  `filtered` (counts per `block` and `ignore` pattern) in a browser transaction's event, on the
-  `--format json` event stream.
+  (DOMContentLoaded and load), `browserConsole` events (the page's console, uncaught errors
+  and Chromium's log entries, from `Runtime.consoleAPICalled`, `Runtime.exceptionThrown` and
+  `Log.entryAdded`, at most 200 per transaction), `pageMetric` in the events of page-metric samples, and
+  `filtered` (counts per `block` and `ignore` pattern) in a browser transaction's event,
+  `requestId`, `redirectedFrom`, `initiator` and `cookies` (those sent, without values) in a
+  browser request's event, `webSocketFrame` and `webSocketClosed` events (a page's WebSocket
+  messages, at most 64 KiB each and 2000 per socket), and `inputs` events (the flow's
+  variables, data rows and secrets), on the `--format json` event stream.
 - Response bodies and headers of successful requests (a run keeps them only for failed ones,
   with error details).
 

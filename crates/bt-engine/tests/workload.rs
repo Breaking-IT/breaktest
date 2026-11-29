@@ -528,6 +528,177 @@ fn pacing_is_not_waited_after_the_last_iteration() {
     );
 }
 
+/// The user counts a run reports to its results database, about once a second.
+#[derive(Clone, Default)]
+struct UserCounts(Arc<std::sync::Mutex<Vec<bt_sink::Users>>>);
+
+impl bt_sink::Sink for UserCounts {
+    fn role(&self) -> bt_sink::Role {
+        bt_sink::Role::Database { local: true }
+    }
+    fn start(&self, _: &bt_sink::RunInfo) -> Result<Box<dyn bt_sink::RunSink>, String> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl bt_sink::RunSink for UserCounts {
+    fn worker(&self, _: usize) -> Box<dyn bt_sink::WorkerSink> {
+        Box::new(self.clone())
+    }
+    fn users(&self, users: bt_sink::Users) {
+        self.0.lock().unwrap().push(users);
+    }
+    fn finish(self: Box<Self>) -> Result<bt_sink::Written, String> {
+        Ok(Default::default())
+    }
+}
+
+impl bt_sink::WorkerSink for UserCounts {
+    fn hand_over(&mut self, _: &bt_sink::Batch, _: bt_sink::Handover) {}
+}
+
+/// Runs `flow` with three closed users from the start, a new user each iteration and 400 ms
+/// pacing, for 3.2 s. The active-user counts reported while the load ran, and the summary.
+fn paced_new_users(name: &str, flow: Value) -> (Vec<i32>, Summary, bt_sink::Users) {
+    paced_new_users_with(name, flow, &[])
+}
+
+/// As [`paced_new_users`], with `files` (name, contents) next to the plan.
+fn paced_new_users_with(
+    name: &str,
+    flow: Value,
+    files: &[(&str, &str)],
+) -> (Vec<i32>, Summary, bt_sink::Users) {
+    let counts = UserCounts::default();
+    let dir = common::temp_dir(&format!("workload-{name}"));
+    for (file, contents) in files {
+        std::fs::write(dir.join(file), contents).unwrap();
+    }
+    let loaded = common::load(
+        &dir,
+        &plan(
+            &[("main", flow)],
+            json!({"load": {"duration": "3200ms", "flows": [{"flow": "main", "stages": [{"users": 3}], "pacing": "400ms", "newUserEachIteration": true}]}}),
+        ),
+    );
+    let program = bt_engine::compile(&loaded).unwrap_or_else(|error| panic!("{error}"));
+    let began = std::time::SystemTime::now();
+    let summary =
+        bt_engine::run(Arc::new(program), &options().sink(Arc::new(counts.clone()))).unwrap();
+    let rows = counts.0.lock().unwrap();
+    // Well inside the run: after the users started, before the test's hard stop.
+    let during = rows
+        .iter()
+        .filter(|u| {
+            u.at.duration_since(began)
+                .is_ok_and(|d| d >= Duration::from_millis(600) && d <= Duration::from_millis(2800))
+        })
+        .map(|u| u.active)
+        .collect();
+    (during, summary, *rows.last().unwrap())
+}
+
+#[test]
+fn new_users_each_iteration_keep_their_slot_active_through_pacing() {
+    // Each iteration takes a few milliseconds of its 400 ms: the slot waits most of the time,
+    // and is still one active user while it does.
+    let (during, summary, last) = paced_new_users(
+        "paced-new-users",
+        common::flow("await vu.get('/api/home', {name: 'Ping'});"),
+    );
+    assert!(!during.is_empty(), "{summary}");
+    assert!(during.iter().all(|&n| n == 3), "{during:?}");
+    assert_eq!(summary.max_users, 3);
+    let pings = requests(&summary, "Ping");
+    assert!((21..=27).contains(&pings), "pings {pings}\n{summary}");
+    // Every user is counted, started and finished; none is active after the run.
+    assert_eq!(last.active, 0, "{last:?}");
+    assert_eq!(last.started as u64, pings, "{last:?}");
+    assert_eq!(last.finished, last.started, "{last:?}");
+}
+
+#[test]
+fn failed_iterations_under_the_default_policy_keep_every_slot() {
+    // A failed request or an error the flow throws (as a failed browser step does) ends the
+    // iteration under `onError: "stop"`; the slot goes on with a new user at its next pacing
+    // time.
+    let failed_request = common::flow(
+        "await vu.get('/missing', {name: 'Ping'});\nawait vu.get('/api/home', {name: 'Never'});",
+    );
+    let thrown = common::flow(
+        "await vu.get('/api/home', {name: 'Ping'});\nthrow new Error('boom');\nawait vu.get('/api/home', {name: 'Never'});",
+    );
+    for (name, flow, failed) in [
+        ("fail-request", failed_request, true),
+        ("fail-throw", thrown, false),
+    ] {
+        let (during, summary, last) = paced_new_users(name, flow);
+        assert!(!during.is_empty(), "{name}: {summary}");
+        assert!(during.iter().all(|&n| n == 3), "{name}: {during:?}");
+        assert_eq!(summary.max_users, 3, "{name}");
+        let ping = &summary.entries[&(Kind::Request, "Ping".to_owned())];
+        assert_eq!(ping.errors, if failed { ping.count } else { 0 }, "{name}");
+        assert!((21..=27).contains(&ping.count), "{name}: {summary}");
+        assert_eq!(last.started as u64, ping.count, "{name}: {last:?}");
+        assert!(
+            !summary
+                .entries
+                .contains_key(&(Kind::Request, "Never".to_owned())),
+            "{name}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_user_ends_only_itself_with_a_new_user_each_iteration() {
+    // A failed setup, `onError: "stopUser"` and `vu.stop("user")` stop that user; as every
+    // iteration has a new user anyway, the slot starts the next one at its pacing time.
+    let setup = common::module(
+        r#"async function main(vu) { await vu.get('/api/home', {name: 'Never'}); }
+main.__options = { setup: async (vu) => { await vu.get('/missing', {name: 'Ping'}); } };"#,
+    );
+    let on_error = common::flow_on_error(
+        "stopUser",
+        "await vu.get('/missing', {name: 'Ping'});\nawait vu.get('/api/home', {name: 'Never'});",
+    );
+    let stop = common::flow(
+        "await vu.get('/api/home', {name: 'Ping'});\nvu.stop('user');\nawait vu.get('/api/home', {name: 'Never'});",
+    );
+    for (name, flow) in [
+        ("stop-setup", setup),
+        ("stop-on-error", on_error),
+        ("stop-user", stop),
+    ] {
+        let (during, summary, last) = paced_new_users(name, flow);
+        assert!(!during.is_empty(), "{name}: {summary}");
+        assert!(during.iter().all(|&n| n == 3), "{name}: {during:?}");
+        let pings = summary.entries[&(Kind::Request, "Ping".to_owned())].count;
+        assert!((21..=27).contains(&pings), "{name}: {summary}");
+        assert_eq!(last.started as u64, pings, "{name}: {last:?}");
+        assert_eq!((last.active, last.finished), (0, last.started), "{name}");
+        assert!(
+            !summary
+                .entries
+                .contains_key(&(Kind::Request, "Never".to_owned())),
+            "{name}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn a_data_file_that_ran_out_ends_the_slot_of_a_new_user_each_iteration() {
+    // Every new user would stop on the empty file too: the slot ends, and the run with it once
+    // every slot has.
+    let flow = common::flow(
+        "const row = vu.csv('data.csv', {onEnd: 'stopUser'});\nawait vu.get('/api/home', {name: `Ping`});",
+    );
+    let (_, summary, last) =
+        paced_new_users_with("data-end", flow, &[("data.csv", "id\na\nb\nc\nd\ne\n")]);
+    assert_eq!(requests(&summary, "Ping"), 5, "{summary}");
+    assert!(summary.elapsed < Duration::from_secs(2), "{summary}");
+    assert_eq!((last.active, last.finished), (0, last.started), "{last:?}");
+}
+
 fn loaded(name: &str, plan: &Value) -> bt_plan::load::Loaded {
     bt_plan::from_json(
         &common::temp_dir(&format!("workload-{name}")).join("plan.json"),

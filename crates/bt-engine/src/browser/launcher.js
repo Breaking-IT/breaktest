@@ -1,7 +1,8 @@
 'use strict';
 // bt's browser launcher: one Node process, one Playwright browser server. bt runs it with
 // `node -e <this file> <config>`, config being JSON:
-//   {"package": <playwright-core dir>, "headed": bool, "host": "127.0.0.1", "port": 0, "parent": <bt's pid>}
+//   {"package": <playwright-core dir>, "headed": bool, "host": "127.0.0.1", "port": 0, "parent": <bt's pid>,
+//    "args": [<browser command-line switches>]}
 //
 // It prints one JSON line on stdout: {"endpoint": "ws://…"} once the browser is up, or
 // {"error": "…"} when it cannot start (then exits 1). Should the browser close by itself
@@ -42,6 +43,7 @@ setInterval(() => {
     headless: !config.headed,
     host: config.host,
     port: config.port,
+    args: config.args || [],
     handleSIGINT: false,
     handleSIGTERM: false,
     handleSIGHUP: false,

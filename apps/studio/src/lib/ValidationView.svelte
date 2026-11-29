@@ -9,6 +9,7 @@
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
   import { VIEWPORT_PRESETS, parseViewport, viewportText } from "./browser-settings";
+  import { exportBlocked, saveableFlows } from "./validation-export";
   import { pauseControl, readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
@@ -68,6 +69,10 @@
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
   const status = $derived(statusText(run));
   const pausing = $derived(pauseControl(run));
+  // Browser flows of the validation shown can be saved as HTTP flows once it has finished.
+  const saveable = $derived(saveableFlows(run.samples));
+  const saveBlocked = $derived(exportBlocked(run));
+  const saveTitle = $derived(run.running ? "Available when the validation has finished" : saveBlocked || "Turn the requests the browser sent into an HTTP flow of the project: the HAR import asks how");
   // F8 pauses and resumes, as in a browser's developer tools.
   function key(event: KeyboardEvent) {
     if (event.key !== "F8" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !pausing || pausing.disabled) return;
@@ -96,6 +101,14 @@
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
     {#if ranAt && run.run > 0}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
+    {#if saveable.length}
+      {#if saveable.length > 1}
+        <Dropdown aria-label="Save as HTTP flow" title={saveTitle} value="" placeholder="Save as HTTP flow…" disabled={run.running || !!saveBlocked} onchange={(flow) => send({ type: "saveHttp", flow })}
+          options={saveable.map((flow) => ({ value: flow.id, label: `${flow.name} (${flow.requests} ${flow.requests === 1 ? "request" : "requests"})` }))} />
+      {:else}
+        <button onclick={() => send({ type: "saveHttp", flow: saveable[0].id })} disabled={run.running || !!saveBlocked} title={saveTitle}>Save as HTTP flow…</button>
+      {/if}
+    {/if}
     <span class="spacer"></span>
     <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
     <div class="layout" role="group" aria-label="Layout of the results">
@@ -105,7 +118,7 @@
     {@render controls?.()}
   </div>
   <div class="body">
-    <Results bind:this={results} marks={run.marks} pageMetrics={run.metrics} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+    <Results bind:this={results} marks={run.marks} pageMetrics={run.metrics} consoleEntries={run.console ?? []} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>
 </div>
 

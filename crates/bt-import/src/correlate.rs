@@ -359,8 +359,13 @@ pub struct Proposal {
     pub generic: bool,
     /// Whether it is applied unless switched: rules yes, generic candidates no.
     pub enabled: bool,
-    /// The extractor, as plan data: `{regex, template?, from?, which?}` or `{jsonpath, which?}`.
+    /// The extractor, as plan data: `{regex, template?, from?, which?}` or `{jsonpath, which?}`;
+    /// null for input data.
     pub extract: Value,
+    /// For input data of a browser validation, where the value comes from: `variables`, `data`
+    /// or `secret`. Such a proposal replaces the value by its variable and extracts nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<&'static str>,
 }
 
 /// Which proposals to apply.
@@ -380,14 +385,20 @@ pub struct Choice {
 }
 
 impl Choice {
+    /// Whether a proposal is applied. A secret always is: its value is not in the recording.
     pub fn applies(&self, proposal: &Proposal) -> bool {
+        if proposal.input == Some("secret") {
+            return true;
+        }
         if self.skip.contains(&proposal.id) {
             return false;
         }
         if self.include.contains(&proposal.id) {
             return true;
         }
-        if proposal.generic {
+        if proposal.input.is_some() {
+            proposal.enabled
+        } else if proposal.generic {
             self.generic
         } else {
             !self.no_rules
@@ -644,6 +655,7 @@ pub fn propose(exchanges: &[Exchange], rules: &[Rule]) -> Vec<Proposal> {
                     generic: false,
                     enabled: true,
                     extract: regex_extract(rule, position + 1),
+                    input: None,
                 });
             }
         }
@@ -838,6 +850,7 @@ fn generic_candidates(
             generic: true,
             enabled: false,
             extract,
+            input: None,
         });
     };
     if let Some(json) = json {
@@ -962,27 +975,104 @@ pub struct Applied {
     /// Values to replace in a target request, as (value, variable), longest first.
     pub replacements: BTreeMap<usize, Vec<(String, String)>>,
     pub correlations: Vec<AppliedCorrelation>,
+    /// Input data to replace in a target request, as (value, template, exact): an exact value
+    /// (a secret's token) wherever it occurs, any other only where no letter or digit is right
+    /// before or after it.
+    pub inputs: BTreeMap<usize, Vec<(String, String, bool)>>,
 }
 
 impl Applied {
     /// `text`, as written in the plan (with `$${` for a literal `${`), with correlated values
-    /// replaced by their variables.
+    /// and input data replaced by their variables, the longest value first and never inside
+    /// a variable put in before. Input data wins over a correlation of the same length. The
+    /// credentials of an `Authorization: Basic` value are replaced inside it.
     pub fn substitute(&self, target: usize, text: &str, context: Context) -> String {
-        let Some(replacements) = self.replacements.get(&target) else {
+        let mut all: Vec<(String, String, bool)> = self
+            .inputs
+            .get(&target)
+            .into_iter()
+            .flatten()
+            .map(|(value, template, exact)| (value.replace("${", "$${"), template.clone(), !exact))
+            .collect();
+        for (value, variable) in self.replacements.get(&target).into_iter().flatten() {
+            all.extend(
+                forms(value, variable, context)
+                    .into_iter()
+                    .map(|(literal, template)| (literal.replace("${", "$${"), template, false)),
+            );
+        }
+        if all.is_empty() {
             return text.to_owned();
-        };
-        let mut out = text.to_owned();
-        for (value, variable) in replacements {
-            let mut all = forms(value, variable, context);
-            all.sort_by_key(|(literal, _)| std::cmp::Reverse(literal.len()));
-            for (literal, template) in all {
-                let literal = literal.replace("${", "$${");
-                if out.contains(&literal) {
-                    out = out.replace(&literal, &template);
+        }
+        all.sort_by_key(|(literal, _, _)| std::cmp::Reverse(literal.len()));
+        if context == Context::Raw
+            && let Some(basic) = self.basic(target, text, &all)
+        {
+            return basic;
+        }
+        // Pieces of the text, and whether each is a variable put in.
+        let mut pieces = vec![(text.to_owned(), false)];
+        for (literal, template, whole) in &all {
+            if literal.is_empty() {
+                continue;
+            }
+            let mut next = Vec::with_capacity(pieces.len());
+            for (piece, put) in pieces {
+                if put || !piece.contains(literal.as_str()) {
+                    next.push((piece, put));
+                    continue;
+                }
+                let mut rest = piece.as_str();
+                let mut kept = String::new();
+                while let Some(at) = rest.find(literal.as_str()) {
+                    let before = rest[..at]
+                        .chars()
+                        .last()
+                        .or_else(|| kept.chars().last())
+                        .or_else(|| {
+                            next.last()
+                                .and_then(|(p, _): &(String, bool)| p.chars().last())
+                        });
+                    let after = rest[at + literal.len()..].chars().next();
+                    let alone = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+                    if *whole && !(alone(before) && alone(after)) {
+                        kept.push_str(&rest[..at + literal.len()]);
+                    } else {
+                        kept.push_str(&rest[..at]);
+                        if !kept.is_empty() {
+                            next.push((std::mem::take(&mut kept), false));
+                        }
+                        next.push((template.clone(), true));
+                    }
+                    rest = &rest[at + literal.len()..];
+                }
+                kept.push_str(rest);
+                if !kept.is_empty() {
+                    next.push((kept, false));
                 }
             }
+            pieces = next;
         }
-        out
+        pieces.into_iter().map(|(piece, _)| piece).collect()
+    }
+
+    /// `Basic <base64>` with values replaced in the credentials: `Basic ${base64(...)}`.
+    fn basic(&self, target: usize, text: &str, all: &[(String, String, bool)]) -> Option<String> {
+        let (scheme, decoded) = basic_header(text)?;
+        if !all
+            .iter()
+            .any(|(literal, _, _)| decoded.contains(literal.as_str()))
+        {
+            return None;
+        }
+        let inner = Applied {
+            inputs: BTreeMap::from([(0, self.inputs.get(&target).cloned().unwrap_or_default())]),
+            ..Default::default()
+        };
+        let replaced = inner.substitute(0, &decoded, Context::Decoded);
+        // The credentials become an argument of `base64`, which commas and brackets would end.
+        (replaced != decoded && !decoded.contains([',', '(', ')', '{', '}', '"', '\'', '\\', '$']))
+            .then(|| format!("{scheme}${{base64({replaced})}}"))
     }
 
     /// Source of each target's correlations, for keeping a source and its target out of one parallel group.
@@ -999,7 +1089,10 @@ impl Applied {
 /// taken from the nearest source before it; variable names stay those of the rules unless two
 /// different values would be in one variable at once, then a `_2`, `_3`… suffix is added.
 pub fn apply(proposals: &[Proposal], choice: &Choice) -> Applied {
-    let chosen: Vec<&Proposal> = proposals.iter().filter(|p| choice.applies(p)).collect();
+    let chosen: Vec<&Proposal> = proposals
+        .iter()
+        .filter(|p| p.input.is_none() && choice.applies(p))
+        .collect();
     // Nearest source per (target, value).
     let mut nearest: HashMap<(usize, &str), usize> = HashMap::new();
     for (index, proposal) in chosen.iter().enumerate() {
@@ -1067,6 +1160,28 @@ pub fn apply(proposals: &[Proposal], choice: &Choice) -> Applied {
         list.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
     }
     applied
+}
+
+/// A `Basic` authorization value: its scheme as written (with the space after it) and the
+/// credentials, `user:password`. The scheme is matched in any case.
+pub fn basic_header(value: &str) -> Option<(&str, String)> {
+    let head = value.get(..5).filter(|s| s.eq_ignore_ascii_case("basic"))?;
+    let after = &value[head.len()..];
+    if !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let encoded = after.trim_start();
+    let scheme = &value[..value.len() - encoded.len()];
+    Some((scheme, basic_credentials(encoded)?))
+}
+
+/// The text of `Basic` credentials (`user:password`), when they are base64 of UTF-8.
+pub fn basic_credentials(encoded: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    String::from_utf8(bytes).ok().filter(|t| t.contains(':'))
 }
 
 /// The user's rule file. `BT_CORRELATION_RULES` points elsewhere (for tests and shared setups).

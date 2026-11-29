@@ -12,7 +12,10 @@
 //! screenshot {path, width, height} | {note}), `request` (method, url, status, error, ms,
 //! flow, transaction, and for the first ones requestHeaders, responseHeaders, responseBody
 //! {text, totalBytes, more}), `engine` (an error line of the run's log). Every entry that is an
-//! event has its `index` for `run_event`.
+//! event has its `index` for `run_event`. A failed browser transaction or browser request
+//! carries `console`: the browser console lines of that transaction (errors) or that mention
+//! the request's URL. `console {errors, warnings, entries[], more?}` lists the validation's
+//! browser console, errors first.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -81,6 +84,7 @@ pub fn is_log(event: &Value) -> bool {
                 | "summary"
                 | "flow"
                 | "browserMark"
+                | "browserConsole"
                 | "held"
                 | "paused"
                 | "resumed"
@@ -134,6 +138,70 @@ fn log(events: &[Value], max: usize, quiet: bool) -> (Vec<String>, usize) {
         .collect();
     let left = lines.len() - shown.len();
     (shown, left)
+}
+
+const CONSOLE: usize = 15;
+const CONSOLE_TEXT: usize = 400;
+
+fn is_console(event: &Value) -> bool {
+    event["type"] == "browserConsole"
+}
+
+fn console_line(i: usize, e: &Value) -> Value {
+    let mut line = json!({"index":i,"level":e["level"],"source":e["source"],"text":short(e["text"].as_str().unwrap_or(""), CONSOLE_TEXT)});
+    if e["transaction"].is_string() {
+        line["transaction"] = e["transaction"].clone();
+    }
+    if let Some(url) = e["url"].as_str().filter(|u| !u.is_empty()) {
+        line["url"] = short(url, 300).into();
+    }
+    line
+}
+
+/// The validation's browser console, bounded: errors first, then warnings, then the rest, each
+/// group in run order. None without any.
+fn console(events: &[Value]) -> Option<Value> {
+    let all: Vec<usize> = (0..events.len())
+        .filter(|&i| is_console(&events[i]))
+        .collect();
+    if all.is_empty() {
+        return None;
+    }
+    let level = |i: &usize| events[*i]["level"].as_str().unwrap_or("");
+    let count = |l: &str| all.iter().filter(|i| level(i) == l).count();
+    let mut ordered: Vec<usize> = all.clone();
+    ordered.sort_by_key(|i| match level(i) {
+        "error" => 0,
+        "warning" => 1,
+        _ => 2,
+    });
+    let entries: Vec<Value> = ordered
+        .iter()
+        .take(CONSOLE)
+        .map(|&i| console_line(i, &events[i]))
+        .collect();
+    let mut out = json!({"errors":count("error"),"warnings":count("warning"),"entries":entries});
+    if all.len() > CONSOLE {
+        out["more"] = (all.len() - CONSOLE).into();
+    }
+    Some(out)
+}
+
+/// Console lines of `events` that `keep` accepts, at most `max`, errors first.
+fn console_of(events: &[Value], max: usize, keep: impl Fn(&Value) -> bool) -> Option<Value> {
+    let mut found: Vec<usize> = (0..events.len())
+        .filter(|&i| is_console(&events[i]) && keep(&events[i]))
+        .collect();
+    found.sort_by_key(|&i| events[i]["level"] != "error");
+    (!found.is_empty()).then(|| {
+        json!(
+            found
+                .iter()
+                .take(max)
+                .map(|&i| console_line(i, &events[i]))
+                .collect::<Vec<_>>()
+        )
+    })
 }
 
 fn is_request(event: &Value) -> bool {
@@ -319,17 +387,52 @@ fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
     out
 }
 
+/// How a validation's process ended: what to show, and whether it succeeded. The text is the
+/// platform's (`exit status: 0`, on Windows `exit code: 0`), so success is not read from it.
+#[derive(Clone, Debug)]
+pub struct Exit {
+    pub text: String,
+    pub ok: bool,
+}
+
+impl Exit {
+    /// The exit of a process that ended by itself.
+    pub fn of(status: std::process::ExitStatus) -> Self {
+        Self {
+            text: status.to_string(),
+            ok: status.success(),
+        }
+    }
+
+    /// An exit code reported without its process.
+    pub fn code(code: i64) -> Self {
+        Self {
+            text: format!("exit status: {code}"),
+            ok: code == 0,
+        }
+    }
+
+    /// An end that is not the process's own: stopped, or out of time.
+    pub fn failed(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ok: false,
+        }
+    }
+}
+
 /// The report of a validation's events. `state` is running, draining or finished; `exit` the
 /// process's exit, when it has one.
 pub fn report(
     events: &[Value],
     source: &str,
     state: &str,
-    exit: &Option<String>,
+    exit: Option<&Exit>,
     limits: Option<Value>,
     context: &Context,
 ) -> Value {
     let flow_of = flows(events);
+    let request_counts = RequestCounts::new(events);
     let requests = events.iter().filter(|e| is_request(e)).count();
     let requests_failed = events.iter().filter(|e| is_request(e) && failed(e)).count();
     let transactions = events.iter().filter(|e| transaction(e)).count();
@@ -375,6 +478,13 @@ pub fn report(
                     if let Some((file, line)) = place {
                         entry["location"] = location(context, file, *line);
                     }
+                    if let Some(id) = e["transactionId"].as_str()
+                        && let Some(lines) = console_of(events, 5, |c| {
+                            c["transactionId"] == id && c["level"] == "error"
+                        })
+                    {
+                        entry["console"] = lines;
+                    }
                     errors.push(entry);
                 }
                 // A transaction that failed with a failure inside it, which is listed.
@@ -399,7 +509,15 @@ pub fn report(
                     } else if !e["url"].is_null() {
                         entry["url"] = e["url"].clone();
                     }
-                    if transaction_requests(events, e).0 == 0 {
+                    // What the page logged as errors while it ran.
+                    if let Some(id) = e["transactionId"].as_str()
+                        && let Some(lines) = console_of(events, 5, |c| {
+                            c["transactionId"] == id && c["level"] == "error"
+                        })
+                    {
+                        entry["console"] = lines;
+                    }
+                    if request_counts.of(e).0 == 0 {
                         entry["note"] = "no request was sent in this transaction".into();
                     }
                     errors.push(entry);
@@ -413,6 +531,20 @@ pub fn report(
             }
             entry["kind"] = "request".into();
             entry["flow"] = flow_of[i].clone();
+            // A request of the browser: it failed only itself, not its transaction or the
+            // validation, which fail only by what the flow throws.
+            if e["resourceType"].is_string() {
+                entry["browser"] = true.into();
+                // The console's word on it (Chromium explains a CORS refusal only there).
+                if let Some(url) = e["url"].as_str().filter(|u| !u.is_empty())
+                    && let Some(lines) = console_of(events, 3, |c| {
+                        c["url"].as_str() == Some(url)
+                            || c["text"].as_str().is_some_and(|t| t.contains(url))
+                    })
+                {
+                    entry["console"] = lines;
+                }
+            }
             if detailed < DETAILED {
                 detailed += 1;
                 for k in ["requestHeaders", "responseHeaders"] {
@@ -456,15 +588,22 @@ pub fn report(
         }
     }
     errors.sort_by_key(|e| e["index"].as_u64().unwrap_or(0));
+    let failing = errors.iter().any(|e| e["browser"] != true);
     let more_errors = errors.len().saturating_sub(ERRORS);
     errors.truncate(ERRORS);
 
+    let more_tx = events
+        .iter()
+        .filter(|e| transaction(e))
+        .count()
+        .saturating_sub(TRANSACTIONS);
     let tx_lines: Vec<Value> = events
         .iter()
         .enumerate()
         .filter(|(_, e)| transaction(e))
+        .take(TRANSACTIONS)
         .map(|(i, e)| {
-            let (count, failed_count) = transaction_requests(events, e);
+            let (count, failed_count) = request_counts.of(e);
             let mut line = json!({"index":i,"flow":flow_of[i],"name":e["name"],"ok":e["ok"],"ms":e["ms"].as_f64().map(|ms| (ms * 10.0).round() / 10.0),"requests":count});
             if failed_count > 0 {
                 line["requestsFailed"] = failed_count.into();
@@ -475,10 +614,8 @@ pub fn report(
             line
         })
         .collect();
-    let more_tx = tx_lines.len().saturating_sub(TRANSACTIONS);
-    let tx_lines: Vec<Value> = tx_lines.into_iter().take(TRANSACTIONS).collect();
 
-    let passed = errors.is_empty() && exit.as_deref().is_none_or(|e| e.contains("exit status: 0"));
+    let passed = !failing && exit.is_none_or(|e| e.ok);
     let outcome = if state == "running" || state == "draining" {
         "running"
     } else if passed {
@@ -488,7 +625,7 @@ pub fn report(
     };
     let (log_lines, more_log) = log(events, LOG_LINES, outcome == "passed");
     let mut out = json!({
-        "source":source,"state":state,"exit":exit,"outcome":outcome,
+        "source":source,"state":state,"exit":exit.map(|e| e.text.as_str()),"outcome":outcome,
         "counts":{"events":events.len(),"requests":requests,"requestsFailed":requests_failed,"transactions":transactions,"transactionsFailed":transactions_failed,"scriptErrors":diagnostics.len()},
     });
     if !errors.is_empty() {
@@ -500,6 +637,9 @@ pub fn report(
     out["transactions"] = json!(tx_lines);
     if more_tx > 0 {
         out["moreTransactions"] = more_tx.into();
+    }
+    if let Some(console) = console(events) {
+        out["console"] = console;
     }
     if !log_lines.is_empty() {
         out["log"] = json!(log_lines);
@@ -546,20 +686,42 @@ fn inside(event: &Value, tx: &Value) -> bool {
     }
 }
 
-/// How many requests (and failed ones) ran in transaction `tx`.
-fn transaction_requests(events: &[Value], tx: &Value) -> (usize, usize) {
-    let id = &tx["transactionId"];
-    let of = |e: &&Value| {
-        is_request(e)
-            && if id.is_string() {
-                e["transactionId"] == *id
-            } else {
-                e["transaction"] == tx["name"]
+/// How many requests (and failed ones) ran in each transaction, counted in one pass over the
+/// events: by the transaction's id, and by its name for a transaction without one.
+#[derive(Default)]
+struct RequestCounts<'a> {
+    by_id: std::collections::HashMap<&'a str, (usize, usize)>,
+    by_name: std::collections::HashMap<Option<&'a str>, (usize, usize)>,
+}
+
+impl<'a> RequestCounts<'a> {
+    fn new(events: &'a [Value]) -> Self {
+        let mut counts = Self::default();
+        for e in events.iter().filter(|e| is_request(e)) {
+            let bad = usize::from(failed(e));
+            let add = |(all, failed): &mut (usize, usize)| {
+                *all += 1;
+                *failed += bad;
+            };
+            if let Some(id) = e["transactionId"].as_str() {
+                add(counts.by_id.entry(id).or_default());
             }
-    };
-    let all = events.iter().filter(of).count();
-    let bad = events.iter().filter(of).filter(|e| failed(e)).count();
-    (all, bad)
+            if e["transaction"].is_string() || e["transaction"].is_null() {
+                add(counts.by_name.entry(e["transaction"].as_str()).or_default());
+            }
+        }
+        counts
+    }
+
+    /// The requests of transaction `tx`: all of them, and those that failed.
+    fn of(&self, tx: &Value) -> (usize, usize) {
+        match tx["transactionId"].as_str() {
+            Some(id) => self.by_id.get(id),
+            None => self.by_name.get(&tx["name"].as_str()),
+        }
+        .copied()
+        .unwrap_or_default()
+    }
 }
 
 /// A request announced but never finished: what the run was doing when it ended.
@@ -609,6 +771,17 @@ fn fit(mut out: Value) -> Value {
         if size(&out) <= REPORT_BYTES {
             return out;
         }
+    }
+    // The console's later lines (warnings and the rest come after the errors).
+    while size(&out) > REPORT_BYTES
+        && out["console"]["entries"]
+            .as_array()
+            .is_some_and(|a| a.len() > 3)
+    {
+        if let Some(items) = out["console"]["entries"].as_array_mut() {
+            items.pop();
+        }
+        out["console"]["more"] = (out["console"]["more"].as_u64().unwrap_or(0) + 1).into();
     }
     for list in ["transactions", "log", "errors"] {
         while size(&out) > REPORT_BYTES && out[list].as_array().is_some_and(|a| a.len() > 1) {
@@ -718,6 +891,12 @@ pub fn studio_events(validation: &Value) -> Vec<Value> {
             out.push(item.clone());
         }
     }
+    // The browser console of its browser flows.
+    for entry in validation["console"].as_array().into_iter().flatten() {
+        if entry["type"] == "browserConsole" {
+            out.push(entry.clone());
+        }
+    }
     let diagnostics = validation["diagnostics"].as_array();
     // The log lines Studio wrote for those diagnostics, which are not listed twice.
     let mut written = std::collections::HashSet::new();
@@ -778,8 +957,8 @@ mod tests {
             screenshots: None,
         }
     }
-    fn exit(code: i32) -> Option<String> {
-        Some(format!("exit status: {code}"))
+    fn exit(code: i32) -> Option<Exit> {
+        Some(Exit::code(code.into()))
     }
 
     #[test]
@@ -801,7 +980,14 @@ mod tests {
             project: Some(&dir),
             screenshots: None,
         };
-        let out = report(&events, "agent", "finished", &exit(1), None, &context);
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &context,
+        );
         assert_eq!(out["outcome"], "failed");
         assert_eq!(out["counts"]["requests"], 0);
         assert_eq!(out["counts"]["scriptErrors"], 1);
@@ -827,6 +1013,92 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_request_of_the_browser_is_listed_but_fails_nothing() {
+        let events = vec![
+            json!({"type":"sample","kind":"request","name":"GET /logo.png","ok":false,"status":404,"error":"status 404","resourceType":"image","transaction":"Open","transactionId":"t1","ms":3.0}),
+            json!({"type":"sample","kind":"transaction","name":"Open","ok":true,"ms":20.0,"transactionId":"t1"}),
+        ];
+        let context = Context {
+            project: None,
+            screenshots: None,
+        };
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &context,
+        );
+        assert_eq!(out["outcome"], "passed", "{out}");
+        assert_eq!(out["errors"][0]["browser"], true, "{out}");
+        assert_eq!(out["counts"]["requestsFailed"], 1);
+        // A protocol request that fails still fails it.
+        let mut protocol = events.clone();
+        protocol[0].as_object_mut().unwrap().remove("resourceType");
+        let out = report(
+            &protocol,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &context,
+        );
+        assert_eq!(out["outcome"], "failed", "{out}");
+    }
+
+    #[test]
+    fn the_browser_console_is_listed_errors_first_and_beside_what_it_explains() {
+        let url = "https://api.test/items";
+        let mut events = vec![
+            json!({"type":"browserConsole","level":"info","source":"console","text":"loaded","transactionId":"t1","transaction":"Open","startMs":1.0}),
+            json!({"type":"browserConsole","level":"error","source":"javascript","text":format!("Access to fetch at '{url}' from origin 'https://shop.test' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource."),"url":"https://shop.test/","transactionId":"t1","transaction":"Open","startMs":2.0}),
+            json!({"type":"browserConsole","level":"error","source":"network","text":"Failed to load resource: net::ERR_FAILED","url":url,"transactionId":"t1","transaction":"Open","startMs":2.1}),
+            json!({"type":"sample","kind":"request","name":"GET api.test/items","ok":false,"status":0,"url":url,"error":"net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response has no Access-Control-Allow-Origin header","resourceType":"fetch","transaction":"Open","transactionId":"t1","ms":3.0}),
+            json!({"type":"sample","kind":"transaction","name":"Open","ok":false,"ms":20.0,"transactionId":"t1","protocol":"browser","error":"Timeout 5000ms exceeded.","url":"https://shop.test/"}),
+        ];
+        for n in 0..40 {
+            events.insert(0, json!({"type":"browserConsole","level":"warning","source":"console","text":format!("warning {n} {}", "x".repeat(800)),"startMs":0.5}));
+        }
+        let context = Context {
+            project: None,
+            screenshots: None,
+        };
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &context,
+        );
+        let console = &out["console"];
+        assert_eq!(console["errors"], 2, "{console:#}");
+        assert_eq!(console["warnings"], 40);
+        assert_eq!(console["entries"][0]["level"], "error");
+        assert_eq!(console["entries"][1]["level"], "error");
+        assert!(console["entries"][2]["text"].as_str().unwrap().len() < 500);
+        assert!(console["more"].as_u64().unwrap() > 0);
+        // The request's own lines, and the transaction's errors.
+        let errors = out["errors"].as_array().unwrap();
+        let request = errors.iter().find(|e| e["kind"] == "request").unwrap();
+        assert_eq!(
+            request["console"].as_array().unwrap().len(),
+            2,
+            "{request:#}"
+        );
+        assert!(
+            request["console"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("blocked by CORS policy")
+        );
+        let tx = errors.iter().find(|e| e["kind"] == "transaction").unwrap();
+        assert_eq!(tx["console"].as_array().unwrap().len(), 2, "{tx:#}");
+        assert!(out.to_string().len() <= REPORT_BYTES);
+    }
+
+    #[test]
     fn a_failed_browser_transaction_shows_its_page_and_a_screenshot_file_not_bytes() {
         let dir = bt_test_support::TestDir::new("report-browser");
         let shots = dir.join(".bt/validation");
@@ -842,7 +1114,14 @@ mod tests {
             project: None,
             screenshots: Some(&shots),
         };
-        let out = report(&events, "agent", "finished", &exit(1), None, &context);
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &context,
+        );
         assert_eq!(out["errors"].as_array().unwrap().len(), 1, "{out}");
         let error = &out["errors"][0];
         assert_eq!(error["kind"], "transaction");
@@ -877,7 +1156,14 @@ mod tests {
             events.push(json!({"type":"stderr","message":format!("[info] line {i}")}));
         }
         events.push(json!({"type":"stderr","message":"[error] something broke"}));
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         assert!(
             out.to_string().len() <= REPORT_BYTES,
             "{}",
@@ -913,7 +1199,14 @@ mod tests {
             json!({"type":"sample","kind":"transaction","name":"Home","ok":true,"ms":1.0}),
             json!({"type":"phase","message":"Checking and compiling the project…"}),
         ];
-        let out = report(&events, "agent", "finished", &exit(0), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
         assert_eq!(out["outcome"], "passed");
         assert!(out.get("errors").is_none());
         assert!(
@@ -922,6 +1215,66 @@ mod tests {
         );
         assert_eq!(out["transactions"][0]["requests"], 1);
         assert!(out.to_string().len() < 1500);
+    }
+
+    #[test]
+    fn the_outcome_follows_the_exit_itself_not_its_text() {
+        let events =
+            vec![json!({"type":"sample","kind":"transaction","name":"Home","ok":true,"ms":1.0})];
+        // What Windows prints for a success, and a text that only looks like one.
+        for (text, ok, outcome) in [
+            ("exit code: 0", true, "passed"),
+            ("exit status: 0", true, "passed"),
+            ("cancelled: exit status: 0", false, "failed"),
+            ("exit code: 1", false, "failed"),
+        ] {
+            let exit = Exit {
+                text: text.into(),
+                ok,
+            };
+            let out = report(&events, "agent", "finished", Some(&exit), None, &none());
+            assert_eq!(out["outcome"], outcome, "{text}");
+            assert_eq!(out["exit"], text);
+        }
+    }
+
+    #[test]
+    fn requests_are_counted_per_transaction_by_id_and_by_name_without_one() {
+        let mut events = vec![];
+        // Two transactions of one name with ids, one without an id, and more than are listed.
+        for (id, failed) in [("a", 0), ("b", 2)] {
+            for n in 0..3 {
+                events.push(json!({"type":"sample","kind":"request","name":"GET /","ok":n >= failed,"status":if n >= failed { 200 } else { 500 },"error":(n < failed).then_some("status 500"),"transaction":"Open","transactionId":id,"ms":1.0}));
+            }
+            events.push(json!({"type":"sample","kind":"transaction","name":"Open","transactionId":id,"ok":failed == 0,"ms":3.0}));
+        }
+        events.push(json!({"type":"sample","kind":"request","name":"GET /old","ok":true,"status":200,"transaction":"Old","ms":1.0}));
+        events.push(json!({"type":"sample","kind":"transaction","name":"Old","ok":true,"ms":1.0}));
+        for n in 0..TRANSACTIONS {
+            events.push(json!({"type":"sample","kind":"transaction","name":format!("Empty {n}"),"transactionId":format!("e{n}"),"ok":true,"ms":1.0}));
+        }
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
+        let lines = out["transactions"].as_array().unwrap();
+        assert_eq!(lines.len(), TRANSACTIONS);
+        assert_eq!(out["moreTransactions"], 3);
+        assert_eq!(
+            (&lines[0]["requests"], lines[0].get("requestsFailed")),
+            (&json!(3), None)
+        );
+        assert_eq!(
+            (&lines[1]["requests"], &lines[1]["requestsFailed"]),
+            (&json!(3), &json!(2))
+        );
+        assert_eq!(lines[2]["name"], "Old");
+        assert_eq!(lines[2]["requests"], 1);
+        assert_eq!(lines[3]["requests"], 0);
     }
 
     #[test]
@@ -935,7 +1288,7 @@ mod tests {
             "summary":{"requests":0,"errors":0,"scriptErrors":1},
         });
         let events = studio_events(&validation);
-        let out = report(&events, "studio", "finished", &None, None, &none());
+        let out = report(&events, "studio", "finished", None, None, &none());
         let errors = out["errors"].as_array().unwrap();
         // The first `Sign in` failed without an error of its own; the script error is the second's.
         assert_eq!(errors.len(), 2, "{out}");
@@ -970,7 +1323,7 @@ mod tests {
             &studio_events(&validation),
             "studio",
             "finished",
-            &None,
+            None,
             None,
             &none(),
         );
@@ -1023,7 +1376,14 @@ mod tests {
             tx("Step", "s2", "A", false, 5.0),
             script_error("Error: second", Some(("s2", "Step")), "A"),
         ];
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         let s = scripts(&out);
         assert_eq!(s.len(), 1, "{out}");
         assert_eq!(
@@ -1041,7 +1401,14 @@ mod tests {
             script_error("Error: b", Some(("b1", "Step")), "B"),
             script_error("Error: in a branch", Some(("a1", "Step")), "A"),
         ];
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         let s = scripts(&out);
         assert_eq!(s.len(), 2, "{out}");
         assert_eq!(
@@ -1062,7 +1429,14 @@ mod tests {
             tx("Step", "s1", "A", false, 0.0),
             script_error("Error: after the last", None, "A"),
         ];
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         let s = scripts(&out);
         assert_eq!(s.len(), 1, "{out}");
         assert_eq!(s[0]["index"], 1);
@@ -1072,7 +1446,14 @@ mod tests {
         // Naming a transaction whose result is not among the events (trimmed, or a retry's
         // dropped attempt): said so.
         let events = vec![script_error("Error: x", Some(("gone", "Pay")), "A")];
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         assert!(
             scripts(&out)[0]["note"]
                 .as_str()
@@ -1091,7 +1472,14 @@ mod tests {
             tx("Step", "s1", "A", false, 0.0),
             tx("Step", "s2", "A", false, 5.0),
         ];
-        let out = report(&events, "agent", "finished", &exit(1), None, &none());
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
         let kinds: Vec<(&str, u64)> = out["errors"]
             .as_array()
             .unwrap()

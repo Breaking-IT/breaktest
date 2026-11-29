@@ -8,10 +8,15 @@
 // `feed(page, method, params, done)` takes one event and returns the record it started, if
 // any; each record it finishes is pushed to `done`. A finished record has `sample` (what the
 // engine records) and keeps what `details(record)` turns into headers and a request body for
-// inspection. Only requests that went over the network are pushed. Never pushed: anything
-// but http and https (`data:`, `blob:`), requests cancelled or blocked before a response, and
-// responses Chromium served from its memory cache, disk cache or prefetch cache or that a
-// service worker answered, without sending the request itself.
+// inspection. Only requests that went over the network are pushed: http and https requests,
+// and the handshakes of WebSockets (`resourceType: "websocket"`, from `Network.webSocket*`,
+// ended by the handshake's response; their frames are `browser.js`'s). Never pushed: anything
+// else (`data:`, `blob:`), requests cancelled, aborted or blocked by DevTools
+// before a response, and responses Chromium served from its memory cache, disk cache or
+// prefetch cache or that a service worker answered, without sending the request itself. A
+// failed request's `error` says why (`failure`): a CORS refusal, a policy that blocked it, no
+// connection; one whose response arrived and was refused keeps that response's status and
+// headers.
 //
 // A page can have a filter, the flow's `block` and `ignore` patterns compiled by the engine
 // (bt-plan's url_pattern.rs) as `{pattern, regex}` lists. A request whose URL an `ignore`
@@ -19,8 +24,7 @@
 // headers of the request's other hops needs (`ignored`): its record never gets a sample,
 // details or a body. A request a `block` pattern matches fails in the browser with
 // `blockedReason: "inspector"` (bt blocked it); its record is pushed without a sample
-// (`blocked`). Either way, when it is the page's main document and failed, it is pushed with
-// a sample marked `unrecorded`: no request sample, but a failed page load.
+// (`blocked`). Neither is a failure: what the flow does with the page decides that.
 //
 // What went over the wire is what Chromium's `*ExtraInfo` events report: the raw request and
 // response headers, sent only for an exchange with the network. A response served from a
@@ -30,18 +34,29 @@
 // exchange's response may arrive before its raw headers: its record waits for them (a
 // redirect hop's too: `redirectHasExtraInfo`), and they are matched to the request's
 // responses in order.
+//
+// `links(page, record)` says, for a validation, which request a record is: `requestId`,
+// unique per hop (the page's `prefix`, then Chromium's id for the first hop and `<id>:<n>` for
+// the nth hop after it), `redirectedFrom` (the hop before, on a hop that followed a redirect)
+// and `initiator`: the request a CORS preflight is for (`preflight`), the document or
+// stylesheet that referenced it (`parser`), the script at the top of the stack that sent it
+// (`script`); and `cookies`, those Chromium sent with it (`requestWillBeSentExtraInfo`).
 globalThis.__btCapture = (() => {
-    const page = (mainFrame, filter) => ({
-        mainFrame, origin: "", requests: new Map(), early: new Map(),
+    const page = (mainFrame, filter, prefix = "") => ({
+        mainFrame, origin: "", prefix, requests: new Map(), early: new Map(),
+        // Chromium's wall clock minus its monotonic one, from the latest event that has both.
+        offset: undefined,
         ignore: filter && filter.ignore && filter.ignore.length ? filter.ignore : undefined,
         block: filter && filter.block && filter.block.length ? filter.block : undefined,
         // Raw response headers not yet matched to a response, and records that ended and wait
         // for theirs, by request id, in order.
         extras: new Map(), waiting: new Map(),
+        // CORS preflights, by the id of the request they were sent for.
+        preflights: new Map(),
     });
-    const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); };
+    const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); };
     const queue = (map, id) => { let q = map.get(id); if (!q) map.set(id, q = []); return q; };
-    const URL_PARTS = /^(https?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
+    const URL_PARTS = /^(https?|wss?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
     // HTTP versions as protocol requests name them.
     const protocolOf = p => {
         if (!p) return "";
@@ -86,11 +101,14 @@ globalThis.__btCapture = (() => {
     const cacheOf = response => response.fromDiskCache ? "disk" : response.fromPrefetchCache ? "prefetch"
         : response.fromServiceWorker ? "serviceWorker" : undefined;
 
-    function begin(p, e) {
+    // `previous`: the request's hop before this one.
+    function begin(p, e, previous) {
         const request = e.request, url = request.url;
         const parts = URL_PARTS.exec(url);
         if (!parts) return undefined;
-        const host = parts[2].toLowerCase(), origin = parts[1].toLowerCase() + "://" + host, path = parts[3] || "/";
+        // A WebSocket's origin is that of the http(s) URL it upgrades.
+        const scheme = parts[1].toLowerCase().replace(/^ws/, "http");
+        const host = parts[2].toLowerCase(), origin = scheme + "://" + host, path = parts[3] || "/";
         const type = e.type ? String(e.type).toLowerCase() : "other";
         const document = type === "document" && e.frameId === p.mainFrame;
         // The page's origin is its main document's, from when that document starts.
@@ -105,12 +123,98 @@ globalThis.__btCapture = (() => {
             target: path + query, ts: e.timestamp, wall: e.wallTime, request, extra: undefined,
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
             decoded: 0, sample: undefined, start: undefined,
+            hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
+            initiator: e.initiator, serves: undefined, cookies: undefined,
         };
         const extra = p.early.get(e.requestId);
-        if (extra) { r.extra = extra; p.early.delete(e.requestId); }
+        if (extra) { r.extra = extra.headers; r.cookies = extra.associatedCookies; p.early.delete(e.requestId); }
+        // A CORS preflight starts before the request it is sent for, under an id of its own.
+        const initiator = e.initiator;
+        if (initiator && initiator.type === "preflight" && initiator.requestId) {
+            p.preflights.set(initiator.requestId, r);
+            // The hop it is for: the one under way without a response, else the next to start.
+            const served = p.requests.get(initiator.requestId);
+            r.serves = served ? (served.response ? served.hop + 1 : served.hop) : 0;
+        }
         p.requests.set(e.requestId, r);
         return r;
     }
+
+    // ---- why a request failed, in a line that stays the same for every request it hits ----
+    // Chromium's `net::ERR_…` code, then what explains it: the CORS check that refused the
+    // response (`corsErrorStatus`, Chromium's own console message says the same at length), what
+    // blocked it (`blockedReason`), or the host and port no connection was made to. Nothing of
+    // the URL's path or query: run results group errors by their text.
+    const CORS = {
+        DisallowedByMode: "the request's mode does not allow cross-origin requests",
+        InvalidResponse: "the response is not valid for a CORS request",
+        WildcardOriginNotAllowed: "Access-Control-Allow-Origin is * on a request with credentials",
+        MissingAllowOriginHeader: "the response has no Access-Control-Allow-Origin header",
+        MultipleAllowOriginValues: "Access-Control-Allow-Origin has more than one value",
+        InvalidAllowOriginValue: "Access-Control-Allow-Origin is not a valid origin",
+        AllowOriginMismatch: "Access-Control-Allow-Origin names another origin than the page's",
+        InvalidAllowCredentials: "Access-Control-Allow-Credentials is not true on a request with credentials",
+        CorsDisabledScheme: "the URL's scheme does not support CORS",
+        PreflightInvalidStatus: "the preflight's status is not 2xx",
+        PreflightDisallowedRedirect: "the preflight was redirected",
+        PreflightWildcardOriginNotAllowed: "the preflight's Access-Control-Allow-Origin is * on a request with credentials",
+        PreflightMissingAllowOriginHeader: "the preflight response has no Access-Control-Allow-Origin header",
+        PreflightMultipleAllowOriginValues: "the preflight's Access-Control-Allow-Origin has more than one value",
+        PreflightInvalidAllowOriginValue: "the preflight's Access-Control-Allow-Origin is not a valid origin",
+        PreflightAllowOriginMismatch: "the preflight's Access-Control-Allow-Origin names another origin than the page's",
+        PreflightInvalidAllowCredentials: "the preflight's Access-Control-Allow-Credentials is not true on a request with credentials",
+        InvalidAllowMethodsPreflightResponse: "the preflight's Access-Control-Allow-Methods is not valid",
+        InvalidAllowHeadersPreflightResponse: "the preflight's Access-Control-Allow-Headers is not valid",
+        MethodDisallowedByPreflightResponse: "the preflight does not allow this method (Access-Control-Allow-Methods)",
+        HeaderDisallowedByPreflightResponse: "the preflight does not allow this request header (Access-Control-Allow-Headers)",
+        RedirectContainsCredentials: "a redirect's URL contains credentials",
+        InsecurePrivateNetwork: "a public page may not request a private network address over plain HTTP",
+        UnexpectedPrivateNetworkAccess: "the request reached a private network address it did not expect",
+        LocalNetworkAccessPermissionDenied: "the page may not reach the local network",
+    };
+    const BLOCKED = {
+        csp: "the page's Content-Security-Policy", "mixed-content": "an http request from an https page",
+        origin: "the origin", integrity: "its integrity check (SRI) failed", "content-type": "its content type",
+        "subresource-filter": "Chromium's subresource filter",
+        "corp-not-same-origin": "its Cross-Origin-Resource-Policy (same-origin)",
+        "corp-not-same-site": "its Cross-Origin-Resource-Policy (same-site)",
+        "coep-frame-resource-needs-coep-header": "the page's Cross-Origin-Embedder-Policy",
+    };
+    // Codes of a request that got no connection.
+    const UNCONNECTED = /^net::ERR_(CONNECTION_REFUSED|CONNECTION_FAILED|CONNECTION_TIMED_OUT|ADDRESS_UNREACHABLE|ADDRESS_INVALID|INTERNET_DISCONNECTED|UNSAFE_PORT|NETWORK_ACCESS_DENIED|SOCKS_CONNECTION_FAILED|PROXY_CONNECTION_FAILED)$/;
+    const PORTS = {http: "80", https: "443", ws: "80", wss: "443"};
+    // `host:port` of a URL, and whether the host is an IPv4 or IPv6 address.
+    const destination = url => {
+        const parts = URL_PARTS.exec(url);
+        if (!parts) return "";
+        const authority = parts[2].toLowerCase(), v6 = authority.startsWith("[");
+        const port = /:(\d+)$/.test(authority) && (!v6 || authority.includes("]:")) ? "" : ":" + PORTS[parts[1].toLowerCase()];
+        const host = v6 ? authority.slice(0, authority.indexOf("]") + 1) : authority.replace(/:\d+$/, "");
+        const family = v6 ? " (IPv6)" : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? " (IPv4)" : "";
+        return authority + port + family;
+    };
+    const failure = (p, r, e) => {
+        const code = e.errorText || "request failed";
+        let text = code;
+        const cors = e.corsErrorStatus;
+        if (cors && cors.corsError) {
+            const param = cors.failedParameter ? ` (${String(cors.failedParameter).slice(0, 100)})` : "";
+            const why = CORS[cors.corsError];
+            text += ` · CORS: ${cors.corsError}${param}${why ? ": " + why : ""}`;
+        } else if (e.blockedReason) {
+            const by = BLOCKED[e.blockedReason];
+            text += ` · blocked: ${e.blockedReason}${by ? ", by " + by : ""}`;
+        } else if (UNCONNECTED.test(code)) {
+            text += " · no connection to " + destination(r.url);
+        } else if (code === "net::ERR_NAME_NOT_RESOLVED") {
+            const parts = URL_PARTS.exec(r.url);
+            if (parts) text += ` · ${parts[2].replace(/:\d+$/, "")} did not resolve`;
+        }
+        // The preflight sent for it, when it has ended: what it got.
+        const pre = p.preflights.get(r.id), s = pre && pre.sample;
+        if (s) text += s.error && !s.status ? ` · its preflight failed: ${s.error.split(" · ")[0]}` : ` · preflight ${pre.method} ${s.status}`;
+        return text;
+    };
 
     // `response` answers `r`: its raw headers are the next unmatched ones of the request, or
     // are still to come when Chromium says they will (`expects`) and no cache served it.
@@ -137,16 +241,8 @@ globalThis.__btCapture = (() => {
         // range) has raw headers and is one.
         if (r.cache && !r.extra && !r.responseExtra) return;
         const resp = r.response, wire = r.responseExtra;
-        if (r.ignored !== undefined) {
-            // Nothing of it is recorded; a failed main document is still a failed page load.
-            if (!r.document) return;
-            const status = wire && wire.statusCode > 0 ? wire.statusCode : resp ? resp.status : 0;
-            const failure = error || (status >= 400 ? "status " + status : undefined);
-            if (failure === undefined) return;
-            r.sample = unrecorded(r, status, failure);
-            done.push(r);
-            return;
-        }
+        // Nothing of an ignored request is recorded.
+        if (r.ignored !== undefined) return;
         const t = resp && resp.timing && resp.timing.requestTime > 0 ? resp.timing : undefined;
         // Milliseconds on Chromium's clock. The request starts when Chromium's network stack
         // takes it (`requestTime`); the time the page queued it before that is not part of it.
@@ -191,33 +287,73 @@ globalThis.__btCapture = (() => {
         };
         done.push(r);
     }
-    // A main document that failed but is no request sample.
-    const unrecorded = (r, status, error) => ({
-        name: r.name, url: r.url, method: r.method, resourceType: r.type, document: true,
-        status, error, unrecorded: true,
-    });
+    // A WebSocket's handshake ends: answered (`101` or another status, which fails it) or with
+    // `error`. One that failed before its request was sent starts and ends at `endTs`, on the
+    // wall clock of the page's other requests.
+    function socketEnd(p, r, endTs, error, done) {
+        p.requests.delete(r.id);
+        p.early.delete(r.id);
+        if (!(r.ts > 0)) { r.ts = endTs; r.wall = endTs + (p.offset || 0); }
+        const resp = r.response;
+        const status = resp && resp.status > 0 ? resp.status : 0;
+        const received = resp ? (typeof resp.headersText === "string" ? resp.headersText.length : headerBytes(resp.headers) + 20) : 0;
+        if (!error && status !== 101) error = "status " + status;
+        finish(p, r, endTs, received, error, done);
+        // Headers only: frames are no part of it.
+        if (r.sample) r.sample.encodedBytes = 0;
+    }
     // The last hop of a request has ended: nothing more is matched to it.
     const forget = (p, id) => {
         if (p.requests.has(id) || (p.waiting.get(id) || []).length) return;
-        p.extras.delete(id); p.waiting.delete(id); p.early.delete(id);
+        p.extras.delete(id); p.waiting.delete(id); p.early.delete(id); p.preflights.delete(id);
     };
 
     const handlers = {
         "Network.requestWillBeSent"(p, e, done) {
             const previous = p.requests.get(e.requestId);
+            if (e.wallTime > 0) p.offset = e.wallTime - e.timestamp;
             if (previous && e.redirectResponse) {
                 // A redirect: the hop before ends here, with the redirect as its response.
                 respond(p, previous, e.redirectResponse, e.redirectHasExtraInfo);
                 end(p, previous, e.timestamp, e.redirectResponse.encodedDataLength, undefined, done);
             } else if (previous) p.requests.delete(e.requestId);
-            return begin(p, e);
+            return begin(p, e, previous);
         },
         "Network.requestWillBeSentExtraInfo"(p, e) {
             // Raw headers (cookies included) arrive before or after their request; a redirect
             // has one per hop.
             const r = p.requests.get(e.requestId);
-            if (r && !r.extra) r.extra = e.headers;
-            else p.early.set(e.requestId, e.headers);
+            if (r && !r.extra) { r.extra = e.headers; r.cookies = e.associatedCookies; }
+            else p.early.set(e.requestId, e);
+        },
+        // A WebSocket: its handshake is the record, from its creation (what it belongs to) to
+        // the handshake's response, or to the error or close that came instead.
+        "Network.webSocketCreated"(p, e) {
+            if (p.requests.has(e.requestId)) return undefined;
+            return begin(p, {requestId: e.requestId, type: "WebSocket", initiator: e.initiator,
+                request: {url: e.url, method: "GET", headers: {}}}, undefined);
+        },
+        "Network.webSocketWillSendHandshakeRequest"(p, e) {
+            const r = p.requests.get(e.requestId);
+            if (!r || r.type !== "websocket") return;
+            r.ts = e.timestamp;
+            r.wall = e.wallTime;
+            if (e.wallTime > 0) p.offset = e.wallTime - e.timestamp;
+            if (e.request && e.request.headers) r.request.headers = e.request.headers;
+        },
+        "Network.webSocketHandshakeResponseReceived"(p, e, done) {
+            const r = p.requests.get(e.requestId);
+            if (!r || r.type !== "websocket") return;
+            r.response = e.response || {};
+            socketEnd(p, r, e.timestamp, undefined, done);
+        },
+        "Network.webSocketFrameError"(p, e, done) {
+            const r = p.requests.get(e.requestId);
+            if (r && r.type === "websocket") socketEnd(p, r, e.timestamp, e.errorMessage || "WebSocket error", done);
+        },
+        "Network.webSocketClosed"(p, e, done) {
+            const r = p.requests.get(e.requestId);
+            if (r && r.type === "websocket") socketEnd(p, r, e.timestamp, "the WebSocket closed before its handshake was answered", done);
         },
         "Network.responseReceived"(p, e) {
             const r = p.requests.get(e.requestId);
@@ -256,29 +392,37 @@ globalThis.__btCapture = (() => {
         "Network.loadingFailed"(p, e, done) {
             const r = p.requests.get(e.requestId);
             if (!r) return;
-            const cancelled = e.canceled || !!e.blockedReason
-                || e.errorText === "net::ERR_ABORTED" || e.errorText === "net::ERR_BLOCKED_BY_CLIENT";
+            // Cancelled, aborted or blocked by DevTools (`inspector`): no failure of the page. A
+            // request the page's own policies blocked (CSP, mixed content, CORP) is one.
+            const blockedReason = e.blockedReason && e.blockedReason !== "inspector" ? e.blockedReason : undefined;
+            const cancelled = !blockedReason && (e.canceled || !!e.blockedReason
+                || e.errorText === "net::ERR_ABORTED" || e.errorText === "net::ERR_BLOCKED_BY_CLIENT");
             // A failure ends the record now: raw headers that might still come do not delay it.
             r.awaiting = false;
             // Blocked by bt (DevTools blocks it, as `Network.setBlockedURLs` and
-            // `Fetch.failRequest` do): no sample; a main document is a failed page load.
+            // `Fetch.failRequest` do): no sample, and no failure.
             const blocked = e.blockedReason === "inspector" && p.block ? matching(p.block, r.url) : undefined;
             if (blocked !== undefined) {
                 p.requests.delete(r.id);
                 r.blocked = blocked;
                 r.ignored = undefined;
-                if (r.document) r.sample = unrecorded(r, 0, "blocked by the browser.block pattern `" + blocked + "`");
                 done.push(r);
                 forget(p, e.requestId);
                 return;
             }
             if (!r.response) {
-                // Cancelled or blocked before a response: not a sample. Any other failure is.
+                // Cancelled or blocked before a response: not a sample. Any other failure is,
+                // with the status and headers of a response that arrived and was refused
+                // (CORS, CORP): Chromium reports those only as its raw ones.
                 if (cancelled) p.requests.delete(r.id);
-                else finish(p, r, e.timestamp, 0, e.errorText || "request failed", done);
+                else {
+                    const q = p.extras.get(r.id);
+                    if (q && q.length) r.responseExtra = q.shift();
+                    finish(p, r, e.timestamp, 0, failure(p, r, e), done);
+                }
             } else {
                 // Cut off after its response: recorded with that response, ending here.
-                finish(p, r, e.timestamp, r.response.encodedDataLength, cancelled ? undefined : e.errorText || "request failed", done);
+                finish(p, r, e.timestamp, r.response.encodedDataLength, cancelled ? undefined : failure(p, r, e), done);
             }
             forget(p, e.requestId);
         },
@@ -304,7 +448,7 @@ globalThis.__btCapture = (() => {
         // The reason phrase as it was sent (HTTP/1.1), else the one of the status shown.
         const sentLine = wire && typeof wire.headersText === "string" ? /^HTTP\/[\d.]+ \d{3} ?([^\r\n]*)/.exec(wire.headersText) : null;
         const reason = sentLine ? sentLine[1] : resp && status === resp.status ? resp.statusText : status === 304 ? "Not Modified" : "";
-        const response = resp
+        const response = resp || wire
             ? `${protocol} ${status}${reason ? " " + reason : ""}\n` + lines((wire && wire.headers) || resp.headers)
             : "";
         let body = typeof r.request.postData === "string" ? r.request.postData : undefined, bodyBase64;
@@ -315,5 +459,38 @@ globalThis.__btCapture = (() => {
         const contentType = status !== 304 && resp && resp.mimeType || "";
         return {request, response, body, bodyBase64, bodySize: postBytes(r.request), contentType};
     }
-    return Object.freeze({page, clear, feed, details, matching, EVENTS});
+    const hopId = (p, id, hop) => p.prefix + id + (hop ? ":" + hop : "");
+    // The url of the first frame that has one, from the top of the stack through its parents.
+    const stackUrl = stack => {
+        for (let s = stack; s; s = s.parent) for (const f of s.callFrames || []) if (f.url) return f.url;
+        return undefined;
+    };
+    // Nothing for `other` (a navigation the flow made, among others).
+    const initiatorOf = (p, r) => {
+        const i = r.initiator, type = i && i.type;
+        if (!type || type === "other") return undefined;
+        if (type === "preflight") return i.requestId ? {type, requestId: hopId(p, i.requestId, r.serves)} : {type};
+        const url = (type === "script" && stackUrl(i.stack)) || i.url;
+        return url ? {type, url} : {type};
+    };
+    // The cookies Chromium sent with it (`associatedCookies` without a reason it was not), without
+    // their values.
+    const cookiesOf = r => {
+        const sent = (r.cookies || []).filter(c => c && c.cookie && !(c.blockedReasons && c.blockedReasons.length));
+        return sent.length ? sent.map(({cookie: c}) => {
+            const out = {name: c.name, domain: c.domain, path: c.path, httpOnly: !!c.httpOnly, secure: !!c.secure};
+            if (c.sameSite) out.sameSite = c.sameSite;
+            out.session = !!c.session;
+            return out;
+        }) : undefined;
+    };
+    function links(p, r) {
+        return {
+            requestId: hopId(p, r.id, r.hop),
+            redirectedFrom: r.redirected ? hopId(p, r.id, r.hop - 1) : undefined,
+            initiator: initiatorOf(p, r),
+            cookies: cookiesOf(r),
+        };
+    }
+    return Object.freeze({page, clear, feed, details, links, matching, EVENTS});
 })();

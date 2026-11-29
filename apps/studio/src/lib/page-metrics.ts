@@ -1,15 +1,30 @@
 // Page metrics of browser flows: the custom samples bt records for each page load (FCP, LCP,
-// CLS, DOMContentLoaded, Load) and for a transaction's interactions (INP). Their times are
-// milliseconds; CLS is a unitless score, which the results hold times 1000 (0.075 as 75 ms) so
-// that it keeps their millisecond resolution. Everything that shows a custom sample's values
-// goes through `isScore` to show CLS as the score it is.
+// CLS, DOMContentLoaded, Load) and for a transaction's interactions (INP), named after the
+// transaction they belong to, or outside any after the page's path: `Log in › LCP`,
+// `/checkout › CLS`. Their times are milliseconds; CLS is a unitless score, which the results
+// hold times 1000 (0.075 as 75 ms) so that it keeps their millisecond resolution. Everything
+// that shows a custom sample's values goes through `isScore` to show CLS as the score it is.
 
 /** Custom samples whose `…Ms` values hold a score times 1000. */
 export const SCORE_SAMPLES: readonly string[] = ["CLS"];
 
-/** Whether a row or sample of `kind` named `name` holds a score times 1000. */
+/** Between a page metric's context and the metric in its sample's name (bt-sink's). */
+export const PAGE_METRIC_SEPARATOR = " › ";
+const METRIC_NAMES = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
+
+/** The context (transaction, or page path) and metric of a page metric's custom sample name;
+ * null for any other name, the flow's own custom samples included. */
+export function pageMetricOf(name: string): { context: string; metric: string } | null {
+  const at = name.lastIndexOf(PAGE_METRIC_SEPARATOR);
+  if (at < 0) return null;
+  const metric = name.slice(at + PAGE_METRIC_SEPARATOR.length);
+  return METRIC_NAMES.includes(metric) ? { context: name.slice(0, at), metric } : null;
+}
+
+/** Whether a row or sample of `kind` named `name` holds a score times 1000: a page metric's
+ * CLS, or a bare `CLS` of a run recorded before page metrics were named after their context. */
 export function isScore(kind: string | undefined, name: string): boolean {
-  return kind === "custom" && SCORE_SAMPLES.includes(name);
+  return kind === "custom" && SCORE_SAMPLES.includes(pageMetricOf(name)?.metric ?? name);
 }
 
 /** A score times 1000 (as the results hold it) as the score: `0.075`. */

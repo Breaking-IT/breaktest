@@ -825,11 +825,9 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_node(dir: &Path, version: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
         let node = dir.join("node");
-        std::fs::write(&node, format!("#!/bin/sh\necho {version}\n")).unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bt_test_support::write_script(&node, &format!("#!/bin/sh\necho {version}\n"));
         node
     }
 

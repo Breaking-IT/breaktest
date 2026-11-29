@@ -145,17 +145,17 @@ declare module "breaktest/native" {
         "followRedirects"?: boolean | null;
         /** `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it. */
         "version"?: (HttpVersion) | (null);
-        /** Local IP address to send from, on a machine that has several. */
+        /** Local IP address to send from, on a machine that has several. Not applied to browser flows: Chromium cannot be given one. */
         "sourceAddress"?: string | null;
-        /** Send requests through a proxy. */
+        /** Send requests through a proxy. Browser flows use it too, per browser context. */
         "proxy"?: (Proxy) | (null);
-        /** Address family for connections. Auto accepts both IPv4 and IPv6. */
+        /** Address family for connections. Auto accepts both IPv4 and IPv6. Not applied to browser flows: Chromium has no switch for it and falls back between IPv6 and IPv4 by itself. */
         "dnsFamily"?: (DnsFamily) | (null);
-        /** Resolve names independently for each virtual user. Default false. */
+        /** Resolve names independently for each virtual user. Default false. Not applied to browser flows, whose users share a browser's resolver. */
         "dnsPerUser"?: boolean | null;
-        /** DNS server IP address, optionally with a port. Omitted uses the system resolver. */
+        /** DNS server IP address, optionally with a port. Omitted uses the system resolver. Not applied to browser flows, which use the system's DNS servers. */
         "dnsServer"?: string | null;
-        /** Map a hostname to an IP address or another hostname when connecting. */
+        /** Map a hostname to an IP address or another hostname when connecting. Browser flows use it too (Chromium's `--host-resolver-rules`), in the browser bt starts. */
         "hosts"?: {
         [key: string]: string
     };

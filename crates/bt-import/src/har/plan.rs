@@ -4,8 +4,8 @@ use super::headers::header_sets;
 use super::request::request;
 use super::streams::stream_events;
 use super::{
-    Connection, Converted, Delay, Entry, Har, Options, duration_text, for_replay, kept, literal,
-    literals, split_url,
+    Connection, Converted, Delay, Entry, Har, Options, Outside, duration_text, for_replay, kept,
+    literal, literals, split_url,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -80,10 +80,115 @@ fn record_id(entry: &Entry, taken: &mut std::collections::BTreeSet<String>) -> S
     id
 }
 
-struct Transaction<'a> {
-    name: String,
+pub(super) struct Transaction<'a> {
+    pub(super) id: String,
+    pub(super) name: String,
+    /// From the end of the own requests of the transaction before.
     gap_ms: f64,
-    entries: Vec<&'a Entry>,
+    /// Sent before the first transaction started.
+    pub(super) before: Vec<&'a Entry>,
+    pub(super) entries: Vec<&'a Entry>,
+    /// Sent outside every transaction, after this one ended.
+    pub(super) after: Vec<&'a Entry>,
+}
+
+/// The transactions of a timeline: the recorder's markers when present, otherwise a new one
+/// after an idle gap. A request marked as sent outside a transaction goes before or after the
+/// own requests of the transaction its marker names (made when it has none), so the pause
+/// before the next transaction counts from the end of the own requests.
+pub(super) fn transactions<'a>(timeline: &[&'a Entry], options: &Options) -> Vec<Transaction<'a>> {
+    let explicit = timeline.iter().any(|e| !e.transaction_id.trim().is_empty());
+    let idle_ms = options.idle_seconds as f64 * 1000.0;
+    let mut transactions: Vec<Transaction> = Vec::new();
+    let mut previous_end: Option<f64> = None;
+    let mut current_id: Option<String> = None;
+    let start = |transactions: &mut Vec<Transaction<'a>>,
+                 entry: &Entry,
+                 id: String,
+                 previous_end: Option<f64>| {
+        let number = transactions.len() + 1;
+        let named = entry.transaction_name.trim();
+        let name = if explicit && !named.is_empty() {
+            named.to_owned()
+        } else {
+            format!("{number:02}_Transaction")
+        };
+        transactions.push(Transaction {
+            id,
+            name,
+            gap_ms: previous_end
+                .map(|end| (entry.start_ms - end).max(0.0))
+                .unwrap_or(0.0),
+            before: Vec::new(),
+            entries: Vec::new(),
+            after: Vec::new(),
+        });
+    };
+    for &entry in timeline {
+        if explicit && let Some(outside) = entry.outside {
+            let id = entry.transaction_id.clone();
+            let found = match outside {
+                Outside::Before => transactions.iter().position(|t| t.id == id),
+                Outside::After => transactions.iter().rposition(|t| t.id == id),
+            };
+            let at = found.unwrap_or_else(|| {
+                start(&mut transactions, entry, id.clone(), previous_end);
+                current_id = Some(id);
+                transactions.len() - 1
+            });
+            let last = at + 1 == transactions.len();
+            let transaction = &mut transactions[at];
+            match outside {
+                Outside::Before => transaction.before.push(entry),
+                Outside::After => transaction.after.push(entry),
+            }
+            // A transaction of outside requests only is a step of its own: the next pause
+            // counts from its end.
+            if transaction.entries.is_empty() && last {
+                previous_end = Some(previous_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
+            }
+            continue;
+        }
+        let (new_one, id) = if explicit {
+            let id = if entry.transaction_id.trim().is_empty() {
+                current_id.clone().unwrap_or_else(|| "unassigned-1".into())
+            } else {
+                entry.transaction_id.clone()
+            };
+            (current_id.as_deref() != Some(&id), id)
+        } else {
+            (
+                transactions.is_empty()
+                    || previous_end.is_some_and(|end| entry.start_ms - end > idle_ms),
+                String::new(),
+            )
+        };
+        if new_one {
+            start(&mut transactions, entry, id.clone(), previous_end);
+        }
+        if explicit {
+            current_id = Some(id);
+        }
+        transactions
+            .last_mut()
+            .expect("a transaction")
+            .entries
+            .push(entry);
+        previous_end = Some(previous_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
+    }
+    transactions
+}
+
+/// The comment before the requests sent outside a transaction.
+fn outside_comment(outside: Outside, transaction: &str) -> String {
+    match outside {
+        Outside::After => format!(
+            "Captured outside a transaction: the browser sent the following requests after \"{transaction}\" ended."
+        ),
+        Outside::Before => format!(
+            "Captured outside a transaction: the browser sent the following requests before \"{transaction}\" started."
+        ),
+    }
 }
 
 fn redirect_target(entry: &Entry) -> Option<String> {
@@ -112,7 +217,8 @@ fn redirect_target(entry: &Entry) -> Option<String> {
 }
 
 /// Requests that were in flight together form a wave; a wave ends at the earliest completion
-/// in it, and the target of a redirect always starts a new one.
+/// in it, and the target of a redirect, a request sending a value extracted in the wave and a
+/// resource whose initiator is in the wave always start a new one.
 fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entry>> {
     let mut groups: Vec<Vec<&Entry>> = Vec::new();
     let mut current: Vec<&Entry> = Vec::new();
@@ -142,10 +248,16 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
             .sources_of(entry)
             .iter()
             .any(|source| current.iter().any(|e| e.index == *source));
+        // A resource the document or script still in this wave asked for waits for it.
+        let initiated = entry
+            .initiator
+            .as_ref()
+            .is_some_and(|url| current.iter().any(|e| e.url == *url));
         if !current.is_empty()
             && (entry.start_ms > boundary
                 || follows_redirect
                 || needs_earlier
+                || initiated
                 || entry
                     .preflight
                     .is_some_and(|p| current.iter().any(|e| e.index == p)))
@@ -181,12 +293,24 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             "Enabled preflight on {paired} matching HTTP request(s)."
         ));
     }
+    if let Some(validation) = &har.validation {
+        notes.extend(validation.notes.iter().cloned());
+    }
     let connection = &har.connection;
     let mut correlated = Correlated {
         position: kept.iter().enumerate().map(|(p, e)| (e.index, p)).collect(),
         ..Default::default()
     };
+    let (mut socket_steps, events) = stream_events(options, har, &kept, &mut notes);
+    let mut timeline = kept.clone();
+    timeline.extend(events.iter());
+    timeline.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    let transactions = transactions(&timeline, options);
+
+    let exchanges = exchanges(&kept, connection);
+    let inputs = super::inputs::proposals(har, &kept, &transactions, &exchanges);
     let choice = &options.correlation;
+    let chosen_inputs: Vec<_> = inputs.iter().filter(|p| choice.applies(p)).collect();
     let check_correlations = !choice.no_rules || choice.generic || !choice.include.is_empty();
     if check_correlations
         && kept
@@ -198,7 +322,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                 notes.push(format!("custom correlation rules are not used: {error}"));
                 crate::correlate::builtin_rules()
             });
-        let proposals = crate::correlate::propose(&exchanges(&kept, connection), &rules);
+        let mut proposals = crate::correlate::propose(&exchanges, &rules);
+        super::inputs::prefer(&chosen_inputs, &mut proposals);
         correlated.applied = crate::correlate::apply(&proposals, &options.correlation);
         let applied = correlated.applied.correlations.len();
         let left = proposals
@@ -221,53 +346,14 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             notes.push(format!("{left} correlation candidate(s) not applied; list them with `bt import-har --correlations` or in the import wizard"));
         }
     }
-
-    let (mut socket_steps, events) = stream_events(options, har, &kept, &mut notes);
-    let mut timeline = kept.clone();
-    timeline.extend(events.iter());
-    timeline.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
-    // Transactions: the recorder's markers when present, otherwise a new one after an idle gap.
-    let explicit = timeline.iter().any(|e| !e.transaction_id.trim().is_empty());
-    let idle_ms = options.idle_seconds as f64 * 1000.0;
-    let mut transactions: Vec<Transaction> = Vec::new();
-    let mut previous_end: Option<f64> = None;
-    let mut current_id: Option<String> = None;
-    for &entry in &timeline {
-        let new_one = if explicit {
-            let id = if entry.transaction_id.trim().is_empty() {
-                current_id.clone().unwrap_or_else(|| "unassigned-1".into())
-            } else {
-                entry.transaction_id.clone()
-            };
-            let changed = current_id.as_deref() != Some(&id);
-            current_id = Some(id);
-            changed
-        } else {
-            transactions.is_empty()
-                || previous_end.is_some_and(|end| entry.start_ms - end > idle_ms)
-        };
-        if new_one {
-            let number = transactions.len() + 1;
-            let named = entry.transaction_name.trim();
-            let name = if explicit && !named.is_empty() {
-                named.to_owned()
-            } else {
-                format!("{number:02}_Transaction")
-            };
-            transactions.push(Transaction {
-                name,
-                gap_ms: previous_end
-                    .map(|end| (entry.start_ms - end).max(0.0))
-                    .unwrap_or(0.0),
-                entries: Vec::new(),
-            });
-        }
-        transactions
-            .last_mut()
-            .expect("a transaction")
-            .entries
-            .push(entry);
-        previous_end = Some(previous_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
+    correlated.applied.inputs = super::inputs::substitutions(&chosen_inputs);
+    let reads = super::inputs::reads(har, &transactions, &chosen_inputs);
+    super::inputs::notes(har, &inputs, &chosen_inputs, &mut notes);
+    if har.validation.as_ref().is_some_and(|v| !v.think_time)
+        && matches!(options.delay, Delay::AsRecorded { .. })
+        && transactions.len() > 1
+    {
+        notes.push("the pauses between transactions are the gaps of the validation, which skips `vu.sleep`: they are execution and browser time, not think time; choose a fixed or random delay to model a person".into());
     }
 
     let (groups, chains) = header_sets(&kept, connection, &correlated);
@@ -353,6 +439,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut taken = options.used_ids.clone();
 
     let mut steps = Vec::new();
+    let mut set_literally: Vec<String> = Vec::new();
     let mut open_sockets = Vec::new();
     let mut counter = 0;
     let mut previous_wave_end = None::<f64>;
@@ -360,107 +447,156 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         let transaction_delay = (number > 0)
             .then(|| pause(options, transaction.gap_ms.round() as u64))
             .flatten();
-        let mut inner = Vec::new();
-        for (wave_number, wave) in waves(&transaction.entries, &correlated)
-            .into_iter()
-            .enumerate()
-        {
-            let mut requests = Vec::new();
-            for entry in &wave {
-                counter += 1;
-                if let Some(mut step) = socket_steps.remove(&entry.index) {
-                    let connect_kind = if step.get("sseConnect").is_some() {
-                        "sseConnect"
-                    } else {
-                        "wsConnect"
-                    };
-                    if let Some(connect) = step.get_mut(connect_kind)
-                        && options.record_ids
-                    {
-                        let rec = record_id(entry, &mut taken);
-                        connect["id"] = json!(rec);
-                        recorded.push((rec, entry.index));
-                    }
-                    let (method, options) = step.as_object().unwrap().iter().next().unwrap();
-                    // WebSocket frames are singleton waves. Keep the recorded idle time
-                    // after the preceding work, unless the transaction already has a pause.
-                    if matches!(method.as_str(), "wsSend" | "wsClose")
-                        && (wave_number > 0 || transaction_delay.is_none())
-                        && let Some(end) = previous_wave_end
-                    {
-                        let gap = (entry.start_ms - end).max(0.0).round() as u64;
-                        if gap > 0 {
-                            inner.push(json!({"think":format!("{gap}ms")}));
+        let mut inner: Vec<Value> = Vec::new();
+        // Each data-file read before the first wave with a request sent at or after it.
+        let mut pending = reads.get(&number).cloned().unwrap_or_default();
+        pending.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut wave_number = 0;
+        for (outside, entries) in [
+            (Some(Outside::Before), &transaction.before),
+            (None, &transaction.entries),
+            (Some(Outside::After), &transaction.after),
+        ] {
+            let mut part = Vec::new();
+            for wave in waves(entries, &correlated) {
+                let latest = wave
+                    .iter()
+                    .map(|e| e.start_ms)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                while pending.first().is_some_and(|(at, _)| *at <= latest) {
+                    part.push(pending.remove(0).1);
+                }
+                let mut cookies: Vec<Value> = Vec::new();
+                for entry in &wave {
+                    for cookie in &entry.set_cookies {
+                        let (value, literal) = super::inputs::cookie_value(
+                            &correlated.text(entry, &cookie.value, crate::correlate::Context::Raw),
+                            &cookie.value,
+                            &chosen_inputs,
+                        );
+                        if literal {
+                            set_literally.push(cookie.name.clone());
                         }
+                        cookies.push(
+                            json!({"script": {"inline": super::inputs::cookie_call(cookie, &value)}}),
+                        );
                     }
-                    match method.as_str() {
-                        "wsConnect" => open_sockets.push(("wsClose", options["socketId"].clone())),
-                        "sseConnect" => {
-                            open_sockets.push(("sseClose", options["socketId"].clone()))
+                }
+                if !cookies.is_empty() {
+                    part.push(json!({ "group": {
+                        "name": "Set by the page's script in the browser, not by a response.",
+                        "steps": cookies,
+                    }}));
+                }
+                let mut requests = Vec::new();
+                for entry in &wave {
+                    counter += 1;
+                    if let Some(mut step) = socket_steps.remove(&entry.index) {
+                        let connect_kind = if step.get("sseConnect").is_some() {
+                            "sseConnect"
+                        } else {
+                            "wsConnect"
+                        };
+                        if let Some(connect) = step.get_mut(connect_kind)
+                            && options.record_ids
+                        {
+                            let rec = record_id(entry, &mut taken);
+                            connect["id"] = json!(rec);
+                            recorded.push((rec, entry.index));
                         }
-                        "wsClose" => open_sockets.retain(|(_, id)| id != &options["socketId"]),
-                        _ => {}
-                    }
-                    let fields = options
-                        .as_object()
-                        .unwrap()
-                        .iter()
-                        .map(|(key, value)| {
-                            if matches!(key.as_str(), "payload" | "body") && value.is_array() {
-                                format!("{key}: new Uint8Array({value})")
-                            } else {
-                                format!("{key}: {value}")
+                        let (method, options) = step.as_object().unwrap().iter().next().unwrap();
+                        // WebSocket frames are singleton waves. Keep the recorded idle time
+                        // after the preceding work, unless the transaction already has a pause.
+                        if matches!(method.as_str(), "wsSend" | "wsClose")
+                            && (wave_number > 0 || transaction_delay.is_none())
+                            && let Some(end) = previous_wave_end
+                        {
+                            let gap = (entry.start_ms - end).max(0.0).round() as u64;
+                            if gap > 0 {
+                                part.push(json!({"think":format!("{gap}ms")}));
                             }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    requests.push(
-                        json!({"script":{"inline":format!("await vu.{method}({{ {fields} }});")}}),
+                        }
+                        match method.as_str() {
+                            "wsConnect" => {
+                                open_sockets.push(("wsClose", options["socketId"].clone()))
+                            }
+                            "sseConnect" => {
+                                open_sockets.push(("sseClose", options["socketId"].clone()))
+                            }
+                            "wsClose" => open_sockets.retain(|(_, id)| id != &options["socketId"]),
+                            _ => {}
+                        }
+                        let fields = options
+                            .as_object()
+                            .unwrap()
+                            .iter()
+                            .map(|(key, value)| {
+                                format!(
+                                    "{key}: {}",
+                                    super::inputs::stream_field(key, value, &chosen_inputs)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        requests.push(
+                            json!({"script":{"inline":format!("await vu.{method}({{ {fields} }});")}}),
+                        );
+                        continue;
+                    }
+                    let rec = options.record_ids.then(|| record_id(entry, &mut taken));
+                    let sets: Vec<&(String, Vec<(String, String)>)> = chains
+                        .get(&entry.index)
+                        .into_iter()
+                        .flatten()
+                        .map(|&set| &groups[set])
+                        .collect();
+                    let mut fields = request(
+                        entry,
+                        counter,
+                        options,
+                        connection,
+                        &correlated,
+                        if base.is_empty() {
+                            ""
+                        } else {
+                            &recorded_origin
+                        },
+                        &sets,
+                        rec.as_deref(),
+                        &mut files,
+                        &mut notes,
                     );
-                    continue;
+                    if !options.separate_preflights
+                        && let Some(probe) =
+                            entry.preflight.and_then(|id| recorded_options.get(&id))
+                    {
+                        fields["preflight"] = json!(true);
+                        fields["preflightCors"] = super::preflight::recorded_cors(probe);
+                    }
+                    requests.push(json!({"request": fields}));
+                    recorded.extend(rec.map(|id| (id, entry.index)));
                 }
-                let rec = options.record_ids.then(|| record_id(entry, &mut taken));
-                let sets: Vec<&(String, Vec<(String, String)>)> = chains
-                    .get(&entry.index)
-                    .into_iter()
-                    .flatten()
-                    .map(|&set| &groups[set])
-                    .collect();
-                let mut fields = request(
-                    entry,
-                    counter,
-                    options,
-                    connection,
-                    &correlated,
-                    if base.is_empty() {
-                        ""
-                    } else {
-                        &recorded_origin
-                    },
-                    &sets,
-                    rec.as_deref(),
-                    &mut files,
-                    &mut notes,
-                );
-                if !options.separate_preflights
-                    && let Some(probe) = entry.preflight.and_then(|id| recorded_options.get(&id))
-                {
-                    fields["preflight"] = json!(true);
-                    fields["preflightCors"] = super::preflight::recorded_cors(probe);
+                for entry in &wave {
+                    previous_wave_end =
+                        Some(previous_wave_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
                 }
-                requests.push(json!({"request": fields}));
-                recorded.extend(rec.map(|id| (id, entry.index)));
+                if wave.len() > 1 {
+                    part.push(json!({ "parallel": { "steps": requests } }));
+                } else {
+                    part.extend(requests);
+                }
+                wave_number += 1;
             }
-            for entry in &wave {
-                previous_wave_end =
-                    Some(previous_wave_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
-            }
-            if wave.len() > 1 {
-                inner.push(json!({ "parallel": { "steps": requests } }));
-            } else {
-                inner.extend(requests);
+            match outside {
+                // One comment before the group, which the TypeScript writes as its steps.
+                Some(outside) if !part.is_empty() => inner.push(json!({ "group": {
+                    "name": outside_comment(outside, &transaction.name),
+                    "steps": part,
+                }})),
+                _ => inner.extend(part),
             }
         }
+        inner.extend(pending.into_iter().map(|(_, step)| step));
         let mut step = Map::new();
         step.insert("name".into(), literal(&transaction.name));
         if let Some(delay) = transaction_delay {
@@ -480,7 +616,17 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         "flows".into(),
         json!({ "recorded": { "name": literal(&options.name), "steps": steps } }),
     );
-    let plan = Value::Object(plan);
+    set_literally.sort();
+    set_literally.dedup();
+    if !set_literally.is_empty() {
+        notes.push(format!(
+            "{} cookie(s) the page's script set are set with their recorded values: {}",
+            set_literally.len(),
+            set_literally.join(", ")
+        ));
+    }
+    let mut plan = Value::Object(plan);
+    super::inputs::no_tokens(har, &mut plan, &mut notes);
     Converted {
         plan,
         files,
@@ -492,6 +638,9 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         variables,
     }
 }
+
+/// Recorded pauses shorter than this are left out.
+const MIN_RECORDED_PAUSE_MS: u64 = 100;
 
 /// The pause before a transaction that came `gap` milliseconds after the one before it, in
 /// the form `options` asks for; with think-time variables, made of those.
@@ -518,7 +667,8 @@ fn pause(options: &Options, gap: u64) -> Option<Value> {
             format!("{min_ms}ms"),
             format!("{max_ms}ms"),
         )),
-        (Delay::AsRecorded { .. }, _) if gap == 0 => None,
+        // A gap this short is the browser's own pace, not a person thinking.
+        (Delay::AsRecorded { .. }, _) if gap < MIN_RECORDED_PAUSE_MS => None,
         (Delay::AsRecorded { percent: 0 }, _) => Some(json!(format!("{gap}ms"))),
         (Delay::AsRecorded { percent }, _) => {
             let spread = *percent as f64 / 100.0;

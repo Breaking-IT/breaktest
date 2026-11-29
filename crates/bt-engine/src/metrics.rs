@@ -49,6 +49,9 @@ pub struct Sample<'a> {
     /// What a validation run's event of a page metric shows (`pageMetric`): its value in its
     /// own unit, and for LCP the element and URL.
     pub page_metric: Option<&'a serde_json::Value>,
+    /// A request the user's browser sent: when it failed, it failed only itself, so a
+    /// validation's verdict leaves it out (`Summary::browser_errors`).
+    pub browser: bool,
 }
 
 impl<'a> Sample<'a> {
@@ -79,6 +82,7 @@ impl<'a> Sample<'a> {
             filtered: None,
             page: None,
             page_metric: None,
+            browser: false,
         }
     }
 
@@ -120,6 +124,7 @@ pub struct Kept {
     error: Option<String>,
     parent: Option<String>,
     detail: Option<KeptDetail>,
+    browser: bool,
     end: std::time::SystemTime,
     attempt: u32,
     /// The `--events` line, made when the result happened.
@@ -290,6 +295,8 @@ pub struct Progress {
     pub(crate) text_workers: Option<std::sync::Mutex<Vec<WorkerTotals>>>,
     pub requests: AtomicU64,
     pub errors: AtomicU64,
+    /// Of `errors`, the failed requests of browsers ([`Sample::browser`]).
+    pub browser_errors: AtomicU64,
     pub users: AtomicI64,
     pub max_users: AtomicI64,
     // A subsecond spike must survive the one-second VU reporting interval.
@@ -573,6 +580,7 @@ impl Recorder {
                     .screenshot
                     .map(|s| (s.mime_type.to_owned(), s.data.to_owned())),
             }),
+            browser: sample.browser,
             end,
             attempt,
             event: (self.trace && self.json)
@@ -612,6 +620,7 @@ impl Recorder {
             error: kept.error.as_deref(),
             parent: kept.parent.as_deref(),
             detail: detail.as_ref(),
+            browser: kept.browser,
             ..Sample::new(kept.kind, &kept.name)
         };
         self.write(&sample, kept.end, Some(kept.attempt), kept.event.as_deref());
@@ -758,6 +767,9 @@ impl Recorder {
         }
         if sample.kind != Kind::Transaction && !sample.ok {
             self.progress.errors.fetch_add(1, Ordering::Relaxed);
+            if sample.browser {
+                self.progress.browser_errors.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let first_request = if sample.kind == Kind::Request {
             if let Some(totals) = &self.text_totals {
@@ -944,6 +956,9 @@ pub struct Summary {
     pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
     pub(crate) errors: u64,
+    /// Of `errors`, the failed requests of browsers: request-level errors that fail no
+    /// transaction, flow or validation.
+    pub browser_errors: u64,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -996,6 +1011,7 @@ impl Summary {
             "seconds": seconds,
             "requests": self.requests(),
             "errors": self.errors(),
+            "browserErrors": self.browser_errors,
             "scriptErrors": self.script_errors,
             "interrupted": self.interrupted,
             "droppedArrivals": self.dropped_arrivals,
@@ -1318,6 +1334,7 @@ mod timing_tests {
             event_rows,
             requests: 4,
             errors: 0,
+            browser_errors: 0,
             request_bytes: first.request_bytes,
             elapsed,
             dropped_arrivals: 7,

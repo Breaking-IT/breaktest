@@ -5,10 +5,12 @@
 //! after an idle gap), requests that overlapped in time become a parallel step, headers every
 //! request shares move to shared header sets, and the pause between transactions is kept in
 //! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
-//! extractors and variables.
+//! extractors and variables. A HAR made of a browser validation ([`crate::validation`]) also
+//! carries the flow's input data, which becomes variables, secrets and data-file reads.
 
 mod correlation;
 mod headers;
+mod inputs;
 mod options;
 mod parse;
 mod plan;
@@ -79,6 +81,33 @@ pub struct Entry {
     /// The browser's kind of request (`document`, `fetch`, `image`, …), lowercase; empty when
     /// the recording does not say.
     pub resource_type: String,
+    /// The URL of the document or script that made the browser send this request, when the
+    /// recording says (`_initiator`).
+    pub initiator: Option<String>,
+    /// Sent outside every transaction; `transaction_id` names the transaction it is replayed in.
+    pub outside: Option<Outside>,
+    /// Cookies the page's script set that this request was the first to send (`setCookies`).
+    pub set_cookies: Vec<ScriptCookie>,
+}
+
+/// A cookie set by the page's script, which the flow sets with `cookies.set` before the request.
+#[derive(Debug, Clone)]
+pub struct ScriptCookie {
+    pub name: String,
+    pub value: String,
+    /// Without a leading dot: the cookie goes to this host and its subdomains.
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+}
+
+/// Where a request sent outside every transaction goes in the transaction it is attached to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outside {
+    /// After the transaction's own requests: it was sent after the transaction ended.
+    After,
+    /// Before them: it was sent before the first transaction started.
+    Before,
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +115,38 @@ pub struct Har {
     pub entries: Vec<Entry>,
     /// Connection settings that come with the requests (from a curl command; empty for a HAR).
     pub connection: Connection,
+    /// What a HAR made of a browser validation says about it (`log._breaktest`).
+    pub validation: Option<Validation>,
+}
+
+/// A browser validation's flow and the input data it ran with.
+#[derive(Debug, Clone, Default)]
+pub struct Validation {
+    pub flow_id: String,
+    pub flow_name: String,
+    /// Whether the gaps between transactions are the flow's own pauses (`thinkTime`).
+    pub think_time: bool,
+    pub inputs: Vec<Input>,
+    /// What the conversion to a HAR left out, for the import report.
+    pub notes: Vec<String>,
+}
+
+/// Input data of a validated flow, as `log._breaktest.inputs` has it.
+#[derive(Debug, Clone)]
+pub enum Input {
+    /// Profile variables (and data-file rows of the profile), by name.
+    Variables { values: Vec<(String, String)> },
+    /// A row read with `vu.csv(file, options)`: placed at the start of the transaction
+    /// `transaction_id`, or of the first transaction that starts at `at_ms` or later.
+    Data {
+        file: String,
+        options: Map<String, Value>,
+        transaction_id: String,
+        at_ms: Option<f64>,
+        values: Vec<(String, String)>,
+    },
+    /// A secret: the HAR holds `token` wherever the browser sent its value.
+    Secret { name: String, token: String },
 }
 
 /// Connection settings, written under the profile's `http`.
@@ -132,6 +193,19 @@ fn base_domain(host: &str) -> String {
     }
 }
 
+/// An input of a validation, as the import wizard lists it: never a value.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSummary {
+    /// The variable, column or secret.
+    pub name: String,
+    /// `variables`, `data` or `secret`.
+    pub source: &'static str,
+    /// The data file a column is read from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -144,6 +218,19 @@ pub struct Analysis {
     pub uploads: Vec<String>,
     /// Whether the recording carries the recorder's own transaction markers.
     pub explicit_transactions: bool,
+    /// `validation` for a HAR made of a browser validation; absent for a recording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_name: Option<String>,
+    /// The validation's input data, by name.
+    pub inputs: Vec<InputSummary>,
+    /// Whether the gaps between transactions are think time: for a browser validation only when
+    /// it carries the flow's pauses (it skips `vu.sleep`, but the HAR takes the pauses over);
+    /// otherwise its gaps are execution and browser time only.
+    pub recorded_think_time: bool,
 }
 
 pub fn analyze(har: &Har) -> Analysis {
@@ -182,6 +269,44 @@ pub fn analyze(har: &Har) -> Analysis {
             .entries
             .iter()
             .any(|e| !e.transaction_id.trim().is_empty()),
+        source: har.validation.as_ref().map(|_| "validation"),
+        recorded_think_time: har.validation.as_ref().is_none_or(|v| v.think_time),
+        flow_id: har.validation.as_ref().map(|v| v.flow_id.clone()),
+        flow_name: har.validation.as_ref().map(|v| v.flow_name.clone()),
+        inputs: har
+            .validation
+            .iter()
+            .flat_map(|v| &v.inputs)
+            .flat_map(Input::summaries)
+            .fold(Vec::new(), |mut list: Vec<InputSummary>, input| {
+                if !list.iter().any(|i| {
+                    i.name == input.name && i.source == input.source && i.file == input.file
+                }) {
+                    list.push(input);
+                }
+                list
+            }),
+    }
+}
+
+impl Input {
+    fn summaries(&self) -> Vec<InputSummary> {
+        let summary = |name: &str, source, file: Option<&String>| InputSummary {
+            name: name.to_owned(),
+            source,
+            file: file.cloned(),
+        };
+        match self {
+            Input::Variables { values } => values
+                .iter()
+                .map(|(n, _)| summary(n, "variables", None))
+                .collect(),
+            Input::Data { file, values, .. } => values
+                .iter()
+                .map(|(n, _)| summary(n, "data", Some(file)))
+                .collect(),
+            Input::Secret { name, .. } => vec![summary(name, "secret", None)],
+        }
     }
 }
 
@@ -352,5 +477,6 @@ fn for_replay<'a>(har: &'a Har, options: &Options) -> std::borrow::Cow<'a, Har> 
     std::borrow::Cow::Owned(Har {
         entries,
         connection: har.connection.clone(),
+        validation: har.validation.clone(),
     })
 }

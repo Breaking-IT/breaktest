@@ -48,6 +48,9 @@ pub struct Launch {
     pub host: String,
     /// The port of the first server, the next one up for each further one; 0 for any.
     pub port: u16,
+    /// Command-line switches of the browser: what a run's settings need of it (see
+    /// [`host_rules`]).
+    pub args: Vec<String>,
 }
 
 impl Launch {
@@ -60,6 +63,7 @@ impl Launch {
             users_per_browser: 50,
             host: "127.0.0.1".into(),
             port: 0,
+            args: Vec::new(),
         }
     }
 }
@@ -206,6 +210,7 @@ fn spawn(
         "host": launch.host,
         "port": port,
         "parent": std::process::id(),
+        "args": launch.args,
     });
     let mut command = Command::new(&launch.node);
     command
@@ -445,6 +450,62 @@ pub(crate) fn browsers_for(
     (users.div_ceil(per_browser) as usize, warnings)
 }
 
+/// The `hosts` of the run's browser flows (`http.hosts` of their profiles and overrides) as
+/// Chromium's `--host-resolver-rules`: `MAP name target`, for every request of the browser
+/// (pages, subresources, `fetch`), with the TLS name and `Host` header left as they are.
+/// The browser is shared by the run's browser flows: a name that flows map to different
+/// targets gets the first, with a warning. None when no browser flow maps a name.
+pub(crate) fn host_rules(
+    program: &crate::program::Program,
+    test: &crate::program::LoadTest,
+) -> (Option<String>, Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut mapped: Vec<(&str, &str, &str)> = Vec::new();
+    let mut warnings = Vec::new();
+    let flows = test
+        .workloads
+        .iter()
+        .map(|w| &w.flow)
+        .chain(&test.setup)
+        .chain(&test.teardown);
+    for id in flows {
+        let Some(flow) = program.flows.get(id).filter(|f| f.browser) else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut names: Vec<_> = flow.route.hosts.iter().collect();
+        names.sort();
+        for (name, target) in names {
+            match mapped.iter().find(|(known, _, _)| known.eq_ignore_ascii_case(name)) {
+                Some((_, first, by)) if !first.eq_ignore_ascii_case(target) => warnings.push(format!(
+                    "browser flows share one browser: flow `{}` maps `{name}` to `{target}`, flow `{by}` to `{first}`; the browser uses `{first}`",
+                    flow.name
+                )),
+                Some(_) => {}
+                None => mapped.push((name, target, &flow.name)),
+            }
+        }
+    }
+    if mapped.is_empty() {
+        return (None, warnings);
+    }
+    let rules = mapped
+        .iter()
+        .map(|(name, target, _)| {
+            // An IPv6 address in brackets, as in a URL.
+            let target = match target.parse::<std::net::Ipv6Addr>() {
+                Ok(v6) => format!("[{v6}]"),
+                Err(_) => (*target).to_owned(),
+            };
+            format!("MAP {name} {target}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    (Some(rules), warnings)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -468,6 +529,47 @@ mod tests {
         let program =
             crate::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}: {:?}", loaded.diagnostics));
         super::browsers_for(&program, &program.tests["t"], false, per_browser)
+    }
+
+    #[test]
+    fn the_browser_flows_hosts_are_host_resolver_rules() {
+        let dir = bt_test_support::TestDir::new("browser-hosts");
+        let flow = |browser: bool, hosts: Value| {
+            let mut flow =
+                bt_plan::json::script_flow(&bt_plan::json::flow_script("await vu.sleep('1ms');"));
+            flow["browser"] = browser.into();
+            flow["overrides"] = json!({"http": {"hosts": hosts}});
+            flow
+        };
+        let plan = json!({
+            "version": 3,
+            "name": "hosts",
+            "profiles": {"p": {"default": true, "http": {"hosts": {"shop.test": "127.0.0.1"}}}},
+            "flows": {
+                "web": flow(true, json!({"cdn.test": "::1"})),
+                "other": flow(true, json!({"shop.test": "10.0.0.1"})),
+                "api": flow(false, json!({"api.test": "10.0.0.2"})),
+            },
+            "tests": {"t": {"duration": "1m", "flows": [
+                {"flow": "web", "stages": [{"users": 1}]},
+                {"flow": "other", "stages": [{"users": 1}]},
+                {"flow": "api", "stages": [{"users": 1}]},
+            ]}},
+        });
+        let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+        let program =
+            crate::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}: {:?}", loaded.diagnostics));
+        let (rules, warnings) = super::host_rules(&program, &program.tests["t"]);
+        // Protocol flows' names are not the browser's; an IPv6 address goes in brackets.
+        assert_eq!(
+            rules.as_deref(),
+            Some("MAP cdn.test [::1], MAP shop.test 127.0.0.1")
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("maps `shop.test` to `10.0.0.1`"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

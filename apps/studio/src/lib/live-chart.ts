@@ -1,6 +1,6 @@
 import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
-import { isScore } from "./page-metrics.ts";
+import { isScore, PAGE_METRIC_ORDER, pageMetricOf } from "./page-metrics.ts";
 
 /** `score`: a unitless page metric (CLS). */
 export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors" | "KiB/s" | "Kibit/s" | "%" | "MiB";
@@ -148,6 +148,20 @@ export function browserNote(ticks: readonly Pick<Tick, "browserResources">[], su
   return state === "external" ? BROWSER_NOT_MEASURED : undefined;
 }
 
+/** The errors chart's series of the failures no error type counts. */
+export const UNCLASSIFIED = "Unclassified";
+
+/** The key of a chart of page-metric times: this, then the transaction (or page). */
+export const PAGE_TIMES = "page-times:";
+
+/** The series of a chart of `view` that shows sample `name` of `kind` over time, in ms: where
+ * raw points of it go. A page metric's time is in its transaction's page-metrics chart. */
+export function timeSeries(view: { charts: { key: string; series: Series[] }[] }, kind: string, name: string): Series | undefined {
+  const page = kind === "custom" ? pageMetricOf(name) : null;
+  const key = page ? PAGE_TIMES + page.context : ({ request: "request-duration", transaction: "transaction-duration", custom: "custom-duration" } as Record<string, string>)[kind];
+  return view.charts.find(c => c.key === key)?.series.find(s => s.name === (page ? page.metric : name));
+}
+
 export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1,
   {alreadyBucketed = false, measuredIntervals = alreadyBucketed}: {alreadyBucketed?:boolean; measuredIntervals?:boolean} = {}) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
@@ -216,13 +230,30 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   };
   const requests = [...names.requests].sort();
   const transactions = [...names.transactions].sort();
-  // Scores (CLS, held times 1000) get their own chart, as scores.
-  const custom = [...names.custom].filter(n => !isScore("custom", n)).sort();
-  const scores = [...names.custom].filter(n => isScore("custom", n)).sort();
+  // Page metrics of browser flows have charts of their own, one per transaction (or page);
+  // the flow's own custom samples keep theirs. Scores (CLS, held times 1000) get a chart of
+  // their own, as scores.
+  const own = [...names.custom].filter(n => !pageMetricOf(n));
+  const custom = own.filter(n => !isScore("custom", n)).sort();
+  const scores = own.filter(n => isScore("custom", n)).sort();
   const score = (name: string): Series => {
     const t = times(name, "custom"), of = (v: number | null | undefined) => v == null ? v ?? null : v / 1000;
     return { ...t, unit: "score", min: of(t.min), avg: of(t.avg), max: of(t.max), values: t.values.map(v => of(v)) };
   };
+  const pages = new Map<string, string[]>();
+  for (const name of names.custom) {
+    const metric = pageMetricOf(name);
+    if (metric) pages.set(metric.context, [...pages.get(metric.context) ?? [], metric.metric]);
+  }
+  const contexts = [...pages.keys()].sort();
+  const pageName = (context: string, metric: string) => context + " › " + metric;
+  const pageTimes = contexts.flatMap((context): { key: string; legendLabel: string; title: string; series: Series[]; times?: number[] }[] => {
+    const metrics = PAGE_METRIC_ORDER.filter(m => m !== "CLS" && pages.get(context)!.includes(m));
+    return metrics.length ? [{ key: PAGE_TIMES + context, legendLabel: "Metric", title: `Page metrics · ${context}`,
+      series: metrics.map(m => ({ ...times(pageName(context, m), "custom"), name: m })) }] : [];
+  });
+  const pageScores = contexts.filter(context => pages.get(context)!.includes("CLS"))
+    .map(context => ({ ...score(pageName(context, "CLS")), name: context }));
   const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
   const overviewRate = { ...rates(), color: "#41ae86" };
   const latency=times();
@@ -253,7 +284,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   for (const b of buckets) {
     const types = b.errorTypes ??= {};
     const classified = Object.values(types).reduce((sum,n) => sum+n, 0);
-    if (b.errors > classified) types["Unclassified"] = b.errors-classified;
+    if (b.errors > classified) types[UNCLASSIFIED] = b.errors-classified;
     for (const name of Object.keys(types)) categories.add(name);
   }
   const errorSeries = [...categories].sort().map((name): Series => ({
@@ -275,6 +306,10 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     ] : []),
     ...(custom.length || scores.length ? [
       { key: "custom-rate", legendLabel: "Sample", title: "Custom samples per second", series: [...custom, ...scores].sort().map(n => rates(n, "custom")) },
+    ] : []),
+    ...pageTimes,
+    ...(pageScores.length ? [
+      { key: "page-scores", legendLabel: "Transaction", title: "Page metrics · CLS", series: pageScores },
     ] : []),
     { key: "network", legendLabel: "Direction", title: "Network throughput", series: network },
     { key: "cpu", legendLabel: "Process", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },

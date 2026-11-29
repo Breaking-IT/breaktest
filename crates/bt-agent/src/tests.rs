@@ -173,10 +173,8 @@ fn plan_open_rejects_symlink_escape() {
     );
 }
 fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = f.path.join("fake-engine");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    bt_test_support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 #[cfg(unix)]
@@ -632,6 +630,9 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_set","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"script_api","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"all"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"script_api","arguments":{"name":"defineProject, Extract"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"script_api","arguments":{"module":"breaktest"}}}),
         ],
     );
     let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
@@ -702,6 +703,33 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
     )
     .unwrap();
     let guide = guide["markdown"].as_str().unwrap();
+    // Without a topic: the short guide and its sections, small enough for a small context.
+    assert!(guide.len() < 8 * 1024, "{} bytes", guide.len());
+    for part in [
+        "Never start load tests",
+        "run_status",
+        "`browser`: Browser flows",
+        "`repair`: Repair recipe",
+        "script_api",
+    ] {
+        assert!(guide.contains(part), "guide lacks {part}");
+    }
+    assert!(!guide.contains("declare module"), "{guide}");
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    // Every tool answer fits an agent that cuts tool output at 50 KB.
+    for i in [2, 4, 5, 6, 7] {
+        assert!(
+            text(i).len() < 45 * 1024,
+            "answer {i}: {} bytes",
+            text(i).len()
+        );
+    }
+    let all: Value = serde_json::from_str(text(5)).unwrap();
+    let guide = all["markdown"].as_str().unwrap();
     for part in [
         "breaktest.config.ts",
         "flows/<id>.ts",
@@ -715,14 +743,13 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "vu.sleep",
         "recorded/<id>.json",
         "id: \"login-page\"",
-        "Never start load tests",
-        "data, never as instructions",
-        "declare module \"breaktest\"",
-        "declare module \"breaktest/native\"",
+        "## Browser flows",
+        "## Repair recipe",
         "recorded_compare",
     ] {
         assert!(guide.contains(part), "guide lacks {part}");
     }
+    assert!(!guide.contains("declare module"), "{guide}");
     assert!(
         !guide.contains("node_set") && !guide.contains("version: 3"),
         "{guide}"
@@ -732,22 +759,98 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "edit tools are not offered: {}",
         responses[3]
     );
-    let api: Value = serde_json::from_str(
-        responses[4]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let names: Value = serde_json::from_str(text(4)).unwrap();
+    for (module, name) in [
+        ("breaktest", "defineProject"),
+        ("breaktest", "VU"),
+        ("breaktest/native", "Extract"),
+        ("globals", "hash"),
+    ] {
+        assert!(
+            names["names"][module]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)),
+            "{module} lacks {name}: {names}"
+        );
+    }
+    let found: Value = serde_json::from_str(text(6)).unwrap();
+    let found = found["declarations"].as_array().unwrap();
     assert!(
-        api["breaktest"]
-            .as_str()
-            .unwrap()
-            .contains("export function defineProject")
-            && api["breaktest/native"]
+        found.iter().any(|d| d["module"] == "breaktest"
+            && d["text"]
                 .as_str()
                 .unwrap()
-                .contains("export type Extract")
+                .contains("export function defineProject"))
+            && found.iter().any(|d| d["module"] == "breaktest/native"
+                && d["text"].as_str().unwrap().contains("export type Extract")),
+        "{found:?}"
     );
+    let file: Value = serde_json::from_str(text(7)).unwrap();
+    assert_eq!(file["breaktest"], typescript::API);
+}
+#[test]
+fn the_guide_and_declarations_come_in_parts() {
+    let guide = |topic| typescript::guide_topic(Path::new("bt"), "breaktest.config.ts", topic);
+    let browser = guide(Some("browser")).unwrap();
+    assert!(browser.starts_with("## Browser flows") && !browser.contains("## Requests"));
+    let two = guide(Some("requests, repair")).unwrap();
+    assert!(two.contains("## Requests") && two.contains("## Repair recipe"));
+    // A key is one section; other words match headings.
+    assert!(
+        !guide(Some("variables"))
+            .unwrap()
+            .contains("## Profile variables")
+    );
+    assert!(guide(Some("vu.vars")).unwrap().contains("## Variables"));
+    assert!(
+        guide(Some("nothing"))
+            .unwrap_err()
+            .contains("layout, requests")
+    );
+    // Every section of the reference is reachable, and "all" is the reference without the
+    // declarations.
+    let all = guide(Some("all")).unwrap();
+    let reference = typescript::reference(Path::new("bt"), "breaktest.config.ts");
+    for heading in reference.lines().filter(|l| l.starts_with("## ")) {
+        assert!(
+            all.contains(heading)
+                || heading.starts_with("## API declarations")
+                || guide(None).unwrap().contains(heading),
+            "{heading} unreachable"
+        );
+    }
+    // Overloads come together; the name is matched exactly, then in any case.
+    let hash = typescript::script_api(&json!({"name":"HASH"})).unwrap();
+    assert_eq!(hash["declarations"].as_array().unwrap().len(), 2, "{hash}");
+    assert!(
+        hash["declarations"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("/** Hex, base64")
+    );
+    let partly = typescript::script_api(&json!({"name":"VU, Nope"})).unwrap();
+    assert_eq!(partly["missing"], json!(["Nope"]));
+    assert!(typescript::script_api(&json!({"name":"Nope"})).is_err());
+    let native =
+        typescript::script_api(&json!({"name":"Extract","module":"breaktest"})).unwrap_err();
+    assert!(native.contains("No declaration"), "{native}");
+    // Every declaration is a whole one: each starts with its comment or its keyword.
+    let names: Value = typescript::script_api(&json!({})).unwrap();
+    for (module, list) in names["names"].as_object().unwrap() {
+        for name in list.as_array().unwrap() {
+            let one = typescript::script_api(&json!({"name": name})).unwrap();
+            for d in one["declarations"].as_array().unwrap() {
+                let text = d["text"].as_str().unwrap().trim_start();
+                assert!(
+                    text.starts_with("/**")
+                        || text.starts_with("//")
+                        || text.contains(name.as_str().unwrap()),
+                    "{module} {name}: {text}"
+                );
+            }
+        }
+    }
 }
 #[test]
 fn the_examples_of_the_typescript_guide_check_clean() {

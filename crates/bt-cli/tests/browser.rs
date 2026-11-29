@@ -177,6 +177,13 @@ fn site() -> HttpServer {
                 .header("Location", "/ads/banner.png"),
             ("GET", "/hop") => Response::ok("").status(302).header("Location", "/shop"),
             ("GET", "/broken") => html("<h1>Broken</h1>").status(500),
+            // A page that loads, with a subresource the server fails, one on a port nobody
+            // listens on (a network failure) and a fetch the page aborts at once.
+            ("GET", "/flaky") => html(
+                "<h1>Flaky</h1><img src=/server-error.png><img src=http://127.0.0.1:9/refused.png>\
+                 <script>const c = new AbortController(); fetch('/api/items', {signal: c.signal}).catch(() => {}); c.abort();</script>",
+            ),
+            ("GET", "/server-error.png") => Response::ok("no").status(500),
             // What the browser identifies as: a page with an image, a frame from another site
             // (`localhost`) and a fetch that reports what the page reads of itself.
             ("GET", "/id/page") => {
@@ -197,6 +204,38 @@ fn site() -> HttpServer {
             ("GET", "/id/frame") => html("<p>frame</p>"),
             ("GET", "/id/popup") => html("<p>popup</p>"),
             ("GET", "/id/fetch" | "/id/popup-fetch" | "/id/api") => Response::ok("ok"),
+            // Cross-origin fetches (`localhost`) that CORS refuses: an answer without
+            // Access-Control-Allow-Origin, a 403 without it, and a request whose preflight
+            // does not allow its header; one to a port nobody listens on; one to a made-up
+            // name the profile's `hosts` maps to this site, which allows it.
+            ("GET", "/cors") => {
+                let port = request
+                    .header("host")
+                    .and_then(|h| h.rsplit(':').next())
+                    .unwrap_or("80")
+                    .to_owned();
+                let closed = query.strip_prefix("closed=").unwrap_or("1");
+                html(&format!(
+                    "<h1>CORS</h1><script>\
+                     const t = (n, p) => p.then(r => r.text()).then(() => n + ':ok', () => n + ':failed');\
+                     console.error('page says', 42, {{a: 1}});\
+                     Promise.all([t('plain', fetch('http://localhost:{port}/cors/plain')),\
+                     t('denied', fetch('http://localhost:{port}/cors/denied')),\
+                     t('custom', fetch('http://localhost:{port}/cors/custom', {{headers: {{'X-Custom': '1'}}}})),\
+                     t('closed', fetch('http://127.0.0.1:{closed}/closed')),\
+                     t('mapped', fetch('http://shop.bt-test.invalid:{port}/cors/mapped'))])\
+                     .then(r => {{ console.warn('done', r.join(' ')); document.title = r.join(' '); }});</script>"
+                ))
+            }
+            ("OPTIONS", "/cors/custom") => Response::ok("")
+                .status(204)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Access-Control-Allow-Headers", "x-other"),
+            ("GET", "/cors/plain" | "/cors/custom") => Response::ok("no CORS headers"),
+            ("GET", "/cors/denied") => Response::ok("denied").status(403),
+            ("GET", "/cors/mapped") => {
+                Response::ok("mapped").header("Access-Control-Allow-Origin", "*")
+            }
             _ => Response::ok("not here").status(404),
         }
     })
@@ -388,7 +427,6 @@ fn a_viewport_option_is_checked_and_says_when_it_has_no_effect() {
 #[cfg(unix)]
 #[test]
 fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
-    use std::os::unix::fs::PermissionsExt;
     let site = HttpServer::ok();
     let dir = TestDir::new("browser-preflight-node");
     let plan = project(
@@ -438,8 +476,7 @@ fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
         "{stderr}"
     );
     let old = dir.join("old-node");
-    std::fs::write(&old, "#!/bin/sh\necho v16.0.0\n").unwrap();
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bt_test_support::write_script(&old, "#!/bin/sh\necho v16.0.0\n");
     let stderr = validate(&[("BT_NODE", &old)], &[]);
     assert!(
         stderr.contains("too old") && stderr.contains(">=18"),
@@ -1115,12 +1152,12 @@ fn every_request_the_browser_sends_is_a_request_sample() {
     assert_eq!(count("GET /pixel.png"), Some((1, 0)), "{rows:?}");
     assert_eq!(count("GET /api/items"), Some((2, 0)), "{rows:?}");
     assert_eq!(count("GET /hop"), Some((1, 0)), "{rows:?}");
-    // A missing image fails its sample, not its transaction; a 500 document fails both.
+    // A missing image and a 500 document fail their samples, not their transactions.
     assert_eq!(count("GET /nope.png"), Some((2, 2)), "{rows:?}");
     assert_eq!(count("GET /broken"), Some((1, 1)), "{rows:?}");
     assert_eq!(row(&summary, "Shop"), (1, 0), "{}", describe(&output));
     assert_eq!(row(&summary, "Again"), (1, 0), "{}", describe(&output));
-    assert_eq!(row(&summary, "Broken"), (1, 1), "{}", describe(&output));
+    assert_eq!(row(&summary, "Broken"), (1, 0), "{}", describe(&output));
 
     // capture: false records the transactions only.
     let quiet = project(&dir, &site, SHOP, "{ flow: main, loops: 1 }");
@@ -1272,6 +1309,37 @@ fn validation_shows_each_browser_request_with_its_exchange_and_phases() {
     );
     assert_eq!(find("GET /hop", "Again")["status"], 302);
     assert_eq!(find("GET /shop", "Again")["status"], 200);
+    // Which request each is and what sent it: the redirect's hops apart, the stylesheet by
+    // its document, the fetch by its script; the flow's navigation by nothing on the page.
+    let document = find("GET /shop", "Shop");
+    let url = document["url"].as_str().unwrap();
+    assert!(document.get("initiator").is_none(), "{document:#}");
+    assert_eq!(
+        css["initiator"],
+        serde_json::json!({"type": "parser", "url": url})
+    );
+    let fetch = find("GET /api/items", "Shop");
+    assert_eq!(fetch["initiator"]["type"], "script", "{fetch:#}");
+    assert!(
+        fetch["initiator"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/shop.js"),
+        "{fetch:#}"
+    );
+    let (hop, landed) = (find("GET /hop", "Again"), find("GET /shop", "Again"));
+    assert_eq!(landed["redirectedFrom"], hop["requestId"]);
+    assert_eq!(
+        landed["requestId"],
+        format!("{}:1", hop["requestId"].as_str().unwrap())
+    );
+    let mut ids: Vec<&str> = samples
+        .iter()
+        .map(|s| s["requestId"].as_str().expect("a request id"))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), samples.len(), "{}", describe(&output));
     let missing = find("GET /nope.png", "Shop");
     assert_eq!(
         (missing["ok"].as_bool(), missing["status"].as_u64()),
@@ -1279,7 +1347,9 @@ fn validation_shows_each_browser_request_with_its_exchange_and_phases() {
     );
     assert_eq!(find("GET /broken", "Broken")["ok"], false);
     assert_eq!(tx("Shop")["ok"], true);
-    assert_eq!(tx("Broken")["ok"], false);
+    // Failed requests of the browser fail neither their transactions nor the validation.
+    assert_eq!(tx("Broken")["ok"], true);
+    assert!(output.status.success(), "{}", describe(&output));
     // The second visit's cacheable files came from the memory cache: no requests, so no
     // samples, in a validation as in a run.
     for name in ["GET /shop.css", "GET /shop.js", "GET /pixel.png"] {
@@ -1478,6 +1548,31 @@ fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
         "browser_screenshots {columns:?}: hash {hash}, {} base64 bytes",
         data.len()
     );
+    // What Studio's error list reads of it: the transaction, its message and its screenshot.
+    let root = bt_results::directory(&plan);
+    let id = bt_results::list(&root).unwrap()[0].id().to_owned();
+    let listed = bt_results::window_errors(&root, &id, [0.0, 3600.0], &[]).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:#?}");
+    let listed = &listed[0];
+    assert_eq!(
+        (&listed["kind"], &listed["name"], &listed["ms"]),
+        (
+            &Value::from("transaction"),
+            &Value::from("Home"),
+            &Value::Null
+        ),
+        "{listed:#}"
+    );
+    assert_eq!(listed["error"], message);
+    assert_eq!(listed["errorType"], "Timeout", "{listed:#}");
+    assert_eq!(listed["screenshotHash"], hash);
+    let shown = bt_results::screenshot(&root, &id, hash, listed["atUs"].as_i64().unwrap())
+        .unwrap()
+        .expect("the screenshot");
+    assert_eq!(
+        (shown["mimeType"].as_str(), shown["base64"].as_str()),
+        (Some("image/png"), Some(data))
+    );
     use base64::Engine;
     let image = base64::engine::general_purpose::STANDARD
         .decode(data)
@@ -1619,6 +1714,80 @@ fn validation_events_carry_a_screenshot_of_each_browser_transaction() {
         with_screenshot >= 1200.0,
         "the screenshot did not wait: {with_screenshot} ms"
     );
+}
+
+/// A browser flow fails only by what it throws: a page whose subresources fail passes its
+/// transaction and the validation, its failed requests shown with their true status; a locator
+/// that finds nothing fails its transaction, with a screenshot.
+#[test]
+fn a_browser_flow_fails_on_its_checks_not_on_failed_requests() {
+    if !browser_installed("a_browser_flow_fails_on_its_checks_not_on_failed_requests") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-failed-requests");
+    let open = r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => {
+    await page.goto('/flaky', { waitUntil: 'load' });
+    await page.getByRole('heading', { name: 'Flaky' }).waitFor();
+  });"#;
+    let plan = project(&dir, &site, open, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let sample = |events: &[Value], name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    let failed = sample(&events, "GET /server-error.png");
+    assert_eq!(
+        (failed["ok"].as_bool(), failed["status"].as_u64()),
+        (Some(false), Some(500))
+    );
+    assert_eq!(failed["transaction"], "Open");
+    let refused = sample(&events, "GET 127.0.0.1:9/refused.png");
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("net::ERR_"),
+        "{refused:#}"
+    );
+    // The aborted fetch is no failure: no sample, or (when its answer beat the abort) a
+    // successful one.
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["name"] == "GET /api/items")
+            .all(|e| e["ok"] == true),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(sample(&events, "Open")["ok"], true);
+    let summary = summary(&output);
+    assert_eq!(summary["errors"], summary["browserErrors"], "{summary:#}");
+    assert_eq!(summary["scriptErrors"], 0);
+
+    // A check the page does not pass fails its transaction and the validation.
+    let missing = format!(
+        "{open}\n  await vu.transaction('Missing', () => page.locator('#nowhere').click({{ timeout: 500 }}));"
+    );
+    let plan = project(&dir, &site, &missing, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(!output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    assert_eq!(sample(&events, "Open")["ok"], true);
+    let event = sample(&events, "Missing");
+    assert_eq!(event["ok"], false);
+    assert!(
+        event["error"].as_str().unwrap_or("").contains("#nowhere"),
+        "{event:#}"
+    );
+    assert_eq!(event["screenshot"]["mimeType"], "image/jpeg", "{event:#}");
 }
 
 #[test]
@@ -1788,10 +1957,10 @@ fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
         e["type"] == "summary"
     }));
     assert!(paused.elapsed() >= Duration::from_millis(1500));
-    // The shop's missing image fails its request, and so the validation.
+    // The shop's missing image fails its request only: the validation passes.
     let status = child.wait().unwrap();
     let log = std::fs::read_to_string(plan.with_file_name("stderr.txt")).unwrap_or_default();
-    assert_eq!(status.code(), Some(1), "{log}");
+    assert_eq!(status.code(), Some(0), "{log}");
     let all: Vec<&Value> = before.iter().chain(&held).chain(&rest).collect();
     let tx = |name: &str| {
         *all.iter()
@@ -1987,8 +2156,9 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
     let output = run(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     let summary = summary(&output);
+    // Named after their transaction: `Open › FCP`.
     let one = |name: &str, tx: &str| {
-        let found = rows_of(&summary, "custom", name);
+        let found = rows_of(&summary, "custom", &format!("{tx} › {name}"));
         let row = found
             .iter()
             .find(|r| r.0 == tx)
@@ -2008,7 +2178,7 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
     // The next page load: its own metrics, under its own transaction; no interaction on it.
     one("FCP", "Next");
     one("CLS", "Next");
-    assert!(rows_of(&summary, "custom", "INP").len() == 1);
+    assert!(rows_of(&summary, "custom", "Next › INP").is_empty());
     // None of them is a request: the requests are the two documents.
     let requests: u64 = summary["rows"]
         .as_array()
@@ -2032,16 +2202,18 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
         .iter()
         .find(|e| {
             e["kind"] == "custom"
-                && e["name"] == "CLS"
+                && e["name"] == "Open › CLS"
                 && e["transactionId"] == open["transactionId"]
         })
         .unwrap_or_else(|| panic!("{}", describe(&output)));
     assert_eq!(cls["pageMetric"]["unit"], "score");
+    assert_eq!(cls["pageMetric"]["metric"], "CLS");
+    assert_eq!(cls["pageMetric"]["page"], "/metrics");
     let score = cls["pageMetric"]["value"].as_f64().unwrap();
     assert!(score > 0.0 && score < 1.0, "{score}");
     let lcp = events
         .iter()
-        .find(|e| e["kind"] == "custom" && e["name"] == "LCP")
+        .find(|e| e["kind"] == "custom" && e["name"] == "Open › LCP")
         .unwrap();
     assert!(lcp["pageMetric"]["element"].is_string(), "{lcp}");
 }
@@ -2078,8 +2250,9 @@ fn many_users_page_metrics_are_accepted_by_the_results_store() {
     let summary = summary(&output);
     assert_eq!(row(&summary, "Open"), (80, 0), "{}", describe(&output));
     assert_eq!(
-        rows_of(&summary, "custom", "LCP")
+        ["Open › LCP", "Next › LCP"]
             .iter()
+            .flat_map(|name| rows_of(&summary, "custom", name))
             .map(|r| r.1)
             .sum::<u64>(),
         160
@@ -2648,7 +2821,12 @@ fn the_agent_report_shows_the_error_page_a_browser_step_landed_on() {
         .find(|e| e["kind"] == "transaction")
         .unwrap_or_else(|| panic!("{report}"));
     assert_eq!(step["name"], "Account");
-    assert!(step["error"].as_str().unwrap().contains("403"), "{step}");
+    // The step fails by its check, not by the 403 of its page, which is listed apart.
+    assert!(
+        step["error"].as_str().unwrap().contains("Password"),
+        "{step}"
+    );
+    assert_eq!(document["browser"], true, "{report}");
     assert!(
         step["page"]["url"].as_str().unwrap().ends_with("/denied"),
         "{step}"
@@ -3029,4 +3207,635 @@ fn browser_status_is_ready_with_an_external_endpoint_and_nothing_installed() {
     let (ok, value) = status(None);
     assert!(!ok, "{value:#}");
     assert!(value["endpoint"].is_null(), "{value:#}");
+}
+
+/// Runs use `BT_BROWSER_ENDPOINT` when it is set, so a value the engine refuses is not ready
+/// with everything installed here either: a run would not start.
+#[test]
+fn browser_status_is_not_ready_with_an_unusable_endpoint_and_a_browser_installed() {
+    if !browser_installed(
+        "browser_status_is_not_ready_with_an_unusable_endpoint_and_a_browser_installed",
+    ) {
+        return;
+    }
+    let status = |endpoint: Option<&str>| {
+        let mut command = bt();
+        command
+            .args(["browser", "status", "--no-probe", "--format", "json"])
+            .env_remove("BT_BROWSER_ENDPOINT");
+        if let Some(endpoint) = endpoint {
+            command.env("BT_BROWSER_ENDPOINT", endpoint);
+        }
+        let out = command.output().unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.success(), value)
+    };
+    let (ok, value) = status(None);
+    assert!(ok, "{value:#}");
+    assert_eq!(value["ready"], true, "{value:#}");
+    let (ok, value) = status(Some("http://invalid.example"));
+    assert!(!ok, "{value:#}");
+    assert_eq!(value["ready"], false, "{value:#}");
+    assert!(value["endpoint"]["error"].is_string(), "{value:#}");
+    // What is installed is still reported as it is.
+    assert!(value["missing"].is_null(), "{value:#}");
+}
+
+#[test]
+fn a_refused_request_names_its_cause_and_the_console_explains_it() {
+    if !browser_installed("a_refused_request_names_its_cause_and_the_console_explains_it") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-cors");
+    // A port nobody listens on.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            "const page = await vu.page();\nawait vu.transaction('CORS', async () => {{\n  await page.goto('/cors?closed={closed}');\n  await page.waitForFunction(() => document.title.includes('mapped'));\n}});\nconst title = await page.title();\nif (!title.includes('mapped:ok')) throw new Error(title);"
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let config = std::fs::read_to_string(&plan).unwrap().replace(
+        "http: {",
+        "http: { hosts: { 'shop.bt-test.invalid': '127.0.0.1' }, dnsFamily: 'ipv4',",
+    );
+    std::fs::write(&plan, config).unwrap();
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    // dnsFamily is not followed by the browser, and says so.
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("`dnsFamily` applies to protocol requests only")
+            || String::from_utf8_lossy(&output.stdout)
+                .contains("`dnsFamily` applies to protocol requests only"),
+        "{}",
+        describe(&output)
+    );
+    let events = lines(&output);
+    let request = |path: &str| {
+        events
+            .iter()
+            .find(|e| {
+                e["type"] == "sample"
+                    && e["kind"] == "request"
+                    && e["url"].as_str().is_some_and(|u| u.ends_with(path))
+                    && e["name"].as_str().is_some_and(|n| n.starts_with("GET"))
+            })
+            .unwrap_or_else(|| panic!("no request {path}: {}", describe(&output)))
+    };
+    let error = |path: &str| {
+        request(path)["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        error("/cors/plain"),
+        "net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response has no Access-Control-Allow-Origin header"
+    );
+    // The refused response's status and headers are kept.
+    let denied = request("/cors/denied");
+    assert_eq!(denied["status"], 403, "{denied:#}");
+    assert!(error("/cors/denied").contains("CORS: MissingAllowOriginHeader"));
+    assert_eq!(
+        error("/cors/custom"),
+        "net::ERR_FAILED · CORS: HeaderDisallowedByPreflightResponse (x-custom): the preflight does not allow this request header (Access-Control-Allow-Headers) · preflight OPTIONS 204"
+    );
+    // The preflight names the request it was sent for.
+    let preflight = events
+        .iter()
+        .find(|e| {
+            e["type"] == "sample"
+                && e["name"].as_str().is_some_and(|n| n.starts_with("OPTIONS"))
+                && e["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("/cors/custom"))
+        })
+        .unwrap_or_else(|| panic!("no preflight: {}", describe(&output)));
+    assert_eq!(
+        preflight["initiator"],
+        serde_json::json!({"type": "preflight", "requestId": request("/cors/custom")["requestId"]}),
+        "{preflight:#}"
+    );
+    assert_eq!(
+        error("/closed"),
+        format!("net::ERR_CONNECTION_REFUSED · no connection to 127.0.0.1:{closed} (IPv4)")
+    );
+    // `hosts` maps the made-up name for the browser too.
+    let mapped = request("/cors/mapped");
+    assert_eq!(mapped["ok"], true, "{mapped:#}");
+    // The console: the page's own message, and Chromium's explanation of each refusal, in the
+    // transaction they came in.
+    let console: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "browserConsole")
+        .collect();
+    let tx = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == "CORS")
+        .unwrap();
+    let said = |level: &str, text: &str| {
+        console.iter().any(|e| {
+            e["level"] == level
+                && e["transactionId"] == tx["transactionId"]
+                && e["text"].as_str().unwrap().contains(text)
+                && e["startMs"].is_number()
+        })
+    };
+    assert!(said("error", "page says 42 {a: 1}"), "{console:#?}");
+    assert!(said("warning", "done plain:failed"), "{console:#?}");
+    assert!(
+        said(
+            "error",
+            "has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present"
+        ),
+        "{console:#?}"
+    );
+    assert!(
+        said(
+            "error",
+            "Request header field x-custom is not allowed by Access-Control-Allow-Headers in preflight response"
+        ),
+        "{console:#?}"
+    );
+    assert!(
+        said(
+            "error",
+            "Failed to load resource: net::ERR_CONNECTION_REFUSED"
+        ),
+        "{console:#?}"
+    );
+    for line in &console {
+        eprintln!(
+            "console: {} {} {}",
+            line["level"], line["source"], line["text"]
+        );
+    }
+    for path in ["/cors/plain", "/cors/denied", "/cors/custom", "/closed"] {
+        eprintln!("error {path}: {}", error(path));
+    }
+
+    // A run records the same errors, grouped by their cause, not their URL.
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    let plain = summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["name"]
+                .as_str()
+                .is_some_and(|n| n.ends_with("/cors/plain"))
+        })
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    assert_eq!(plain["errors"], 1, "{plain:#}");
+}
+
+/// A browser flow with a profile variable, a secret, a pause and a request the page sends
+/// between its transactions.
+const SAVED: &str = r#"  const page = await vu.page();
+  await vu.transaction('Shop', async () => {
+    await page.goto('/shop');
+    await page.waitForFunction(() => document.title === 'items');
+  });
+  await page.evaluate(() => fetch('/api/items').then(r => r.text()));
+  await vu.sleep('3s');
+  await vu.transaction('Sign in', async () => {
+    await page.goto(`/login?u=${vu.vars.account}`);
+    await page.evaluate((user) => fetch('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'user=' + user,
+    }).then(r => r.text()), vu.secret('LOGIN'));
+  });"#;
+
+#[test]
+fn a_browser_validation_saved_as_an_http_flow_sends_what_the_browser_sent() {
+    if !browser_installed("a_browser_validation_saved_as_an_http_flow_sends_what_the_browser_sent")
+    {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-saved-http");
+    let plan = project(&dir, &site, SAVED, "{ flow: main, loops: 1 }");
+    let config = std::fs::read_to_string(&plan)
+        .unwrap()
+        .replace(
+            "name: 'Browser test',",
+            "name: 'Browser test', secrets: ['LOGIN'],",
+        )
+        .replace(
+            "default: true,",
+            "default: true, variables: { account: 'anna-account-1' },",
+        );
+    std::fs::write(&plan, config).unwrap();
+    let secret = "s3cret-user-77";
+    let binding = format!("LOGIN={secret}");
+
+    let output = validate(&plan, &["--secret", &binding]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let sent = |requests: Vec<Request>| {
+        let mut sent: Vec<String> = requests
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.target))
+            .filter(|r| !r.ends_with("/favicon.ico"))
+            .collect();
+        sent.sort();
+        sent
+    };
+    let by_browser = sent(site.take_requests());
+    assert!(
+        by_browser.contains(&"POST /api/login".to_owned()),
+        "{by_browser:?}"
+    );
+
+    // The validation as a HAR: the secret is not in it.
+    let har = bt_import::validation::har(&lines(&output), None).unwrap();
+    let text = serde_json::to_string_pretty(&har).unwrap();
+    assert!(!text.contains(secret), "the secret is in the HAR");
+    let file = dir.join("validation.har");
+    std::fs::write(&file, text).unwrap();
+    let imported = bt()
+        .arg("import-har")
+        .arg(&file)
+        .arg("--into")
+        .arg(&plan)
+        .args(["--flow", "main-http"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{}", describe(&imported));
+
+    let flow = std::fs::read_to_string(dir.join("flows/main-http.ts")).unwrap();
+    assert!(
+        flow.starts_with("// Imported from a browser validation of flow main."),
+        "{flow}"
+    );
+    assert!(!flow.contains(secret), "{flow}");
+    assert!(flow.contains(r#"vu.secret("LOGIN")"#), "{flow}");
+    assert!(flow.contains("vu.vars.account"), "{flow}");
+    assert!(!flow.contains("anna-account-1"), "{flow}");
+    for transaction in ["Shop", "Sign in"] {
+        assert!(
+            flow.contains(&format!("vu.transaction(\"{transaction}\"")),
+            "{flow}"
+        );
+    }
+    // The page's fetch between the transactions is in the one before it, under a comment.
+    let outside = flow
+        .find("// Captured outside a transaction: the browser sent the following requests after \"Shop\" ended.")
+        .unwrap_or_else(|| panic!("{flow}"));
+    assert!(
+        outside < flow.find("vu.transaction(\"Sign in\"").unwrap(),
+        "{flow}"
+    );
+    // The document goes alone; what it names comes after it, the requests that were under way
+    // together in parallel (which of them were depends on how fast each one was).
+    let document = flow.find(r#"vu.get("/shop""#).unwrap();
+    let parallel = flow
+        .find("vu.parallel([")
+        .unwrap_or_else(|| panic!("{flow}"));
+    assert!(document < parallel, "{flow}");
+    assert!(document < flow.find("/shop.css").unwrap(), "{flow}");
+    assert!(flow[parallel..].contains("/pixel.png"), "{flow}");
+    // The pause the flow asked for, which the validation skipped.
+    assert!(flow.contains("vu.sleep("), "{flow}");
+    for recorded in std::fs::read_dir(dir.join("recorded")).unwrap() {
+        let recorded = std::fs::read(recorded.unwrap().path()).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&recorded).contains(secret),
+            "the secret is in the recorded store"
+        );
+    }
+
+    // The HTTP flow, in the test the import added for it, sends what the browser sent, the
+    // secret included.
+    let output = validate(&plan, &["--test", "main-http", "--secret", &binding]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let requests = site.take_requests();
+    let login = requests
+        .iter()
+        .find(|r| r.target == "/api/login")
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    assert_eq!(login.body_text(), format!("user={secret}"));
+    assert_eq!(sent(requests), by_browser, "{flow}");
+}
+
+/// SHA-1 of `data`, for a WebSocket handshake's `Sec-WebSocket-Accept`.
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in message.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 20];
+    for (i, x) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
+}
+
+/// A WebSocket server on its own port that answers each text message with `echo: <it>`.
+fn echo_server() -> u16 {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                let key = text
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("sec-websocket-key")
+                            .then(|| v.trim().to_owned())
+                    })
+                    .unwrap_or_default();
+                let accept = {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.encode(sha1(
+                        format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+                    ))
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                loop {
+                    let mut head = [0u8; 2];
+                    if stream.read_exact(&mut head).is_err() {
+                        return;
+                    }
+                    let opcode = head[0] & 0x0f;
+                    let mut len = u64::from(head[1] & 0x7f);
+                    if len == 126 {
+                        let mut b = [0u8; 2];
+                        stream.read_exact(&mut b).unwrap();
+                        len = u64::from(u16::from_be_bytes(b));
+                    } else if len == 127 {
+                        let mut b = [0u8; 8];
+                        stream.read_exact(&mut b).unwrap();
+                        len = u64::from_be_bytes(b);
+                    }
+                    let mut mask = [0u8; 4];
+                    if head[1] & 0x80 != 0 {
+                        stream.read_exact(&mut mask).unwrap();
+                    }
+                    let mut payload = vec![0u8; len as usize];
+                    stream.read_exact(&mut payload).unwrap();
+                    for (i, b) in payload.iter_mut().enumerate() {
+                        *b ^= mask[i % 4];
+                    }
+                    match opcode {
+                        1 => {
+                            let reply = [b"echo: ".as_slice(), &payload].concat();
+                            let mut frame = vec![0x81, reply.len() as u8];
+                            frame.extend_from_slice(&reply);
+                            let _ = stream.write_all(&frame);
+                        }
+                        8 => {
+                            let _ = stream.write_all(&[0x88, 0]);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent() {
+    if !browser_installed("a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent")
+    {
+        return;
+    }
+    let port = echo_server();
+    // A page that sets a cookie by script beside the one of its response.
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/chat" => html("<script>document.cookie = 'theme=dark; path=/';</script><h1>Chat</h1>")
+            .header("Set-Cookie", "sid=abc; Path=/; HttpOnly"),
+        _ => Response::ok("pong"),
+    });
+    let dir = TestDir::new("browser-websocket");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            "const page = await vu.page();\n\
+             await vu.transaction('Open', () => page.goto('/chat'));\n\
+             await vu.transaction('Talk', async () => {{\n\
+               const got = await page.evaluate(() => new Promise((resolve, reject) => {{\n\
+                 const ws = new WebSocket('ws://127.0.0.1:{port}/echo');\n\
+                 ws.onopen = () => ws.send('hello');\n\
+                 ws.onmessage = m => {{ ws.close(); resolve(m.data); }};\n\
+                 ws.onerror = () => reject(new Error('socket failed'));\n\
+               }}));\n\
+               if (got !== 'echo: hello') throw new Error(got);\n\
+               await page.evaluate(() => fetch('/ping').then(r => r.text()));\n\
+             }});"
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let find = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    let talk = find("Talk")["transactionId"].clone();
+    let name = format!("GET 127.0.0.1:{port}/echo");
+    let handshake = find(&name);
+    assert_eq!(handshake["resourceType"], "websocket", "{handshake:#}");
+    assert_eq!(handshake["status"], 101);
+    assert_eq!(handshake["ok"], true);
+    assert_eq!(handshake["url"], format!("ws://127.0.0.1:{port}/echo"));
+    assert_eq!(handshake["transactionId"], talk);
+    assert_eq!(handshake["initiator"]["type"], "script", "{handshake:#}");
+    assert!(
+        handshake["requestHeaders"]
+            .as_str()
+            .unwrap()
+            .contains("Sec-WebSocket-Key: "),
+        "{handshake:#}"
+    );
+    assert!(
+        handshake["responseHeaders"]
+            .as_str()
+            .unwrap()
+            .starts_with("HTTP/1.1 101 Switching Protocols\n"),
+        "{handshake:#}"
+    );
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "webSocketFrame")
+        .collect();
+    let shown: Vec<(&str, &str)> = frames
+        .iter()
+        .map(|f| {
+            (
+                f["direction"].as_str().unwrap(),
+                f["data"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [("sent", "hello"), ("received", "echo: hello")],
+        "{}",
+        describe(&output)
+    );
+    for frame in &frames {
+        assert_eq!(frame["requestId"], handshake["requestId"]);
+        assert_eq!(frame["opcode"], 1);
+        assert_eq!(frame["transactionId"], talk);
+        assert!(frame["startMs"].as_f64().unwrap() >= handshake["startMs"].as_f64().unwrap());
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "webSocketClosed" && e["requestId"] == handshake["requestId"]),
+        "{}",
+        describe(&output)
+    );
+    // The cookie of the response and the one the page set.
+    let mut cookies: Vec<(String, bool)> = find("GET /ping")["cookies"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", describe(&output)))
+        .iter()
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap().to_owned(),
+                c["httpOnly"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    cookies.sort();
+    assert_eq!(
+        cookies,
+        [("sid".to_owned(), true), ("theme".to_owned(), false)]
+    );
+    assert!(find("GET /chat").get("cookies").is_none());
+
+    // Saved as an HTTP flow: the socket is opened and written to, and the cookie the page's
+    // script set is set on the user, so the request after it sends both cookies.
+    let har = bt_import::validation::har(&events, None).unwrap();
+    let file = dir.join("validation.har");
+    std::fs::write(&file, serde_json::to_string(&har).unwrap()).unwrap();
+    let imported = bt()
+        .arg("import-har")
+        .arg(&file)
+        .arg("--into")
+        .arg(&plan)
+        .args(["--flow", "main-http"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{}", describe(&imported));
+    let flow = std::fs::read_to_string(dir.join("flows/main-http.ts")).unwrap();
+    let at = |text: &str| {
+        flow.find(text)
+            .unwrap_or_else(|| panic!("no {text}:\n{flow}"))
+    };
+    let talk = at("vu.transaction(\"Talk\"");
+    assert!(
+        talk < at(&format!("url: \"ws://127.0.0.1:{port}/echo\"")),
+        "{flow}"
+    );
+    assert!(
+        at("await vu.wsConnect(") < at("payload: \"hello\""),
+        "{flow}"
+    );
+    assert!(at("payload: \"hello\"") < at("await vu.wsClose("), "{flow}");
+    assert!(
+        at("// Set by the page's script in the browser, not by a response.")
+            < at("cookies.set({ name: \"theme\", value: \"dark\""),
+        "{flow}"
+    );
+    assert!(!flow.contains("name: \"sid\""), "{flow}");
+    let recorded: String = std::fs::read_dir(dir.join("recorded"))
+        .unwrap()
+        .map(|file| {
+            String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap()).into_owned()
+        })
+        .collect();
+    assert!(
+        recorded.contains("hello") && recorded.contains("echo: hello"),
+        "the recorded store has the messages of both directions"
+    );
+
+    site.take_requests();
+    let output = validate(&plan, &["--test", "main-http"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let replayed = lines(&output);
+    assert!(
+        replayed
+            .iter()
+            .any(|e| e["type"] == "sample" && e["status"] == 101 && e["ok"] == true),
+        "{}",
+        describe(&output)
+    );
+    let requests = site.take_requests();
+    let ping = requests
+        .iter()
+        .find(|r| r.target == "/ping")
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    let mut sent: Vec<&str> = ping.header("cookie").unwrap_or("").split("; ").collect();
+    sent.sort();
+    assert_eq!(sent, ["sid=abc", "theme=dark"], "{flow}");
 }

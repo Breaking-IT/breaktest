@@ -78,6 +78,8 @@ impl Default for UserState {
 pub enum Stop {
     Iteration,
     User,
+    /// A data file with `onEnd: "stopUser"` ran out: the user stops, and with it its slot.
+    DataEnd,
     Test,
 }
 
@@ -264,9 +266,10 @@ impl Engine {
                 native!("__browserTxMark", flow::browser_tx_mark_callback);
                 native!("__browserShots", flow::browser_shots_callback);
                 native!("__browserTxEnd", flow::browser_tx_end_callback);
-                native!("__browserHold", flow::browser_hold_callback);
                 native!("__browserMark", flow::browser_mark_callback);
                 native!("__browserMetrics", flow::browser_metrics_callback);
+                native!("__browserConsole", flow::browser_console_callback);
+                native!("__browserSocket", flow::browser_socket_callback);
             }
             let context = v8::Context::new(
                 scope,

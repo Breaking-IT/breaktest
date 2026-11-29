@@ -230,7 +230,6 @@ mod node_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn finder_launch_discovers_and_runs_shell_installed_agent() {
@@ -259,8 +258,7 @@ mod tests {
             ),
         ] {
             let file = bin.join(name);
-            std::fs::write(&file, script).unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bt_test_support::write_script(&file, script);
         }
         let status = Command::new(std::env::current_exe().unwrap())
             .arg("finder_launch_discovers_and_runs_shell_installed_agent")

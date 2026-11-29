@@ -39,12 +39,15 @@ export function usesBrowser(use: BrowserUse | null | undefined, run: { validate:
   return target === "" || target.startsWith("all-") ? true : use.flows.includes(target);
 }
 
-/** What is missing: support itself (headless runs fail), only full Chromium (headed runs fail), or nothing. */
-export type Need = "none" | "support" | "chromium";
+/** What is missing: support itself (headless runs fail), only full Chromium (headed runs fail),
+ * usable browser servers (`BT_BROWSER_ENDPOINT` is set to a value the engine refuses, which no
+ * install mends), or nothing. */
+export type Need = "none" | "support" | "chromium" | "endpoint";
 /** Runs use browser servers elsewhere: nothing needs installing here, and Show browser has no effect. */
 export const external = (status: BrowserStatus | null | undefined) => !!status?.endpoint && !status.endpoint.error && (status.endpoint.count ?? 0) > 0;
 export function need(status: BrowserStatus, headed: boolean): Need {
   if (external(status)) return "none";
+  if (status.endpoint?.error) return "endpoint";
   if (!status.ready) return "support";
   return headed && status.missingHeaded ? "chromium" : "none";
 }
@@ -147,7 +150,7 @@ export const installCommand = (choice: Choice) => choice === "headless" ? "bt br
 /** What the notice says is missing. */
 export function headline(state: SupportState): string {
   switch (state.phase) {
-    case "missing": return state.need === "chromium" ? "Show browser needs full Chromium, which is not installed" : "Browser support is not installed";
+    case "missing": return state.need === "chromium" ? "Show browser needs full Chromium, which is not installed" : state.need === "endpoint" ? "The browser servers of BT_BROWSER_ENDPOINT are not usable" : "Browser support is not installed";
     case "installing": return state.choice === "chromium" ? "Installing browser support with full Chromium…" : "Installing browser support…";
     case "installed": return "Browser support is installed";
     case "failed": return "Browser support could not be installed";

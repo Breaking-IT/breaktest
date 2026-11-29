@@ -254,8 +254,8 @@ available) → a Playwright wait (`locator.waitFor()`, `page.waitForURL`) or
 plan_open, plan_check, plan_outline, validate {flow?, test?, parallel?, wait?, profile?, params?, timeoutSeconds?},
 run_status {source?}, run_events {transaction?, failedOnly?, ...}, run_event {index}, run_log {level?},
 run_stop, response_search, recorded_compare, recorded_get,
-correlation_suggest (rule matches with the extractor to add), script_api (the declarations
-again), guide.
+correlation_suggest (rule matches with the extractor to add), script_api (the declarations:
+their names, by `name` or a whole `module`), guide {topic?}.
 
 ## API declarations (`breaktest`, then `breaktest/native`)
 "#;
@@ -272,6 +272,257 @@ pub fn reference(exe: &Path, config: &str) -> String {
         "{}{REFERENCE}```ts\n{API}\n```\n\n```ts\n{NATIVE}\n```\n",
         guide(exe, config)
     )
+}
+/// The guide's sections after the short guide, by topic: its key, heading and what it holds.
+const TOPICS: &[(&str, &str, &str)] = &[
+    (
+        "layout",
+        "Project layout",
+        "files and imports, a full breaktest.config.ts and HTTP flow",
+    ),
+    (
+        "requests",
+        "Requests",
+        "request options, extractors, checks, after(), preflight",
+    ),
+    (
+        "variables",
+        "Variables",
+        "vu.vars: profile, CSV and extracted values, lists, secrets",
+    ),
+    (
+        "control",
+        "Control flow",
+        "transactions, parallel, sleep, retry, onError, csv()",
+    ),
+    (
+        "profile",
+        "Profile variables",
+        "where profile variables live, env() and params",
+    ),
+    (
+        "browser",
+        "Browser flows",
+        "Playwright page, what is recorded, browser settings, converting k6 and Playwright",
+    ),
+    (
+        "repair",
+        "Repair recipe",
+        "fixing a recorded flow: compare, correlate, validate again",
+    ),
+    ("tools", "Tools", "this server's tools"),
+];
+/// The reference's sections (without the declarations' heading), each with its heading.
+fn sections() -> impl Iterator<Item = &'static str> {
+    REFERENCE
+        .split("\n## ")
+        .skip(1)
+        .filter(|s| !s.starts_with("API declarations"))
+}
+/// The `guide` tool. Without a topic: the short guide and the list of sections; with topics
+/// (comma-separated keys or heading words), those sections; `all` every section. The
+/// declarations are `script_api`'s, so a small context takes what it needs in pieces.
+pub fn guide_topic(exe: &Path, config: &str, topic: Option<&str>) -> Result<String> {
+    let Some(topic) = topic.map(str::trim).filter(|t| !t.is_empty()) else {
+        let mut out = guide(exe, config);
+        out.push_str(
+            "\n## More in this guide\nCall guide again with `topic` for the sections the task needs (comma-separated; \"all\" for every section, about 13 KB):\n",
+        );
+        for (key, heading, about) in TOPICS {
+            out.push_str(&format!("- `{key}`: {heading}: {about}\n"));
+        }
+        out.push_str("The API declarations are script_api's: without arguments the declared names, `name` for those declarations, `module` for a whole file.\n");
+        return Ok(out);
+    };
+    let mut out = String::new();
+    for wanted in topic.split(',').map(|t| t.trim().to_lowercase()) {
+        if wanted.is_empty() {
+            continue;
+        }
+        let heading = |section: &str| section.lines().next().unwrap_or("").to_lowercase();
+        // A key names one section; other words any heading that contains them.
+        let found: Vec<&str> = match TOPICS.iter().find(|(key, ..)| *key == wanted) {
+            Some((_, prefix, _)) => sections()
+                .filter(|s| heading(s).starts_with(&prefix.to_lowercase()))
+                .collect(),
+            None => sections()
+                .filter(|s| wanted == "all" || heading(s).contains(&wanted))
+                .collect(),
+        };
+        if found.is_empty() {
+            let keys: Vec<&str> = TOPICS.iter().map(|(key, ..)| *key).collect();
+            return Err(format!(
+                "No guide section matches \"{wanted}\": use one of {}, or \"all\"",
+                keys.join(", ")
+            ));
+        }
+        for section in found {
+            if !out.contains(section) {
+                out.push_str("## ");
+                out.push_str(section.trim_end());
+                out.push_str("\n\n");
+            }
+        }
+    }
+    Ok(out)
+}
+/// One declaration of the API files: its module (`globals` for the script's globals), name
+/// and text with its doc comment.
+struct Declaration {
+    module: &'static str,
+    name: &'static str,
+    text: &'static str,
+}
+/// The name a declaration line declares (`export interface VU<S> {` → `VU`), if it is one.
+fn declared(line: &str) -> Option<&str> {
+    let mut rest = line.strip_prefix("export ").unwrap_or(line);
+    rest = rest.strip_prefix("declare ").unwrap_or(rest);
+    rest = rest.strip_prefix("abstract ").unwrap_or(rest);
+    let rest = [
+        "type ",
+        "interface ",
+        "function ",
+        "const ",
+        "let ",
+        "class ",
+        "enum ",
+        "namespace ",
+    ]
+    .iter()
+    .find_map(|keyword| rest.strip_prefix(keyword))?;
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+/// The declarations of a `.d.ts` file: the globals before its `declare module` and the
+/// module's own (at four spaces), each from its doc comment to the next one.
+fn declarations_of(file: &'static str, out: &mut Vec<Declaration>) {
+    let mut module = "globals";
+    let mut indent = 0;
+    let mut open: Option<(&'static str, &'static str, usize)> = None;
+    let mut comment: Option<usize> = None;
+    let mut offset = 0;
+    let mut close = |open: &mut Option<(&'static str, &'static str, usize)>, end: usize| {
+        if let Some((module, name, start)) = open.take() {
+            out.push(Declaration {
+                module,
+                name,
+                text: file[start..end].trim_end(),
+            });
+        }
+    };
+    for line in file.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let text = line.trim_end();
+        if let Some(name) = text
+            .strip_prefix("declare module \"")
+            .and_then(|r| r.split('"').next())
+        {
+            close(&mut open, comment.unwrap_or(start));
+            (module, indent, comment) = (name, 4, None);
+            continue;
+        }
+        if indent == 4 && text.starts_with('}') {
+            close(&mut open, start);
+            (module, indent, comment) = ("globals", 0, None);
+            continue;
+        }
+        let Some(body) = text
+            .strip_prefix(&"    "[..indent])
+            .filter(|b| !b.starts_with(' '))
+        else {
+            if comment.is_some() && !text.trim_start().starts_with('*') {
+                comment = None;
+            }
+            continue;
+        };
+        if (body.starts_with("/**") || body.starts_with("//")) && !body.starts_with("///") {
+            comment.get_or_insert(start);
+        } else if let Some(name) = declared(body) {
+            let from = comment.take().unwrap_or(start);
+            close(&mut open, from);
+            open = Some((module, name, from));
+        } else {
+            comment = None;
+        }
+    }
+    close(&mut open, file.len());
+}
+fn declarations() -> Vec<Declaration> {
+    let mut out = Vec::new();
+    declarations_of(API, &mut out);
+    declarations_of(NATIVE, &mut out);
+    out
+}
+/// The `script_api` tool. Without arguments the declared names by module; `name` (several
+/// comma-separated) those declarations, overloads included; `module` a whole file.
+pub fn script_api(args: &Value) -> Result<Value> {
+    let module = args["module"].as_str();
+    let all = declarations();
+    let Some(names) = args["name"].as_str() else {
+        return match module {
+            Some("breaktest") => Ok(json!({"breaktest": API})),
+            Some("breaktest/native") => Ok(json!({"breaktest/native": NATIVE})),
+            Some(other) => Err(format!(
+                "Unknown module {other}: use \"breaktest\" or \"breaktest/native\""
+            )),
+            None => {
+                let mut index = serde_json::Map::new();
+                for d in &all {
+                    let names = index.entry(d.module).or_insert_with(|| json!([]));
+                    let names = names.as_array_mut().expect("array");
+                    if !names.iter().any(|n| n == d.name) {
+                        names.push(json!(d.name));
+                    }
+                }
+                Ok(json!({
+                    "names": index,
+                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 40 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
+                }))
+            }
+        };
+    };
+    let in_module = |d: &Declaration| match module {
+        None => true,
+        Some("breaktest") => d.module == "breaktest" || d.module == "globals",
+        Some(other) => d.module == other,
+    };
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let exact: Vec<&Declaration> = all
+            .iter()
+            .filter(|d| in_module(d) && d.name == name)
+            .collect();
+        let matches = if exact.is_empty() {
+            all.iter()
+                .filter(|d| in_module(d) && d.name.eq_ignore_ascii_case(name))
+                .collect()
+        } else {
+            exact
+        };
+        if matches.is_empty() {
+            missing.push(name);
+        }
+        found.extend(
+            matches
+                .into_iter()
+                .map(|d| json!({"module": d.module, "name": d.name, "text": d.text})),
+        );
+    }
+    if found.is_empty() {
+        return Err(format!(
+            "No declaration named {}: script_api without arguments lists the names",
+            missing.join(", ")
+        ));
+    }
+    let mut out = json!({ "declarations": found });
+    if !missing.is_empty() {
+        out["missing"] = json!(missing);
+    }
+    Ok(out)
 }
 /// `text` as one word for a POSIX shell: quoted when it needs to be.
 fn shell_word(text: &str) -> String {

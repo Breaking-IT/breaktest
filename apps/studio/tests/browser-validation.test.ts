@@ -59,7 +59,10 @@ test('every browser request in the list is counted, a 304 revalidation as a succ
   applyAction(state, { type: 'events', events });
   const requests = events.filter((e): e is Sample => e.type === 'sample' && e.kind === 'request');
   assert.equal(state.requests, requests.length);
-  assert.equal(state.failed, requests.filter((e) => !e.ok).length);
+  // Its failed ones fail only themselves: counted apart from what fails the validation.
+  assert.equal(state.failed, 0);
+  assert.equal(state.browserFailed, requests.filter((e) => !e.ok).length);
+  assert.ok(state.browserFailed > 0);
   const summary = events.find((e) => e.type === 'summary');
   assert.equal(summary?.type === 'summary' && summary.requests, state.requests);
   const rows = state.samples.filter((s): s is Sample => 'kind' in s && s.kind === 'request');
@@ -236,7 +239,40 @@ test('page metrics are values of their transaction, CLS a score, and no rows of 
   assert.equal(copy.samples.length, state.samples.length);
 });
 
-test('a run’s CLS is charted as a score, apart from custom response times', async () => {
+test('a run’s page metrics have charts of their own per transaction, never the custom-sample ones', async () => {
+  const { runSeries, timeSeries } = await import('../src/lib/live-chart.ts');
+  const { isScore, pageMetricOf } = await import('../src/lib/page-metrics.ts');
+  const row = (name: string, parent: string | null, avgMs: number) => ({ kind: 'custom', name, parent, count: 1, errors: 0, avgMs, minMs: avgMs, maxMs: avgMs, p50Ms: avgMs, p95Ms: avgMs, p99Ms: avgMs, points: [] });
+  const tick = (seconds: number) => ({ type: 'tick' as const, seconds, users: 1, requests: 0, errors: 0, rows: [
+    row('Log in › LCP', 'Log in', 480), row('Log in › FCP', 'Log in', 120), row('Log in › CLS', 'Log in', 75),
+    row('Search › INP', 'Search', 90), row('/checkout › Load', null, 900),
+    row('Basket total', 'Search', 12),
+  ] });
+  const graphs = runSeries([tick(1), tick(2)] as never, 1, 'milliseconds');
+  const chart = (key: string) => graphs.charts.find((c) => c.key === key);
+  assert.deepEqual(chart('custom-duration')!.series.map((s) => s.name), ['Basket total'], 'only the flow’s own');
+  assert.equal(chart('custom-score'), undefined);
+  assert.deepEqual(chart('custom-rate')!.series.map((s) => s.name), ['Basket total']);
+  const pages = graphs.charts.filter((c) => c.key.startsWith('page-'));
+  assert.deepEqual(pages.map((c) => [c.title, c.series.map((s) => [s.name, s.unit, s.avg])]), [
+    ['Page metrics · /checkout', [['Load', 'ms', 900]]],
+    ['Page metrics · Log in', [['FCP', 'ms', 120], ['LCP', 'ms', 480]]],
+    ['Page metrics · Search', [['INP', 'ms', 90]]],
+    ['Page metrics · CLS', [['Log in', 'score', 0.075]]],
+  ]);
+  // Raw points of a page metric go to its transaction's chart.
+  assert.equal(timeSeries(graphs, 'custom', 'Log in › LCP'), chart('page-times:Log in')!.series[1]);
+  assert.equal(timeSeries(graphs, 'custom', 'Basket total'), chart('custom-duration')!.series[0]);
+  assert.deepEqual(pageMetricOf('a › b › CLS'), { context: 'a › b', metric: 'CLS' });
+  assert.equal(pageMetricOf('Checkout › total'), null);
+  assert.equal(isScore('custom', 'Log in › CLS'), true);
+  assert.equal(isScore('custom', 'Log in › LCP'), false);
+  // No page metric: no such chart.
+  const plain = runSeries([{ type: 'tick', seconds: 1, users: 1, requests: 0, errors: 0, rows: [row('Basket total', null, 3)] }] as never, 1, 'milliseconds');
+  assert.equal(plain.charts.some((c) => c.key.startsWith('page-')), false);
+});
+
+test('a run recorded before page metrics had a context charts its bare CLS as a score', async () => {
   const { runSeries, formatChartMetric } = await import('../src/lib/live-chart.ts');
   const tick = (seconds: number) => ({ type: 'tick' as const, seconds, users: 1, requests: 0, errors: 0, rows: [
     { kind: 'custom', name: 'CLS', parent: 'Open', count: 2, errors: 0, avgMs: 75, minMs: 0, maxMs: 150, p50Ms: 75, p95Ms: 150, p99Ms: 150, points: [] },
@@ -249,4 +285,51 @@ test('a run’s CLS is charted as a score, apart from custom response times', as
   assert.deepEqual(scores.series.map((s) => [s.name, s.unit, s.avg]), [['CLS', 'score', 0.075]]);
   assert.equal(formatChartMetric(0.075, 'score', 0), '0.075');
   assert.deepEqual(graphs.charts.find((c) => c.key === 'custom-rate')!.series.map((s) => s.name), ['CLS', 'FCP']);
+});
+
+test('the browser console is kept per transaction, bounded, and crosses to the detached window', async () => {
+  const { consoleCounts, transactionConsole } = await import('../src/lib/browser-console.ts');
+  const { MAX_CONSOLE } = await import('../src/lib/validation-state.ts');
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: browser(5) });
+  const cart = transactionConsole(state.console, 'b-cart');
+  assert.deepEqual(consoleCounts(cart), { errors: 2, warnings: 1, total: 3 });
+  assert.equal(transactionConsole(state.console, 'b-shop').length, 1);
+  assert.deepEqual(lightState(state).console, JSON.parse(JSON.stringify(state.console)));
+  const line = (n: number): EngineEvent => ({ type: 'browserConsole', level: 'info', source: 'console', text: `line ${n}`, startMs: n, transactionId: 'x' });
+  applyAction(state, { type: 'events', events: Array.from({ length: MAX_CONSOLE + 10 }, (_, n) => line(n)) });
+  assert.equal(state.console.length, MAX_CONSOLE);
+  assert.equal(state.console.at(-1)!.text, `line ${MAX_CONSOLE + 9}`);
+  // A new run starts without the last one's console; a run reported whole brings its own.
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.equal(state.console.length, 0);
+  applyAction(state, { type: 'replace', samples: [], console: [line(1)], logs: [], summary: null, running: false, phase: '', exitCode: 0 });
+  assert.equal(state.console.length, 1);
+});
+
+test('a failed browser request shows the console lines that name it or came while it ran', async () => {
+  const { relatedConsole, destinationText } = await import('../src/lib/browser-console.ts');
+  const url = 'https://api.test/items';
+  const at = (startMs: number, fields: Partial<Extract<EngineEvent, { type: 'browserConsole' }>> = {}): Extract<EngineEvent, { type: 'browserConsole' }> =>
+    ({ type: 'browserConsole', level: 'error', source: 'console', text: 'x', startMs, transactionId: 'one', ...fields });
+  const entries = [
+    at(10, { text: 'long before' }),
+    at(101, { source: 'javascript', text: `Access to fetch at '${url}' from origin 'https://shop.test' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.` }),
+    at(101.2, { source: 'network', text: 'Failed to load resource: net::ERR_FAILED', url }),
+    at(102, { level: 'info', text: 'an info line at the same time' }),
+    at(103, { level: 'warning', text: 'recommendations unavailable' }),
+    at(103, { text: 'of another transaction', transactionId: 'two' }),
+    at(900, { text: 'much later' }),
+  ];
+  const failed = sample({ url, startMs: 90, ms: 11, ok: false, error: 'net::ERR_FAILED · CORS: MissingAllowOriginHeader' });
+  assert.deepEqual(relatedConsole(entries, failed).map((e) => e.text.slice(0, 20)), [
+    entries[1].text.slice(0, 20), 'Failed to load resou', 'recommendations unav',
+  ]);
+  assert.deepEqual(relatedConsole([], failed), []);
+  // Where it went: the address and its family, or why there is none.
+  assert.equal(destinationText(failed, '203.0.113.5:443'), '203.0.113.5:443 (IPv4)');
+  assert.equal(destinationText(failed, '[2001:db8::1]:443'), '[2001:db8::1]:443 (IPv6)');
+  assert.equal(destinationText({ status: 0, error: 'net::ERR_CONNECTION_REFUSED · no connection to [2001:db8::1]:443 (IPv6)' }, null), '[2001:db8::1]:443 (IPv6) (no connection)');
+  assert.match(destinationText({ status: 0, error: 'net::ERR_FAILED · CORS: MissingAllowOriginHeader' }, null), /no response/);
 });

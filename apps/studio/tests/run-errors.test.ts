@@ -1,0 +1,70 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
+import { runSeries } from '../src/lib/live-chart.ts';
+import type { RunError } from '../src/lib/backend.ts';
+
+// A failed browser transaction as the results store gives it back: no code and no times, its
+// error whole, its page and the hash of its screenshot.
+const failedStep: RunError = {
+  type: 'sample', kind: 'transaction', ok: false, endMs: 1_800_000_000_000, atUs: 853_315_200_000_000,
+  transaction: null, name: 'Sign in', ms: null as unknown as number, connectMs: null, url: 'https://shop.test/login',
+  status: 0, errorType: 'Timeout', error: "Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('[data-test-id=submit]') to be visible\n",
+  screenshotHash: 'ab'.repeat(32), sent: 0, received: 0, startMs: 0, requestHeaders: null, responseHeaders: null, responseBody: null,
+};
+const failedRequest: RunError = {
+  type: 'sample', kind: 'request', ok: false, endMs: 1_800_000_000_000, transaction: 'Sign in', name: 'POST /auth/oauth/v2/token',
+  ms: 12.5, connectMs: null, url: 'https://shop.test/auth/oauth/v2/token', status: 0, errorType: 'Transport error', error: 'net::ERR_FAILED',
+  sent: 0, received: 0, startMs: 0, requestHeaders: null, responseHeaders: null, responseBody: null,
+};
+
+test('a failed browser transaction in the error list is named by its transaction, its message the reason', () => {
+  assert.equal(isTransactionError(failedStep), true);
+  assert.equal(isTransactionError(failedRequest), false);
+  assert.equal(failedStep.name, 'Sign in');
+  assert.equal(reasonLine(failedStep), 'Timeout 60000ms exceeded.');
+  assert.equal(reasonLine(failedRequest), 'net::ERR_FAILED');
+  assert.equal(reasonLine({ error: null }), '');
+});
+
+test('an error without a time shows a dash, not a crash', () => {
+  assert.equal(millisText(failedStep.ms), '—');
+  assert.equal(millisText(undefined), '—');
+  assert.equal(millisText(12.5), `${(12.5).toLocaleString()} ms`);
+});
+
+test('a stored screenshot gets its size from its header', () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 5, 0, 0, 0, 2, 0xd0, 8, 6]);
+  assert.deepEqual(imageSize(png), [1280, 720]);
+  // SOI, an APP0 segment, then SOF0 with height 600 and width 800.
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0x02, 0x58, 0x03, 0x20, 1, 1, 0x11, 0]);
+  assert.deepEqual(imageSize(jpeg), [800, 600]);
+  assert.equal(imageSize(new TextEncoder().encode('GIF89a')), null);
+  const base64 = btoa(String.fromCharCode(...jpeg));
+  assert.deepEqual(storedScreenshot({ mimeType: 'image/jpeg', base64 }), { mimeType: 'image/jpeg', width: 800, height: 600, size: jpeg.length, base64 });
+  assert.equal(storedScreenshot({ mimeType: 'image/png', base64: '%%' }).width, 0, 'not base64: no size, no throw');
+});
+
+test('the error list narrows to the series picked in the errors chart, by the same names', () => {
+  const http: RunError = { ...failedRequest, name: 'GET /cart', status: 500, errorType: 'HTTP 500', error: 'Internal Server Error' };
+  const untyped: RunError = { ...failedRequest, errorType: undefined };
+  const errors = [failedStep, failedRequest, http, untyped];
+  // The chart's series are named by the ticks' error types, and "Unclassified" for the rest.
+  const chart = runSeries([{ type: 'tick', seconds: 1, users: 1, requests: 4, errors: 4,
+    rows: [{ kind: 'request', name: 'GET /cart', count: 4, errors: 4, avgMs: 1, maxMs: 1 }], errorTypes: { 'HTTP 500': 1, 'Transport error': 1, Timeout: 1 } }])
+    .charts.find((c) => c.key === 'error-types')!.series.map((s) => s.name);
+  assert.deepEqual(chart, ['HTTP 500', 'Timeout', 'Transport error', 'Unclassified']);
+  assert.deepEqual(errors.map(errorSeries), ['Timeout', 'Transport error', 'HTTP 500', 'Unclassified']);
+  for (const name of errors.map(errorSeries)) assert.ok(chart.includes(name), name);
+  assert.deepEqual(errorsOfTypes(errors, null), errors);
+  assert.deepEqual(errorsOfTypes(errors, ['Timeout']), [failedStep], 'a failed browser transaction by its type');
+  assert.deepEqual(errorsOfTypes(errors, ['HTTP 500', 'Unclassified']), [http, untyped]);
+  assert.deepEqual(errorsOfTypes(errors, ['DNS']), []);
+});
+
+test('the error list says which types it shows', () => {
+  assert.equal(typesText(['Timeout']), 'Timeout');
+  assert.equal(typesText(['Timeout', 'DNS']), 'Timeout and DNS');
+  assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500']), 'Timeout, DNS and HTTP 500');
+  assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500', 'CORS']), '4 error types');
+});

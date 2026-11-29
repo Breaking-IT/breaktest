@@ -52,9 +52,6 @@ pub(super) struct BrowserRequest {
     pub parent: Option<String>,
     /// It started in an earlier flow scope of the user: `tx` and `retry` are -1.
     pub stale: bool,
-    /// Not recorded: a main document a `block` or `ignore` pattern matched, which failed. Only
-    /// its failure counts, as a failed page load.
-    pub unrecorded: bool,
     // What inspection shows: present in a validation run, and for a failed request when a
     // sink keeps error details.
     pub request_headers: Option<String>,
@@ -66,6 +63,13 @@ pub(super) struct BrowserRequest {
     pub body: Option<String>,
     pub body_base64: Option<String>,
     pub body_error: Option<String>,
+    // Which request it is, in a validation run (`links` of `browser-capture.js`): unique per
+    // hop within the run, the hop it was redirected from, and what made the page send it.
+    pub request_id: Option<String>,
+    pub redirected_from: Option<String>,
+    pub initiator: Option<serde_json::Value>,
+    /// The cookies the browser sent with it, without their values.
+    pub cookies: Option<serde_json::Value>,
 }
 
 fn none() -> i32 {
@@ -91,6 +95,8 @@ pub(super) struct PageMetric {
     pub retry: i32,
     /// The name of the transaction it belongs to.
     pub parent: Option<String>,
+    /// The path of the page load's document (`/checkout`): its context outside any transaction.
+    pub page: Option<String>,
     /// When a time from the navigation's start was reached, on the browser's wall clock in
     /// milliseconds since the Unix epoch; none for a score and for INP. A validation places
     /// the navigation's start by it; the sample itself is recorded when it is handed over.
@@ -132,20 +138,6 @@ pub(super) struct BrowserTxEnd {
 const SHOWN_IMAGE_LIMIT: usize = 1024 * 1024;
 
 impl BrowserTxEnd {
-    /// A main document that failed in the transaction, as the engine saw it: the error until
-    /// the glue reports one, which it cannot once the error policy ended the scope.
-    pub(super) fn document(request: &BrowserRequest) -> BrowserTxEnd {
-        BrowserTxEnd {
-            message: Some(format!(
-                "{}: {}",
-                request.name,
-                request.error.as_deref().unwrap_or("failed")
-            )),
-            url: request.url.clone(),
-            ..BrowserTxEnd::default()
-        }
-    }
-
     /// Adds what a later report says: its error replaces an earlier one, its image is added.
     pub(super) fn add(&mut self, later: BrowserTxEnd) {
         if later.message.is_some() {
@@ -345,6 +337,7 @@ impl User<'_> {
             received,
             status: request.status,
             error,
+            browser: true,
             ..Sample::new(Kind::Request, &request.name).in_transaction(tx.or(ended))
         };
         let sample = match (tx.or(ended), request.parent.as_deref()) {
@@ -359,8 +352,10 @@ impl User<'_> {
 
     /// Records page metric `metric` as a custom sample under transaction `tx`, or `ended`, the
     /// one it belongs to when that ended already (it keeps its name and adds nothing to it).
-    /// It is no request: it counts toward no request count, rate or bytes, it never fails, and
-    /// it adds nothing to a `sumSamples` transaction's time.
+    /// It is named after that transaction, or outside any after its page's path
+    /// ([`bt_sink::page_metric_name`]: `Log in › LCP`), which tells it apart from the flow's own
+    /// custom samples. It is no request: it counts toward no request count, rate or bytes, it
+    /// never fails, and it adds nothing to a `sumSamples` transaction's time.
     pub(super) fn record_page_metric(
         &self,
         metric: &PageMetric,
@@ -376,8 +371,15 @@ impl User<'_> {
         // Recorded now: a sink's sample times only move forward (BreakTest DB refuses a time
         // before what it was told is complete), and LCP and CLS are known only when final.
         let end = std::time::SystemTime::now();
+        let owner = tx.or(ended).map(|t| t.name.as_str());
+        let context = owner
+            .or(metric.parent.as_deref())
+            .or(metric.page.as_deref())
+            .unwrap_or("/");
+        let name = bt_sink::page_metric_name(context, &metric.name);
         let shown = (self.verbose && self.recorder.borrow().json).then(|| {
             let mut shown = serde_json::json!({
+                "metric": metric.name, "page": metric.page,
                 "value": metric.value, "unit": metric.unit,
                 "url": metric.url, "element": metric.element,
             });
@@ -395,7 +397,7 @@ impl User<'_> {
             flow: self.validation_flow,
             elapsed,
             page_metric: shown.as_ref(),
-            ..Sample::new(Kind::Custom, &metric.name).in_transaction(tx.or(ended))
+            ..Sample::new(Kind::Custom, &name).in_transaction(tx.or(ended))
         };
         let sample = match (tx.or(ended), metric.parent.as_deref()) {
             (None, Some(parent)) => Sample {
@@ -424,6 +426,18 @@ impl User<'_> {
         let mut shown = serde_json::Map::new();
         shown.insert("method".into(), request.method.as_str().into());
         shown.insert("resourceType".into(), request.resource_type.as_str().into());
+        if let Some(id) = &request.request_id {
+            shown.insert("requestId".into(), id.as_str().into());
+        }
+        if let Some(from) = &request.redirected_from {
+            shown.insert("redirectedFrom".into(), from.as_str().into());
+        }
+        if let Some(initiator) = &request.initiator {
+            shown.insert("initiator".into(), initiator.clone());
+        }
+        if let Some(cookies) = &request.cookies {
+            shown.insert("cookies".into(), cookies.clone());
+        }
         let mut truncated = false;
         let body = if let Some(text) = &request.body {
             let (part, was_cut) = cut(text, limit);

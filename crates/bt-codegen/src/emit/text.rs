@@ -96,9 +96,13 @@ impl Emitter<'_> {
             Segment::Expression(_) => self.untranslated(&render(std::slice::from_ref(segment))),
         }
     }
-    /// A variable of the user: extracted, or from the profile.
+    /// A variable of the user: extracted, or from the profile; a secret, `${__bt_secret.NAME}`,
+    /// as `vu.secret("NAME")`.
     pub(super) fn read(&self, key: &str) -> String {
-        vars_member(key)
+        match key.strip_prefix(crate::SECRET_PREFIX) {
+            Some(name) => format!("vu.secret({})", quote(name)),
+            None => vars_member(key),
+        }
     }
     /// A plan function as the TypeScript that gives the same text, when there is one.
     fn call(&self, name: &str, arguments: &[Vec<Segment>]) -> Option<String> {

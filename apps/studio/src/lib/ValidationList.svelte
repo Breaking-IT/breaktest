@@ -10,7 +10,8 @@
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
-  import type { Sample } from "./backend";
+  import { consoleCounts, transactionConsole } from "./browser-console";
+  import type { BrowserConsoleEvent, Sample } from "./backend";
 
   let {
     samples,
@@ -26,6 +27,7 @@
     autoScroll = true,
     marks = [],
     metrics = [],
+    consoleEntries = [],
     paused = false,
     held = "",
   }: {
@@ -47,6 +49,8 @@
     /** Page metrics of browser transactions: all of them in the heading's tooltip, CLS and
      * INP in the heading (FCP and LCP are lines on the time axis). */
     metrics?: PageMetric[];
+    /** The browser console: a transaction heading counts its errors and warnings. */
+    consoleEntries?: BrowserConsoleEvent[];
     /** The validation is paused; `held`: where its flow holds. */
     paused?: boolean;
     held?: string;
@@ -198,6 +202,7 @@
       {@const status = groupStatus(group, running)}
       {@const lines = groupMarks(group, marksBy, metrics)}
       {@const values = transactionMetrics(metrics, group.transactionId)}
+      {@const logged = consoleCounts(transactionConsole(consoleEntries, group.transactionId))}
       <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`}>
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
         <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
@@ -206,7 +211,8 @@
             <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
             <strong class:bad={status === "failed"}>{group.name}</strong>
             {#if lightShot(group.transaction)}<span class="shot" role="img" aria-label="Has a screenshot" title="A screenshot of the page: select the transaction to see it">▣</span>{/if}
-            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
+            {#if logged.errors || logged.warnings}<span class="logged" class:errors={logged.errors > 0} role="img" aria-label={`${logged.errors} console errors, ${logged.warnings} warnings`} title={`The browser console: ${logged.errors} ${logged.errors === 1 ? "error" : "errors"}, ${logged.warnings} ${logged.warnings === 1 ? "warning" : "warnings"}. Select the transaction and open its Console tab`}>{logged.errors ? `✕ ${logged.errors}` : `⚠ ${logged.warnings}`}</span>{/if}
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)} · <span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
           </button>
         </div>
         {#if !collapsed}
@@ -267,6 +273,8 @@
   .tail { flex: 0 0 auto; max-width: 75%; overflow: hidden; text-overflow: ellipsis; }
   .type { flex: none; min-width: 3.2em; margin-right: 5px; padding: 1px 3px; border-radius: 3px; background: var(--raised); color: var(--dim); font: 500 9px/1.3 var(--mono); text-align: center; text-transform: lowercase; }
   .shot { flex: none; color: var(--dim); font-size: 11px; }
+  .logged { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+  .logged.errors { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
   .legend { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; }
   .legend i { width: 2px; height: 10px; }
   .paused { color: var(--warn); }

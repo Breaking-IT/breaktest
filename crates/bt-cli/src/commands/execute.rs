@@ -655,10 +655,10 @@ fn execute(
     // A validation can be paused by hand: its flows hold at their next step boundary.
     let pause = (validate && target.control).then(|| std::sync::Arc::new(bt_engine::Pause::new()));
     if target.control {
-        let errors = local_run.as_ref().map(|run| run.error_history(|range, result| {
+        let errors = local_run.as_ref().map(|run| run.error_history(|(range, types), result| {
             let event = match result {
-                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"errors":rows}),
-                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"message":e.to_string()}),
+                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"errors":rows}),
+                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"message":e.to_string()}),
             };
             println!("{event}");
         }));
@@ -700,7 +700,10 @@ fn execute(
                     && let Ok(selected) = serde_json::from_value::<Option<[i64; 2]>>(range.clone())
                     && let Some(errors) = &errors
                 {
-                    let _ = errors.send(selected);
+                    // Of the errors chart's series picked, if any.
+                    let types = serde_json::from_value::<Vec<String>>(value["errorTypes"].clone())
+                        .unwrap_or_default();
+                    let _ = errors.send(selected.map(|range| (range, types)));
                 }
                 if let Some(series) = value.get("scatter")
                     && let Ok(selected) =
@@ -832,7 +835,9 @@ fn execute(
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
             if summary.thresholds.results.iter().any(|rule| !rule.passed)
-                || (validate && summary.errors() > 0)
+                // A validation fails on a failed sample, but not on a failed request of a
+                // browser: a browser flow fails only by what it throws (a script error).
+                || (validate && summary.errors() > summary.browser_errors)
                 || summary.script_errors > 0
                 || summary.failure.is_some()
                 || unwritten

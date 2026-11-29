@@ -9,7 +9,7 @@
 // missing. The detached window never talks to the engine: what the user does there goes back
 // as a `ValidationCommand`, and the details of a result it shows it asks the main window for.
 
-import type { EngineEvent, Sample, Summary } from "./backend.ts";
+import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
 
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -55,7 +55,11 @@ export type ValidationState = {
   exitCode: number | null;
   seconds: number;
   requests: number;
+  /** Failed samples that fail the validation: all but the failed requests of browsers. */
   failed: number;
+  /** Failed requests of browsers: shown with their status, but a browser flow fails only by
+   * what it throws (a locator, `waitFor` or check that fails). */
+  browserFailed: number;
   options: ValidationOptions;
   flows: {value:string;label:string}[];
   target: string;
@@ -75,8 +79,19 @@ export type ValidationState = {
   marks: BrowserMark[];
   /** Page metrics of browser transactions (FCP, LCP, CLS, INP, …), in the order they came. */
   metrics: PageMetric[];
+  /** The browser console of browser flows, in the order it came: the last MAX_CONSOLE lines. */
+  console: BrowserConsoleEvent[];
   /** The page size the run shown was started with (`--viewport`); "" for the flows' own. */
   viewport: string;
+  /** What browser flows were given, where they paused and what their WebSockets carried
+   * (`inputs`, `pause` and `webSocket…` events), for "Save as HTTP flow". A `secret` event carries the real secret: this stays in the window
+   * that runs the validation. `lightState`, `lightAction` and `bridgeSamples` leave it out. */
+  inputs: ConverterEvent[];
+  /** The WebSocket events among `inputs`, which have a budget of their own. */
+  frames: number;
+  /** A converter event was not kept (a budget ran out): the validation cannot be saved as an
+   * HTTP flow, as what was dropped may be a secret's value or part of the traffic. */
+  inputsCut: boolean;
 };
 
 export type Action =
@@ -86,14 +101,21 @@ export type Action =
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
-  | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
+  | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; console?: BrowserConsoleEvent[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
   | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 export const MAX_DIAGNOSTICS = 100;
+/** The engine shows at most 200 console lines per transaction; the window keeps the last of all. */
+export const MAX_CONSOLE = 2000;
+/** A validation runs one iteration: this is far more inputs and pauses than a flow has. */
+export const MAX_INPUTS = 20000;
+/** WebSocket frames and closes kept, apart from the inputs: chatty sockets do not push a
+ * secret out. */
+export const MAX_FRAMES = 20000;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
-  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [] };
+  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -104,16 +126,27 @@ export function heldText(event: { at?: string; name?: string | null; flowName?: 
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.paused = false; state.held = "";
-  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = ""; state.stale = false;
+  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.paused = false; state.held = "";
+  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.browserFailed = 0; state.notice = ""; state.stale = false;
+}
+
+/** A request the user's browser sent: it fails only itself, not its transaction or the run. */
+export function browserRequest(sample: Pick<Sample, "kind" | "resourceType">): boolean {
+  return sample.kind === "request" && sample.resourceType != null;
+}
+
+function countFailed(state: ValidationState, sample: Sample) {
+  if (sample.kind === "transaction" || sample.ok) return;
+  if (browserRequest(sample)) state.browserFailed++;
+  else state.failed++;
 }
 
 function count(state: ValidationState) {
-  state.requests = 0; state.failed = 0;
+  state.requests = 0; state.failed = 0; state.browserFailed = 0;
   for (const item of state.samples) {
     if ("flow" in item || item.kind === "transaction") continue;
     if (item.kind === "request") state.requests++;
-    if (!item.ok) state.failed++;
+    countFailed(state, item);
   }
 }
 
@@ -122,7 +155,8 @@ function count(state: ValidationState) {
 function addMetric(state: ValidationState, sample: Sample) {
   const shown = sample.pageMetric!;
   const start = shown.navigationStartMs;
-  const metric: PageMetric = { transactionId: sample.transactionId ?? null, name: sample.name, value: shown.value, unit: shown.unit, startMs: start ?? sample.startMs ?? 0, url: shown.url ?? null, element: shown.element ?? null };
+  // The sample is named after its context (`Log in › LCP`); the metric is its own field.
+  const metric: PageMetric = { transactionId: sample.transactionId ?? null, name: shown.metric ?? sample.name, value: shown.value, unit: shown.unit, startMs: start ?? sample.startMs ?? 0, url: shown.url ?? null, element: shown.element ?? null };
   state.metrics.push(metric);
   if (metric.unit === "ms" && (metric.name === "FCP" || metric.name === "LCP") && metric.transactionId && start != null)
     state.marks.push({ transactionId: metric.transactionId, name: metric.name, startMs: start + metric.value, value: metric.value });
@@ -136,7 +170,7 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
     case "sample":
       if (event.pageMetric) { addMetric(state, event); break; }
       state.samples.push(event);
-      if (event.kind !== "transaction" && !event.ok) state.failed++;
+      countFailed(state, event);
       if (event.kind === "request") {
         state.requests++;
         const index = state.pending.indexOf(event.name);
@@ -152,6 +186,18 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
     case "resumed": state.paused = false; state.held = ""; break;
     case "held": if (state.paused) state.held = heldText(event); break;
     case "browserMark": state.marks.push({ transactionId: event.transactionId, name: event.name, startMs: event.startMs }); break;
+    case "browserConsole":
+      state.console.push(event);
+      if (state.console.length > MAX_CONSOLE) state.console.splice(0, state.console.length - MAX_CONSOLE);
+      break;
+    case "inputs": case "pause":
+      if (state.inputs.length - state.frames < MAX_INPUTS) state.inputs.push(event);
+      else state.inputsCut = true;
+      break;
+    case "webSocketFrame": case "webSocketClosed":
+      if (state.frames < MAX_FRAMES) { state.inputs.push(event); state.frames++; }
+      else state.inputsCut = true;
+      break;
     case "summary": state.summary = event; state.seconds = event.seconds; break;
     case "log":
       state.logs.push(event.line);
@@ -189,6 +235,8 @@ export function applyAction(state: ValidationState, action: Action): void {
       // The same run reported again keeps its number: the list keeps what was expanded.
       if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
       state.agent = true; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
+      // The chat's results come without the flow's inputs: those of the run before are not theirs.
+      state.inputs = []; state.frames = 0; state.inputsCut = false;
       state.metrics = []; state.marks = state.marks.filter(m => m.name !== "FCP" && m.name !== "LCP");
       state.samples = action.samples.filter(item => {
         if (!("kind" in item) || !item.pageMetric) return true;
@@ -196,6 +244,7 @@ export function applyAction(state: ValidationState, action: Action): void {
         return false;
       });
       state.diagnostics = (action.diagnostics ?? []).slice(-MAX_DIAGNOSTICS);
+      state.console = (action.console ?? []).slice(-MAX_CONSOLE);
       state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
       state.seconds = action.summary?.seconds ?? 0;
@@ -212,7 +261,8 @@ export function applyAction(state: ValidationState, action: Action): void {
 /** How the run shown went: empty while there is nothing to show. */
 export function statusText(run: ValidationState): string {
   if (run.run === 0) return "";
-  const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
+  const browser = run.browserFailed ? ` · ${run.browserFailed} failed in the browser` : "";
+  const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}${browser}`;
   if (run.running) return `${run.stopping ? "Stopping" : run.paused ? "Paused" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
   return `${run.failed ? "Failed" : run.stopped ? "Stopped" : run.exitCode === 0 ? "Passed" : "Ended"} · ${counts}`;
 }
@@ -305,20 +355,42 @@ export function lightSample(sample: Sample): LightSample {
   return row as unknown as LightSample;
 }
 
+/** The results the chat bridge gets: the last 100 and every failure before them (up to 100), in
+ * run order, so that its run_status can say why a validation failed. Image bytes (a response's
+ * image, a transaction's screenshot) are left out. Only results go, never `inputs`. */
+export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
+  const from = Math.max(0, all.length - 100);
+  const earlier = all.slice(0, from).filter((sample) => !("flow" in sample) && sample.ok === false).slice(-100);
+  return [...earlier, ...all.slice(from)].map((sample) => {
+    if ("flow" in sample || (!sample.responseImage?.base64 && !sample.screenshot?.base64)) return sample;
+    const light = { ...sample };
+    if (sample.responseImage?.base64) { const { mimeType, size } = sample.responseImage; light.responseImage = { mimeType, size }; }
+    if (sample.screenshot?.base64) { const { base64: _, ...shot } = sample.screenshot; light.screenshot = shot; }
+    return light;
+  });
+}
+
 const lightItem = (item: ValidationItem): ValidationItem => ("flow" in item ? { flow: item.flow } : lightSample(item));
 /** Plain data of what may be a reactive object. */
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 /** The state as it crosses: plain data, its results as light rows. `state` may be reactive. */
 export function lightState(state: ValidationState): ValidationState {
-  const { samples, ...rest } = state;
-  return { ...plain(rest), samples: samples.map(lightItem) };
+  const { samples, inputs: _secrets, ...rest } = state;
+  return { ...plain(rest), inputs: [], samples: samples.map(lightItem) };
+}
+
+/** Whether the event is one kept for "Save as HTTP flow" only. */
+export function converterEvent(event: { type: string }): event is ConverterEvent {
+  return event.type === "inputs" || event.type === "pause" || event.type === "webSocketFrame" || event.type === "webSocketClosed";
 }
 
 /** An action as it crosses: plain data, its results as light rows. */
 export function lightAction(action: Action): Action {
   switch (action.type) {
-    case "events": return { type: "events", events: action.events.map((event) => (event.type === "sample" ? lightSample(event) : plain(event))) };
+    // `inputs` events may carry secrets, and the other converter events belong with them: none
+    // crosses.
+    case "events": return { type: "events", events: action.events.filter((event) => !converterEvent(event)).map((event) => (event.type === "sample" ? lightSample(event) : plain(event))) };
     case "replace": return { ...plain({ ...action, samples: [] }), samples: action.samples.map(lightItem) };
     default: return plain(action);
   }
@@ -349,7 +421,10 @@ export type ViewCommand =
   | { type: "resume" }
   | { type: "options"; options: ValidationOptions }
   /** Show the request at this place in `samples` in the editor. */
-  | { type: "navigate"; index: number };
+  | { type: "navigate"; index: number }
+  /** Save the browser flow with this id ("" for samples without one) as an HTTP flow. Its inputs
+   * are the main window's, so the detached window asks for it there. */
+  | { type: "saveHttp"; flow: string };
 
 /** From the detached window to the main one. */
 export type ValidationCommand =
@@ -675,6 +750,7 @@ export function isCommand(value: unknown): value is WireCommand {
     case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
     case "navigate": return place(value.index);
+    case "saveHttp": return typeof value.flow === "string";
     case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);
     case "edit": return Number.isInteger(value.id) && isObject(value.edit) && isObject(value.edit.target);
     case "details": return Number.isInteger(value.run) && place(value.index);

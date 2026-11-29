@@ -40,9 +40,30 @@ impl Kind {
 /// keeps the results' millisecond resolution; whatever shows them divides by 1000.
 pub const SCORE_SAMPLES: &[&str] = &["CLS"];
 
-/// Whether custom sample `name` holds a score times 1000 ([`SCORE_SAMPLES`]).
+/// The page metrics a browser flow records, as custom samples named by [`page_metric_name`].
+pub const PAGE_METRICS: &[&str] = &["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
+
+/// Between a page metric's context and the metric in its sample's name.
+pub const PAGE_METRIC_SEPARATOR: &str = " › ";
+
+/// The name of page metric `metric` measured in `context`: the transaction it belongs to, or
+/// outside any transaction the path of its page (`Login › LCP`, `/checkout › CLS`). The name
+/// tells it apart from the flow's own custom samples and keeps its context in every store.
+pub fn page_metric_name(context: &str, metric: &str) -> String {
+    format!("{context}{PAGE_METRIC_SEPARATOR}{metric}")
+}
+
+/// The context and metric of a custom sample named by [`page_metric_name`].
+pub fn page_metric(name: &str) -> Option<(&str, &str)> {
+    let (context, metric) = name.rsplit_once(PAGE_METRIC_SEPARATOR)?;
+    PAGE_METRICS.contains(&metric).then_some((context, metric))
+}
+
+/// Whether custom sample `name` holds a score times 1000 ([`SCORE_SAMPLES`]): a page metric
+/// named so, or (in runs recorded before page metrics had a context) the bare name.
 pub fn is_score(name: &str) -> bool {
-    SCORE_SAMPLES.contains(&name)
+    let metric = page_metric(name).map_or(name, |(_, metric)| metric);
+    SCORE_SAMPLES.contains(&metric)
 }
 
 /// Stable failure categories shared by live samples and stored response codes.
@@ -53,14 +74,42 @@ pub fn error_type(status: u16, custom: bool, message: &str) -> String {
     if status >= 400 {
         return format!("HTTP {status}");
     }
+    // A request of the browser whose response was refused (CORS) keeps its status.
+    if let Some(code) = browser_error_code(message) {
+        return code.into();
+    }
     if status != 0 {
         return "Failed check".into();
     }
     transport_error_code(message).into()
 }
 
+/// The category of a failed request of the browser: its error is Chromium's `net::ERR_…`
+/// code, then after ` · ` what bt adds of the cause (`CORS: …`, `blocked: …`, `no connection
+/// to …`). None for another error.
+pub fn browser_error_code(message: &str) -> Option<&'static str> {
+    let rest = message.strip_prefix("net::")?;
+    let (code, cause) = rest.split_once(" · ").unwrap_or((rest, ""));
+    Some(if cause.starts_with("CORS") {
+        "CORS"
+    } else if cause.starts_with("blocked") {
+        "Blocked"
+    } else {
+        match code {
+            "ERR_NAME_NOT_RESOLVED" | "ERR_NAME_RESOLUTION_FAILED" => "DNS",
+            "ERR_CONNECTION_TIMED_OUT" => "Connection timeout",
+            "ERR_TIMED_OUT" => "Timeout",
+            code if code.starts_with("ERR_CERT_") || code.starts_with("ERR_SSL_") => "TLS",
+            _ => "Transport error",
+        }
+    })
+}
+
 /// Text code for a failed request that received no HTTP status.
 pub fn transport_error_code(message: &str) -> &'static str {
+    if let Some(code) = browser_error_code(message) {
+        return code;
+    }
     let message = message.to_ascii_lowercase();
     if message.starts_with("no complete response within ") {
         return "Read timeout";
@@ -484,6 +533,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_metric_names_carry_their_context_and_cls_is_a_score() {
+        assert_eq!(page_metric_name("Log in", "LCP"), "Log in › LCP");
+        assert_eq!(page_metric("Log in › LCP"), Some(("Log in", "LCP")));
+        assert_eq!(page_metric("/a › b › CLS"), Some(("/a › b", "CLS")));
+        // A custom sample of the flow's own is none, whatever its name.
+        assert_eq!(page_metric("Checkout › total"), None);
+        assert_eq!(page_metric("LCP"), None);
+        assert!(is_score("Log in › CLS"));
+        assert!(is_score("CLS"));
+        assert!(!is_score("Log in › LCP"));
+    }
+
+    #[test]
     fn a_batch_returns_what_was_pushed_and_keeps_its_buffers() {
         let mut batch = Batch::default();
         fn row<'a>(name: &'a str, detail: Option<&'a ErrorDetail<'a>>) -> Row<'a> {
@@ -613,6 +675,52 @@ mod timeout_codes {
         assert_eq!(
             error_type(504, false, "no complete response within 60.00 s"),
             "HTTP 504"
+        );
+        // The browser's errors: Chromium's code, then the cause bt adds.
+        for (status, reason, code) in [
+            (
+                0,
+                "net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response has no Access-Control-Allow-Origin header",
+                "CORS",
+            ),
+            (
+                200,
+                "net::ERR_FAILED · CORS: HeaderDisallowedByPreflightResponse (x-custom)",
+                "CORS",
+            ),
+            (
+                403,
+                "net::ERR_FAILED · CORS: MissingAllowOriginHeader",
+                "HTTP 403",
+            ),
+            (
+                0,
+                "net::ERR_BLOCKED_BY_RESPONSE · blocked: corp-not-same-origin",
+                "Blocked",
+            ),
+            (
+                0,
+                "net::ERR_CONNECTION_REFUSED · no connection to 127.0.0.1:9 (IPv4)",
+                "Transport error",
+            ),
+            (
+                0,
+                "net::ERR_CONNECTION_TIMED_OUT · no connection to shop.test:443",
+                "Connection timeout",
+            ),
+            (
+                0,
+                "net::ERR_NAME_NOT_RESOLVED · shop.test did not resolve",
+                "DNS",
+            ),
+            (0, "net::ERR_CERT_AUTHORITY_INVALID", "TLS"),
+            (0, "net::ERR_FAILED", "Transport error"),
+        ] {
+            assert_eq!(error_type(status, false, reason), code, "{reason}");
+        }
+        assert_eq!(
+            crate::transport_error_code("net::ERR_CONNECTION_TIMED_OUT"),
+            "Connection timeout"
         );
     }
 }

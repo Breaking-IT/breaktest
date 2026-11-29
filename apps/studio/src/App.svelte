@@ -53,7 +53,8 @@
   import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
   import { eventLogLines, logLevel, timestampLog } from "./lib/run-log";
-  import { MAX_LOG_LINES, applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
+  import { exportBlocked, exportEvents } from "./lib/validation-export";
+  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -455,6 +456,7 @@
         break;
       }
       case "attach": reattach({ run: command.run, index: command.pick }); break;
+      case "saveHttp": void saveAsHttpFlow(command.flow); break;
     }
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
@@ -593,18 +595,9 @@
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
     // The editor bridge needs response text and image metadata, not the image bytes: neither
     // a response's image nor a browser transaction's screenshot.
-    // The last 100 results and every failure before them (up to 100), in run order, so that
-    // the chat's run_status can say why a validation failed.
-    const all = validation.samples, from = Math.max(0, all.length - 100);
-    const earlier = all.slice(0, from).filter(sample => !("flow" in sample) && sample.ok === false).slice(-100);
-    const samples = [...earlier, ...all.slice(from)].map(sample => {
-      if ("flow" in sample || (!sample.responseImage?.base64 && !sample.screenshot?.base64)) return sample;
-      const light = { ...sample };
-      if (sample.responseImage?.base64) { const { mimeType, size } = sample.responseImage; light.responseImage = { mimeType, size }; }
-      if (sample.screenshot?.base64) { const { base64: _, ...shot } = sample.screenshot; light.screenshot = shot; }
-      return light;
-    });
-    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, exitCode: runMode === "validate" ? validation.exitCode : null } };
+    // The inputs a validation kept (with real secrets) are not part of what the bridge gets.
+    const samples = bridgeSamples(validation.samples);
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -643,6 +636,7 @@
         type: "replace",
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
         diagnostics: result.events.filter(e=>e.type==="diagnostic"),
+        console: result.events.filter(e=>e.type==="browserConsole"),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
         logs: result.events.flatMap(e => {
           const lines = e.type === "stderr" || e.type === "stdout" ? [String(e.message)] : eventLogLines(e);
@@ -850,6 +844,33 @@
   let recordingsOpen = $state(false);
   // A recording to start the import with: one given on the command line.
   let importFrom = $state<string | null>(null);
+  // The HAR "Save as HTTP flow" wrote for the wizard: deleted when the wizard closes.
+  let validationHarPath: string | null = null;
+  /** Closes the import wizard, and deletes the HAR it was opened on for a validation. */
+  function closeImport() {
+    importing = false;
+    importFrom = null;
+    const file = validationHarPath;
+    validationHarPath = null;
+    if (file) void api?.validationHarDiscard(file).catch(() => {});
+  }
+  /** Saves a browser flow of the validation shown as an HTTP flow: writes its HAR and opens the
+   * import wizard on it. The validation's inputs are in this window only (see validation-export.ts). */
+  async function saveAsHttpFlow(flow: string) {
+    if (!api || validation.running || importing) return;
+    const blocked = exportBlocked(validation);
+    if (blocked) { dispatch({ type: "patch", fields: { notice: blocked } }); return; }
+    try {
+      const events = exportEvents($state.snapshot(validation.samples) as ValidationItem[], $state.snapshot(validation.inputs), flow);
+      const file = await api.validationHar(events, flow || undefined);
+      validationHarPath = file;
+      importFrom = file;
+      importing = "import";
+      if (validationDetached) void focusMainWindow().catch(() => {});
+    } catch (error) {
+      dispatch({ type: "patch", fields: { notice: String(error).replace(/^Error: /, "") } });
+    }
+  }
   let notes = $state<string[]>([]);
   // The report of the JMX opened last, and whether its sheet is showing.
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
@@ -2900,10 +2921,9 @@
     project={root ? plan : null}
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
-    onClose={() => ((importing = false), (importFrom = null))}
+    onClose={closeImport}
     onImported={async (imported, importNotes, functions) => {
-      importing = false;
-      importFrom = null;
+      closeImport();
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
       const file = functions ? functions.file : fileOf(imported);

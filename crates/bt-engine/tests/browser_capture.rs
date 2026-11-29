@@ -34,7 +34,8 @@ fn translate() -> Value {
                 for (const e of f.events) __btCapture.feed(page, e.method, e.params, done);
                 out[name] = {{
                     open: page.requests.size,
-                    records: done.map(r => ({{...r.sample, details: __btCapture.details(r)}})),
+                    records: done.map(r => ({{...r.sample, details: __btCapture.details(r),
+                        links: __btCapture.links(page, r)}})),
                 }};
             }}
             return JSON.stringify(out);
@@ -357,9 +358,19 @@ fn a_redirect_gives_one_record_per_hop() {
     assert!(
         ms(hops[0], "startEpochMs") + ms(hops[0], "elapsedMs") <= ms(hops[1], "startEpochMs") + 0.5
     );
-    for hop in hops {
+    for hop in &hops {
         assert_phases(hop);
     }
+    // Both hops under Chromium's one id, each a request id of its own; the second names the first.
+    assert_eq!(
+        hops[1]["links"]["requestId"],
+        format!("{}:1", hops[0]["links"]["requestId"].as_str().unwrap())
+    );
+    assert_eq!(
+        hops[1]["links"]["redirectedFrom"],
+        hops[0]["links"]["requestId"]
+    );
+    assert!(hops[0]["links"].get("redirectedFrom").is_none());
     let h2 = records(&all, "h2-redirect");
     assert_eq!(named(h2, "GET /redirect")["status"], 302);
     assert_eq!(named(h2, "GET /redirect")["protocol"], "HTTP/2");
@@ -389,7 +400,17 @@ fn a_failed_document_and_failed_and_cancelled_requests() {
             .starts_with("GET 127.0.0.1:")
     );
     assert_eq!(refused["status"], 0);
-    assert_eq!(refused["error"], "net::ERR_CONNECTION_REFUSED");
+    // Chromium's code, and where no connection was made to.
+    let port = refused["url"]
+        .as_str()
+        .unwrap()
+        .split([':', '/'])
+        .nth(4)
+        .unwrap();
+    assert_eq!(
+        refused["error"],
+        format!("net::ERR_CONNECTION_REFUSED · no connection to 127.0.0.1:{port} (IPv4)")
+    );
     assert_eq!(refused["resourceType"], "image");
     assert_eq!(all["cancel"]["open"], 0);
 }
@@ -462,7 +483,7 @@ fn filtered(name: &str, events: Option<&str>, block: &[&str], ignore: &[&str]) -
             return JSON.stringify({{
                 held: [page.requests.size, page.early.size, page.extras.size, page.waiting.size],
                 records: done.map(r => ({{...r.sample, blocked: r.blocked,
-                    details: r.sample && !r.sample.unrecorded ? __btCapture.details(r) : undefined}})),
+                    details: r.sample ? __btCapture.details(r) : undefined}})),
             }});
         }})()"#
     );
@@ -512,24 +533,16 @@ fn an_ignored_redirect_hop_leaves_the_next_hop_its_own_headers() {
 }
 
 #[test]
-fn an_ignored_main_document_that_fails_is_a_failed_page_load_without_a_sample() {
+fn an_ignored_main_document_is_nothing_whether_it_fails_or_loads() {
     let out = filtered("broken", None, &[], &["127.0.0.1"]);
-    assert_eq!(
-        out["records"],
-        serde_json::json!([{
-            "name": "GET /broken", "url": "http://127.0.0.1:64798/broken", "method": "GET",
-            "resourceType": "document", "document": true, "status": 500, "error": "status 500",
-            "unrecorded": true,
-        }])
-    );
-    // One that loads is nothing at all.
+    assert_eq!(out["records"], serde_json::json!([]));
     let out = filtered("journey", None, &[], &["127.0.0.1"]);
     assert_eq!(out["records"], serde_json::json!([]));
     assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
 }
 
 #[test]
-fn blocked_requests_give_no_sample_and_a_blocked_main_document_a_failed_page_load() {
+fn blocked_requests_give_no_sample_and_fail_nothing() {
     let events = r#"[
         {"method": "Network.requestWillBeSent", "params": {"requestId": "d", "frameId": "MAIN", "type": "Document",
             "timestamp": 1, "wallTime": 1000, "request": {"url": "https://shop.test/", "method": "GET", "headers": {}}}},
@@ -551,17 +564,18 @@ fn blocked_requests_give_no_sample_and_a_blocked_main_document_a_failed_page_loa
         &["**/**"],
     );
     let records = out["records"].as_array().unwrap();
-    // The script: blocked, no sample. Another block (CSP) is none of bt's: dropped as before.
-    assert_eq!(records.len(), 2, "{records:#?}");
+    // The script: blocked, no sample. Another block (the page's CSP) is none of bt's: a
+    // failure of the page, which says what blocked it.
+    assert_eq!(records.len(), 3, "{records:#?}");
     assert_eq!(records[0]["blocked"], "google-analytics.com");
     assert!(records[0].get("name").is_none(), "{:#}", records[0]);
-    assert_eq!(records[1]["blocked"], "shop.test");
+    assert_eq!(records[1]["name"], "GET /csp");
     assert_eq!(
         records[1]["error"],
-        "blocked by the browser.block pattern `shop.test`"
+        "net::ERR_BLOCKED_BY_CLIENT · blocked: csp, by the page's Content-Security-Policy"
     );
-    assert_eq!(records[1]["unrecorded"], true);
-    assert_eq!(records[1]["document"], true);
+    assert_eq!(records[2]["blocked"], "shop.test");
+    assert!(records[2].get("name").is_none(), "{:#}", records[2]);
     assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
 }
 
@@ -591,4 +605,278 @@ fn the_shared_pattern_cases_hold_in_v8() {
         serde_json::from_str(&bt_engine::evaluate_project(&driver).unwrap()).unwrap();
     assert_eq!(wrong, serde_json::json!([]));
     assert!(checks.len() > 50, "{}", checks.len());
+}
+
+#[test]
+fn a_cors_refusal_names_its_cause_its_preflight_and_keeps_the_refused_response() {
+    // As Chromium 145 sends them: the preflight first, under an id of its own and naming the
+    // request it is for; the raw response of the refused request before the request itself.
+    let events = r#"[
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "P1", "type": "Preflight", "initiator": {"type": "preflight", "requestId": "r.3"},
+            "timestamp": 1.01, "wallTime": 1000.01, "request": {"url": "https://api.test/items", "method": "OPTIONS", "headers": {}}}},
+        {"method": "Network.responseReceivedExtraInfo", "params": {"requestId": "P1", "statusCode": 204, "headers": {"access-control-allow-origin": "*"}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "P1", "type": "Preflight", "hasExtraInfo": true,
+            "response": {"status": 204, "statusText": "No Content", "headers": {}, "protocol": "h2", "remoteIPAddress": "2001:db8::1", "remotePort": 443}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "P1", "timestamp": 1.02, "encodedDataLength": 100}},
+        {"method": "Network.responseReceivedExtraInfo", "params": {"requestId": "r.2", "statusCode": 403, "headers": {"content-type": "text/html"},
+            "headersText": "HTTP/1.1 403 Forbidden\r\ncontent-type: text/html\r\n\r\n"}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "r.2", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.03, "wallTime": 1000.03, "request": {"url": "https://api.test/denied", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "r.3", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.03, "wallTime": 1000.03, "request": {"url": "https://api.test/items", "method": "GET", "headers": {"X-Custom": "1"}}}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "r.2", "timestamp": 1.05, "type": "Fetch", "errorText": "net::ERR_FAILED",
+            "canceled": false, "corsErrorStatus": {"corsError": "MissingAllowOriginHeader", "failedParameter": ""}}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "r.3", "timestamp": 1.05, "type": "Fetch", "errorText": "net::ERR_FAILED",
+            "canceled": false, "corsErrorStatus": {"corsError": "HeaderDisallowedByPreflightResponse", "failedParameter": "x-custom"}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "r.4", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.03, "wallTime": 1000.03, "request": {"url": "https://[2001:db8::2]/x", "method": "GET", "headers": {}}}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "r.4", "timestamp": 1.5, "type": "Fetch", "errorText": "net::ERR_ADDRESS_UNREACHABLE", "canceled": false}}
+    ]"#;
+    let out = filtered("", Some(events), &[], &[]);
+    let records = out["records"].as_array().unwrap();
+    let find = |name: &str| {
+        records
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {records:#?}"))
+    };
+    let denied = find("GET api.test/denied");
+    assert_eq!(
+        denied["error"],
+        "net::ERR_FAILED · CORS: MissingAllowOriginHeader: the response has no Access-Control-Allow-Origin header"
+    );
+    // The response that arrived and was refused: its status and headers.
+    assert_eq!(denied["status"], 403);
+    assert!(
+        denied["details"]["response"]
+            .as_str()
+            .unwrap()
+            .starts_with("HTTP/1.1 403 Forbidden\ncontent-type: text/html"),
+        "{denied:#}"
+    );
+    assert_eq!(
+        find("GET api.test/items")["error"],
+        "net::ERR_FAILED · CORS: HeaderDisallowedByPreflightResponse (x-custom): the preflight does not allow this request header (Access-Control-Allow-Headers) · preflight OPTIONS 204"
+    );
+    assert_eq!(find("OPTIONS api.test/items")["remoteIp"], "2001:db8::1");
+    assert_eq!(
+        find("GET [2001:db8::2]/x")["error"],
+        "net::ERR_ADDRESS_UNREACHABLE · no connection to [2001:db8::2]:443 (IPv6)"
+    );
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+}
+
+#[test]
+fn links_name_each_hop_its_redirect_and_what_sent_it() {
+    // A CORS preflight sent before the request it is for, and one sent for a redirect's next
+    // hop after that hop started.
+    let started = r#"
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "D", "frameId": "MAIN", "type": "Document", "initiator": {"type": "other"},
+            "timestamp": 1, "wallTime": 1000, "request": {"url": "https://shop.test/", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.1", "frameId": "MAIN", "type": "Stylesheet",
+            "initiator": {"type": "parser", "url": "https://shop.test/", "lineNumber": 3},
+            "timestamp": 1.1, "wallTime": 1000.1, "request": {"url": "https://shop.test/style.css", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.2", "frameId": "MAIN", "type": "Font",
+            "initiator": {"type": "parser", "url": "https://shop.test/style.css"},
+            "timestamp": 1.2, "wallTime": 1000.2, "request": {"url": "https://shop.test/font.woff2", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.3", "frameId": "MAIN", "type": "Fetch",
+            "initiator": {"type": "script", "stack": {"callFrames": [{"functionName": "", "url": "", "lineNumber": 0}],
+                "parent": {"description": "await", "callFrames": [{"functionName": "load", "url": "https://shop.test/app.js", "lineNumber": 9}]}}},
+            "timestamp": 1.3, "wallTime": 1000.3, "request": {"url": "https://shop.test/old", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.3", "frameId": "MAIN", "type": "Fetch",
+            "initiator": {"type": "script", "stack": {"callFrames": []}},
+            "redirectResponse": {"status": 302, "statusText": "Found", "headers": {"location": "/new"}, "protocol": "h2", "encodedDataLength": 40},
+            "timestamp": 1.4, "wallTime": 1000.4, "request": {"url": "https://shop.test/new", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.3", "frameId": "MAIN", "type": "Fetch",
+            "initiator": {"type": "script", "url": "https://shop.test/app.js"},
+            "redirectResponse": {"status": 307, "statusText": "Temporary Redirect", "headers": {"location": "https://api.test/items"}, "protocol": "h2", "encodedDataLength": 40},
+            "timestamp": 1.5, "wallTime": 1000.5, "request": {"url": "https://api.test/items", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "P2", "type": "Preflight", "initiator": {"type": "preflight", "requestId": "c.3", "url": "https://api.test/items"},
+            "timestamp": 1.51, "wallTime": 1000.51, "request": {"url": "https://api.test/items", "method": "OPTIONS", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "P1", "type": "Preflight", "initiator": {"type": "preflight", "requestId": "c.4"},
+            "timestamp": 1.6, "wallTime": 1000.6, "request": {"url": "https://api.test/cart", "method": "OPTIONS", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.4", "frameId": "MAIN", "type": "Fetch", "initiator": {"type": "script"},
+            "timestamp": 1.61, "wallTime": 1000.61, "request": {"url": "https://api.test/cart", "method": "PUT", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c.5", "frameId": "MAIN", "type": "Script",
+            "initiator": {"type": "preload", "url": "https://shop.test/"},
+            "timestamp": 1.7, "wallTime": 1000.7, "request": {"url": "https://shop.test/late.js", "method": "GET", "headers": {}}}}"#;
+    // Every request answered and finished.
+    let finished: Vec<String> = ["D", "c.1", "c.2", "c.3", "P2", "P1", "c.4", "c.5"]
+        .iter()
+        .map(|id| {
+            format!(
+                r#"{{"method": "Network.responseReceived", "params": {{"requestId": "{id}", "response": {{"status": 200, "headers": {{}}, "protocol": "h2"}}}}}},
+                {{"method": "Network.loadingFinished", "params": {{"requestId": "{id}", "timestamp": 2, "encodedDataLength": 100}}}}"#
+            )
+        })
+        .collect();
+    let driver = format!(
+        r#"(() => {{
+            const page = __btCapture.page("MAIN", undefined, "p7:"), done = [];
+            for (const e of [{started}, {}]) __btCapture.feed(page, e.method, e.params, done);
+            return JSON.stringify(done.map(r => ({{name: r.sample.name, ...__btCapture.links(page, r)}})));
+        }})()"#,
+        finished.join(",")
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    let records: Vec<Value> =
+        serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    let find = |name: &str| {
+        records
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {records:#?}"))
+            .clone()
+    };
+    use serde_json::json;
+    // The flow's navigation: nothing on the page sent it.
+    assert_eq!(find("GET /"), json!({"name": "GET /", "requestId": "p7:D"}));
+    assert_eq!(
+        find("GET /style.css")["initiator"],
+        json!({"type": "parser", "url": "https://shop.test/"})
+    );
+    assert_eq!(
+        find("GET /font.woff2")["initiator"],
+        json!({"type": "parser", "url": "https://shop.test/style.css"})
+    );
+    // Three hops of one request: the script in the stack's async parent, then a hop with no
+    // url in its stack, then the initiator's own url.
+    let old = find("GET /old");
+    assert_eq!(old["requestId"], "p7:c.3");
+    assert!(old.get("redirectedFrom").is_none());
+    assert_eq!(
+        old["initiator"],
+        json!({"type": "script", "url": "https://shop.test/app.js"})
+    );
+    let new = find("GET /new");
+    assert_eq!(new["requestId"], "p7:c.3:1");
+    assert_eq!(new["redirectedFrom"], "p7:c.3");
+    assert_eq!(new["initiator"], json!({"type": "script"}));
+    let items = find("GET api.test/items");
+    assert_eq!(items["requestId"], "p7:c.3:2");
+    assert_eq!(items["redirectedFrom"], "p7:c.3:1");
+    assert_eq!(
+        items["initiator"],
+        json!({"type": "script", "url": "https://shop.test/app.js"})
+    );
+    // A preflight names the hop it is for.
+    assert_eq!(
+        find("OPTIONS api.test/items")["initiator"],
+        json!({"type": "preflight", "requestId": "p7:c.3:2"})
+    );
+    assert_eq!(
+        find("OPTIONS api.test/cart")["initiator"],
+        json!({"type": "preflight", "requestId": "p7:c.4"})
+    );
+    assert_eq!(
+        find("PUT api.test/cart")["initiator"],
+        json!({"type": "script"})
+    );
+    assert_eq!(
+        find("GET /late.js")["initiator"],
+        json!({"type": "preload", "url": "https://shop.test/"})
+    );
+    let mut ids: Vec<&str> = records
+        .iter()
+        .map(|r| r["requestId"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), records.len(), "{records:#?}");
+}
+
+#[test]
+fn a_websocket_handshake_is_a_record_and_cookies_are_those_chromium_sent() {
+    // A socket answered 101; one that closed unanswered, before its request was even sent; one
+    // on another host answered 403; one an ignore pattern matches. Then a fetch whose raw
+    // headers name three cookies, one of which Chromium did not send.
+    let events = r#"[
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "D", "frameId": "MAIN", "type": "Document",
+            "timestamp": 1, "wallTime": 1000, "request": {"url": "https://shop.test/", "method": "GET", "headers": {}}}},
+        {"method": "Network.webSocketCreated", "params": {"requestId": "w.1", "url": "wss://shop.test/live?room=1",
+            "initiator": {"type": "script", "url": "https://shop.test/app.js"}}},
+        {"method": "Network.webSocketWillSendHandshakeRequest", "params": {"requestId": "w.1", "timestamp": 2, "wallTime": 1001,
+            "request": {"headers": {"Upgrade": "websocket"}}}},
+        {"method": "Network.webSocketHandshakeResponseReceived", "params": {"requestId": "w.1", "timestamp": 2.25,
+            "response": {"status": 101, "statusText": "Switching Protocols", "headers": {"Upgrade": "websocket"},
+                "headersText": "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"}}},
+        {"method": "Network.webSocketCreated", "params": {"requestId": "w.2", "url": "wss://shop.test/gone"}},
+        {"method": "Network.webSocketClosed", "params": {"requestId": "w.2", "timestamp": 3}},
+        {"method": "Network.webSocketCreated", "params": {"requestId": "w.3", "url": "ws://feed.test/x"}},
+        {"method": "Network.webSocketWillSendHandshakeRequest", "params": {"requestId": "w.3", "timestamp": 4, "wallTime": 1003,
+            "request": {"headers": {}}}},
+        {"method": "Network.webSocketHandshakeResponseReceived", "params": {"requestId": "w.3", "timestamp": 4.1,
+            "response": {"status": 403, "statusText": "Forbidden", "headers": {}}}},
+        {"method": "Network.webSocketFrameError", "params": {"requestId": "w.3", "timestamp": 4.2, "errorMessage": "Unexpected response code: 403"}},
+        {"method": "Network.webSocketCreated", "params": {"requestId": "w.4", "url": "wss://shop.test/metrics"}},
+        {"method": "Network.webSocketWillSendHandshakeRequest", "params": {"requestId": "w.4", "timestamp": 5, "wallTime": 1004, "request": {"headers": {}}}},
+        {"method": "Network.webSocketHandshakeResponseReceived", "params": {"requestId": "w.4", "timestamp": 5.1, "response": {"status": 101, "headers": {}}}},
+        {"method": "Network.requestWillBeSentExtraInfo", "params": {"requestId": "f", "headers": {"Cookie": "a=1; b=2"}, "associatedCookies": [
+            {"blockedReasons": [], "cookie": {"name": "a", "value": "1", "domain": ".shop.test", "path": "/", "httpOnly": true, "secure": true, "session": false, "sameSite": "Strict"}},
+            {"blockedReasons": [], "cookie": {"name": "b", "value": "2", "domain": "shop.test", "path": "/cart", "httpOnly": false, "secure": false, "session": true}},
+            {"blockedReasons": ["SecureOnly"], "cookie": {"name": "c", "value": "3", "domain": "shop.test", "path": "/", "httpOnly": false, "secure": true, "session": true}}]}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "f", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 6, "wallTime": 1005, "request": {"url": "https://shop.test/cart", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "f", "response": {"status": 200, "headers": {}, "protocol": "h2"}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "f", "timestamp": 6.1, "encodedDataLength": 10}}
+    ]"#;
+    let driver = format!(
+        r#"(() => {{
+            const page = __btCapture.page("MAIN", {{block: [], ignore: [{{pattern: "**/metrics", regex: /\/metrics$/}}]}}, ""), done = [];
+            for (const e of {events}) __btCapture.feed(page, e.method, e.params, done);
+            return JSON.stringify({{open: page.requests.size, early: page.early.size,
+                records: done.filter(r => r.sample).map(r => ({{...r.sample, details: __btCapture.details(r), ...__btCapture.links(page, r)}}))}});
+        }})()"#
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    let records = out["records"].as_array().unwrap();
+    assert_eq!(
+        names(records),
+        ["GET /live", "GET /gone", "GET feed.test/x", "GET /cart"]
+    );
+    let live = &records[0];
+    assert_eq!(live["resourceType"], "websocket");
+    assert_eq!(live["url"], "wss://shop.test/live?room=1");
+    assert_eq!(live["status"], 101);
+    assert!(live["error"].is_null());
+    assert_eq!(ms(live, "elapsedMs"), 250.0);
+    assert_eq!(ms(live, "startEpochMs"), 1_001_000.0);
+    assert_eq!(live["requestId"], "w.1");
+    assert_eq!(
+        live["initiator"],
+        serde_json::json!({"type": "script", "url": "https://shop.test/app.js"})
+    );
+    assert_eq!(
+        live["details"]["request"],
+        "GET wss://shop.test/live?room=1\nUpgrade: websocket\n"
+    );
+    assert_eq!(
+        live["details"]["response"],
+        "HTTP/1.1 101 Switching Protocols\nUpgrade: websocket\n"
+    );
+    assert_phases(live);
+    let gone = &records[1];
+    assert_eq!(gone["status"], 0);
+    assert_eq!(
+        gone["error"],
+        "the WebSocket closed before its handshake was answered"
+    );
+    // On the wall clock of the page's other events.
+    assert_eq!(ms(gone, "startEpochMs"), 1_002_000.0);
+    assert_eq!(records[2]["status"], 403);
+    assert_eq!(records[2]["error"], "status 403");
+    assert_eq!(
+        records[3]["cookies"],
+        serde_json::json!([
+            {"name": "a", "domain": ".shop.test", "path": "/", "httpOnly": true, "secure": true, "sameSite": "Strict", "session": false},
+            {"name": "b", "domain": "shop.test", "path": "/cart", "httpOnly": false, "secure": false, "session": true},
+        ])
+    );
+    assert!(live.get("cookies").is_none());
+    // Only the document, which never finished, is still open.
+    assert_eq!(
+        (out["open"].as_u64(), out["early"].as_u64()),
+        (Some(1), Some(0))
+    );
 }

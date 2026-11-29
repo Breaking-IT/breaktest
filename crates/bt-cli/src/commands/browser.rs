@@ -327,12 +327,13 @@ fn external_endpoints() -> Option<Result<usize, String>> {
 }
 
 /// `bt browser status`; with `probe`, a headless browser is started once to check it. With
-/// `BT_BROWSER_ENDPOINT` set to usable endpoints it is ready whatever is installed (runs use
-/// those servers), and says so in `endpoint`; nothing is probed then.
+/// `BT_BROWSER_ENDPOINT` set, runs use the servers it names and nothing else, so its value
+/// decides: usable endpoints are ready whatever is installed, and a value the engine refuses is
+/// not ready whatever is installed. `endpoint` says which; nothing is probed then.
 fn status(format: Format, probe_it: bool) -> ExitCode {
     let external = external_endpoints();
     let external_ok = matches!(external, Some(Ok(_)));
-    let probe_it = probe_it && !external_ok;
+    let probe_it = probe_it && external.is_none();
     let layout = Layout::new();
     let state = State::find();
     let node =
@@ -343,8 +344,10 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
         (None, Ok(_)) if probe_it => Some(probe()),
         _ => None,
     };
-    let ready = external_ok
-        || missing.is_none() && node.is_ok() && (!probe_it || matches!(probe, Some(Ok(_))));
+    let ready = match &external {
+        Some(endpoints) => endpoints.is_ok(),
+        None => missing.is_none() && node.is_ok() && (!probe_it || matches!(probe, Some(Ok(_)))),
+    };
     let browser = |name: &str| state.browser(name);
     let system = state
         .folders
@@ -413,7 +416,9 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
                 "Browser servers   {count} from BT_BROWSER_ENDPOINT: runs use {}, nothing below is needed",
                 if *count == 1 { "it" } else { "them" }
             ),
-            Some(Err(error)) => println!("Browser servers   not usable: {error}"),
+            Some(Err(error)) => println!(
+                "Browser servers   not usable: {error}; runs fail until BT_BROWSER_ENDPOINT is fixed or unset"
+            ),
             None => {}
         }
         println!("Install folder    {}", layout.root.display());
@@ -483,6 +488,9 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
             Some(Err(error)) => println!("Launch probe      failed: {error}"),
             None if external_ok => {
                 println!("Launch probe      not run: the browsers run on the servers")
+            }
+            None if external.is_some() => {
+                println!("Launch probe      not run: BT_BROWSER_ENDPOINT is set")
             }
             None if !probe_it => println!("Launch probe      not run (--no-probe)"),
             None => println!(

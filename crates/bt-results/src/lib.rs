@@ -255,11 +255,25 @@ pub fn window_statistics(
     }
 }
 
-/// Latest error details within a saved run's selected interval.
-pub fn window_errors(root: &Path, id: &str, range: [f64; 2]) -> Result<Vec<Value>, Error> {
+/// The screenshot of a failed browser transaction of a saved run, which its error (`atUs`,
+/// `screenshotHash`) names: `{ mimeType, base64 }`, or null when the store no longer has it.
+pub fn screenshot(root: &Path, id: &str, hash: &str, at_us: i64) -> Result<Option<Value>, Error> {
     let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
-    Ok(dashboard::window_errors(root, id, range)?)
+    Ok(dashboard::screenshot(root, id, hash, at_us)?)
+}
+
+/// Latest error details within a saved run's selected interval; with `types`, only errors of
+/// these types (the errors chart's series).
+pub fn window_errors(
+    root: &Path,
+    id: &str,
+    range: [f64; 2],
+    types: &[String],
+) -> Result<Vec<Value>, Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    Ok(dashboard::window_errors(root, id, range, types)?)
 }
 
 /// The stored samples of one series, up to the earliest 100,000 by completion time,

@@ -147,7 +147,20 @@ fn browser_config(
     let mut config = crate::browser::Config::new(&options.browser_endpoints, options.insecure)
         .map_err(EngineError::Setup)?;
     config.viewport = options.viewport;
+    // The flows' `http.hosts`: switches of the browser bt starts; one started elsewhere has
+    // its own.
+    let (host_rules, warnings) = crate::browser::host_rules(program, test);
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
     let mut managed = None;
+    if !config.endpoints.is_empty()
+        && let Some(rules) = &host_rules
+    {
+        eprintln!(
+            "warning: http.hosts is not applied to a browser at --browser-endpoint, which bt does not start: start that browser with --host-resolver-rules=\"{rules}\""
+        );
+    }
     if config.endpoints.is_empty() {
         let Some(launch) = &options.browser_launch else {
             return Err(EngineError::Setup(format!(
@@ -180,8 +193,12 @@ fn browser_config(
                 stop.store(true, Ordering::Release);
             })
         };
+        let mut launch = launch.clone();
+        if let Some(rules) = host_rules {
+            launch.args.push(format!("--host-resolver-rules={rules}"));
+        }
         let servers =
-            crate::browser::Servers::start(launch, count, on_exit).map_err(EngineError::Setup)?;
+            crate::browser::Servers::start(&launch, count, on_exit).map_err(EngineError::Setup)?;
         config.endpoints = servers.endpoints();
         crate::startup::phase("browsers started");
         managed = Some(ManagedBrowsers { servers, died });
@@ -1030,6 +1047,7 @@ pub fn run_controlled(
         event_rows,
         requests: progress.requests.load(Ordering::Relaxed),
         errors: progress.errors.load(Ordering::Relaxed),
+        browser_errors: progress.browser_errors.load(Ordering::Relaxed),
         request_bytes: merged.request_bytes,
         script_errors: merged.script_errors,
         interrupted: merged.interrupted,
