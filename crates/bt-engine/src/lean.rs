@@ -264,7 +264,13 @@ impl LeanConn {
             Err(_) if reused => return Err(Failure::Stale),
             Err(e) => return Err(Failure::Error(e)),
         };
-        sent += self.write(body).await?;
+        // A write only fails when the server did not take the whole request, so it cannot
+        // have acted on it: on a kept-alive socket that is a hang-up, not an answer.
+        sent += match self.write(body).await {
+            Ok(n) => n,
+            Err(_) if reused => return Err(Failure::Stale),
+            Err(e) => return Err(Failure::Error(e)),
+        };
 
         let mut parser = Parser::new(head_method, mode);
         parser.capture = capture;
@@ -290,6 +296,12 @@ impl LeanConn {
                 parser.end_of_stream()?;
             }
             if parser.done() {
+                // Servers such as HAProxy announce an idle timeout with a 408 just before
+                // they hang up. When it crosses a request on a kept-alive socket it is not
+                // the answer to that request; browsers send the request again, and so do we.
+                if reused && parser.status == 408 {
+                    return Err(Failure::Stale);
+                }
                 self.closed = read.eof || !parser.keep_alive;
                 if !self.closed
                     && let Some(tls) = self.tls.as_mut()

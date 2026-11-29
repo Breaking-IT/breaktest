@@ -158,6 +158,67 @@ fn every_idle_socket_the_server_closed_is_replaced_after_a_long_pause() {
     assert_eq!(result.errors(), 0, "{result}");
     assert_eq!(connections.load(Ordering::Relaxed), 4);
 }
+/// A server whose every connection serves one request, then meets the next one the way a
+/// timed-out keep-alive does: `second` is what it does with that request.
+fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<AtomicUsize>) {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let count = connections.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    count.fetch_add(1, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", second] {
+                            let mut head = Vec::new();
+                            let mut byte = [0];
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
+                            // An empty reply reads the head only and hangs up on the upload.
+                            if socket.write_all(reply.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    (format!("http://{}", rx.recv().unwrap()), connections)
+}
+#[test]
+fn an_idle_timeout_408_that_crosses_a_request_is_not_its_answer() {
+    let (url, connections) = server_that_tires_after_one_reply(
+        "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    );
+    let result = run(&plan(&url, json!({}), "await vu.get('/one');\nawait vu.get('/two');"));
+    assert_eq!(result.requests(), 2);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+}
+#[test]
+fn an_upload_the_server_hung_up_on_is_sent_again_on_a_new_connection() {
+    // The second request's body is larger than the socket buffers, so writing it fails once
+    // the server has gone; nothing of it was answered, so it is safe to send again.
+    let (url, connections) = server_that_tires_after_one_reply("");
+    let body = "await vu.get('/one');\nawait vu.post('/two',{body:'x'.repeat(4000000)});";
+    let result = run(&plan(&url, json!({}), body));
+    assert_eq!(result.requests(), 2);
+    assert_eq!(result.errors(), 0, "{result}");
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+}
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
     let s = server(Duration::ZERO, "ok", 200);
