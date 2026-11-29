@@ -589,7 +589,7 @@ type-check). `atob`, `btoa`, `crypto`, `URL`, `URLSearchParams`, `TextEncoder`, 
   SHA-256, SHA-384, SHA-512; `data` is text or bytes; `encoding` is `"hex"` (default), `"base64"`
   or `"bytes"`.
 - `format(date, pattern)` and `parseDate(text, pattern)`: Java pattern letters (`yyyy-MM-dd HH:mm`).
-- `cookies` (also `vu.cookies`): `get(name, url?)`, `set({ name, value, domain, path?, secure? })`, `clear()`.
+- `cookies` (also `vu.cookies`): `get(name, url?)`, `set({ name, value, domain, path?, secure? })`, `delete({ name, domain, path? })` (the cookie with that name, domain and path, host-only or not), `clear()`.
 - `files`: `read(path)`, `lines(path)`, `append(path, text)`, relative to the project.
 - `xml.parse(text)`: nodes with `find(xpath)`, `first(xpath)`, `attr(name)`, `text`, `xml`.
 - `shared`: `get`, `set`, `remove` text values across all users.
@@ -1564,8 +1564,11 @@ new flow goes into the same project and runs under the same profile. What is tak
 - **Secrets never reach the disk**: the HAR, `recorded/` and the flow hold a token wherever
   the browser sent the value, raw or percent-, form-, JSON- or HTML-encoded, in base64 bodies,
   base64 header values and `Basic` credentials; the flow reads the secret with `vu.secret`
-  encoded as it was there (`encodeURIComponent(vu.secret("x"))` in a path, `btoa(...)` in
-  `Basic` credentials). A binary request body holding a secret gets a TODO. Only a validation
+  spelled as it was there: `encodeURIComponent(vu.secret("x"))` in a path, with `.split(…).join(…)`
+  for each character the page spelled otherwise (`+` for a space, lower-case hex, `&#39;` or
+  `&apos;` for `'`, `\/` or `\u0027` in JSON), `btoa(...)` in `Basic` credentials. Names (of the
+  flow, a transaction, a data file, a header) name the secret instead, `{secret x}`: a result
+  name never shows one. A binary request body holding a secret gets a TODO. Only a validation
   that shows secret values (Studio's) can be saved as an HTTP flow.
 - **Think time**: a validation skips `vu.sleep` but shows each as a `pause` event; the HAR
   moves every later request on by it, so the flow's pauses between transactions become the
@@ -1588,7 +1591,11 @@ new flow goes into the same project and runs under the same profile. What is tak
   cookies are the server's and never set. The value is the recorded one unless it is input data
   or a correlated value; the report lists the cookies set with their recorded values (an
   analytics id or a time stamp may need a fresh value). `cookies.set` makes a domain cookie, so a
-  cookie the page set for its host only also reaches that host's subdomains.
+  cookie the page set for its host only also reaches that host's subdomains. A cookie the
+  browser stops sending to a host and path it went to before, with no response that removed it,
+  the page's script removed: `cookies.delete({ name, domain, path })` before that request, after
+  `// Removed by the page's script in the browser.` A response's `Set-Cookie` that removes one
+  (`Max-Age=0`, an `Expires` gone by) the HTTP client follows by itself.
 
 Limits: Chromium hands over at most 64 KiB of a request body (the report names cut bodies);
 binary response bodies other than images are not stored; requests that got no response are left

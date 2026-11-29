@@ -489,8 +489,13 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                     part.push(pending.remove(0).1);
                 }
                 let mut cookies: Vec<Value> = Vec::new();
+                let mut removed: Vec<Value> = Vec::new();
                 for entry in &wave {
                     for cookie in &entry.set_cookies {
+                        if cookie.removed {
+                            removed.push(json!({"script": {"inline": super::inputs::cookie_call(cookie, "")}}));
+                            continue;
+                        }
                         let (value, literal) = super::inputs::cookie_value(
                             &correlated.text(entry, &cookie.value, crate::correlate::Context::Raw),
                             &cookie.value,
@@ -503,6 +508,12 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                             json!({"script": {"inline": super::inputs::cookie_call(cookie, &value)}}),
                         );
                     }
+                }
+                if !removed.is_empty() {
+                    part.push(json!({ "group": {
+                        "name": "Removed by the page's script in the browser.",
+                        "steps": removed,
+                    }}));
                 }
                 if !cookies.is_empty() {
                     part.push(json!({ "group": {

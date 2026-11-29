@@ -860,8 +860,8 @@ fn chat_events() -> Vec<Value> {
             merged(
                 t2.clone(),
                 json!({
-            "requestHeaders": format!("POST http://shop.test/api/msg\nContent-Type: text/plain\nCookie: pref=b; token={SECRET}; sid=abc123; theme=dark"),
-            "cookies": [cookie("pref", false), cookie("token", false), cookie("sid", true), cookie("theme", false)],
+            "requestHeaders": format!("POST http://shop.test/api/msg\nContent-Type: text/plain\nCookie: consent=yes; pref=b; token={SECRET}; sid=abc123; theme=dark"),
+            "cookies": [cookie("consent", false), cookie("pref", false), cookie("token", false), cookie("sid", true), cookie("theme", false)],
             "requestBody": "hi"}),
             ),
         ),
@@ -1279,7 +1279,7 @@ fn a_secret_is_found_in_urls_and_forms_however_the_browser_encoded_it() {
     );
     assert!(
         root.to_string()
-            .contains(&format!("password={}url__", token(&root))),
+            .contains(&format!("password={}url-", token(&root))),
         "{root:#}"
     );
 }
@@ -1526,7 +1526,8 @@ fn binding_names_markers_and_structure_are_never_scrubbed() {
     ];
     let root = validation::har(&events, None).unwrap();
     let log = &root["log"];
-    assert_eq!(log["_breaktest"]["flowName"], "Shopping");
+    // Names are captured text: the secret `Shop` is named in them, never written.
+    assert_eq!(log["_breaktest"]["flowName"], "{secret part}ping");
     assert_eq!(log["_breaktest"]["source"], "validation");
     let inputs = log["_breaktest"]["inputs"].as_array().unwrap();
     let names: Vec<&str> = inputs
@@ -1536,7 +1537,7 @@ fn binding_names_markers_and_structure_are_never_scrubbed() {
         .collect();
     assert_eq!(names, ["a", "b", "password", "verb", "kind", "part"]);
     let data = inputs.iter().find(|i| i["source"] == "data").unwrap();
-    assert_eq!(data["file"], "data/x.csv");
+    assert_eq!(data["file"], "{secret b}/x.csv");
     assert!(
         data["values"]["col"].as_str().unwrap().starts_with("__bt_"),
         "{data}"
@@ -1544,7 +1545,10 @@ fn binding_names_markers_and_structure_are_never_scrubbed() {
     let entry = &log["entries"][0];
     assert_eq!(entry["request"]["method"], "GET");
     assert_eq!(entry["_resourceType"], "fetch");
-    assert_eq!(entry["_breaktest"]["transactionName"], "Shop text");
+    assert_eq!(
+        entry["_breaktest"]["transactionName"],
+        "{secret part} {secret kind}"
+    );
     assert_eq!(entry["request"]["headers"][0]["name"], "X-Note");
     let note = entry["request"]["headers"][0]["value"].as_str().unwrap();
     for word in ["secret", "password", "GET"] {
@@ -1598,9 +1602,13 @@ fn an_encoded_secret_is_encoded_again_where_it_was() {
         steps[0]["request"]["path"],
         "/files/${__bt_secret_url.password}/x"
     );
-    assert_eq!(
-        steps[1]["request"]["path"],
-        "/q?k=${__bt_secret_form.password}"
+    // Space as `+`: the secret's kind says how it was spelled.
+    assert!(
+        steps[1]["request"]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("/q?k=${__bt_secret_url-"),
+        "{steps:#}"
     );
     assert_eq!(
         steps[1]["request"]["body"],
@@ -1618,7 +1626,7 @@ fn an_encoded_secret_is_encoded_again_where_it_was() {
     );
     assert!(
         module.contains(
-            "`/q?k=${encodeURIComponent(vu.secret(\"password\")).replace(/%20/g, \"+\")}`"
+            "`/q?k=${encodeURIComponent(vu.secret(\"password\")).split(\"%20\").join(\"+\")}`"
         ),
         "{module}"
     );
@@ -1714,7 +1722,7 @@ fn every_encoding_the_scrubber_replaces_comes_back_encoded_or_marked() {
         (
             "form-encoded in a kept query",
             json!({"method": "POST", "url": "http://shop.test/3?k=p%40ss+%22w%26rd%22", "requestBody": "x"}),
-            "encodeURIComponent(vu.secret(\"password\")).replace(/%20/g, \"+\")",
+            "encodeURIComponent(vu.secret(\"password\")).split(\"%20\").join(\"+\")",
         ),
         (
             "JSON-escaped in a text body",
@@ -1884,4 +1892,228 @@ fn a_path_two_hosts_share_names_the_other_host() {
         ],
         "{plan:#}"
     );
+}
+
+fn listed(name: &str, path: &str) -> Value {
+    json!({"name": name, "domain": "shop.test", "path": path, "httpOnly": false, "secure": false, "session": true})
+}
+
+/// A request that sends the cookies `pairs` (name, value, path) with Chromium's list of them.
+fn sending(url: &str, start: f64, pairs: &[(&str, &str, &str)], more: Value) -> Value {
+    let header = pairs
+        .iter()
+        .map(|(n, v, _)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    request(
+        "GET",
+        url,
+        start,
+        start + 5.0,
+        merged(
+            json!({
+                "requestHeaders": format!("GET {url}\nCookie: {header}"),
+                "cookies": pairs.iter().map(|(n, _, p)| listed(n, p)).collect::<Vec<_>>(),
+            }),
+            more,
+        ),
+    )
+}
+
+#[test]
+fn a_cookie_the_pages_script_removes_is_removed_before_the_request_that_no_longer_sends_it() {
+    let events = vec![
+        sending(
+            "http://shop.test/a",
+            0.0,
+            &[("consent", "yes", "/"), ("panel", "1", "/admin")],
+            json!({}),
+        ),
+        sending(
+            "http://shop.test/b",
+            10.0,
+            &[("consent", "yes", "/")],
+            json!({
+            "responseHeaders": "HTTP/1.1 200 OK\nSet-Cookie: srv=1; Path=/"}),
+        ),
+        sending(
+            "http://shop.test/c",
+            20.0,
+            &[("consent", "yes", "/"), ("srv", "1", "/")],
+            json!({
+            "responseHeaders": "HTTP/1.1 200 OK\nSet-Cookie: srv=; Max-Age=0; Path=/"}),
+        ),
+        // No `consent` any more: the page's script removed it. `srv` the server removed, and
+        // `panel` (path /admin) does not go to /d.
+        sending("http://shop.test/d", 30.0, &[], json!({})),
+        sending("http://shop.test/e", 40.0, &[], json!({})),
+        // Set again later: set again.
+        sending(
+            "http://shop.test/f",
+            50.0,
+            &[("consent", "no", "/")],
+            json!({}),
+        ),
+    ];
+    let root = validation::har(&events, None).unwrap();
+    let entries = root["log"]["entries"].as_array().unwrap();
+    let set = |i: usize| entries[i]["_breaktest"]["setCookies"].clone();
+    assert_eq!(
+        set(0),
+        json!([{"name": "consent", "value": "yes", "domain": "shop.test", "path": "/"}, {"name": "panel", "value": "1", "domain": "shop.test", "path": "/admin"}])
+    );
+    assert_eq!(set(1), Value::Null);
+    assert_eq!(set(2), Value::Null, "srv came from the server");
+    assert_eq!(
+        set(3),
+        json!([{"name": "consent", "domain": "shop.test", "path": "/", "removed": true}])
+    );
+    assert_eq!(set(4), Value::Null);
+    assert_eq!(
+        set(5),
+        json!([{"name": "consent", "value": "no", "domain": "shop.test", "path": "/"}])
+    );
+    let (module, _) = import_module("cookie-removal", &events);
+    let removal = "// Removed by the page's script in the browser.\n        cookies.delete({ name: \"consent\", domain: \"shop.test\", path: \"/\" });\n        await vu.get(\"/d\"";
+    assert!(module.contains(removal), "{module}");
+    assert_eq!(module.matches("cookies.delete(").count(), 1, "{module}");
+}
+
+#[test]
+fn names_that_hold_a_secret_are_written_naming_it() {
+    let flow = json!({"flowId": "shop", "flowName": format!("Shop as {SECRET}")});
+    let events = vec![
+        merged(secret_input("password", SECRET), flow.clone()),
+        merged(
+            request("GET", "http://shop.test/early", 0.0, 5.0, json!({})),
+            flow.clone(),
+        ),
+        merged(
+            request(
+                "GET",
+                "http://shop.test/a",
+                20.0,
+                30.0,
+                merged(
+                    inside("t1", &format!("Login {SECRET}"), 10.0),
+                    json!({"name": format!("GET a {SECRET}"), "requestBodyTruncated": true}),
+                ),
+            ),
+            flow.clone(),
+        ),
+        merged(
+            transaction("t1", &format!("Login {SECRET}"), 10.0, 30.0, None),
+            flow.clone(),
+        ),
+        merged(
+            request("GET", "http://shop.test/b", 40.0, 50.0, json!({})),
+            flow.clone(),
+        ),
+        merged(
+            request(
+                "GET",
+                "http://shop.test/x",
+                60.0,
+                61.0,
+                json!({"ok": false, "status": 0, "error": format!("net::ERR {SECRET}"), "name": format!("GET x {SECRET}")}),
+            ),
+            flow.clone(),
+        ),
+    ];
+    let root = validation::har(&events, None).unwrap();
+    assert!(!root.to_string().contains(SECRET), "{root:#}");
+    assert_eq!(
+        root["log"]["_breaktest"]["flowName"],
+        "Shop as {secret password}"
+    );
+    let notes = root["log"]["_breaktest"]["notes"].to_string();
+    assert!(notes.contains("held a secret"), "{notes}");
+    let (module, _) = import_module("secret-names", &events);
+    assert!(
+        module.starts_with(
+            "// Imported from a browser validation of flow Shop as {secret password}."
+        ),
+        "{module}"
+    );
+    assert!(
+        module.contains("vu.transaction(\"Login {secret password}\""),
+        "{module}"
+    );
+    assert!(
+        module.contains("before \"Login {secret password}\" started"),
+        "{module}"
+    );
+    assert!(
+        module.contains("after \"Login {secret password}\" ended"),
+        "{module}"
+    );
+}
+
+#[test]
+fn every_spelling_of_an_encoded_secret_comes_back_as_it_was_recorded() {
+    let secret = "a'b\"c&d<e f/g";
+    let spellings = [
+        "a'b%22c%26d%3Ce%20f%2Fg",                 // encodeURIComponent
+        "a'b%22c%26d%3ce%20f%2fg",                 // the same, lower-case hex
+        "a%27b%22c%26d%3Ce+f%2Fg",                 // URLSearchParams
+        "a'b%22c&d%3Ce%20f/g",                     // encodeURI
+        "a'b\\\"c&d<e f/g",                        // JSON.stringify
+        "a'b\\\"c&d<e f\\/g",                      // JSON with `\/`
+        "a\\u0027b\\\"c\\u0026d\\u003ce f/g",      // HTML-safe JSON
+        "a\\u0027b\\u0022c\\u0026d\\u003Ce f\\/g", // upper-case `\u`
+        "a'b&quot;c&amp;d&lt;e f/g",               // HTML
+        "a&#39;b&quot;c&amp;d&lt;e f/g",           // HTML, `'` as `&#39;`
+        "a&#x27;b&quot;c&amp;d&lt;e f/g",          // as `&#x27;`
+        "a&apos;b&quot;c&amp;d&lt;e f/g",          // as `&apos;`
+        "a&#39;b&#34;c&amp;d&lt;e f/g",            // `"` as `&#34;`
+    ];
+    let mut events = vec![secret_input("password", secret)];
+    for (number, spelling) in spellings.iter().enumerate() {
+        let start = number as f64 * 20.0;
+        events.push(request(
+            "POST",
+            &format!("http://shop.test/{number}"),
+            start,
+            start + 10.0,
+            json!({
+            "requestHeaders": format!("POST http://shop.test/{number}\nContent-Type: text/plain"),
+            "requestBody": format!("<{spelling}>")}),
+        ));
+    }
+    let root = validation::har(&events, None).unwrap();
+    assert!(!root.to_string().contains(secret), "{root:#}");
+    let plan = har::convert(&har::from_root(&root).unwrap(), &options()).plan;
+    let mut expressions = Vec::new();
+    for (number, step) in transactions(&plan)[0]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let body = step["request"]["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{step:#}"));
+        let variable = body
+            .strip_prefix("<${")
+            .and_then(|b| b.strip_suffix("}>"))
+            .unwrap_or_else(|| panic!("{}: {body}", spellings[number]));
+        expressions.push(bt_codegen::secret_expression(variable).unwrap());
+    }
+    let script = format!(
+        "const vu = {{ secret: () => {} }}; process.stdout.write(JSON.stringify([{}]));",
+        serde_json::to_string(secret).unwrap(),
+        expressions.join(", ")
+    );
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replayed: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(replayed, spellings, "{script}");
 }

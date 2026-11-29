@@ -99,6 +99,8 @@ pub struct ScriptCookie {
     pub domain: String,
     pub path: String,
     pub secure: bool,
+    /// The page's script removed it: the flow deletes it.
+    pub removed: bool,
 }
 
 /// Where a request sent outside every transaction goes in the transaction it is attached to.

@@ -55,6 +55,10 @@ globalThis.cookies = freeze({
         if (cookie === null || typeof cookie !== "object") throw new TypeError("cookies.set takes { name, value, domain, path?, secure? }");
         __cookie(1, text(cookie.name), text(cookie.value ?? ""), optional(cookie.domain), optional(cookie.path), Boolean(cookie.secure));
     },
+    delete: (cookie) => {
+        if (cookie === null || typeof cookie !== "object") throw new TypeError("cookies.delete takes { name, domain, path? }");
+        __cookie(5, text(cookie.name), optional(cookie.domain), optional(cookie.path));
+    },
     clear: () => { __cookie(2); },
 });
 

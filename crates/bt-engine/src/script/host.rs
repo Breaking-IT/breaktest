@@ -349,6 +349,17 @@ pub(super) fn cookie_callback(
             let cookies: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
             rv.set_int32(client.take_browser_cookies(&cookies) as i32);
         }
+        5 => {
+            let name = arg(scope, &args, 1);
+            let Some(domain) = optional_arg(scope, &args, 2) else {
+                return throw(
+                    scope,
+                    "cookies.delete needs a `domain`, for example \"example.com\"",
+                );
+            };
+            let path = optional_arg(scope, &args, 3).unwrap_or_else(|| "/".into());
+            client.script_delete_cookie(&name, &domain, &path);
+        }
         _ => client.script_clear_cookies(),
     }
 }
