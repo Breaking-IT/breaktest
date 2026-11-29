@@ -32,6 +32,13 @@ export function flowIdFor(name: string, taken: string[] = []): string {
   return id;
 }
 
+/** The id for the HTTP flow saved from a validation of a flow: the flow's file name
+ * (`flows/browse-shop.ts#default` gives `browse-shop-http`), else its name. */
+export function httpFlowId(flowId: string | null | undefined, flowName: string | null | undefined, taken: string[] = []): string {
+  const file = /([^/\\]+?)(?:\.[cm]?[jt]s)?#[^#]*$/.exec(flowId ?? "")?.[1];
+  return flowIdFor(`${file || flowName || flowId || "flow"}-http`, taken);
+}
+
 /** The flow ids a new flow of the open project cannot take, from its outline's flows
  * (`flows/shop.ts#shop`): its file's name and its export. */
 export function takenFlowIds(flows: string[]): string[] {

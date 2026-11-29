@@ -13,6 +13,7 @@
 mod agents;
 mod bridge;
 mod browser_support;
+mod chat_models;
 mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1063,12 +1064,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bridge::bridge_publish,
+            bridge::bridge_action_done,
             bridge::chat::agent_list,
             bridge::chat::agent_send,
             bridge::chat::agent_undo,
             bridge::chat::agent_chat_state,
             bridge::chat::agent_new_chat,
             bridge::chat::agent_stop,
+            chat_models::chat_models,
             configuration_check,
             browser_pattern_check,
             browser_support::browser_status,

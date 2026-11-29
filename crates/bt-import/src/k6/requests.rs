@@ -319,6 +319,54 @@ fn render(
     Ok(format!("await {call}"))
 }
 
+/// The URL expression of a request as plan text, `${expr}` as `${name}` (the last name in the
+/// expression); none for an expression that is not a string or template literal.
+fn url_template(url: &str) -> Option<String> {
+    let url = url.trim();
+    let quote = url.chars().next()?;
+    let inner = url.strip_prefix(quote)?.strip_suffix(quote)?;
+    if quote != '`' {
+        return matches!(quote, '"' | '\'').then(|| inner.replace("${", "$${"));
+    }
+    let mut out = String::new();
+    let mut rest = inner;
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let mut depth = 0usize;
+        let close = after.char_indices().find_map(|(i, c)| match c {
+            '{' => {
+                depth += 1;
+                None
+            }
+            '}' if depth == 0 => Some(i),
+            '}' => {
+                depth -= 1;
+                None
+            }
+            _ => None,
+        })?;
+        let label: String = after[..close]
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .find(|part| !part.is_empty())
+            .unwrap_or("value")
+            .to_owned();
+        out.push_str(&format!("${{{label}}}"));
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// A readable `name` for a request whose URL changes per request (a value in its path, or a
+/// recorded token or id), as HAR import names it; k6 named it after the URL.
+fn readable_name(url: &str) -> Option<String> {
+    let readable = bt_plan::request_name::request_name(&url_template(url)?);
+    let path_varies = readable.varies
+        && bt_plan::request_name::request_name(url_template(url)?.split('?').next()?).varies;
+    path_varies.then_some(readable.name)
+}
+
 fn native_call(
     method: &str,
     url: &str,
@@ -350,6 +398,13 @@ fn native_call(
                 .collect::<Option<Vec<_>>>()
         });
         fields.extend(literal.unwrap_or_else(|| vec![format!("...__params({params})")]));
+    }
+    if !fields
+        .iter()
+        .any(|f| f.starts_with("name:") || f.starts_with("..."))
+        && let Some(name) = readable_name(url)
+    {
+        fields.insert(0, format!("name: {}", bt_plan::ts_syntax::quote(&name)));
     }
     if let Some(u) = uses {
         if !u.checks.is_empty() {

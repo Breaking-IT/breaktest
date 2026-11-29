@@ -1106,7 +1106,11 @@ export default defineProject({
             }
         }
     }
-    bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}\n{module}"));
+    let project =
+        bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}\n{module}"));
+    // An imported request is named where its address changes: `bt check` has nothing to say.
+    let unnamed = project.unnamed_requests();
+    assert!(unnamed.is_empty(), "{unnamed:?}\n{module}");
     (module, imported.notes)
 }
 
@@ -1798,6 +1802,95 @@ fn a_secret_without_its_value_is_not_converted() {
     assert!(
         error.contains("`password`") && error.contains("Studio"),
         "{error}"
+    );
+}
+
+const SEGMENT: &str = "https://cdn03.tv.example/bpk-token/1ah@1t4ouzzl01rgh1av2hvs333it14uxdno1blzvaba/dash/combined/2/161228022047873/audio-stream-1-161627778288129.m4s";
+
+#[test]
+fn media_segments_share_one_readable_name() {
+    let second = SEGMENT.replace("161627778288129", "161627778290000");
+    let events = vec![
+        request("GET", "http://shop.test/home", 0.0, 10.0, json!({})),
+        request("GET", SEGMENT, 20.0, 30.0, json!({})),
+        request("GET", &second, 40.0, 50.0, json!({})),
+        // The base: its host has the most requests.
+        request("GET", "http://shop.test/about", 60.0, 70.0, json!({})),
+        request("GET", "http://shop.test/contact", 80.0, 90.0, json!({})),
+    ];
+    // Through the HAR conversion.
+    let plan = har::convert(
+        &har::from_root(&validation::har(&events, None).unwrap()).unwrap(),
+        &options(),
+    )
+    .plan;
+    let steps = &transactions(&plan)[0]["steps"];
+    let expected = "/bpk-token/{token}/dash/combined/2/{id}/audio-stream-1-{id}.m4s";
+    assert!(
+        steps[0]["request"].get("name").is_none(),
+        "a static path keeps no name: {steps:#}"
+    );
+    assert_eq!(steps[1]["request"]["name"], expected);
+    assert_eq!(steps[2]["request"]["name"], expected);
+    // And as the TypeScript of a project, which `bt check` does not warn about.
+    let (module, _) = import_module("media-names", &events);
+    assert_eq!(
+        module.matches(&format!("name: \"{expected}\"")).count(),
+        2,
+        "{module}"
+    );
+}
+
+#[test]
+fn a_path_two_hosts_share_names_the_other_host() {
+    let events = vec![
+        request(
+            "GET",
+            "http://shop.test/assets/logo.png",
+            0.0,
+            10.0,
+            json!({}),
+        ),
+        request("GET", "http://shop.test/home", 12.0, 14.0, json!({})),
+        request(
+            "GET",
+            "https://cdn.example/assets/logo.png",
+            20.0,
+            30.0,
+            json!({}),
+        ),
+        request("GET", "https://cdn.example/", 40.0, 50.0, json!({})),
+        request(
+            "GET",
+            "https://img.example/only/here.png",
+            60.0,
+            70.0,
+            json!({}),
+        ),
+    ];
+    let plan = har::convert(
+        &har::from_root(&validation::har(&events, None).unwrap()).unwrap(),
+        &options(),
+    )
+    .plan;
+    let mut names = Vec::new();
+    for step in transactions(&plan)[0]["steps"].as_array().unwrap() {
+        let request = step
+            .get("request")
+            .or_else(|| step["parallel"]["steps"][0].get("request"))
+            .unwrap();
+        names.push(request.get("name").cloned().unwrap_or(Value::Null));
+    }
+    assert_eq!(
+        names,
+        [
+            Value::Null,
+            Value::Null,
+            json!("cdn.example /assets/logo.png"),
+            json!("cdn.example"),
+            json!("/only/here.png")
+        ],
+        "{plan:#}"
     );
 }
 

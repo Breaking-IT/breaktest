@@ -8,6 +8,7 @@
 //! place of the import's `TODO(bt import)` marker (script-translate.ts), only if that marker is
 //! still there unchanged and the file still parses. The project is never written here.
 
+use crate::chat_models::Choice;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -76,6 +77,12 @@ pub struct TranslateRequest {
     #[serde(default)]
     pub target: String,
     pub agent: String,
+    /// The model chosen for the agent in the chat, and for Codex the reasoning effort; none
+    /// leaves them to the CLI.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// A validated reply. Empty parts are empty strings.
@@ -497,8 +504,8 @@ fn executable(agent: &str) -> Result<PathBuf, String> {
 }
 
 /// The arguments of a one-shot call without tools, in `folder`, that reads the prompt from
-/// standard input. Codex writes its last message to `answer`.
-fn arguments(agent: &str, folder: &Path, answer: &Path) -> Vec<String> {
+/// standard input, with the chosen model. Codex writes its last message to `answer`.
+fn arguments(agent: &str, folder: &Path, answer: &Path, choice: &Choice) -> Vec<String> {
     let text = |s: &str| s.to_owned();
     match agent {
         "codex" => {
@@ -526,6 +533,10 @@ fn arguments(agent: &str, folder: &Path, answer: &Path) -> Vec<String> {
             ] {
                 args.extend([text("--disable"), text(feature)]);
             }
+            args.extend(choice.arguments(agent));
+            if choice.effort.is_some() {
+                args.extend([text("-c"), choice.codex_effort("")]);
+            }
             args.extend([
                 text("--output-last-message"),
                 answer.to_string_lossy().into_owned(),
@@ -542,7 +553,9 @@ fn arguments(agent: &str, folder: &Path, answer: &Path) -> Vec<String> {
             "--no-session",
         ]
         .map(text)
-        .to_vec(),
+        .into_iter()
+        .chain(choice.arguments(agent))
+        .collect(),
         "claude" => [
             "-p",
             "--output-format",
@@ -554,27 +567,35 @@ fn arguments(agent: &str, folder: &Path, answer: &Path) -> Vec<String> {
             "--disable-slash-commands",
         ]
         .map(text)
-        .to_vec(),
+        .into_iter()
+        .chain(choice.arguments(agent))
+        .collect(),
         _ => unreachable!("translation provider validated before launch"),
     }
 }
 
 /// Runs the agent once, without tools, in an empty folder of its own, and returns its answer.
-pub fn ask(agent: &str, prompt: &str) -> Result<String, String> {
+pub fn ask(agent: &str, choice: &Choice, prompt: &str) -> Result<String, String> {
     let program = executable(agent)?;
     let folder = std::env::temp_dir().join(format!("bt-translate-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("cannot make a folder for the agent: {e}"))?;
-    let result = run(agent, &program, &folder, prompt);
+    let result = run(agent, choice, &program, &folder, prompt);
     let _ = std::fs::remove_dir_all(&folder);
     result
 }
 
-fn run(agent: &str, program: &Path, folder: &Path, prompt: &str) -> Result<String, String> {
+fn run(
+    agent: &str,
+    choice: &Choice,
+    program: &Path,
+    folder: &Path,
+    prompt: &str,
+) -> Result<String, String> {
     let answer = folder.join("answer.txt");
     let mut command = crate::agents::command(program);
     command
-        .args(arguments(agent, folder, &answer))
+        .args(arguments(agent, folder, &answer, choice))
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -667,6 +688,11 @@ pub fn translate(request: &TranslateRequest) -> Result<Translated, String> {
     if !crate::agents::find(&request.agent).is_some_and(|a| a.translation) {
         return Err("Choose an agent with tool-free translation support".into());
     }
+    let choice = Choice::new(
+        &request.agent,
+        request.model.clone(),
+        request.effort.clone(),
+    )?;
     let file = script_path(Path::new(&request.project), &request.script)?;
     if std::fs::metadata(&file)
         .map_err(|e| format!("cannot read {}: {e}", request.script))?
@@ -689,7 +715,7 @@ pub fn translate(request: &TranslateRequest) -> Result<Translated, String> {
         .map_err(|e| format!("cannot read {}: {e}", request.script))?;
     let prompt = prompt(request, source.trim_end());
     let started = Instant::now();
-    let raw = ask(&request.agent, &prompt)?;
+    let raw = ask(&request.agent, &choice, &prompt)?;
     let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     match validate(request.kind, &raw) {
         Ok(reply) => Ok(Translated {
@@ -733,6 +759,8 @@ mod tests {
             marker: "// TODO(bt import): translate the JSR223 sampler \"Compute totals\" (groovy, 4 lines) from scripts/compute_totals-1e85b1be.groovy".into(),
             target: if kind == Kind::Sampler { String::new() } else { "await vu.post(\"/login\", { name: \"Login\" });".into() },
             agent: "codex".into(),
+            model: None,
+            effort: None,
         }
     }
 
@@ -1046,7 +1074,8 @@ mod tests {
     fn the_agent_runs_without_tools_or_mcp_servers() {
         let temp = bt_test_support::TestDir::new("translate-x");
         let folder: &Path = &temp;
-        let claude = arguments("claude", folder, &folder.join("answer.txt"));
+        let none = Choice::default();
+        let claude = arguments("claude", folder, &folder.join("answer.txt"), &none);
         assert_eq!(
             claude,
             [
@@ -1060,11 +1089,11 @@ mod tests {
                 "--disable-slash-commands"
             ]
         );
-        let pi = arguments("pi", folder, &folder.join("answer.txt"));
+        let pi = arguments("pi", folder, &folder.join("answer.txt"), &none);
         for flag in ["--no-tools", "--no-mcp", "--no-extensions", "--no-session"] {
             assert!(pi.iter().any(|arg| arg == flag));
         }
-        let codex = arguments("codex", folder, &folder.join("answer.txt")).join(" ");
+        let codex = arguments("codex", folder, &folder.join("answer.txt"), &none).join(" ");
         for part in [
             "--sandbox read-only",
             &format!("-C {}", folder.display()),
@@ -1078,6 +1107,42 @@ mod tests {
         ] {
             assert!(codex.contains(part), "{part} in {codex}");
         }
+    }
+
+    #[test]
+    fn the_chosen_model_reaches_the_translating_agent() {
+        let folder = Path::new("/t");
+        let answer = folder.join("answer.txt");
+        let choice = |agent| Choice::new(agent, Some("p/m".into()), None).unwrap();
+        assert!(
+            arguments("claude", folder, &answer, &choice("claude"))
+                .ends_with(&["--model".into(), "p/m".into()])
+        );
+        assert!(
+            arguments("pi", folder, &answer, &choice("pi"))
+                .ends_with(&["--model".into(), "p/m".into()])
+        );
+        let codex = Choice::new("codex", Some("gpt-x".into()), Some("high".into())).unwrap();
+        let codex = arguments("codex", folder, &answer, &codex);
+        assert!(codex.ends_with(&[
+            "-c".into(),
+            "model=\"gpt-x\"".into(),
+            "-c".into(),
+            "model_reasoning_effort=\"high\"".into(),
+            "--output-last-message".into(),
+            "/t/answer.txt".into(),
+            "-".into()
+        ]));
+        // Without a choice Codex keeps its own effort, as before.
+        let plain = arguments("codex", folder, &answer, &Choice::default());
+        assert!(!plain.iter().any(|a| a.contains("model")));
+        // A hostile name is refused before anything runs.
+        let refused = translate(&TranslateRequest {
+            model: Some("--dangerously-skip-permissions".into()),
+            agent: "claude".into(),
+            ..request(Kind::Sampler)
+        });
+        assert!(refused.unwrap_err().contains("model name"));
     }
 
     #[test]

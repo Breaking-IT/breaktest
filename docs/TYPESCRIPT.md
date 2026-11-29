@@ -285,7 +285,7 @@ as it is. Options:
 
 | Option | |
 |---|---|
-| `name` | the name in the results |
+| `name` | the name in the results; without it, the path (or URL) as written, so a request whose address changes per call (an id, a token, a value of `vu.vars` in the path) needs one: `bt check` warns (`request-name`) and suggests the name imports write, the path with placeholders (`/orders/{orderId}/items`, `/dash/{id}/audio-stream-1-{id}.m4s`) |
 | `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent |
 | `headers`, `query` | objects; a value that is `undefined` fails the request with an error naming it |
 | `json`, `body` | `json: {...}`; or `body` a string, `{ form }`, `{ json }`, `{ file }`, `{ multipart: { fields, files } }` |

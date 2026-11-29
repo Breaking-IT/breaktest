@@ -360,9 +360,8 @@ export function lightSample(sample: Sample): LightSample {
  * run order, so that its run_status can say why a validation failed. Image bytes (a response's
  * image, a transaction's screenshot) are left out. Only results go, never `inputs`. */
 export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
-  const from = Math.max(0, all.length - 100);
-  const earlier = all.slice(0, from).filter((sample) => !("flow" in sample) && sample.ok === false).slice(-100);
-  return [...earlier, ...all.slice(from)].map((sample) => {
+  return bridgeIndices(all).map((index) => {
+    const sample = all[index];
     if ("flow" in sample) return sample;
     // Bodies cut and image and upload bytes left out, as `bridgeSample` says; a screenshot too.
     const light = bridgeSample(sample);
@@ -370,6 +369,17 @@ export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
     const { base64: _, ...shot } = light.screenshot;
     return { ...light, screenshot: shot };
   });
+}
+/** Where in `all` each result the chat bridge gets is (see `bridgeSamples`): the chat names a
+ * result by its place in that list. */
+export function bridgeIndices(all: ValidationItem[]): number[] {
+  const from = Math.max(0, all.length - 100);
+  const earlier: number[] = [];
+  for (let i = 0; i < from; i++) {
+    const sample = all[i];
+    if (!("flow" in sample) && sample.ok === false) earlier.push(i);
+  }
+  return [...earlier.slice(-100), ...Array.from({ length: all.length - from }, (_, i) => from + i)];
 }
 
 const lightItem = (item: ValidationItem): ValidationItem => ("flow" in item ? { flow: item.flow } : lightSample(item));
@@ -412,6 +422,8 @@ export type ReplyMessage = { kind: "reply"; id: number; result: RequestEditResul
 /** The main window's answer to a `details` command: the whole result at that place of that
  * run, or null when there is none. */
 export type DetailsMessage = { kind: "details"; run: number; index: number; sample: Sample | null };
+/** The result at `index` of run `run` is to be selected (the chat's `open`). */
+export type PickMessage = { kind: "pick"; run: number; index: number };
 
 /** What the validation view itself asks for, in the panel and in the detached window. */
 export type ViewCommand =
@@ -705,6 +717,10 @@ export function isStateMessage(value: unknown): value is StateMessage {
 
 export function isReplyMessage(value: unknown): value is ReplyMessage {
   return isObject(value) && value.kind === "reply" && Number.isInteger(value.id) && isObject(value.result) && typeof value.result.ok === "boolean" && typeof value.result.message === "string";
+}
+
+export function isPickMessage(value: unknown): value is PickMessage {
+  return isObject(value) && value.kind === "pick" && Number.isInteger(value.run) && Number.isInteger(value.index);
 }
 
 export function isDetailsMessage(value: unknown): value is DetailsMessage {

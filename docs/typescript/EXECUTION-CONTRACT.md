@@ -658,7 +658,9 @@ Call IDs combine source hash/span/kind; they are not expected to survive arbitra
 Recorder IDs provide cross-revision recording correspondence: the request option `id` (`rec` is the
 deprecated spelling; `id` wins when a call gives both) is a stable identity, unique in the project, that
 never changes what is sent. Two call sites with one literal `id` are the warning `duplicate-id` in `bt check`
-and Studio; a loop or a shared function is one call site. A saved run carries its source
+and Studio; a loop or a shared function is one call site. A request call without `name` whose address
+changes from call to call (a value in its path or host, a recorded token or id in a full URL) is the
+warning `request-name`, with the name to give it (`bt_plan::request_name`, the one imports write). A saved run carries its source
 revision/maps; Studio never blindly maps old line numbers onto a newer buffer. Before edits,
 check source hash/revision. Config evaluates once; workers receive validated data and load only
 flow modules. Packing lists dependencies explicitly, validates hashes and rejects path escapes

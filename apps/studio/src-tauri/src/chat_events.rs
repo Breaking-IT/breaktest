@@ -244,8 +244,15 @@ mod tests {
             assert_eq!(chat.turns[0]["text"], "hello", "{agent}");
             assert_eq!(chat.session.as_deref(), Some(session), "{agent}");
             let path = std::path::Path::new("/p");
-            let args =
-                super::super::arguments(agent, path, path, path, chat.session.as_deref()).unwrap();
+            let args = super::super::arguments(
+                agent,
+                path,
+                path,
+                path,
+                chat.session.as_deref(),
+                &Default::default(),
+            )
+            .unwrap();
             assert!(args.ends_with(&[resume.into(), session.into()]), "{agent}");
         }
     }

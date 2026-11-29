@@ -11,6 +11,7 @@ pub mod load;
 pub mod model;
 pub mod pack;
 pub mod pattern;
+pub mod request_name;
 pub mod sse;
 pub mod template;
 pub mod url_pattern;

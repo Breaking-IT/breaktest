@@ -15,6 +15,11 @@ use std::{
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const MAX_EVENTS: usize = 50_000;
+/// What Studio does for the chat (its bridge's `action`), and how long it takes at most:
+/// `validate` answers once the run has started.
+const STUDIO_ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
+/// How long `studio_validate` with `wait` follows the run before it answers.
+const STUDIO_WAIT: Duration = Duration::from_secs(60);
 type Result<T> = std::result::Result<T, String>;
 
 pub struct Server {
@@ -26,6 +31,11 @@ pub struct Server {
     exe: PathBuf,
     allow_load: bool,
     run: Option<Run>,
+    /// The last validation started was Studio's (`studio_validate`): the reading tools read it
+    /// unless `source` says otherwise.
+    studio_last: bool,
+    /// How long an action may take, when not as long as Studio may take for its kind (tests).
+    studio_timeout: Option<Duration>,
 }
 struct Capture {
     events: Vec<Value>,
@@ -136,6 +146,8 @@ impl Server {
             exe,
             allow_load,
             run: None,
+            studio_last: false,
+            studio_timeout: None,
         })
     }
     /// The server for the project Studio has open: it is opened at once, so `validate` works
@@ -199,6 +211,16 @@ impl Server {
         Ok(path)
     }
     fn bridge(&self, method: &str, params: Value) -> Result<Option<Value>> {
+        self.bridge_within(method, params, Duration::from_secs(8))
+    }
+    /// A request to Studio's bridge that may take `timeout` to be answered; none when Studio
+    /// has not published this project.
+    fn bridge_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Option<Value>> {
         let path = self.root.join(".bt/studio.json");
         if !path.exists() {
             return Ok(None);
@@ -217,9 +239,7 @@ impl Server {
             .filter(|p| *p > 0 && *p <= 65535)
             .ok_or("Invalid Studio port")?;
         let mut stream=std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().map_err(err)?,Duration::from_secs(2)).map_err(|e|format!("Studio bridge unavailable ({e}); close Studio or remove stale .bt/studio.json before editing files"))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(8)))
-            .map_err(err)?;
+        stream.set_read_timeout(Some(timeout)).map_err(err)?;
         stream
             .set_write_timeout(Some(Duration::from_secs(8)))
             .map_err(err)?;
@@ -233,15 +253,47 @@ impl Server {
         BufReader::new(stream)
             .take(MAX_MESSAGE + 1)
             .read_line(&mut line)
-            .map_err(err)?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                    format!("Studio did not answer within {} s", timeout.as_secs())
+                }
+                _ => err(e),
+            })?;
         if line.len() as u64 > MAX_MESSAGE {
             return Err("Studio response too large".into());
         }
         let reply: Value = serde_json::from_str(&line).map_err(err)?;
         if let Some(e) = reply.get("error") {
-            return Err(e.to_string());
+            return Err(e.as_str().map_or_else(|| e.to_string(), str::to_owned));
         }
         Ok(Some(reply["result"].clone()))
+    }
+    /// Asks Studio to do `kind` (the bridge's `action`) in the project this server has open,
+    /// waiting as long as Studio may take for it.
+    fn studio_action(&self, kind: &str, args: &Value) -> Result<Value> {
+        let plan = self.plan.as_ref().ok_or("Call plan_open first")?;
+        let seconds = STUDIO_ACTIONS
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .map_or(5, |(_, seconds)| *seconds);
+        let mut params = args.as_object().cloned().unwrap_or_default();
+        params.insert("path".into(), json!(plan));
+        params.insert("kind".into(), json!(kind));
+        let not_open = "Studio is not open on this project";
+        let timeout = self
+            .studio_timeout
+            .unwrap_or(Duration::from_secs(seconds + 5));
+        match self.bridge_within("action", Value::Object(params), timeout) {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Err(not_open.into()),
+            Err(e) if e.starts_with("Studio bridge unavailable") => {
+                Err(format!("{not_open}: its bridge does not answer"))
+            }
+            Err(e) if e == "Studio has another project open" => {
+                Err(format!("{e}, not this one: {not_open}"))
+            }
+            Err(e) => Err(e),
+        }
     }
     /// Studio's state, when it runs with this plan open.
     pub fn snapshot(&self) -> Result<Option<Value>> {
@@ -337,6 +389,7 @@ impl Server {
             "validate" | "run_start" => {
                 self.ensure_studio_idle()?;
                 let started = self.ts_start(args, name == "run_start")?;
+                self.studio_last = false;
                 if name == "validate" && args["wait"].as_bool() == Some(true) {
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
@@ -468,6 +521,21 @@ impl Server {
                 self.with_events(args, |events| results::search(events, args))
             }
             "correlation_suggest" => self.correlations(),
+            "studio_open" => self.studio_action("open", args),
+            "studio_save_http" => self.studio_action("save_http", args),
+            "studio_validate" => {
+                let mut params = args.clone();
+                let wait = params
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("wait"))
+                    == Some(json!(true));
+                let started = self.studio_action("validate", &params)?;
+                self.studio_last = true;
+                if !wait {
+                    return Ok(started);
+                }
+                self.studio_wait(&started["run"])
+            }
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
@@ -572,12 +640,12 @@ impl Server {
         )
     }
     /// Whose validation a reading tool reads: `source` when given, else the agent's own run
-    /// of this session, else the one Studio shows.
+    /// of this session (unless a `studio_validate` came after it), else the one Studio shows.
     fn source(&self, args: &Value) -> &'static str {
         match args["source"].as_str() {
             Some("studio") => "studio",
             Some(_) => "agent",
-            None if self.run.is_some() => "agent",
+            None if self.run.is_some() && !self.studio_last => "agent",
             None => "studio",
         }
     }
@@ -618,6 +686,31 @@ impl Server {
         );
         out["note"] = "Studio's validation: its last 100 results and every failure, with image bytes left out.".into();
         Ok(out)
+    }
+    /// Follows Studio's validation `run` in its snapshot until it has finished (or another
+    /// started), for at most [`STUDIO_WAIT`], then reports it as run_status does.
+    fn studio_wait(&self, run: &Value) -> Result<Value> {
+        let deadline = Instant::now() + STUDIO_WAIT;
+        loop {
+            let snapshot = self
+                .snapshot()?
+                .ok_or("Studio is not open on this project")?;
+            let validation = &snapshot["validation"];
+            if validation["run"] != *run
+                || validation["running"] != true
+                || Instant::now() >= deadline
+            {
+                let mut out = self.studio_report()?;
+                out["run"] = run.clone();
+                if out["state"] == "running" {
+                    out["note"] = json!(
+                        "Still running: poll run_status with source \"studio\" until it has finished."
+                    );
+                }
+                return Ok(out);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
     /// Runs `f` on the events of the validation `args` names (see [`Server::source`]).
     fn with_events<T>(&self, args: &Value, f: impl FnOnce(&[Value]) -> Result<T>) -> Result<T> {
@@ -901,6 +994,35 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
             "Find text in the last run, in run order: per event the fields (url, headers, bodies, variables, error) and a snippet around each hit. The first response hit is where a value appeared; later request hits are where it is sent back. May contain credentials.",
             json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100},"source":{"type":"string","enum":["agent","studio"]}}),
             &["query"],
+        ),
+        tool(
+            "studio_open",
+            "Show the user something in Studio, as a click would: a flow (id from plan_outline), a test, a profile, a project file (at `line`), or a result of Studio's validation (`result`: its index as run_events lists it with source \"studio\"). Name one. An unknown name gets the list of what exists.",
+            json!({"flow":s,"test":s,"profile":s,"file":s,"line":{"type":"integer","minimum":1},"result":{"type":"integer","minimum":0}}),
+            &[],
+        ),
+        tool(
+            "studio_validate",
+            "Run a validation in Studio, as its Validate button does (saving unsaved text first): of `flow`, else all flows (in parallel with `parallel`); headed, thinkTime and viewport (WxH) apply to this run only. Unlike validate it keeps the browser flows' input data, so studio_save_http can save it. Returns once started ({started, run}); with wait=true follows it for up to 60 s and returns run_status's report. Read it with the run_* tools and source: \"studio\".",
+            json!({"flow":s,"parallel":{"type":"boolean"},"headed":{"type":"boolean"},"thinkTime":{"type":"boolean"},"viewport":s,"wait":{"type":"boolean"}}),
+            &[],
+        ),
+        tool(
+            "studio_save_http",
+            "Save a browser flow of the validation Studio shows (one run with studio_validate, or by the user) as a new HTTP flow of the project, as Studio's import wizard does with its defaults; `options` change them. preview=true changes nothing and returns the saveable flows, the analysis (hosts, inputs), the options and the correlation proposals (ids for options.correlation.skip/include). Without preview: the new flow's id, file, test and what was applied. `flow` is needed when several browser flows ran.",
+            json!({"flow":s,"preview":{"type":"boolean"},"flowId":s,"options":{"type":"object","properties":{
+                "hosts":{"type":"array","items":s},
+                "baseUrl":s,
+                "ignoreErrors":{"type":"boolean"},
+                "addIndex":{"type":"boolean"},
+                "idleSeconds":{"type":"integer","minimum":1,"maximum":3600},
+                "delay":{"type":"object","properties":{"mode":{"type":"string","enum":["asRecorded","fixed","random","gaussian","none"]},"percent":{"type":"integer","minimum":0,"maximum":1000},"ms":{"type":"integer","minimum":0},"minMs":{"type":"integer","minimum":0},"maxMs":{"type":"integer","minimum":0}},"required":["mode"],"additionalProperties":false},
+                "includeSecHeaders":{"type":"boolean"},
+                "separatePreflights":{"type":"boolean"},
+                "uploads":{"type":"string","enum":["saveFiles","referenceOnly","recordedBody"]},
+                "correlation":{"type":"object","properties":{"skip":{"type":"array","items":s},"include":{"type":"array","items":s},"generic":{"type":"boolean"},"noRules":{"type":"boolean"}},"additionalProperties":false}
+            },"additionalProperties":false}}),
+            &[],
         ),
         tool(
             "script_api",

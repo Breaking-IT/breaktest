@@ -54,6 +54,8 @@
   import ValidationView from "./lib/ValidationView.svelte";
   import { eventLogLines, logLevel, timestampLog } from "./lib/run-log";
   import { exportBlocked, exportEvents } from "./lib/validation-export";
+  import { browserMissing, chatRun, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
+  import { choiceArguments, readChoice } from "./lib/chat-model";
   import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
@@ -597,7 +599,7 @@
     // a response's image nor a browser transaction's screenshot.
     // The inputs a validation kept (with real secrets) are not part of what the bridge gets.
     const samples = bridgeSamples(validation.samples);
-    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, exitCode: runMode === "validate" ? validation.exitCode : null } };
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -647,6 +649,7 @@
         exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
       });
     }).then(keep);
+    void listen<AgentAction>("bt-agent-action", ({ payload }) => { void agentAction(payload); }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<ChatState>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
@@ -701,6 +704,11 @@
       changeSupport({ type: "status", status, headed, pending });
       return supportNeed(status, headed) === "none";
     } catch { return true; }
+  }
+  /** What browser support a run of the chat lacks, or "": the notice is left alone. */
+  async function chatBrowserMissing(headed: boolean): Promise<string> {
+    if (!api?.browserStatus) return "";
+    try { return browserMissing(await api.browserStatus(), headed); } catch { return ""; }
   }
   async function refreshSupport(fresh: boolean) {
     if (!api?.browserStatus) return;
@@ -854,15 +862,21 @@
     validationHarPath = null;
     if (file) void api?.validationHarDiscard(file).catch(() => {});
   }
+  /** Writes the HAR of a browser flow of the validation shown; returns its path. The only use of
+   * the validation's inputs, which stay in this window (see validation-export.ts): the HAR holds
+   * a token for each secret. */
+  function writeValidationHar(flow: string): Promise<string> {
+    if (!api) return Promise.reject(new Error("Studio is not ready"));
+    return api.validationHar(exportEvents($state.snapshot(validation.samples) as ValidationItem[], $state.snapshot(validation.inputs), flow), flow || undefined);
+  }
   /** Saves a browser flow of the validation shown as an HTTP flow: writes its HAR and opens the
-   * import wizard on it. The validation's inputs are in this window only (see validation-export.ts). */
+   * import wizard on it. */
   async function saveAsHttpFlow(flow: string) {
     if (!api || validation.running || importing) return;
     const blocked = exportBlocked(validation);
     if (blocked) { dispatch({ type: "patch", fields: { notice: blocked } }); return; }
     try {
-      const events = exportEvents($state.snapshot(validation.samples) as ValidationItem[], $state.snapshot(validation.inputs), flow);
-      const file = await api.validationHar(events, flow || undefined);
+      const file = await writeValidationHar(flow);
       validationHarPath = file;
       importFrom = file;
       importing = "import";
@@ -870,6 +884,79 @@
     } catch (error) {
       dispatch({ type: "patch", fields: { notice: String(error).replace(/^Error: /, "") } });
     }
+  }
+  /** What the chat asks Studio to do (bridge.rs `action`; agent-actions.ts), answered with
+   * `bridge_action_done`: the reply or why not. */
+  async function agentAction(action: AgentAction) {
+    let reply: { result: unknown; error: string | null };
+    try { reply = { result: await doAgentAction(action), error: null }; }
+    catch (error) { reply = { result: null, error: String(error).replace(/^Error: /, "") }; }
+    await invoke("bridge_action_done", { id: action.id, ...reply }).catch(() => {});
+  }
+  function doAgentAction({ kind, params }: AgentAction): Promise<unknown> {
+    switch (kind) {
+      case "open": return openForChat(params);
+      case "validate": return validateForChat(params);
+      case "save_http": return saveHttpForChat(params);
+      default: return Promise.reject(new Error(unknownKind(kind)));
+    }
+  }
+  /** Shows what the chat names as a click on it does, without bringing a window to the front;
+   * the floating validation panel goes for the explorer and the editor it covers. */
+  async function openForChat(params: Record<string, unknown>) {
+    if (!plan) throw new Error("No project is open in Studio");
+    await refreshFiles();
+    const listedFiles = (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files);
+    const target = openTarget(params, { outline: checked.outline, files: listedFiles, samples: validation.samples });
+    if (target.kind === "result") {
+      validationPick = { run: validation.run, index: target.index };
+      if (!validationDetached) { validationOpen = true; await tick(); validationView?.pick(target.index); }
+      else if (replicaLive && host.session !== null) void validationLink?.send({ kind: "pick", run: validation.run, index: target.index });
+      else openValidation();
+      return { opened: target.opened };
+    }
+    if (validationOpen && !validationDetached) closeValidation();
+    section = "design";
+    if (target.kind === "node") await select(target.node, "scroll");
+    else {
+      await openProjectFile(target.file);
+      if (target.line !== null) { await tick(); codeEditor?.goToLine(target.line, false); }
+    }
+    return { opened: target.opened };
+  }
+  /** Starts a validation as the Validate button does, with the chat's target and options for
+   * this run; answers once it has started, with the run's number in the snapshot. */
+  async function validateForChat(params: Record<string, unknown>) {
+    const run = chatRun(params, validationFlows.map((n) => n.detail), validation.options);
+    const why = await start(true, null, false, run);
+    if (why) throw new Error(why);
+    // The chat follows the run in the snapshot: it has this run's number at once.
+    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    const { headed, thinkTime, viewport, onError } = run.options;
+    return { started: true, run: validation.run, flow: run.target.startsWith("all-") ? null : run.target, parallel: run.target === "all-parallel", options: { headed, thinkTime, viewport: viewport || null, onError } };
+  }
+  /** Saves a browser flow of the validation shown as an HTTP flow, as the import wizard does
+   * with its defaults and the chat's options, without opening it. */
+  function saveHttpForChat(params: Record<string, unknown>) {
+    if (!api || !plan) throw new Error("No project is open in Studio");
+    if (!root) throw new Error("Saving as an HTTP flow needs a project folder with breaktest.config.ts");
+    const manifest = plan;
+    return saveHttp(params, {
+      state: validation,
+      busy: importing ? "The import wizard is open in Studio: the user finishes or closes it first" : "",
+      root: base, manifest, flows: validationFlows.map((n) => n.detail),
+      api, writeHar: writeValidationHar,
+      save: async () => !dirty || !!(await save()),
+      show: async (imported, importNotes) => {
+        const file = fileOf(imported);
+        await openPath(manifest);
+        const node = checked.outline.find((n) => n.file === file && n.kind === "flow");
+        if (node) await select(node, "scroll");
+        await collapseFlows();
+        notes = importNotes;
+        return node?.detail ?? null;
+      },
+    });
   }
   let notes = $state<string[]>([]);
   // The report of the JMX opened last, and whether its sheet is showing.
@@ -1433,7 +1520,8 @@
     const marker = pick(findMarkers(current).filter((m) => m.script === script));
     if (!marker) throw new Error(`The TODO(bt import) marker of ${script} is not in ${file || nameOf(project)}: translated already, or changed`);
     const job = translationJob(current, marker);
-    const done = await api.translateScript({ ...job, project, agent });
+    // The model chosen for this agent in the chat translates too.
+    const done = await api.translateScript({ ...job, project, agent, ...choiceArguments(readChoice(localStorage, agent)) });
     if (plan !== project) throw new Error("Another project was opened meanwhile; nothing was written");
     await queued(async () => {
       try {
@@ -1643,30 +1731,42 @@
 
   /** Validate runs every flow once, in the validation window; a load run runs `test`. */
   let starting = false;
-  /** `supportChecked`: browser support was looked at already (the notice's Run anyway). */
-  async function start(validate: boolean, test: string | null = null, supportChecked = false) {
+  /** `supportChecked`: browser support was looked at already (the notice's Run anyway). `chat`:
+   * a validation the chat asked for, of its target with its options for this run only (the
+   * user's choices stay as they are); a lack of browser support is said to the chat, not by the
+   * notice. Resolves to why nothing started, or "". */
+  async function start(validate: boolean, test: string | null = null, supportChecked = false, chat: ChatRun | null = null): Promise<string> {
     if (validate) openValidation();
-    if (!api || path === null || running || starting) return;
-    if (!validate && !test) { runPressed(); return; }
+    if (!api || path === null) return "No project is open in Studio";
+    if (running) return runMode === "validate" ? "A validation is already running in Studio: wait for it, or stop it" : "A load test is running in Studio";
+    if (starting) return "Studio is starting a run";
+    if (!validate && !test) { runPressed(); return ""; }
     // Why nothing starts is said where the user is looking: in the validation window too.
     if (errors.length) {
       message = errorsNotice(errors.length);
       if (validate) { noticeOfErrors = true; dispatch({ type: "patch", fields: { notice: message } }); }
-      return;
+      return `${message}: the project has errors (plan_check lists them)`;
     }
-    const target = validationTarget;
+    const target = chat?.target ?? validationTarget;
+    const options = chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
       starting = true;
-      const ready = await browserReady(validate && validation.options.headed, { validate, test }).finally(() => { starting = false; });
-      if (!ready) {
-        if (validate) dispatch({ type: "patch", fields: { notice: support.need === "chromium" ? "Show browser needs full Chromium: install it from the Browser support notice in Studio's main window, or turn Show browser off" : "Browser support is not installed: install it from the Browser support notice in Studio's main window" } });
-        return;
+      if (chat) {
+        const missing = await chatBrowserMissing(options.headed).finally(() => { starting = false; });
+        if (missing) return missing;
+      } else {
+        const ready = await browserReady(validate && options.headed, { validate, test }).finally(() => { starting = false; });
+        if (!ready) {
+          const notice = support.need === "chromium" ? "Show browser needs full Chromium: install it from the Browser support notice in Studio's main window, or turn Show browser off" : "Browser support is not installed: install it from the Browser support notice in Studio's main window";
+          if (validate) dispatch({ type: "patch", fields: { notice } });
+          return notice;
+        }
       }
     }
     starting = true;
     try {
-      if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return; } // the engine reads the file
-      if (validate && plan) {
+      if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the validation did not start`; } // the engine reads the file
+      if (validate && plan && !chat) {
         validationChoice = target;
         localStorage.setItem("bt-validation-target:" + plan, target);
       }
@@ -1679,7 +1779,7 @@
     } finally { starting = false; }
     if (validate) {
       eventQueue = [];
-      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(validation.options) ?? "" });
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "" });
     } else {
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
@@ -1694,7 +1794,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && validation.options.headed, validate ? viewportArgument(validation.options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -1709,7 +1809,9 @@
         flushValidation();
         dispatch({ type: "exit", code: 1 });
       } else exitCode = 1;
+      return `The engine did not start: ${String(error).replace(/^Error: /, "")}`;
     }
+    return "";
   }
 
   async function stop() {

@@ -510,11 +510,25 @@ fn fake_studio(
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             requests.lock().unwrap().push(request.clone());
-            let result = match request["method"].as_str().unwrap() {
-                "snapshot" => snapshot.lock().unwrap().clone(),
-                _ => json!({"status":"ok"}),
+            let reply = match request["method"].as_str().unwrap() {
+                "snapshot" => json!({"result":snapshot.lock().unwrap().clone()}),
+                // `actions.<kind>` is the whole reply (and `sleepMs` a delay before it); without
+                // one an action is echoed.
+                "action" => {
+                    let kind = request["params"]["kind"].as_str().unwrap_or("").to_owned();
+                    let answer = snapshot.lock().unwrap()["actions"][&kind].clone();
+                    if let Some(ms) = answer["sleepMs"].as_u64() {
+                        std::thread::sleep(Duration::from_millis(ms));
+                    }
+                    if answer.is_null() {
+                        json!({"result":{"kind":kind,"params":request["params"]}})
+                    } else {
+                        answer
+                    }
+                }
+                _ => json!({"result":{"status":"ok"}}),
             };
-            writeln!(stream, "{}", json!({"result":result})).unwrap();
+            let _ = writeln!(stream, "{reply}");
         }
     })
 }
@@ -658,6 +672,9 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "recorded_get",
         "guide",
         "script_api",
+        "studio_open",
+        "studio_validate",
+        "studio_save_http",
     ] {
         assert!(
             names.contains(&name.to_owned()),
@@ -1110,6 +1127,111 @@ fn the_validation_studio_shows_is_read_through_its_bridge() {
         "{waterfall}"
     );
     assert_eq!(result(6)["responseBody"]["text"], "upstream timeout");
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn the_studio_tools_ask_studio_over_its_bridge_for_this_project() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    // No Studio has published the project.
+    assert_eq!(
+        server.call("studio_open", &json!({"flow":"shop"})),
+        Err("Studio is not open on this project".into())
+    );
+    let config = f.path.canonicalize().unwrap().join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":false,"samples":[],"logs":[]},
+        "actions":{"save_http":{"error":"A validation is running in Studio: save it once it has finished"}}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    // Each tool is one action of its kind, for the project this server has open.
+    let opened = server
+        .call("studio_open", &json!({"file":"flows/shop.ts","line":3}))
+        .unwrap();
+    assert_eq!(opened["kind"], "open", "{opened}");
+    assert_eq!(
+        opened["params"],
+        json!({"path":config,"kind":"open","file":"flows/shop.ts","line":3})
+    );
+    let started = server
+        .call("studio_validate", &json!({"flow":"shop","headed":true}))
+        .unwrap();
+    assert_eq!(started["kind"], "validate");
+    assert_eq!(started["params"]["headed"], true);
+    // Studio's error is the tool's error, as Studio says it.
+    assert_eq!(
+        server.call("studio_save_http", &json!({"preview":true})),
+        Err("A validation is running in Studio: save it once it has finished".into())
+    );
+    let last = requests.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last["method"], "action");
+    assert_eq!(last["token"], "test");
+    assert_eq!(last["params"]["kind"], "save_http");
+    // A Studio that does not answer in time is said to.
+    snapshot.lock().unwrap()["actions"]["open"] = json!({"sleepMs":600,"result":{}});
+    server.studio_timeout = Some(Duration::from_millis(100));
+    let late = server
+        .call("studio_open", &json!({"test":"smoke"}))
+        .unwrap_err();
+    assert!(late.contains("Studio did not answer"), "{late}");
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn studio_validate_waits_for_its_run_and_the_reading_tools_read_it() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let config = f.path.canonicalize().unwrap().join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":true,"run":3,"samples":[{"flow":"Shop"}],"logs":["10:00:00.000 [info] Starting validation"]},
+        "actions":{"validate":{"result":{"started":true,"run":3}}}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    // Studio finishes the run a moment later.
+    let finishing = snapshot.clone();
+    let finisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let mut s = finishing.lock().unwrap();
+        s["validation"]["running"] = json!(false);
+        s["validation"]["exitCode"] = json!(0);
+        s["validation"]["samples"] = json!([{"flow":"Shop"},{"type":"sample","kind":"request","name":"/api/products","ok":true,"status":200,"url":"http://127.0.0.1:9/api/products","flowName":"Shop"}]);
+    });
+    let report = server
+        .call("studio_validate", &json!({"flow":"shop","wait":true}))
+        .unwrap();
+    finisher.join().unwrap();
+    assert_eq!(report["run"], 3, "{report}");
+    assert_eq!(report["source"], "studio");
+    assert_eq!(report["state"], "finished", "{report}");
+    assert_eq!(report["outcome"], "passed", "{report}");
+    // `wait` is the tool's own: Studio is not asked for it.
+    let asked = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r["method"] == "action")
+        .unwrap()
+        .clone();
+    assert_eq!(asked["params"]["flow"], "shop");
+    assert!(asked["params"].get("wait").is_none(), "{asked}");
+    // The reading tools read Studio's validation now.
+    assert_eq!(
+        server.call("run_status", &json!({})).unwrap()["source"],
+        "studio"
+    );
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
 }

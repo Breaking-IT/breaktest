@@ -5,6 +5,7 @@ import { withTypeScript } from "./typescript-backend.ts";
 import type { Recorded, RecordedStatus, Variable } from "./recorded.ts";
 import type { FilteredCount } from "./request-filter.ts";
 import type { TranslationJob, TranslationReply } from "./script-translate.ts";
+import type { ModelCatalog } from "./chat-model.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { flowIdFor, projectFlowFile } from "./app-menu.ts";
@@ -185,7 +186,7 @@ export type ImportScript = { file: string; language: string; lines: number; uses
 export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut" | "translated"; reason: string; file?: string };
 /** A script of a JMX import to translate with an agent: what script-translate.ts found at its
  *  marker, the project (`breaktest.config.ts`) and the selected translation CLI. */
-export type TranslateScriptRequest = TranslationJob & { project: string; agent: string };
+export type TranslateScriptRequest = TranslationJob & { project: string; agent: string; model?: string | null; effort?: string | null };
 /** The agent's validated reply (translate.rs): code to apply, and `raw`, the whole reply. */
 export type TranslatedScript = TranslationReply & { agent: string; seconds: number; raw: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
@@ -246,6 +247,8 @@ export interface Backend {
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
   translateScript(request: TranslateScriptRequest): Promise<TranslatedScript>;
+  /** The models a chat CLI offers (chat_models.rs), kept for the session unless `refresh`. */
+  chatModels(agent: string, refresh: boolean): Promise<ModelCatalog>;
   pickSavePlan(suggested: string): Promise<string | null>;
   /** Where to write a packed project (`.btz`). */
   pickSavePack(suggested: string): Promise<string | null>;
@@ -399,6 +402,7 @@ async function tauriBackend(): Promise<Transport> {
     openapiImport: (path, manifest, folder) => invoke("openapi_import", { path, manifest, folder }),
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
+    chatModels: (agent, refresh) => invoke("chat_models", { agent, refresh }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     pickSavePack: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Packed projects", extensions: ["btz"] }] }),
     exportPack: (plan, out, includeData) => invoke("export_pack", { plan, out, includeData }),
@@ -684,6 +688,11 @@ function previewBackend(): Transport {
     // The preview has no agent CLI: translating is not offered.
     agents: async () => [],
     translateScript: async () => { throw new Error("Translating scripts needs the desktop app"); },
+    // A stand-in list per CLI, so the chat's model choice can be tried in the browser.
+    chatModels: async (agent) => agent === "codex" ? { models: [{ id: "gpt-preview", label: "GPT Preview" }, { id: "gpt-preview-mini", label: "GPT Preview Mini" }], default: "gpt-preview", status: "cache", efforts: ["low", "medium", "high", "xhigh"] }
+      : agent === "claude" ? { models: [{ id: "fable" }, { id: "opus" }, { id: "sonnet" }], status: "configured" }
+      : agent === "antigravity" || agent === "copilot" ? { models: [], status: "none" }
+      : { models: [{ id: "provider/preview-model" }], status: "loaded" },
     pickSavePlan: async (suggested) => suggested,
     pickSavePack: async (suggested) => suggested,
     exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),

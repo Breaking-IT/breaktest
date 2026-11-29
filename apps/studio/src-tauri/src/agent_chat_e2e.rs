@@ -91,7 +91,15 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     private_dir(&folder).unwrap();
     let context = folder.join("context-e2e.json");
     private_file(&context, br#"{"file":"flows/home.ts","diagnostics":[]}"#).unwrap();
-    let args = arguments(agent, &engine, root, config, chat.session.as_deref()).unwrap();
+    let args = arguments(
+        agent,
+        &engine,
+        root,
+        config,
+        chat.session.as_deref(),
+        &Default::default(),
+    )
+    .unwrap();
     let path = config.to_string_lossy();
     let instruction = format!(
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",
