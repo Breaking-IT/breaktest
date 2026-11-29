@@ -160,8 +160,13 @@ fn every_idle_socket_the_server_closed_is_replaced_after_a_long_pause() {
 }
 /// A server whose every connection serves one request, then meets the next one the way a
 /// timed-out keep-alive does: `second` is what it does with that request.
-fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<AtomicUsize>) {
+fn server_that_tires_after_one_reply(
+    second: &'static str,
+) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
     let connections = Arc::new(AtomicUsize::new(0));
+    // The request lines taken in: what the server may have acted on.
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let lines = taken.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let count = connections.clone();
     std::thread::spawn(move || {
@@ -177,6 +182,7 @@ fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<Atomi
                         return;
                     };
                     count.fetch_add(1, Ordering::Relaxed);
+                    let lines = lines.clone();
                     tokio::spawn(async move {
                         for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", second] {
                             let mut head = Vec::new();
@@ -187,6 +193,11 @@ fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<Atomi
                                 }
                                 head.push(byte[0]);
                             }
+                            let line = String::from_utf8_lossy(&head);
+                            lines
+                                .lock()
+                                .unwrap()
+                                .push(line.lines().next().unwrap_or("").to_owned());
                             // An empty reply reads the head only and hangs up on the upload.
                             if socket.write_all(reply.as_bytes()).await.is_err() {
                                 return;
@@ -196,29 +207,101 @@ fn server_that_tires_after_one_reply(second: &'static str) -> (String, Arc<Atomi
                 }
             })
     });
-    (format!("http://{}", rx.recv().unwrap()), connections)
+    (format!("http://{}", rx.recv().unwrap()), connections, taken)
 }
 #[test]
 fn an_idle_timeout_408_that_crosses_a_request_is_reported_as_its_response() {
     // Resending would hide a 408 the server meant, so the user sees what came back.
-    let (url, connections) = server_that_tires_after_one_reply(
+    let (url, connections, _) = server_that_tires_after_one_reply(
         "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     );
-    let result = run(&plan(&url, json!({}), "await vu.get('/one');\nawait vu.get('/two');"));
+    let result = run(&plan(
+        &url,
+        json!({}),
+        "await vu.get('/one');\nawait vu.get('/two');",
+    ));
     assert_eq!(result.requests(), 2);
     assert_eq!(result.errors(), 1, "{result}");
     assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 #[test]
-fn an_upload_the_server_hung_up_on_is_sent_again_on_a_new_connection() {
+fn an_upload_the_server_hung_up_on_is_sent_again_only_when_it_is_safe_to_repeat() {
     // The second request's body is larger than the socket buffers, so writing it fails once
-    // the server has gone; nothing of it was answered, so it is safe to send again.
-    let (url, connections) = server_that_tires_after_one_reply("");
-    let body = "await vu.get('/one');\nawait vu.post('/two',{body:'x'.repeat(4000000)});";
+    // the server has gone. By then the server has the request line and may have acted on it:
+    // a PUT can be repeated, a POST cannot.
+    for (method, errors, times) in [("put", 0, 2), ("post", 1, 1)] {
+        let (url, connections, taken) = server_that_tires_after_one_reply("");
+        let body = format!(
+            "await vu.get('/one');\nawait vu.{method}('/two',{{body:'x'.repeat(4000000)}});"
+        );
+        let result = run(&plan(&url, json!({}), &body));
+        assert_eq!(result.requests(), 2);
+        assert_eq!(result.errors(), errors, "{method}: {result}");
+        let seen = taken
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(" /two "))
+            .count();
+        assert_eq!(seen, times, "{method}: times the server took the upload in");
+        assert_eq!(connections.load(Ordering::Relaxed), times, "{method}");
+    }
+}
+#[test]
+fn tls_housekeeping_between_requests_keeps_the_connection() {
+    // A TLS 1.3 server may send a key update (or a session ticket) while the connection is
+    // idle. That is neither a hang-up nor a response: the next request reuses the connection.
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));
+                loop {
+                    let Ok((tcp, _)) = listener.accept().await else {
+                        return;
+                    };
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let acceptor = acceptor.clone();
+                    tokio::spawn(async move {
+                        let Ok(mut socket) = acceptor.accept(tcp).await else {
+                            return;
+                        };
+                        loop {
+                            let mut head = Vec::new();
+                            let mut byte = [0];
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                            if socket.write_all(reply).await.is_err() {
+                                return;
+                            }
+                            // After the reply, while the user pauses.
+                            socket.get_mut().1.refresh_traffic_keys().unwrap();
+                            if socket.flush().await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    let url = format!("https://localhost:{}", rx.recv().unwrap());
+    let body = "for(let n=0;n<4;n++){await vu.get('/'+n);await vu.sleep('60ms');}";
     let result = run(&plan(&url, json!({}), body));
-    assert_eq!(result.requests(), 2);
+    assert_eq!(result.requests(), 4);
     assert_eq!(result.errors(), 0, "{result}");
-    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {

@@ -44,6 +44,10 @@ pub enum Failure {
     /// A kept-alive connection turned out to be closed before any reply; safe to retry on a
     /// new connection.
     Stale,
+    /// A kept-alive connection failed while the request body was being written. The server
+    /// may have acted on the part it received, so only a request that is safe to repeat is
+    /// sent again.
+    Upload(String),
     Error(String),
 }
 
@@ -111,11 +115,34 @@ impl Write for TryWriter<'_> {
 
 impl LeanConn {
     /// Whether an idle socket is still usable. A server that hung up (FIN or RST, or a TLS
-    /// close_notify) leaves the socket readable; so does any byte it was never asked for.
-    /// Either way the connection must not be reused. Costs one non-blocking read.
-    pub fn is_alive(&self) -> bool {
-        let mut probe = [0u8; 1];
-        matches!(self.tcp.try_read(&mut probe), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    /// close_notify) leaves the socket readable; so does data it was never asked for. Either
+    /// way the connection must not be reused. What TLS itself sends between requests (a
+    /// session ticket, a key update) is taken in and the connection stays. Costs one
+    /// non-blocking read when nothing has arrived.
+    pub fn is_alive(&mut self) -> bool {
+        let mut arrived = [0u8; 4096];
+        loop {
+            let n = match self.tcp.try_read(&mut arrived) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) | Ok(0) => return false,
+                Ok(n) => n,
+            };
+            // Bytes on an idle plaintext connection answer no request.
+            let Some(tls) = self.tls.as_mut() else {
+                return false;
+            };
+            let mut slice = &arrived[..n];
+            while !slice.is_empty() {
+                if tls.read_tls(&mut slice).is_err() {
+                    return false;
+                }
+                match tls.process_new_packets() {
+                    Ok(state)
+                        if state.plaintext_bytes_to_read() == 0 && !state.peer_has_closed() => {}
+                    _ => return false,
+                }
+            }
+        }
     }
 
     pub fn tls_version(&self) -> Option<String> {
@@ -264,11 +291,11 @@ impl LeanConn {
             Err(_) if reused => return Err(Failure::Stale),
             Err(e) => return Err(Failure::Error(e)),
         };
-        // A write only fails when the server did not take the whole request, so it cannot
-        // have acted on it: on a kept-alive socket that is a hang-up, not an answer.
+        // Part of the body may have arrived before the write failed, and a server that
+        // handles an upload as it comes in may have acted on it: the caller decides.
         sent += match self.write(body).await {
             Ok(n) => n,
-            Err(_) if reused => return Err(Failure::Stale),
+            Err(e) if reused => return Err(Failure::Upload(e)),
             Err(e) => return Err(Failure::Error(e)),
         };
 

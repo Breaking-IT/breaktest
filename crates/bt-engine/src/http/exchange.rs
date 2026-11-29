@@ -414,7 +414,14 @@ impl Client {
                             prior += begin.elapsed();
                             continue;
                         }
-                        Err(Failure::Error(message)) => return Err(message),
+                        // The server may have acted on the part of the body it received.
+                        Err(Failure::Upload(_)) if request.method.is_idempotent() => {
+                            prior += begin.elapsed();
+                            continue;
+                        }
+                        Err(Failure::Upload(message) | Failure::Error(message)) => {
+                            return Err(message);
+                        }
                     }
                 }
                 let (built, sent) = self.build_h2(request, &origin)?;
