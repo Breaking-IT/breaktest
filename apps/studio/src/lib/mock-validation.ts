@@ -6,10 +6,12 @@
 // metrics (FCP, LCP, DOMContentLoaded, Load, CLS of each page load, the INP of a click without
 // a navigation), a screenshot of each transaction, requests blocked and ignored by the browser
 // settings (counted on their transaction, no rows) and a failed one.
+// `&big=<MB>` the first flow starts with responses of about that size: JSON on one line, a
+// script on one line, and a binary file as the engine hands it over (decoded as text).
 
 import type { EngineEvent, Sample, Screenshot } from "./backend.ts";
 
-export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime: boolean; browser?: boolean };
+export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime: boolean; browser?: boolean; bigMb?: number };
 
 /** The events of a validation of about `requests` requests, in order. Every seventh
  * transaction has a failing request; with `stopOnError` the first failure ends that flow. */
@@ -40,6 +42,21 @@ export function validationEvents(options: StreamOptions): EngineEvent[] {
     const count = Math.min(share, options.requests - index * share);
     if (count <= 0) break;
     events.push({ type: "flow", name });
+    if (index === 0 && options.bigMb) {
+      const size = options.bigMb * 1_000_000;
+      const fill = (unit: (i: number) => string) => { const parts: string[] = []; for (let i = 0, n = 0; n < size; i++) { const part = unit(i); parts.push(part); n += part.length; } return parts; };
+      let seed = 7;
+      const bytes = () => { let out = ""; for (let i = 0; i < 64; i++) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; const c = seed % 256; out += c > 127 || c === 0 ? "\ufffd" : String.fromCharCode(c); } return out; };
+      for (const [name, type, body] of [
+        ["Big JSON", "application/json", `[${fill((i) => `{"id":${i},"name":"item ${i}","tags":["a","b"],"price":${i % 97}.5}`).join(",")}]`],
+        ["Big script", "application/javascript", fill((i) => `function f${i}(a,b){return a+b*${i}}`).join(";")],
+        ["Font file", "font/woff2", fill(bytes).join("")],
+      ] as const) {
+        events.push({ type: "requestStart", name });
+        const sample = request(name, true, null);
+        events.push({ ...sample, received: body.length, responseBody: body, responseBodyTruncated: false, responseHeaders: `HTTP/1.1 200 OK\r\ncontent-type: ${type}\r\n\r\n`, responseStats: { ...sample.responseStats!, encodedBytes: body.length, decodedBytes: body.length } });
+      }
+    }
     // Each flow: a share of the requests in transactions, then two requests outside any.
     const until = made + count;
     while (made < until - 2) {

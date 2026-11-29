@@ -258,6 +258,8 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
                 || follows_redirect
                 || needs_earlier
                 || initiated
+                // Its cookie steps go right before it: after everything that started earlier.
+                || !entry.set_cookies.is_empty()
                 || entry
                     .preflight
                     .is_some_and(|p| current.iter().any(|e| e.index == p)))
@@ -488,38 +490,44 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                 while pending.first().is_some_and(|(at, _)| *at <= latest) {
                     part.push(pending.remove(0).1);
                 }
-                let mut cookies: Vec<Value> = Vec::new();
-                let mut removed: Vec<Value> = Vec::new();
+                // The cookie steps of the wave's first request (only the first has any), in
+                // their recorded order, each run of removals or sets under its comment.
+                let mut runs: Vec<(bool, Vec<Value>)> = Vec::new();
                 for entry in &wave {
                     for cookie in &entry.set_cookies {
-                        if cookie.removed {
-                            removed.push(json!({"script": {"inline": super::inputs::cookie_call(cookie, "")}}));
-                            continue;
+                        let step = if cookie.removed {
+                            super::inputs::cookie_call(cookie, "")
+                        } else {
+                            let (value, literal) = super::inputs::cookie_value(
+                                &correlated.text(
+                                    entry,
+                                    &cookie.value,
+                                    crate::correlate::Context::Raw,
+                                ),
+                                &cookie.value,
+                                &chosen_inputs,
+                            );
+                            if literal {
+                                set_literally.push(cookie.name.clone());
+                            }
+                            super::inputs::cookie_call(cookie, &value)
+                        };
+                        let step = json!({"script": {"inline": step}});
+                        match runs.last_mut() {
+                            Some((removed, steps)) if *removed == cookie.removed => {
+                                steps.push(step)
+                            }
+                            _ => runs.push((cookie.removed, vec![step])),
                         }
-                        let (value, literal) = super::inputs::cookie_value(
-                            &correlated.text(entry, &cookie.value, crate::correlate::Context::Raw),
-                            &cookie.value,
-                            &chosen_inputs,
-                        );
-                        if literal {
-                            set_literally.push(cookie.name.clone());
-                        }
-                        cookies.push(
-                            json!({"script": {"inline": super::inputs::cookie_call(cookie, &value)}}),
-                        );
                     }
                 }
-                if !removed.is_empty() {
-                    part.push(json!({ "group": {
-                        "name": "Removed by the page's script in the browser.",
-                        "steps": removed,
-                    }}));
-                }
-                if !cookies.is_empty() {
-                    part.push(json!({ "group": {
-                        "name": "Set by the page's script in the browser, not by a response.",
-                        "steps": cookies,
-                    }}));
+                for (removed, steps) in runs {
+                    let name = if removed {
+                        "Removed by the page's script in the browser."
+                    } else {
+                        "Set by the page's script in the browser, not by a response."
+                    };
+                    part.push(json!({ "group": { "name": name, "steps": steps } }));
                 }
                 let mut requests = Vec::new();
                 for entry in &wave {

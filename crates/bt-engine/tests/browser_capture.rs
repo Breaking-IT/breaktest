@@ -818,7 +818,12 @@ fn a_websocket_handshake_is_a_record_and_cookies_are_those_chromium_sent() {
         {"method": "Network.requestWillBeSent", "params": {"requestId": "f", "frameId": "MAIN", "type": "Fetch",
             "timestamp": 6, "wallTime": 1005, "request": {"url": "https://shop.test/cart", "method": "GET", "headers": {}}}},
         {"method": "Network.responseReceived", "params": {"requestId": "f", "response": {"status": 200, "headers": {}, "protocol": "h2"}}},
-        {"method": "Network.loadingFinished", "params": {"requestId": "f", "timestamp": 6.1, "encodedDataLength": 10}}
+        {"method": "Network.loadingFinished", "params": {"requestId": "f", "timestamp": 6.1, "encodedDataLength": 10}},
+        {"method": "Network.requestWillBeSentExtraInfo", "params": {"requestId": "g", "headers": {}, "associatedCookies": []}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "g", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 7, "wallTime": 1006, "request": {"url": "https://shop.test/none", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "g", "response": {"status": 200, "headers": {}, "protocol": "h2"}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "g", "timestamp": 7.1, "encodedDataLength": 10}}
     ]"#;
     let driver = format!(
         r#"(() => {{
@@ -833,7 +838,13 @@ fn a_websocket_handshake_is_a_record_and_cookies_are_those_chromium_sent() {
     let records = out["records"].as_array().unwrap();
     assert_eq!(
         names(records),
-        ["GET /live", "GET /gone", "GET feed.test/x", "GET /cart"]
+        [
+            "GET /live",
+            "GET /gone",
+            "GET feed.test/x",
+            "GET /cart",
+            "GET /none"
+        ]
     );
     let live = &records[0];
     assert_eq!(live["resourceType"], "websocket");
@@ -873,7 +884,15 @@ fn a_websocket_handshake_is_a_record_and_cookies_are_those_chromium_sent() {
             {"name": "b", "domain": "shop.test", "path": "/cart", "httpOnly": false, "secure": false, "session": true},
         ])
     );
-    assert!(live.get("cookies").is_none());
+    // Withheld ones by name and reason, no value.
+    assert_eq!(
+        records[3]["cookiesBlocked"],
+        serde_json::json!([{"name": "c", "domain": "shop.test", "path": "/", "reasons": ["SecureOnly"]}])
+    );
+    // Chromium said it sent none: an empty list. Without its report: nothing.
+    assert_eq!(records[4]["cookies"], serde_json::json!([]));
+    assert_eq!(records[4]["cookiesBlocked"], serde_json::json!([]));
+    assert!(live.get("cookies").is_none() && live.get("cookiesBlocked").is_none());
     // Only the document, which never finished, is still open.
     assert_eq!(
         (out["open"].as_u64(), out["early"].as_u64()),

@@ -474,15 +474,23 @@ globalThis.__btCapture = (() => {
         return url ? {type, url} : {type};
     };
     // The cookies Chromium sent with it (`associatedCookies` without a reason it was not), without
-    // their values.
+    // their values: `[]` when its `requestWillBeSentExtraInfo` said it sent none, undefined when
+    // that never came. `cookiesBlocked` are those it had but withheld from this request, with why
+    // (`[]` for none, undefined when it did not say).
+    const blocked = c => !!(c.blockedReasons && c.blockedReasons.length);
     const cookiesOf = r => {
-        const sent = (r.cookies || []).filter(c => c && c.cookie && !(c.blockedReasons && c.blockedReasons.length));
-        return sent.length ? sent.map(({cookie: c}) => {
+        if (!Array.isArray(r.cookies)) return undefined;
+        return r.cookies.filter(c => c && c.cookie && !blocked(c)).map(({cookie: c}) => {
             const out = {name: c.name, domain: c.domain, path: c.path, httpOnly: !!c.httpOnly, secure: !!c.secure};
             if (c.sameSite) out.sameSite = c.sameSite;
             out.session = !!c.session;
             return out;
-        }) : undefined;
+        });
+    };
+    const blockedOf = r => {
+        if (!Array.isArray(r.cookies)) return undefined;
+        return r.cookies.filter(c => c && c.cookie && blocked(c))
+            .map(({cookie: c, blockedReasons}) => ({name: c.name, domain: c.domain, path: c.path, reasons: blockedReasons.slice()}));
     };
     function links(p, r) {
         return {
@@ -490,6 +498,7 @@ globalThis.__btCapture = (() => {
             redirectedFrom: r.redirected ? hopId(p, r.id, r.hop - 1) : undefined,
             initiator: initiatorOf(p, r),
             cookies: cookiesOf(r),
+            cookiesBlocked: blockedOf(r),
         };
     }
     return Object.freeze({page, clear, feed, details, links, matching, EVENTS});

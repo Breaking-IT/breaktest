@@ -68,8 +68,11 @@ pub(super) struct BrowserRequest {
     pub request_id: Option<String>,
     pub redirected_from: Option<String>,
     pub initiator: Option<serde_json::Value>,
-    /// The cookies the browser sent with it, without their values.
+    /// The cookies the browser sent with it, without their values; `[]` when it reported
+    /// sending none, absent when it did not say.
     pub cookies: Option<serde_json::Value>,
+    /// The cookies it had for the request but withheld, with Chromium's reasons, no values.
+    pub cookies_blocked: Option<serde_json::Value>,
 }
 
 fn none() -> i32 {
@@ -437,6 +440,9 @@ impl User<'_> {
         }
         if let Some(cookies) = &request.cookies {
             shown.insert("cookies".into(), cookies.clone());
+        }
+        if let Some(blocked) = &request.cookies_blocked {
+            shown.insert("cookiesBlocked".into(), blocked.clone());
         }
         let mut truncated = false;
         let body = if let Some(text) = &request.body {

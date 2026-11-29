@@ -574,6 +574,7 @@ const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get
 // `&browser` makes it a browser flow's: page loads with screenshots, resource types, a 304
 // revalidation, late requests and page-load marks.
 const BROWSER_STREAM = new URLSearchParams(globalThis.location?.search ?? "").has("browser");
+const BIG_MB = Number(new URLSearchParams(globalThis.location?.search ?? "").get("big")) || 0;
 
 let previewRules: unknown = null;
 
@@ -738,7 +739,7 @@ function previewBackend(): Transport {
       clearInterval(timer);
       stopStream?.();
       if (validate && STREAM > 0) {
-        const stream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, browser: BROWSER_STREAM });
+        const stream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, browser: BROWSER_STREAM, bigMb: BIG_MB });
         stopStream = stream.stop; pauseStream = stream.pause;
         return;
       }
