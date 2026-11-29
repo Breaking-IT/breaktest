@@ -110,6 +110,14 @@ impl Write for TryWriter<'_> {
 }
 
 impl LeanConn {
+    /// Whether an idle socket is still usable. A server that hung up (FIN or RST, or a TLS
+    /// close_notify) leaves the socket readable; so does any byte it was never asked for.
+    /// Either way the connection must not be reused. Costs one non-blocking read.
+    pub fn is_alive(&self) -> bool {
+        let mut probe = [0u8; 1];
+        matches!(self.tcp.try_read(&mut probe), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
     pub fn tls_version(&self) -> Option<String> {
         self.tls
             .as_ref()

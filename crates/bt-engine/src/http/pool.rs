@@ -11,7 +11,8 @@ impl Client {
             match &conn.transport {
                 Transport::H2(sender) if !sender.is_closed() => return conn.share(),
                 Transport::H3(_) if origin.version == Versions::Http3 => return conn.share(),
-                Transport::Lean(lean) if !lean.closed => return conns.pop(),
+                // Drop sockets the server already closed, so no request is spent finding out.
+                Transport::Lean(lean) if !lean.closed && lean.is_alive() => return conns.pop(),
                 _ => {}
             }
             conns.pop();
