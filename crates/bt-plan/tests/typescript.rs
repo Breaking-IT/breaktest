@@ -704,3 +704,68 @@ fn the_browser_flow_option_is_a_boolean() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("flow browser must be true or false"));
 }
+
+#[test]
+fn requests_whose_address_changes_without_a_name_warn_with_a_suggestion() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        r#"import {flow} from 'breaktest';
+import {get} from './helper';
+export default flow({}, async vu => {
+    const id = vu.vars.id, q = 'x', base = 'https://shop.test', opts = {name: 'Mine'};
+    await vu.get(`/users/${vu.vars.userId}/orders`);
+    await vu.get(`/search?q=${q}`);
+    await vu.get(`${base}/api/items`);
+    await vu.get('/plain/161228022047873');
+    await vu.get('https://cdn.test/v/161228022047873/a.m4s');
+    await vu.get(`/users/${id}`, {name: 'User'});
+    await vu.get(`/u/${id}`, opts);
+    await vu.get(`/u/${id}`, {...opts});
+    await vu.request("GET", "/x/" + id, {headers: {a: "b"}});
+    await get(vu, `/h/${id}`, 'Helper');
+});
+"#,
+    );
+    f.write("helper.ts", "import type {VU} from 'breaktest'; export async function get(vu: VU, path: string, name: string) { await vu.get(path, { name }); }");
+    let project = typescript::prepare(&f.0).unwrap();
+    let found = project.unnamed_requests();
+    let lines: Vec<(usize, &str)> = found.iter().map(|d| (d.line, d.message.as_str())).collect();
+    assert_eq!(found.len(), 3, "{lines:#?}");
+    assert!(
+        found
+            .iter()
+            .all(|d| d.code == "request-name" && d.severity == bt_plan::Severity::Warning)
+    );
+    assert_eq!(found[0].line, 5);
+    assert!(
+        found[0]
+            .message
+            .contains("`name: \"/users/{userId}/orders\"`"),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(found[1].line, 9);
+    assert!(
+        found[1].message.contains("\"/v/{id}/a.m4s\""),
+        "{}",
+        found[1].message
+    );
+    assert_eq!(found[2].line, 13);
+    assert!(
+        found[2].message.contains("\"/x/{id}\""),
+        "{}",
+        found[2].message
+    );
+    // `bt check` reports them as warnings: the project is accepted.
+    let loaded = bt_plan::check(&f.0);
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "request-name")
+            .count(),
+        3
+    );
+    assert!(!loaded.has_errors());
+}

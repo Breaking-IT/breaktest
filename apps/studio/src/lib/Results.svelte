@@ -421,6 +421,12 @@
   export function pickedIndex(): number {
     return picked ? pickedAt : -1;
   }
+  /** Selects the result at `index` of `samples`, as a click on it does. */
+  export function pick(index: number) {
+    if (index < 0 || index >= samples.length) return;
+    pickedAt = index;
+    restored = true;
+  }
   // Only once, and never over a result the user selected meanwhile.
   $effect(() => {
     if (restored || initialPick < 0 || samples.length <= initialPick) return;

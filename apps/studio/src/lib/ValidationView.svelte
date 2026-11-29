@@ -43,6 +43,10 @@
   export function pickedIndex(): number {
     return results?.pickedIndex() ?? -1;
   }
+  /** Selects the result at `index` of `samples`. */
+  export function pick(index: number) {
+    results?.pick(index);
+  }
 
   const setOptions = (change: Partial<ValidationOptions>) => send({ type: "options", options: { ...run.options, ...change } });
   function navigate(sample: Sample) {

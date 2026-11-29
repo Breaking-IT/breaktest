@@ -1,5 +1,6 @@
 //! Authenticated local bridge: the chat agent's MCP server reads Studio's state (the open
-//! project, its unsaved text) and hands it the validations it runs, for the Results panel.
+//! project, its unsaved text), hands it the validations it runs, for the Results panel, and
+//! asks it to act (`action`: open, validate, save_http), which the main window does.
 #[path = "agent_chat.rs"]
 pub mod chat;
 
@@ -10,7 +11,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -25,7 +26,13 @@ struct Inner {
     discovery: Option<PathBuf>,
     token: String,
     port: u16,
+    /// The action the main window is doing for the chat: its id and where its answer goes.
+    pending: Option<(u64, mpsc::Sender<Result<Value, String>>)>,
+    actions: u64,
 }
+/// What the chat may ask Studio to do (`action`), and how long Studio has to answer each:
+/// `validate` answers once the run has started.
+const ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
 #[derive(Clone, Default)]
 pub struct Bridge(Arc<Mutex<Inner>>);
 fn private_dir(path: &Path) -> Result<(), String> {
@@ -66,13 +73,17 @@ fn remove_owned_discovery(path: &Path, token: &str) {
         let _ = fs::remove_file(path);
     }
 }
-fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
+fn authorize(inner: &Inner, value: &Value) -> Result<(), String> {
     if value["token"].as_str() != Some(&inner.token) {
         return Err("Unauthorized".into());
     }
     if inner.snapshot.is_null() {
         return Err("No saved project is open in Studio".into());
     }
+    Ok(())
+}
+fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
+    authorize(inner, value)?;
     let params = &value["params"];
     match value["method"].as_str().unwrap_or("") {
         "snapshot" => Ok(inner.snapshot.clone()),
@@ -86,6 +97,78 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
         _ => Err("Unknown bridge method".into()),
     }
 }
+/// An action awaiting the main window's answer: the event that asks for it, how long it may
+/// take, and where the answer arrives.
+struct Asked {
+    id: u64,
+    event: Value,
+    timeout: Duration,
+    answer: mpsc::Receiver<Result<Value, String>>,
+}
+/// Checks an `action` request as `validation` is checked (the token, the open project) and
+/// registers it; one at a time.
+fn begin_action(inner: &mut Inner, value: &Value) -> Result<Asked, String> {
+    authorize(inner, value)?;
+    let params = &value["params"];
+    if params["path"] != inner.snapshot["path"] {
+        return Err("Studio has another project open".into());
+    }
+    let kind = params["kind"].as_str().unwrap_or("");
+    let Some((_, seconds)) = ACTIONS.iter().find(|(name, _)| *name == kind) else {
+        let kinds: Vec<_> = ACTIONS.iter().map(|(name, _)| *name).collect();
+        return Err(format!(
+            "Unknown action {kind:?}: Studio does {}",
+            kinds.join(", ")
+        ));
+    };
+    if inner.pending.is_some() {
+        return Err("Studio is busy with another request from the chat".into());
+    }
+    let mut params = params.as_object().cloned().unwrap_or_default();
+    params.remove("path");
+    params.remove("kind");
+    inner.actions += 1;
+    let (sender, answer) = mpsc::channel();
+    inner.pending = Some((inner.actions, sender));
+    Ok(Asked {
+        id: inner.actions,
+        event: json!({"id":inner.actions,"kind":kind,"params":params}),
+        timeout: Duration::from_secs(*seconds),
+        answer,
+    })
+}
+/// Does an action: `emit` hands it to the main window, whose answer comes back through
+/// [`Bridge::done`]. The lock is not held meanwhile, so other requests are answered. `limit`
+/// replaces the kind's time limit (tests).
+fn action(
+    state: &Bridge,
+    value: &Value,
+    emit: impl FnOnce(&Value) -> Result<(), String>,
+    limit: Option<Duration>,
+) -> Result<Value, String> {
+    let asked = begin_action(&mut state.0.lock().unwrap(), value)?;
+    let outcome = emit(&asked.event).and_then(|()| {
+        asked
+            .answer
+            .recv_timeout(limit.unwrap_or(asked.timeout))
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "Studio did not answer the chat's {} request within {} s",
+                    asked.event["kind"].as_str().unwrap_or(""),
+                    asked.timeout.as_secs()
+                ))
+            })
+    });
+    let mut inner = state.0.lock().unwrap();
+    if inner
+        .pending
+        .as_ref()
+        .is_some_and(|(id, _)| *id == asked.id)
+    {
+        inner.pending = None;
+    }
+    outcome
+}
 fn connection(mut stream: TcpStream, state: &Bridge, app: &AppHandle) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -96,7 +179,17 @@ fn connection(mut stream: TcpStream, state: &Bridge, app: &AppHandle) {
     } else {
         serde_json::from_str::<Value>(&line)
             .map_err(|e| e.to_string())
-            .and_then(|v| request(&mut state.0.lock().unwrap(), &v))
+            .and_then(|v| {
+                if v["method"] == "action" {
+                    let emit = |event: &Value| {
+                        app.emit_to("main", "bt-agent-action", event)
+                            .map_err(|e| e.to_string())
+                    };
+                    action(state, &v, emit, None)
+                } else {
+                    request(&mut state.0.lock().unwrap(), &v)
+                }
+            })
     };
     if let Ok(validation) = &result
         && validation["status"] == "validation"
@@ -110,6 +203,20 @@ fn connection(mut stream: TcpStream, state: &Bridge, app: &AppHandle) {
     let _ = writeln!(stream, "{response}");
 }
 impl Bridge {
+    /// Completes the pending action `id` with the main window's answer.
+    fn done(&self, id: u64, outcome: Result<Value, String>) -> Result<(), String> {
+        let mut inner = self.0.lock().unwrap();
+        match inner.pending.take() {
+            Some((pending, answer)) if pending == id => {
+                let _ = answer.send(outcome);
+                Ok(())
+            }
+            other => {
+                inner.pending = other;
+                Err("The chat's request is no longer waiting: it took too long".into())
+            }
+        }
+    }
     pub fn cleanup(&self) {
         if let Ok(mut inner) = self.0.lock() {
             for chat in inner.chats.values_mut() {
@@ -129,8 +236,10 @@ impl Bridge {
         }
         let state = self.clone();
         std::thread::spawn(move || {
+            // An action waits for the main window: each connection has a thread of its own.
             for stream in listener.incoming().flatten() {
-                connection(stream, &state, &app);
+                let (state, app) = (state.clone(), app.clone());
+                std::thread::spawn(move || connection(stream, &state, &app));
             }
         });
         Ok(())
@@ -255,9 +364,163 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
         Ok(())
     }
 }
+/// The main window's answer to an action of the chat (`bt-agent-action`): `error`, or else
+/// `result`.
+#[tauri::command]
+pub fn bridge_action_done(
+    state: State<Bridge>,
+    id: u64,
+    result: Option<Value>,
+    error: Option<String>,
+) -> Result<(), String> {
+    state.done(
+        id,
+        match error {
+            Some(error) => Err(error),
+            None => Ok(result.unwrap_or(Value::Null)),
+        },
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn studio() -> Bridge {
+        Bridge(Arc::new(Mutex::new(Inner {
+            token: "secret".into(),
+            snapshot: json!({"path":"/p/breaktest.config.ts","text":"old"}),
+            ..Default::default()
+        })))
+    }
+    fn ask(kind: &str, path: &str) -> Value {
+        json!({"token":"secret","method":"action","params":{"path":path,"kind":kind,"flow":"shop"}})
+    }
+    #[test]
+    fn an_action_goes_to_the_main_window_and_comes_back_with_its_answer() {
+        let bridge = studio();
+        let answering = bridge.clone();
+        let emitted = Arc::new(Mutex::new(Value::Null));
+        let seen = emitted.clone();
+        let reply = action(
+            &bridge,
+            &ask("open", "/p/breaktest.config.ts"),
+            move |event| {
+                *seen.lock().unwrap() = event.clone();
+                let id = event["id"].as_u64().unwrap();
+                std::thread::spawn(move || {
+                    answering.done(id, Ok(json!({"opened":{"flow":"shop"}})))
+                });
+                Ok(())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(reply["opened"]["flow"], "shop");
+        // The window gets the kind and the parameters, not the project path.
+        let event = emitted.lock().unwrap().clone();
+        assert_eq!(event["kind"], "open");
+        assert_eq!(event["params"], json!({"flow":"shop"}));
+        // Studio's error is the reply's error; the next action may come.
+        let answering = bridge.clone();
+        let failed = action(
+            &bridge,
+            &ask("save_http", "/p/breaktest.config.ts"),
+            move |event| {
+                answering.done(event["id"].as_u64().unwrap(), Err("Nothing to save".into()))
+            },
+            None,
+        );
+        assert_eq!(failed, Err("Nothing to save".into()));
+        assert!(bridge.0.lock().unwrap().pending.is_none());
+    }
+    #[test]
+    fn an_action_needs_the_token_the_open_project_and_a_known_kind() {
+        let bridge = studio();
+        let never = |_: &Value| -> Result<(), String> { panic!("not handed to the window") };
+        let mut wrong = ask("open", "/p/breaktest.config.ts");
+        wrong["token"] = json!("guessed");
+        assert_eq!(
+            action(&bridge, &wrong, never, None),
+            Err("Unauthorized".into())
+        );
+        assert_eq!(
+            action(&bridge, &ask("open", "/q/breaktest.config.ts"), never, None),
+            Err("Studio has another project open".into())
+        );
+        assert_eq!(
+            action(
+                &bridge,
+                &ask("delete", "/p/breaktest.config.ts"),
+                never,
+                None
+            ),
+            Err("Unknown action \"delete\": Studio does open, validate, save_http".into())
+        );
+        assert!(bridge.0.lock().unwrap().pending.is_none());
+    }
+    #[test]
+    fn an_unanswered_action_times_out_and_a_late_answer_is_refused() {
+        let bridge = studio();
+        let id = Arc::new(Mutex::new(0));
+        let seen = id.clone();
+        let reply = action(
+            &bridge,
+            &ask("validate", "/p/breaktest.config.ts"),
+            move |event| {
+                *seen.lock().unwrap() = event["id"].as_u64().unwrap();
+                Ok(())
+            },
+            Some(Duration::from_millis(20)),
+        );
+        assert_eq!(
+            reply,
+            Err("Studio did not answer the chat's validate request within 15 s".into())
+        );
+        let late = *id.lock().unwrap();
+        assert!(bridge.done(late, Ok(Value::Null)).is_err());
+        // A window that cannot be reached is said at once.
+        let unreachable = action(
+            &bridge,
+            &ask("open", "/p/breaktest.config.ts"),
+            |_| Err("no main window".into()),
+            None,
+        );
+        assert_eq!(unreachable, Err("no main window".into()));
+        assert!(bridge.0.lock().unwrap().pending.is_none());
+    }
+    #[test]
+    fn one_action_at_a_time_and_the_bridge_answers_meanwhile() {
+        let bridge = studio();
+        let (sender, handed) = mpsc::channel();
+        let waiting = bridge.clone();
+        let first = std::thread::spawn(move || {
+            action(
+                &waiting,
+                &ask("save_http", "/p/breaktest.config.ts"),
+                move |event| {
+                    sender.send(event["id"].as_u64().unwrap()).unwrap();
+                    Ok(())
+                },
+                None,
+            )
+        });
+        let id = handed.recv().unwrap();
+        let never = |_: &Value| -> Result<(), String> { panic!("not handed to the window") };
+        assert_eq!(
+            action(&bridge, &ask("open", "/p/breaktest.config.ts"), never, None),
+            Err("Studio is busy with another request from the chat".into())
+        );
+        // The snapshot is read while the save goes on.
+        let snapshot = request(
+            &mut bridge.0.lock().unwrap(),
+            &json!({"token":"secret","method":"snapshot"}),
+        )
+        .unwrap();
+        assert_eq!(snapshot["text"], "old");
+        // Only the pending action's id completes it.
+        assert!(bridge.done(id + 1, Ok(Value::Null)).is_err());
+        bridge.done(id, Ok(json!({"flow":"shop-http"}))).unwrap();
+        assert_eq!(first.join().unwrap().unwrap()["flow"], "shop-http");
+    }
     #[test]
     fn only_a_late_snapshot_of_the_same_page_and_project_is_ignored() {
         let current = json!({"session":"a","path":"/p/breaktest.config.ts","revision":40});

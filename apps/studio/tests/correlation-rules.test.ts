@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blankRule, deleteRule, filterList, putRule, readRuleFile, ruleFileData, ruleId, ruleList, ruleProblems, setEnabled, variableName, type RuleDef } from '../src/lib/correlation-rules.ts';
 import { correlationChoice, groupProposals, groupState, setGroup } from '../src/lib/correlation-review.ts';
-import { flowIdFor, menuDispatcher, projectFlowFile, recentTarget, takenFlowIds } from '../src/lib/app-menu.ts';
+import { flowIdFor, httpFlowId, menuDispatcher, projectFlowFile, recentTarget, takenFlowIds } from '../src/lib/app-menu.ts';
 import type { CorrelationProposal } from '../src/lib/backend.ts';
 
 const rule = (id: string, extra: Partial<RuleDef> = {}): RuleDef => ({ id, name: id, variableName: id.replace(/-/g, '_'), expression: `${id}=(\\w+)`, ...extra });
@@ -107,6 +107,12 @@ test('the menu runs an action once when the menu and the shortcut both deliver i
   assert.equal(flowIdFor('Shop Checkout.har'), 'shop-checkout');
   assert.equal(flowIdFor('shop.har', ['shop']), 'shop-2');
   assert.equal(flowIdFor('.har'), 'recorded');
+  // The HTTP flow saved from a validation is named after the flow's file, else its name.
+  assert.equal(httpFlowId('flows/browse-shop.ts#default', 'Browse shop'), 'browse-shop-http');
+  assert.equal(httpFlowId('flows/browse-shop.ts#default', 'Browse shop', ['browse-shop-http']), 'browse-shop-http-2');
+  assert.equal(httpFlowId('shop', 'Shop'), 'shop-http');
+  assert.equal(httpFlowId(null, 'Check out'), 'check-out-http');
+  assert.equal(httpFlowId(null, null), 'flow-http');
   // The open project's flows: by module file and export.
   const taken = takenFlowIds(['flows/checkout.ts#checkout', 'breaktest.config.ts#main', 'flows/shop.ts#shop', 'flows/a-b.ts#aB']);
   assert.deepEqual(taken, ['checkout', 'checkout', 'breaktest.config', 'main', 'shop', 'shop', 'a-b', 'aB']);

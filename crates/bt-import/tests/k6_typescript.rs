@@ -149,3 +149,18 @@ fn reports_the_header_binding_if_it_can_escape_or_be_mutated() {
         );
     }
 }
+
+#[test]
+fn a_request_whose_url_changes_gets_a_readable_name() {
+    let source = "import http from 'k6/http'; const BASE = 'https://shop.test'; export default function(){ const id = 7; http.get(`${BASE}/items/${id}/reviews`); http.get(`${BASE}/items?page=${id}`); http.get('https://cdn.test/v/161228022047873/seg.m4s'); http.get(`${BASE}/x/${id}`, {tags:{name:'Mine'}}); }";
+    let converted = k6::convert(source).unwrap();
+    let code = &converted.source;
+    assert!(code.contains("name: \"/items/{id}/reviews\""), "{code}");
+    assert!(code.contains("name: \"/v/{id}/seg.m4s\""), "{code}");
+    // A value in the query only, and a name of the script's own, leave the request as it is.
+    assert_eq!(code.matches("name: ").count(), 4, "{code}"); // with the flow's own
+    assert!(
+        code.contains("name: 'Mine'") || code.contains("name: \"Mine\""),
+        "{code}"
+    );
+}

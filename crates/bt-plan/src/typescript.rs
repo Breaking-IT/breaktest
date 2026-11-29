@@ -400,6 +400,137 @@ impl Project {
         }
         out
     }
+    /// A warning for every request call without a `name` whose address makes a result of its
+    /// own each time: a template literal or concatenation with a value in its path or host (a
+    /// value only in the query, or a leading base such as `${BASE}/...`, does not count), or a
+    /// literal full URL with a recorded token or id in its path. A call whose options are not an
+    /// object written out at the call, or spread one, is left alone: it may carry a name.
+    pub fn unnamed_requests(&self) -> Vec<Diagnostic> {
+        struct Calls<'s> {
+            receivers: bindings::Bindings<'s>,
+            source: &'s str,
+            found: Vec<(u32, String)>,
+        }
+        /// The placeholder of a value in an address: the last name in its expression.
+        fn label(source: &str, expression: &oxc_ast::ast::Expression) -> String {
+            let span = expression.span();
+            let text = &source[span.start as usize..span.end as usize];
+            text.rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .find(|part| !part.is_empty())
+                .unwrap_or("value")
+                .to_owned()
+        }
+        /// An address as plan text, values as `${name}`; none when it is not written out.
+        fn address(source: &str, expression: &oxc_ast::ast::Expression) -> Option<String> {
+            use oxc_ast::ast::{BinaryOperator, Expression};
+            match expression.get_inner_expression() {
+                Expression::StringLiteral(value) => Some(
+                    value
+                        .value
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace("${", "$${"),
+                ),
+                Expression::TemplateLiteral(template) => {
+                    let mut out = String::new();
+                    for (i, quasi) in template.quasis.iter().enumerate() {
+                        out.push_str(&quasi.value.raw.as_str().replace("${", "$${"));
+                        if let Some(value) = template.expressions.get(i) {
+                            out.push_str(&format!("${{{}}}", label(source, value)));
+                        }
+                    }
+                    Some(out)
+                }
+                Expression::BinaryExpression(binary)
+                    if binary.operator == BinaryOperator::Addition =>
+                {
+                    let part = |e: &Expression| {
+                        address(source, e).or_else(|| Some(format!("${{{}}}", label(source, e))))
+                    };
+                    Some(part(&binary.left)? + &part(&binary.right)?)
+                }
+                _ => None,
+            }
+        }
+        impl<'a> Visit<'a> for Calls<'_> {
+            fn enter_node(&mut self, kind: AstKind<'a>) {
+                use oxc_ast::ast::{Expression, ObjectPropertyKind};
+                let AstKind::CallExpression(call) = kind else {
+                    return;
+                };
+                let Expression::StaticMemberExpression(member) = &call.callee else {
+                    return;
+                };
+                let method = member.property.name.as_str();
+                if !self.receivers.is_vu(&member.object) || !REQUEST_METHODS.contains(&method) {
+                    return;
+                }
+                let (at, options_at) = if method == "request" { (1, 2) } else { (0, 1) };
+                if let Some(options) = call.arguments.get(options_at) {
+                    let Some(Expression::ObjectExpression(options)) = options.as_expression()
+                    else {
+                        return;
+                    };
+                    let named = options.properties.iter().any(|property| match property {
+                        ObjectPropertyKind::SpreadProperty(_) => true,
+                        ObjectPropertyKind::ObjectProperty(property) => {
+                            property.computed || property.key.is_specific_static_name("name")
+                        }
+                    });
+                    if named {
+                        return;
+                    }
+                }
+                let Some(url) = call.arguments.get(at).and_then(|a| a.as_expression()) else {
+                    return;
+                };
+                let literal = matches!(url.get_inner_expression(), Expression::StringLiteral(_));
+                let Some(text) = address(self.source, url) else {
+                    return;
+                };
+                if literal && !text.contains("://") {
+                    return;
+                }
+                let path = text.split(['?', '#']).next().unwrap_or(&text);
+                if crate::request_name::request_name(path).varies {
+                    let suggested = crate::request_name::request_name(&text).name;
+                    self.found.push((call.span.start, suggested));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for module in &self.files {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &module.source, source_type(&module.path)).parse();
+            let semantic = SemanticBuilder::new().build(&parsed.program);
+            let mut calls = Calls {
+                receivers: bindings::Bindings::discover(
+                    &parsed.program,
+                    semantic.semantic.scoping(),
+                ),
+                source: &module.source,
+                found: vec![],
+            };
+            calls.visit_program(&parsed.program);
+            let starts = line_starts(&module.source);
+            for (start, suggested) in calls.found {
+                let (line, column) = line_column(&module.source, &starts, start as usize);
+                out.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: "request-name",
+                    message: format!(
+                        "this request has no `name` and its address changes from call to call, so every address is a result row of its own; name it, for example `name: {}`",
+                        crate::ts_syntax::quote(&suggested)
+                    ),
+                    file: self.root.join(&module.path),
+                    line,
+                    column,
+                    path: String::new(),
+                });
+            }
+        }
+        out
+    }
     /// Whether a flow of `module` drives a browser, as far as its code shows: the module, or
     /// one it imports, calls `page`, `browserContext`, `browser` or a cookie copy on a virtual user.
     pub fn uses_browser(&self, module: &str) -> bool {
@@ -422,6 +553,7 @@ impl Project {
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));
         loaded.root = Some(self.root.clone());
         loaded.diagnostics.extend(self.duplicate_ids());
+        loaded.diagnostics.extend(self.unnamed_requests());
         loaded.files.extend(self.imported_files());
         loaded
     }

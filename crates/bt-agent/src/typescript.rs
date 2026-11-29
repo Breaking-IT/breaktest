@@ -33,6 +33,8 @@ what this tool is for.
   "why did this fail?" after the user validated in Studio is answered with run_status. Drill down
   with run_event {index}, run_events {transaction}, run_log {level}, response_search.
 - Never ask the user to paste log lines, errors, requests or responses: the tools return them.
+- With Studio open: studio_open shows the user the flow, file, line or result you talk about;
+  a browser flow becomes an HTTP flow with studio_validate and studio_save_http (guide topic browser).
 CLI, same engine (use it when you have a shell): `{bt} check {config} --format json` and
 `{bt} validate {config} --format json [--test <test>] [--profile <profile>] [--param NAME=VALUE]`.
 
@@ -43,6 +45,9 @@ Converting a script (k6, Playwright, JMeter, …): for k6 (browser or protocol) 
 `{bt} import-k6 script.js --out <folder> --format json` first and fix the TODOs it reports. Keep
 the literal values a script contains (URLs, user names, passwords, tokens) where the user put them. Move them into profile variables only when
 asked, and then give each variable the script's value; never leave one empty.
+Request names: give every request with a full URL or a changing value in its URL a short, fixed
+`name` (the path without `https://<host>`, tokens, ids or anything random), so results add up
+per request instead of one row per URL (guide topic requests).
 "#;
 
 /// The rest of the `guide` tool, before the declarations.
@@ -134,6 +139,26 @@ starts from the profile's `http.baseUrl`, a full URL is sent as is. Options: `na
 `contains`, `notContains`, `regex`, `jsonpath` + `equals`, `header`, `maxDuration`, `maxSize`, `not`),
 `after(response, sample)` (sync code: `response.status`, `.text()`, `.json()`, `.header(n)`,
 `.extracted`, `sample.fail(msg)`), `report`, `timeout`, `followRedirects`.
+**Name every request so results add up.** Without `name` the sample is named after the URL as
+written, so a URL with a value that differs per request or user (a token, an id, a timestamp, a
+segment number) makes a new result row for every request: nothing aggregates and the results
+cannot be read. Give `name` whenever the URL is a full URL or holds such a value:
+- the method is not part of the name, and neither is `https://<host>`; add the host only when
+  two hosts would otherwise share a name (`cdn03.tv.example /dash/audio-segment`);
+- use the path with every changing part replaced by a fixed placeholder, as imports and
+  `bt check` (warning `request-name`) write it: for
+  `https://cdn03.tv.example/bpk-token/1ah@1t4o…/dash/combined/2/161228022047873/audio-stream-1-161627778288129.m4s`
+  write `name: "/bpk-token/{token}/dash/combined/2/{id}/audio-stream-1-{id}.m4s"` (or a shorter
+  name that says what it is, `"/dash/combined/audio-segment"`), not the URL; `{token}`, `{id}`
+  and `{userId}` are literal text, never a value;
+- never put `vu.vars`, an extracted value, a counter or anything random in a name: the same step
+  of the flow has the same name in every iteration and for every user;
+- requests of one kind in a loop (media segments, polls, pages of a list) share one name;
+- when the path says little (`/api`, `/graphql`, `/rpc`), name what the request does
+  (`GraphQL: cart`, `Add to cart`);
+- keep names short and distinct within a transaction, and keep `id` as it is (it links the
+  recording; it is not the result name).
+Apply this to requests you write and to imported or recorded ones you touch.
 For a recorded OPTIONS preflight paired with an HTTP call, prefer `preflight: true` on that
 call and emit it once. The engine sends OPTIONS first and proceeds on a 2xx. Its sample name
 defaults to the request name plus `_preflight`. Set `preflightSuffix` to customize it, or
@@ -203,6 +228,13 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   context with their domain scope (a cookie for `example.com` reaches `www.example.com`), path,
   Secure, HttpOnly, expiry and SameSite. `await vu.cookiesFromBrowser()` copies the context's
   cookies to the HTTP client for later `vu.get`. Nothing is copied without these calls.
+- A browser flow as an HTTP flow (needs Studio open on the project): 1. studio_validate {flow,
+  wait: true}: Studio's own validation keeps the flow's input data and secrets, which validate does
+  not; it must pass (fix the browser flow first). 2. studio_save_http {preview: true}: the hosts,
+  inputs, options and correlation proposals; drop third-party hosts with options.hosts, switch
+  proposals with options.correlation {skip, include}. 3. studio_save_http without preview: a new
+  flow `flows/<id>.ts` and a test that runs it; secrets are read with `vu.secret()`. 4. validate
+  the new flow and repair it (topic repair). studio_open {flow} shows it to the user.
 
 ```ts
 // flows/account.ts
@@ -256,6 +288,10 @@ run_status {source?}, run_events {transaction?, failedOnly?, ...}, run_event {in
 run_stop, response_search, recorded_compare, recorded_get,
 correlation_suggest (rule matches with the extractor to add), script_api (the declarations:
 their names, by `name` or a whole `module`), guide {topic?}.
+With Studio open on the project: studio_open {flow | test | profile | file (line?) | result} shows
+it to the user; studio_validate {flow?, parallel?, headed?, thinkTime?, viewport?, wait?} runs
+Studio's own validation (read it with source: "studio"); studio_save_http {flow?, preview?,
+flowId?, options?} saves a browser flow of it as an HTTP flow.
 
 ## API declarations (`breaktest`, then `breaktest/native`)
 "#;

@@ -53,6 +53,29 @@ active CLI process group; **New chat** starts a separate conversation.
   the summary and the exit code, without image bytes: a screenshot stays in Studio's window. Agents
   without the MCP server (OpenCode, Cursor, Antigravity, Pi) see only the summary in the turn's
   context file.
+- **Asking Studio to act.** Three MCP tools ask Studio itself, over the bridge (method `action`;
+  Studio's main window does it and answers, one request at a time):
+  - `studio_open {flow | test | profile | file (line) | result}` selects it as a click would: the
+    explorer node, the file in the editor at the line, or a result of the validation shown (its
+    index as `run_events` lists it with `source: "studio"`). An unknown name is answered with the
+    list of what exists. No window comes to the front; the floating validation panel is hidden
+    to show the explorer and editor.
+  - `studio_validate {flow?, parallel?, headed?, thinkTime?, viewport?, wait?}` starts Studio's own
+    validation as Validate does (unsaved text is saved first; the project's errors, a run under
+    way or missing browser support are the reply's error, without the Browser support notice).
+    The options apply to that run only: the validation window's settings and target stay. It
+    answers once the run has started (`{started, run}`); `wait: true` follows it for up to 60 s and
+    returns `run_status`'s report. The reading tools then read Studio's validation.
+  - `studio_save_http {flow?, preview?, flowId?, options?}` saves a browser flow of the validation
+    shown as an HTTP flow, as "Save as HTTP flow…" and the import wizard do, with the wizard's
+    defaults and the options given (hosts, base URL, delay, correlation `skip`/`include` ids…),
+    without opening the wizard; the project is read again and the new flow selected. `preview`
+    changes nothing and answers with the flows that can be saved, the HAR's hosts and inputs,
+    the options and the correlation proposals. A validation the chat ran with `validate` cannot be
+    saved (it has no input data): `studio_validate` it.
+  Nothing the chat gets holds a secret: the inputs a validation keeps go only into the HAR,
+  where the converter replaces each secret by a token, and a secret's proposal comes without its
+  value. Studio has 5 s to answer `open`, 15 s to start a validation and 120 s for a save.
 - **Context.** Each turn tells the agent that the project, its targets and credentials are your
   own test setup, supplied for testing, and that running its validations against the configured
   targets is the purpose of the tool; and that a converted script keeps the literal values it
@@ -81,6 +104,40 @@ Read, Glob, Grep, Edit and Write confined to the project folder, plus `bt check`
 `bt validate`, and `dontAsk` denies everything else. Both receive an explicit MCP configuration
 (`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
 this noninteractive workflow.
+
+## Choosing a model
+
+**Model** beside the agent picker chooses the model the CLI is asked to use; for Codex,
+**Effort** chooses its reasoning effort. **Default** (the initial choice) passes no model flag,
+so the CLI uses its own configured model (shown as the hint of Default when Studio can read
+it); Codex's Default effort is `low`, as before. **Other…** takes a model name the list does
+not have: letters, digits and `._-/:@+[]=,~#`, at most 200 characters, not starting with `-`
+(it becomes one process argument). **Refresh list** reads the list again; otherwise it is read
+once per agent while Studio runs. The choice is disabled while a turn runs and applies from the
+next turn, in a continued conversation too: every CLI below takes the model per run, so the
+session is kept. The model that answered is still shown on each reply.
+
+The choice is kept per agent in this machine's Studio settings (`localStorage`, next to the
+chosen agent), not in `.bt/chats/`: which models exist depends on the CLI installed and signed
+in here, and the project folder may be shared. **Translate** on an imported script uses the
+same choice for its agent.
+
+| Agent | List from | Flag |
+|---|---|---|
+| Codex | `model` in `$CODEX_HOME/config.toml` (or `~/.codex`), then `models_cache.json` (entries with `visibility: "list"`; their efforts) | `-c model="…"`, `-c model_reasoning_effort="…"` |
+| Claude Code | `model` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), then the aliases its help names: `fable`, `opus`, `sonnet` | `--model` |
+| Pi | `defaultProvider`/`defaultModel` and `enabledModels` (without wildcards) in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR`), then `pi --offline --list-models` | `--model provider/id` |
+| OpenCode | `model` in `~/.config/opencode/opencode.json`, then `opencode models --standalone` (`opencode models` for 1.x) | `--model provider/model` (`#variant` allowed) |
+| Cursor CLI | `model.modelId` in `~/.cursor/cli-config.json`, then `cursor-agent --list-models` | `--model` |
+| Copilot CLI | `model` in `~/.copilot/config.json` (or `$COPILOT_HOME`) only | `--model` |
+| Antigravity CLI | none: its CLI documents no model option | none (Default only) |
+
+A list command runs in an empty temporary folder, for at most 8 s and 2 MiB of output; its
+error output is never read or shown (it can name the account), so a failure only says the list
+could not be loaded, and Default and Other… still work. No list command runs a model turn.
+Flags were checked against `--help` of Codex CLI 0.169.0, Claude Code 2.1.330, Pi 1.5.2,
+OpenCode 2.4.2 and Cursor CLI 2026.08.11; Copilot's `--model` and config file are taken from
+the JMeter fork, unverified (not installed here).
 
 ## Permissions
 

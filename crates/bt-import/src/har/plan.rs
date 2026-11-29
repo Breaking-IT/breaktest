@@ -378,6 +378,28 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                 .unwrap_or_default()
         });
 
+    // Requests whose path names requests of two hosts: those not to the base get their host
+    // in the name.
+    let base_host = super::host_of(&recorded_origin);
+    let mut hosts_of: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    let mut named: Vec<(usize, String, String)> = Vec::new();
+    for entry in kept
+        .iter()
+        .filter(|e| e.websocket.is_none() && e.sse.is_none())
+    {
+        let readable = bt_plan::request_name::request_name(&super::escape(&entry.url));
+        hosts_of
+            .entry(readable.name.clone())
+            .or_default()
+            .insert(entry.host.clone());
+        named.push((entry.index, readable.name, entry.host.clone()));
+    }
+    let labelled: std::collections::HashSet<usize> = named
+        .into_iter()
+        .filter(|(_, name, host)| *host != base_host && hosts_of[name].len() > 1)
+        .map(|(index, _, _)| index)
+        .collect();
+
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     // The plan's order: the test and the profile first, the flow last.
     let mut plan = Map::new();
@@ -561,6 +583,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
                         } else {
                             &recorded_origin
                         },
+                        labelled.contains(&entry.index),
                         &sets,
                         rec.as_deref(),
                         &mut files,

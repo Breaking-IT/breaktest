@@ -8,7 +8,7 @@
   import { onMount } from "svelte";
   import ValidationView from "./ValidationView.svelte";
   import { backend, isPreview, type Backend, type Sample } from "./backend";
-  import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isReplyMessage, isStateMessage, PendingEdits, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
+  import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isPickMessage, isReplyMessage, isStateMessage, PendingEdits, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
   import type { RequestEdit } from "./response-actions";
   import { closeSelf, replicaLink, titleValidationWindow, type Link } from "./validation-link";
 
@@ -54,6 +54,7 @@
     void replicaLink((message) => {
       if (isReplyMessage(message)) { edits.settle(message); return; }
       if (isDetailsMessage(message)) { if (cache.take(message)) arrived++; return; }
+      if (isPickMessage(message)) { if (message.run === copy.state?.run) view?.pick(message.index); return; }
       if (!isStateMessage(message)) return;
       if (message.kind === "snapshot" && message.pick !== undefined && copy.state === null) pick = message.pick;
       follower.take(message);

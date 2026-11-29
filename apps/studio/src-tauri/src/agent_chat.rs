@@ -1,5 +1,6 @@
 //! Conversational adapters for installed coding-agent CLIs.
 use super::{Bridge, private_dir};
+use crate::chat_models::Choice;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -466,7 +467,7 @@ fn environment(agent: &str, engine: &Path, root: &Path, plan: &Path) -> Vec<(Str
 }
 /// Whether the OpenCode CLI at `executable` is 1.x, asked once (`opencode --version` prints
 /// `1.2.3` there and `opencode v2.4.2` since 2). Unknown counts as current.
-fn opencode_legacy(executable: &Path) -> bool {
+pub(crate) fn opencode_legacy(executable: &Path) -> bool {
     static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LEGACY.get_or_init(|| {
         crate::agents::command(executable)
@@ -507,13 +508,15 @@ fn opencode_legacy_arguments(args: Vec<String>, root: &Path) -> Vec<String> {
 /// per run, only from config files in the project or the user's home); Copilot writes within
 /// the working directory with only the BreakTest server; Pi has no shell (it cannot confine
 /// one). OpenCode's permissions and BreakTest server come from `environment`. `agents.json`
-/// tells the user what each cannot confine.
+/// tells the user what each cannot confine. The chosen model (and Codex's effort) apply to a
+/// resumed session as well: each CLI takes the model per run.
 fn arguments(
     agent: &str,
     engine: &Path,
     root: &Path,
     plan: &Path,
     session: Option<&str>,
+    choice: &Choice,
 ) -> Result<Vec<String>, String> {
     let mcp = json!(["mcp", "--root", root, "--project", plan]);
     let server = format!(
@@ -531,7 +534,7 @@ fn arguments(
             "-c".into(),
             "sandbox_workspace_write.network_access=true".into(),
             "-c".into(),
-            "model_reasoning_effort=\"low\"".into(),
+            choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
             "-c".into(),
             server,
         ],
@@ -608,6 +611,7 @@ fn arguments(
         args.extend(engine_commands(engine));
         args.extend(["--permission-mode".into(), "dontAsk".into()]);
     }
+    args.extend(choice.arguments(agent));
     if let Some(session) = session {
         if session.is_empty() || session.len() > 200 || session.starts_with('-') {
             return Err("Invalid CLI session identifier".into());
@@ -748,10 +752,13 @@ pub fn agent_send(
     prompt: String,
     new_chat: bool,
     image: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Result<Value, String> {
     if (prompt.trim().is_empty() && image.is_none()) || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
     }
+    let choice = Choice::new(&agent, model, effort)?;
     if !bt_plan::typescript::is_typescript(Path::new(&path)) {
         return Err(format!(
             "{path} is not a TypeScript project ({})",
@@ -814,7 +821,14 @@ pub fn agent_send(
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
     // Copilot accepts a caller-selected UUID for both new and resumed sessions.
     let resume = resume.or_else(|| (agent == "copilot").then(|| uuid::Uuid::new_v4().to_string()));
-    let mut args = arguments(&agent, &engine, root, Path::new(&path), resume.as_deref())?;
+    let mut args = arguments(
+        &agent,
+        &engine,
+        root,
+        Path::new(&path),
+        resume.as_deref(),
+        &choice,
+    )?;
     if legacy_opencode {
         args = opencode_legacy_arguments(args, root);
     }
@@ -1116,7 +1130,7 @@ fn instruction(
     .unwrap_or_default();
     let guide = if matches!(agent, "codex" | "claude" | "copilot" | "opencode") {
         format!(
-            "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status: it reads Studio's validation when you have not run one, with every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. Never ask the user to paste log lines, errors or requests that these tools return.{alternative}{shell}"
+            "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status: it reads Studio's validation when you have not run one, with every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. Never ask the user to paste log lines, errors or requests that these tools return. To show the user a flow, file line or result you talk about, call studio_open; to turn a browser flow into an HTTP flow, studio_validate it, then studio_save_http (preview first), as the guide's browser topic says.{alternative}{shell}"
         )
     } else if agent == "pi" {
         "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
@@ -1146,6 +1160,7 @@ mod tests {
                     root,
                     &root.join("breaktest.config.ts"),
                     session,
+                    &Choice::default(),
                 )
                 .unwrap();
                 let mut prompt = "inspect".to_string();
@@ -1261,6 +1276,7 @@ mod tests {
                 &folder,
                 &config,
                 Some("specific-session"),
+                &Choice::default(),
             )
             .unwrap();
             let project = format!(r#""--project",{}"#, serde_json::to_string(&config).unwrap());
@@ -1280,7 +1296,15 @@ mod tests {
         let folder = bt_test_support::TestDir::new("plan");
         let config = folder.join("breaktest.config.ts");
         for session in [None, Some("session-id")] {
-            let args = arguments("codex", Path::new("/opt/bt"), &folder, &config, session).unwrap();
+            let args = arguments(
+                "codex",
+                Path::new("/opt/bt"),
+                &folder,
+                &config,
+                session,
+                &Choice::default(),
+            )
+            .unwrap();
             assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
                 && s.contains("default_tools_approval_mode=\"approve\"")));
             assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));
@@ -1293,6 +1317,7 @@ mod tests {
             Path::new("/p"),
             Path::new(plan),
             None,
+            &Choice::default(),
         )
         .unwrap()
     }
@@ -1362,6 +1387,7 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/shop.ts"),
             Some("s"),
+            &Choice::default(),
         )
         .unwrap();
         assert!(
@@ -1404,6 +1430,7 @@ mod tests {
                 Path::new("/p"),
                 Path::new("/p/breaktest.config.ts"),
                 Some(resume[1]),
+                &Choice::default(),
             )
             .unwrap();
             assert_eq!(
@@ -1481,6 +1508,80 @@ mod tests {
             );
         }
     }
+    /// A chosen model goes before the session, on a new and a resumed turn alike, with the flag
+    /// each CLI takes; Codex's chosen effort replaces the `low` it gets otherwise.
+    #[test]
+    fn a_chosen_model_reaches_every_agent_on_new_and_resumed_turns() {
+        let run = |agent, session, choice: &Choice| {
+            arguments(
+                agent,
+                Path::new("/opt/bt"),
+                Path::new("/p"),
+                Path::new("/p/breaktest.config.ts"),
+                session,
+                choice,
+            )
+            .unwrap()
+        };
+        let pi_session = "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b";
+        for (agent, flag, resume) in [
+            ("codex", ["-c", "model=\"p/m\""], ["resume", "s-1"]),
+            ("claude", ["--model", "p/m"], ["--resume", "s-1"]),
+            ("pi", ["--model", "p/m"], ["--session", pi_session]),
+            ("opencode", ["--model", "p/m"], ["--session", "s-1"]),
+            ("cursor", ["--model", "p/m"], ["--resume", "s-1"]),
+            ("copilot", ["--model", "p/m"], ["--session-id", "s-1"]),
+        ] {
+            let choice = Choice::new(agent, Some("p/m".into()), None).unwrap();
+            let fresh = run(agent, None, &Choice::default());
+            let chosen = run(agent, None, &choice);
+            assert_eq!(
+                chosen,
+                [fresh.clone(), flag.map(String::from).to_vec()].concat(),
+                "{agent}"
+            );
+            assert_eq!(
+                run(agent, Some(resume[1]), &choice),
+                [chosen, resume.map(String::from).to_vec()].concat(),
+                "{agent}"
+            );
+        }
+        let effort = run(
+            "codex",
+            Some("s-1"),
+            &Choice::new("codex", None, Some("high".into())).unwrap(),
+        );
+        assert!(
+            effort
+                .iter()
+                .any(|a| a == "model_reasoning_effort=\"high\"")
+        );
+        assert!(!effort.iter().any(|a| a.contains("\"low\"")));
+        // OpenCode 1 takes the same flag.
+        let opencode = Choice::new("opencode", Some("ollama/qwen3:8b".into()), None).unwrap();
+        assert_eq!(
+            opencode_legacy_arguments(run("opencode", Some("s-1"), &opencode), Path::new("/p")),
+            [
+                "run",
+                "--dir",
+                "/p",
+                "--format",
+                "json",
+                "--model",
+                "ollama/qwen3:8b",
+                "--session",
+                "s-1"
+            ]
+        );
+        // Antigravity documents no model option; hostile names never reach a command line.
+        assert!(Choice::new("antigravity", Some("p/m".into()), None).is_err());
+        for hostile in ["--yolo", "a\"b", "x\ny", "$(id)", "m -f"] {
+            assert!(
+                Choice::new("claude", Some(hostile.into()), None).is_err(),
+                "{hostile}"
+            );
+        }
+    }
     #[test]
     fn opencode_denies_everything_but_project_files_the_server_and_the_engine_commands() {
         let (root, plan) = (Path::new("/p"), Path::new("/p/breaktest.config.ts"));
@@ -1548,6 +1649,7 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/breaktest.config.ts"),
             Some("s-1"),
+            &Choice::default(),
         )
         .unwrap();
         assert_eq!(
@@ -1638,6 +1740,8 @@ mod tests {
             "guide tool",
             "last validation",
             "Do not start load tests",
+            "studio_open",
+            "studio_save_http (preview first)",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }

@@ -18,7 +18,7 @@
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
   import { alwaysApplied, correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
-  import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
+  import { flowIdFor, httpFlowId, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
   let { api, initial = null, project = null, k6Project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
@@ -380,7 +380,7 @@
       customBase = "";
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
       out = await freeProject(picked.replace(/\.har$/i, ""));
-      flowId = flowIdFor(analysis.source === "validation" ? `${analysis.flowId || analysis.flowName || "flow"}-http` : (picked.split(/[\\/]/).pop() ?? ""), takenFlowIds(flows));
+      flowId = analysis.source === "validation" ? httpFlowId(analysis.flowId, analysis.flowName, takenFlowIds(flows)) : flowIdFor(picked.split(/[\\/]/).pop() ?? "", takenFlowIds(flows));
       // A validation without think time recorded no pauses to take over.
       if (analysis.source === "validation") delay = analysis.recordedThinkTime === false ? "none" : "asRecorded";
     } catch (error) {

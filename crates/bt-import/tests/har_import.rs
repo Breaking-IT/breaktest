@@ -200,8 +200,15 @@ fn a_recording_becomes_a_valid_plan() {
     let mut decoded = Vec::new();
     model_requests(&model.flows["recorded"].steps, &mut decoded);
     assert_eq!(decoded.len(), 8);
-    assert!(decoded.iter().all(|r| r.name.is_none()), "{plan:#}");
-    assert!(all.iter().all(|r| !r.contains_key("name")), "{plan:#}");
+    // Only the request to another host is named, after its path: unnamed, its full URL would be
+    // its name.
+    let named: Vec<&str> = decoded.iter().filter_map(|r| r.name.as_deref()).collect();
+    assert_eq!(named, ["/app.js"], "{plan:#}");
+    assert_eq!(
+        all.iter().filter(|r| r.contains_key("name")).count(),
+        1,
+        "{plan:#}"
+    );
     let ids: Vec<&str> = all.iter().map(|r| r["id"].as_str().expect("id")).collect();
     assert_eq!(
         decoded
