@@ -136,7 +136,7 @@ function studio(state = run([request({}), request({ requestId: 'r2', requestBody
       harImportProject: async (_har, _manifest, flow, options) => {
         if (fail) throw new Error(fail);
         calls.imported = options; calls.flowId = flow;
-        return { path: `/p/flows/${flow}.ts`, flow, requests: 11, transactions: 3, notes: [`added as flow \`${flow}\` (flows/${flow}.ts), imported in breaktest.config.ts and run by the new test \`${flow}\`; Validate runs it once`] };
+        return { path: `/p/flows/${flow}.ts`, flow, requests: 11, transactions: 3, notes: [`added as flow \`${flow}\` (flows/${flow}.ts), imported in breaktest.config.ts; Validate runs it once; add it to a test to run it under load`] };
       },
       validationHarDiscard: async (har) => { calls.discarded.push(har); },
     },
@@ -181,7 +181,7 @@ test('a save imports with the options asked for, shows the flow, and says what i
   assert.deepEqual(calls.imported?.hosts, ['shop.example.com']);
   assert.deepEqual(calls.imported?.correlation?.skip, ['csrf']);
   assert.deepEqual(calls.shown, ['/p/flows/shop-http.ts']);
-  assert.deepEqual(reply, { flow: 'flows/shop-http.ts#default', flowId: 'shop-http', file: 'flows/shop-http.ts', test: 'shop-http', requests: 11, transactions: 3, notes: reply.notes, applied: { inputs: 2, correlations: 0 } });
+  assert.deepEqual(reply, { flow: 'flows/shop-http.ts#default', flowId: 'shop-http', file: 'flows/shop-http.ts', requests: 11, transactions: 3, notes: reply.notes, applied: { inputs: 2, correlations: 0 } });
   assert.ok(!JSON.stringify(reply).includes(SECRET));
   assert.deepEqual(calls.discarded, ['/tmp/validation-shop.har']);
 });

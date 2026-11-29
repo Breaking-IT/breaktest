@@ -51,13 +51,13 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
-/// The project as `bt` runs it: prepared by the loader, its configuration evaluated (by Node
-/// here, as bt-plan's loader tests do) and resolved into a plan.
+/// The project as `bt` validates it: prepared by the loader, its configuration evaluated (by
+/// Node here, as bt-plan's loader tests do) and resolved into a plan with every flow.
 fn resolved(config: &Path) -> bt_plan::Loaded {
     let project = bt_plan::typescript::prepare(config).unwrap_or_else(|e| panic!("{e:?}"));
     let script = format!(
         "process.stdout.write(eval({}));",
-        serde_json::to_string(&project.evaluation_script()).unwrap()
+        serde_json::to_string(&project.evaluation_script_with_flows(&Default::default())).unwrap()
     );
     let result = std::process::Command::new("node")
         .arg("-e")
@@ -161,11 +161,10 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     let after = std::fs::read_to_string(&config).unwrap();
     let expected = STARTER
         .replace("from \"breaktest\";\n", "from \"breaktest\";\nimport { recordedShop } from \"./flows/recorded-shop\";\n")
-        .replace("http: { baseUrl: \"http://localhost\" } }", "http: { baseUrl: \"http://localhost\" }, variables: { thinkMin: \"5s\", thinkMax: \"25s\" } }")
-        .replace("loops: 1 }] } },", "loops: 1 }] },\n        \"recorded-shop\": {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: recordedShop,\n                    loops: 1,\n                },\n            ],\n        },\n    },");
+        .replace("http: { baseUrl: \"http://localhost\" } }", "http: { baseUrl: \"http://localhost\" }, variables: { thinkMin: \"5s\", thinkMax: \"25s\" } }");
     assert_eq!(
         after, expected,
-        "only the import, the variables and the test are added; comments stay"
+        "only the import and the variables are added, no test; comments stay"
     );
     assert!(
         imported
@@ -179,7 +178,8 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
         imported
             .notes
             .iter()
-            .any(|n| n.contains("new test `recorded-shop`")),
+            .any(|n| n.contains("added as flow `recordedShop`")
+                && n.contains("add it to a test to run it under load")),
         "{:?}",
         imported.notes
     );
@@ -213,7 +213,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
         "{:?}",
         plan.flows.keys()
     );
-    assert!(plan.tests.contains_key("recorded-shop") && plan.tests.contains_key("load"));
+    assert_eq!(plan.tests.keys().collect::<Vec<_>>(), ["load"]);
     assert_eq!(plan.profiles["local"].variables.len(), 2);
     // One recording per request, under the ids the module names.
     let store = dir.join("recorded");
@@ -235,7 +235,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
         .to_string();
     assert!(error.contains("flows/recorded-shop.ts"), "{error}");
     assert_eq!(snapshot(&dir), before);
-    // Another id: its own export, test and recordings; the variables the profile has are kept.
+    // Another id: its own export and recordings; the variables the profile has are kept.
     let again = import(&har, &config, "recordedShop", think()).unwrap();
     assert!(
         std::fs::read_to_string(&again.path)
@@ -291,13 +291,19 @@ fn requests_keep_their_address_when_the_project_goes_elsewhere() {
         "{:?}",
         imported.notes
     );
-    // A test of its own, in the layout of the tests around it.
-    assert!(std::fs::read_to_string(&config).unwrap().contains("        load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] },\n        shop: {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: shop,\n                    loops: 1,\n                },\n            ],\n        },\n    },"));
-    resolved(&config);
+    // No test of its own: the tests are as they were.
+    assert!(std::fs::read_to_string(&config).unwrap().contains("    tests: {\n        load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] },\n    },"));
+    assert!(
+        resolved(&config)
+            .plan
+            .unwrap()
+            .flows
+            .contains_key("flows/shop.ts#shop")
+    );
 }
 
 #[test]
-fn a_computed_project_gets_the_module_and_import_and_a_note_of_what_to_add() {
+fn a_computed_project_gets_the_module_and_import() {
     let config_text = "import { defineProject, flow } from \"breaktest\";\n\nexport const main = flow({ name: \"Main\" }, async (vu) => {\n    await vu.get(\"/\");\n});\n\nconst settings = { tests: { load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } } };\nexport default defineProject(settings);\n";
     let dir = project("computed", config_text);
     let config = dir.join("breaktest.config.ts");
@@ -315,8 +321,7 @@ fn a_computed_project_gets_the_module_and_import_and_a_note_of_what_to_add() {
         imported
             .notes
             .iter()
-            .any(|n| n.contains("not an object literal")
-                && n.contains("shop: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] }")),
+            .any(|n| n.contains("added as flow `shop`")),
         "{:?}",
         imported.notes
     );
@@ -390,7 +395,7 @@ fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address
         ),
         "{text}"
     );
-    assert!(text.contains("tests: {\n        shop: {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: shop,\n                    loops: 1,\n                },\n            ],\n        },\n    }"), "{text}");
+    assert!(text.contains("    tests: {},\n"), "{text}");
     assert!(
         imported
             .notes

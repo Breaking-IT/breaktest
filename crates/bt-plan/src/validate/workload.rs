@@ -5,15 +5,6 @@ use super::*;
 impl Checker<'_> {
     pub(super) fn tests(&mut self) {
         let plan = self.plan;
-        if plan.tests.is_empty() {
-            self.warning(
-                0,
-                &[],
-                "no-tests",
-                "the plan has no tests, so there is no load to run; flows can still be validated",
-            );
-            return;
-        }
         for (id, test) in &plan.tests {
             let here = at(&[], &["tests", id]);
             let base = at(&here, &["flows"]);

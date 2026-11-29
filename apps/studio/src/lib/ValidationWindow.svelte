@@ -8,7 +8,7 @@
   import { onMount } from "svelte";
   import ValidationView from "./ValidationView.svelte";
   import { backend, isPreview, type Backend, type Sample } from "./backend";
-  import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isPickMessage, isReplyMessage, isStateMessage, PendingEdits, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
+  import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isPickMessage, isReplyMessage, isSearchMessage, isStateMessage, PendingEdits, RemoteSearch, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
   import type { RequestEdit } from "./response-actions";
   import { closeSelf, replicaLink, titleValidationWindow, type Link } from "./validation-link";
 
@@ -28,6 +28,9 @@
     send(command);
     return answer;
   }
+  // A search runs in the main window, where the results are whole: bodies too.
+  const searches = new RemoteSearch(send);
+  const search = searches.start.bind(searches);
   // The details of the results looked at: `arrived` counts the answers, so that what shows
   // them is drawn again when one comes.
   const cache = new DetailsCache();
@@ -54,6 +57,7 @@
     void replicaLink((message) => {
       if (isReplyMessage(message)) { edits.settle(message); return; }
       if (isDetailsMessage(message)) { if (cache.take(message)) arrived++; return; }
+      if (isSearchMessage(message)) { searches.take(message); return; }
       if (isPickMessage(message)) { if (message.run === copy.state?.run) view?.pick(message.index); return; }
       if (!isStateMessage(message)) return;
       if (message.kind === "snapshot" && message.pick !== undefined && copy.state === null) pick = message.pick;
@@ -66,9 +70,12 @@
     });
     // A tab of the browser preview says when it goes; the desktop shell tells the main window itself.
     const leaving = () => { if (isPreview) send({ type: "bye" }); follower.stop(); };
+    // Brought to the front: the main window sets the target to the flow the user is on there.
+    const focused = () => { if (!ended) send({ type: "focus" }); };
     window.addEventListener("pagehide", leaving);
     window.addEventListener("storage", theme);
-    return () => { closed = true; follower.stop(); link?.close(); window.removeEventListener("pagehide", leaving); window.removeEventListener("storage", theme); };
+    window.addEventListener("focus", focused);
+    return () => { closed = true; follower.stop(); link?.close(); window.removeEventListener("pagehide", leaving); window.removeEventListener("storage", theme); window.removeEventListener("focus", focused); };
   });
 
   $effect(() => {
@@ -94,13 +101,13 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={openLocalFind} onkeydown={keydown} />
+<svelte:window onkeydowncapture={(event) => openLocalFind(event, document.querySelector(".validation[data-local-find]"))} onkeydown={keydown} />
 
 <div class="window">
   {#if ended}
     <p class="dim waiting">The validation is shown in the Studio window again. This window can be closed.</p>
   {:else if copy.state}
-    <ValidationView bind:this={view} state={copy.state} {api} {send} initialPick={pick} onRequestEdit={requestEdit} {details}>
+    <ValidationView bind:this={view} state={copy.state} {api} {send} initialPick={pick} onRequestEdit={requestEdit} {details} {search}>
       {#snippet controls()}
         <button onclick={attach} title="Back into the Studio window as its floating panel">Attach</button>
       {/snippet}

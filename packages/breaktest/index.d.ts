@@ -711,7 +711,8 @@ declare module "breaktest" {
             order?: "together" | "sequence";
         }>>;
     }
-    /** Declare profiles and the tests that run the imported flows.
+    /** Declare profiles and the tests that run the imported flows. Every flow of a module this
+     * configuration imports is a flow of the project, checked and validated with or without a test.
      * @example export default defineProject({ profiles: { local: { default: true } }, tests: { smoke: { flows: [{ flow: browse, loops: 1 }] } } });
      */
     export function defineProject(project: Project): Project;

@@ -55,6 +55,47 @@ fn modules_strip_types_resolve_imports_and_validate_native_config() {
     );
 }
 #[test]
+fn a_flow_the_configuration_imports_belongs_to_the_project_without_a_test() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", "import {defineProject} from 'breaktest';\nimport {browse} from './flows/browse';\nimport type {Shape} from './types';\nimport {type Other} from './more';\nimport {Gone} from './declared';\nexport default defineProject({profiles:{local:{default:true}},tests:{}});");
+    f.write(
+        "flows/browse.ts",
+        "import {flow} from 'breaktest';\nexport const browse = flow({name:'Browse'}, async vu => {});",
+    );
+    f.write("types.ts", "export interface Shape { a: string }");
+    f.write("more.ts", "export interface Other { a: string }");
+    // Only a declaration file: an import of its types names no module to load.
+    f.write("declared.d.ts", "export interface Gone { a: string }");
+    let project = typescript::prepare(&f.0).unwrap();
+    let mut files: Vec<&str> = project.files.iter().map(|m| m.path.as_str()).collect();
+    files.sort();
+    assert_eq!(files, ["breaktest.config.ts", "flows/browse.ts"]);
+    let script = format!(
+        "process.stdout.write(eval({}));",
+        serde_json::to_string(&project.evaluation_script_with_flows(&Default::default())).unwrap()
+    );
+    let result = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let loaded = project
+        .resolve(std::str::from_utf8(&result.stdout).unwrap())
+        .unwrap();
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let plan = loaded.plan.unwrap();
+    assert!(plan.tests.is_empty());
+    assert_eq!(
+        plan.flows["flows/browse.ts#browse"].name.as_deref(),
+        Some("Browse")
+    );
+}
+#[test]
 fn static_check_never_evaluates_configuration() {
     let f = Fixture::new();
     f.write(

@@ -2,7 +2,7 @@
   // The result list of a validation: each transaction with its requests on a shared time axis.
   // A transaction that finished without a failure collapses to one row; the list follows the
   // newest result while the run goes on, unless the user scrolled away from it.
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -83,6 +83,17 @@
   }
 
   let scroller = $state<HTMLDivElement>();
+  /** Shows `sample` in the list, selected elsewhere (a search): its transaction open, and in view. */
+  export async function reveal(sample: Sample) {
+    const group = groups.find((g) => g.transaction === sample || g.requests.includes(sample));
+    if (!group) return;
+    if (group.transaction !== sample) {
+      manual.set(group.id, false);
+      if (typeFilter && sample.resourceType !== typeFilter) typeFilter = "";
+    }
+    await tick();
+    scroller?.querySelector(".sample.picked, .group-heading.picked")?.scrollIntoView({ block: "nearest" });
+  }
   function heading(group: Element) {
     return group.querySelector<HTMLButtonElement>(".group-name:enabled") ?? group.querySelector<HTMLButtonElement>(".twist")!;
   }

@@ -487,8 +487,9 @@ fn execute(
             return ExitCode::FAILURE;
         }
     }
-    let loaded = match project::load_for_execution(plan, &inputs, validate && target.test.is_none())
-    {
+    // Without a test the plan has every flow of the project: they are validated, and a run
+    // says which tests there are rather than that the plan has no flow.
+    let loaded = match project::load_for_execution(plan, &inputs, target.test.is_none()) {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors {

@@ -1,10 +1,10 @@
 //! A recording added to a TypeScript project: the flow becomes the module `flows/<id>.ts`
 //! (with its own header-set constants and shared functions), and `breaktest.config.ts` gets
-//! `import { <name> } from "./flows/<id>";` after its last import and a test named after the
-//! flow that runs it once per loop. A TypeScript plan has the flows its tests name, so the new
-//! test is what puts the flow in the plan: Validate runs it, and the other tests are left as
-//! they are. A new project starts from a configuration with the recording's profile and no
-//! tests, and gets the flow the same way.
+//! `import { <name> } from "./flows/<id>";` after its last import. The modules the
+//! configuration imports are part of the project, so the import is what makes it a flow of the
+//! project: it is checked and Validate runs it; no test is added, the tests are left as they are,
+//! and one runs it under load once it is added to a test. A new project starts from a
+//! configuration with the recording's profile and no tests, and gets the flow the same way.
 //!
 //! The configuration is changed with `bt_codegen::config`: as text at positions the parser
 //! gives, so its comments and layout stay. When a part is computed, the import says what to add
@@ -109,8 +109,6 @@ fn add_curl_profile(
     flow: &str,
     profile: &serde_json::Value,
 ) -> Result<String, String> {
-    // The generated test and flow must both select the transport profile.
-    config.tests.as_ref().map_err(Clone::clone)?;
     let profiles = config.profiles.as_ref().map_err(Clone::clone)?;
     let base = format!("curl-{flow}");
     let mut name = base.clone();
@@ -233,7 +231,6 @@ pub fn import(
         .and_then(|p| p["http"]["baseUrl"].as_str())
         .unwrap_or_default()
         .to_owned();
-    let mut test_profile = None;
     if curl_into
         && let Some(profile) = super::default_profile(&recording.plan)
         && profile["http"].as_object().is_some_and(|http| {
@@ -246,8 +243,7 @@ pub fn import(
                 "cannot add the curl transport profile: {e}; import with --out to keep its settings"
             )
         })?;
-        recording.body["profile"] = name.clone().into();
-        test_profile = Some(name);
+        recording.body["profile"] = name.into();
         base = Some(recorded_base.clone());
         redirects = super::follows_redirects(&recording.plan);
     } else if let Ok(profile) = &config.profile
@@ -298,21 +294,6 @@ pub fn import(
 
     // The edits of the configuration, each at a position of `text`.
     edits.insert(config.add_import(&format!("import {{ {export} }} from \"./flows/{flow}\";")));
-    let mut test = None;
-    match &config.tests {
-        Ok(tests) => {
-            let mut name = flow.to_owned();
-            for n in 2.. {
-                if tests.value(&name).is_none() {
-                    break;
-                }
-                name = format!("{flow}-{n}");
-            }
-            edits.insert(tests.add_test(&text, &name, &export, test_profile.as_deref()));
-            test = Some(name);
-        }
-        Err(why) => notes.push(format!("{manifest} was not changed to run the flow: {why}. Add a test that runs it to `tests` in `defineProject`, for example `{}: {{ duration: \"1m\", flows: [{{ flow: {export}, loops: 1 }}] }}`; until then Validate does not run it", property(flow))),
-    }
     let variables = &recording.converted.variables;
     if !variables.is_empty() {
         let list = || {
@@ -400,10 +381,10 @@ pub fn import(
             ),
         );
     }
-    notes.push(match (test, new) {
-        (Some(test), true) => format!("a new project with the flow `{export}` ({relative}), run by the test `{test}`; Validate runs it once"),
-        (Some(test), false) => format!("added as flow `{export}` ({relative}), imported in {manifest} and run by the new test `{test}`; Validate runs it once"),
-        (None, _) => format!("added as flow `{export}` ({relative}) and imported in {manifest}"),
+    notes.push(if new {
+        format!("a new project with the flow `{export}` ({relative}); Validate runs it once; add it to a test to run it under load")
+    } else {
+        format!("added as flow `{export}` ({relative}), imported in {manifest}; Validate runs it once; add it to a test to run it under load")
     });
     let converted = &recording.converted;
     Ok(ProjectImported {

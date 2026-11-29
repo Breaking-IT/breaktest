@@ -48,11 +48,10 @@ test("recent projects use the declared name or the folder when the name is unava
   assert.equal(projectLabel("/projects/smoke.ts"), "smoke.ts");
 });
 
-test("an imported project runs its flow module, as the desktop import lays it out", () => {
+test("an imported project imports its flow module without a test, as the desktop import lays it out", () => {
   const { config, flow } = importedProject("Shop", "recorded-shop");
   assert.match(config, /import \{ recordedShop \} from "\.\/flows\/recorded-shop";/);
-  assert.match(config, /"recorded-shop": \{/);
-  assert.match(config, /flow: recordedShop,/);
+  assert.match(config, /tests: \{\},/);
   assert.match(flow, /export const recordedShop = flow\(/);
   assert.deepEqual(typescriptOutline(config, "breaktest.config.ts").diagnostics, []);
   assert.deepEqual(typescriptOutline(flow, "flows/recorded-shop.ts").diagnostics, []);

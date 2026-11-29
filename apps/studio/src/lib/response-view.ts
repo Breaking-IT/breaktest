@@ -1,8 +1,5 @@
 export type ResponseImage = { mimeType: string; size: number; base64?: string };
 
-/** Characters of a body put on screen at a time. A browser lays out a block of text as a
- * whole, and megabytes of it (worst on one line) stall the window for seconds. */
-export const BODY_PAGE = 100_000;
 /** Above this a body is not parsed just to decide which views to offer. */
 const PARSE_LIMIT = 200_000;
 
@@ -25,14 +22,6 @@ export function cutText(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const last = text.charCodeAt(limit - 1);
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
-}
-
-/** The part of `text` on page `page` (from 0), and where it starts. */
-export function bodyPage(text: string, page: number): { text: string; from: number; pages: number } {
-  const pages = Math.max(1, Math.ceil(text.length / BODY_PAGE));
-  if (pages === 1) return { text, from: 0, pages };
-  const from = Math.min(Math.max(page, 0), pages - 1) * BODY_PAGE;
-  return { text: text.slice(from, from + BODY_PAGE), from, pages };
 }
 
 export function responseViewFormat(body: string, contentType: string): 'html' | 'json' | null {

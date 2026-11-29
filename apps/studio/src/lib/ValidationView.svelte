@@ -3,9 +3,11 @@
   // window of its own: a toolbar (start and stop, what a failure does, think time, how the
   // results are laid out) over the results. It only reads `state`; what the user does goes out
   // through `send`, so the same view works on the main window's state and on a copy of it.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import Dropdown from "./Dropdown.svelte";
   import Results from "./Results.svelte";
+  import ValidationSearch from "./ValidationSearch.svelte";
+  import type { SearchProgress, SearchQuery } from "./validation-search";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
   import { VIEWPORT_PRESETS, parseViewport, viewportText } from "./browser-settings";
@@ -20,7 +22,10 @@
     onRequestEdit,
     details,
     controls,
+    search,
   }: {
+    /** Searches the results where they are whole (validation-search.ts). */
+    search?: (query: SearchQuery, update: (progress: SearchProgress) => void) => () => void;
     /** A view of a copy with light rows: where the details of a result come from. */
     details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
     /** Changes a request of the plan from what a response shows (a check, an extractor). */
@@ -47,6 +52,22 @@
   export function pick(index: number) {
     results?.pick(index);
   }
+
+  // Find (⌘F) in the view searches its results; in a body the body's own search takes it.
+  let searching = $state(false);
+  let searchBar = $state<ValidationSearch>();
+  async function openSearch() {
+    if (!search) return;
+    searching = true;
+    await tick();
+    searchBar?.focus();
+  }
+  function findHere(node: HTMLElement) {
+    const open = () => void openSearch();
+    node.addEventListener("studio-find", open);
+    return { destroy() { node.removeEventListener("studio-find", open); } };
+  }
+  const label = (index: number) => { const item = run.samples[index]; return item && !("flow" in item) ? item.name : ""; };
 
   const setOptions = (change: Partial<ValidationOptions>) => send({ type: "options", options: { ...run.options, ...change } });
   function navigate(sample: Sample) {
@@ -87,7 +108,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="validation">
+<div class="validation" data-local-find use:findHere>
   <div class="toolbar" data-drag-handle>
     <Dropdown aria-label="Validation target" value={run.target} disabled={run.running} onchange={value=>send({type:"target",value})} options={[...run.flows,{value:"all-sequential",label:"All one-by-one"},{value:"all-parallel",label:"All in parallel"}]} />
     {#if run.running}
@@ -121,6 +142,9 @@
     </div>
     {@render controls?.()}
   </div>
+  {#if searching && search}
+    <ValidationSearch bind:this={searchBar} source={search} again={run.running ? run.run : `${run.run}:${run.samples.length}`} {label} onOpen={(match, query) => results?.reveal(match.index, match.field, query)} onClose={() => (searching = false)} />
+  {/if}
   <div class="body">
     <Results bind:this={results} marks={run.marks} pageMetrics={run.metrics} consoleEntries={run.console ?? []} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>

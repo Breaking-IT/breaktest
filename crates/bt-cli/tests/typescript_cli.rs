@@ -1002,8 +1002,10 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
     ]);
     assert_eq!(good["errors"], 0, "{good}");
     for (code, file, line) in [
-        ("unused-flow", "flows/other.ts", 2),
         ("unimported-flow", "flows/loose.ts", 2),
+        // A flow the configuration imports is a flow of the project, no test needed: it is
+        // checked like the others, and nothing says it is unused.
+        ("unset-variable", "flows/other.ts", 3),
         ("unset-variable", "flows/used.ts", 3),
     ] {
         assert!(

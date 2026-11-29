@@ -81,6 +81,11 @@ Only the `breaktest` module and relative imports (`"./shared/headers"`, no exten
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
 the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
 runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request’s response time and received bytes.
+The flows of a project are the flows of the modules `breaktest.config.ts` imports
+(`import { browse } from "./flows/browse";`, read or not, or `import "./flows/browse";`): a flow
+needs no test. It is checked and validated (`bt validate <project> --flow flows/browse.ts#browse`)
+like the others; a test is what runs it under load. A flow module nothing imports is not part
+of the project, and `bt check` says so.
 `bt run <project> --test load` prints a progress row about every five seconds. Average response
 time, requests per second and current errors cover requests completed since the previous row.
 Total errors and their percentage cover all completed requests since the run started.
