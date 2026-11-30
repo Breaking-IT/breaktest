@@ -87,7 +87,11 @@ pub(super) struct Chat {
     turns: Vec<Value>,
     child: Option<Arc<Mutex<Child>>>,
     blocks: BTreeMap<String, String>,
-    order: Vec<String>,
+    /// The reply's text blocks in the order they began, each with its step number.
+    order: Vec<(String, u64)>,
+    /// Numbers text blocks and tool calls in the order they began, so the chat can interleave
+    /// interim messages with the tool calls between them.
+    step: u64,
     streaming_id: String,
     undo: BTreeMap<String, edits::Changes>,
     last_saved: Option<Instant>,
@@ -133,12 +137,32 @@ impl Chat {
     fn active(&self) -> bool {
         self.child.is_some()
     }
+    /// Forgets the previous turn's reply blocks before a new turn starts.
+    fn begin_turn(&mut self) {
+        self.blocks.clear();
+        self.order.clear();
+        self.step = 0;
+        self.streaming_id.clear();
+    }
+    fn next_step(&mut self) -> u64 {
+        self.step += 1;
+        self.step
+    }
+    /// Records when the last turn ended (once: a stop is the end, not the exit after it).
+    fn ended(&mut self) {
+        if let Some(turn) = self.turns.last_mut()
+            && turn["endedAt"].is_null()
+        {
+            turn["endedAt"] = json!(chrono::Utc::now().timestamp_millis());
+        }
+    }
     pub(super) fn stop(&mut self) {
         if let Some(child) = &self.child {
             terminate(&mut child.lock().unwrap());
             if let Some(turn) = self.turns.last_mut() {
                 turn["status"] = json!("stopped");
             }
+            self.ended();
             self.checkpoint(true);
         }
     }
@@ -147,7 +171,8 @@ impl Chat {
     }
     fn block(&mut self, id: &str, text: &str, append: bool) {
         if !self.blocks.contains_key(id) {
-            self.order.push(id.to_owned());
+            let step = self.next_step();
+            self.order.push((id.to_owned(), step));
         }
         let value = self.blocks.entry(id.to_owned()).or_default();
         if !append {
@@ -160,24 +185,37 @@ impl Chat {
             &self
                 .order
                 .iter()
-                .filter_map(|id| self.blocks.get(id))
+                .filter_map(|(id, _)| self.blocks.get(id))
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             MAX_TEXT,
         );
+        // The same text per block, so interim messages show between the tool calls they precede.
+        let mut room = MAX_TEXT;
+        let mut parts = Vec::new();
+        for (id, step) in &self.order {
+            let text = limited(self.blocks.get(id).map_or("", String::as_str), room);
+            room -= text.len();
+            parts.push(json!({"step":step,"text":text}));
+        }
         if let Some(turn) = self.turns.last_mut() {
             turn["text"] = json!(reply);
+            turn["parts"] = json!(parts);
         }
     }
     fn activity(&mut self, id: &str, label: &str, status: &str) {
+        let step = self.step + 1;
         if let Some(turn) = self.turns.last_mut() {
             let activity = turn["activity"].as_array_mut().unwrap();
-            let value = json!({"id":id,"label":limited(label,300),"status":status});
+            let mut value = json!({"id":id,"label":limited(label,300),"status":status});
             if let Some(old) = activity.iter_mut().find(|v| v["id"] == id) {
+                value["step"] = old["step"].clone();
                 *old = value;
             } else if activity.len() < 100 {
+                value["step"] = json!(step);
                 activity.push(value);
+                self.step = step;
             }
         }
     }
@@ -914,9 +952,7 @@ pub fn agent_send(
         chat.session_root = Some(root.to_string_lossy().into_owned());
     }
     chat.session = resume;
-    chat.blocks.clear();
-    chat.order.clear();
-    chat.streaming_id.clear();
+    chat.begin_turn();
     chat.child = Some(child.clone());
     if chat.turns.len() >= 100 {
         let old = chat.turns.remove(0);
@@ -924,7 +960,7 @@ pub fn agent_send(
             chat.undo.remove(id);
         }
     }
-    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running"}));
+    chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running","startedAt":chrono::Utc::now().timestamp_millis()}));
     if restarted && let Some(turn) = chat.turns.last_mut() {
         turn["activity"] = json!([{"id":"new-session","label":"The earlier conversation was for another folder, so a new OpenCode session was started.","status":"completed"}]);
     }
@@ -1027,6 +1063,7 @@ pub fn agent_send(
         let mut inner = shared.0.lock().unwrap();
         if let Some(chat) = inner.chats.get_mut(&id) {
             chat.child = None;
+            chat.ended();
             if let Some(info) = &reported {
                 chat.model_info(info);
             }
@@ -1774,7 +1811,7 @@ mod tests {
         c.event(&json!({"type":"item.completed","item":{"id":"f","type":"file_change","changes":[{"path":"/p/flows/a.ts","kind":"update"}],"status":"completed"}}));
         assert_eq!(
             c.turns[0]["activity"][0],
-            json!({"id":"c","label":"shell · /opt/bt validate breaktest.config.ts","status":"completed"})
+            json!({"id":"c","label":"shell · /opt/bt validate breaktest.config.ts","status":"completed","step":1})
         );
         assert_eq!(c.turns[0]["activity"][1]["label"], "edit · /p/flows/a.ts");
     }
@@ -1786,5 +1823,43 @@ mod tests {
         assert_eq!(c.turns[0]["text"], "");
         assert_eq!(c.turns[0]["activity"][0]["label"], "breaktest · validate");
         assert_eq!(c.turns[0]["error"], "Login required");
+    }
+    #[test]
+    fn interim_messages_and_tool_calls_are_numbered_in_the_order_they_began() {
+        let mut c = chat();
+        let message = |id: &str, text: &str| json!({"type":"item.completed","item":{"id":id,"type":"agent_message","text":text}});
+        c.event(&message("m1", "I'll inspect the project."));
+        c.event(&json!({"type":"item.started","item":{"id":"t1","type":"mcp_tool_call","server":"breaktest","tool":"check"}}));
+        c.event(&json!({"type":"item.started","item":{"id":"t2","type":"mcp_tool_call","server":"breaktest","tool":"validate"}}));
+        // A later update of an earlier tool call keeps its place.
+        c.event(&json!({"type":"item.completed","item":{"id":"t1","type":"mcp_tool_call","server":"breaktest","tool":"check"}}));
+        c.event(&message("m2", "Validation passed."));
+        let turn = &c.turns[0];
+        assert_eq!(
+            turn["parts"],
+            json!([{"step":1,"text":"I'll inspect the project."},{"step":4,"text":"Validation passed."}])
+        );
+        assert_eq!(turn["activity"][0]["step"], 2);
+        assert_eq!(turn["activity"][0]["status"], "completed");
+        assert_eq!(turn["activity"][1]["step"], 3);
+        assert_eq!(
+            turn["text"],
+            "I'll inspect the project.\n\nValidation passed."
+        );
+        c.begin_turn();
+        c.turns
+            .push(json!({"text":"","activity":[],"error":null,"status":"running"}));
+        c.event(&message("m3", "Next turn"));
+        assert_eq!(c.turns[1]["parts"], json!([{"step":1,"text":"Next turn"}]));
+    }
+    #[test]
+    fn a_turn_ends_once_when_stopped_or_finished() {
+        let mut c = chat();
+        c.ended();
+        let first = c.turns[0]["endedAt"].clone();
+        assert!(first.as_i64().is_some_and(|t| t > 0));
+        std::thread::sleep(Duration::from_millis(5));
+        c.ended();
+        assert_eq!(c.turns[0]["endedAt"], first);
     }
 }

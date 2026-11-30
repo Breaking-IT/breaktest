@@ -9,6 +9,8 @@
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
   import {emptyChat, type ChatState} from './agent-chat';
+  import {turnLayout, turnTime} from './chat-turn';
+  import {CHAT_DEMO, playChatDemo} from './mock-chat';
   import {backend} from './backend';
   import {catalogHint, choiceArguments, effortOptions, modelOptions, OTHER, readChoice, REFRESH, storeChoice, validModel, type ModelCatalog, type ModelChoice} from './chat-model';
   let {path, defaultAgent, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
@@ -81,6 +83,7 @@
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
     chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';screenshot=null;loading=!preview;
+    if(preview && CHAT_DEMO)playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation);
     if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation && !chat.turns.length)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
@@ -89,6 +92,14 @@
     void invoke<string[]>('agent_list').then(found=>{agents=found;if(found.length&&!found.includes(agent))agent=found[0];}).catch(e=>error=String(e)).finally(()=>discovering=false);
     void listen<ChatState>('bt-agent-chat',e=>{if(e.payload.path===path&&e.payload.agent===agent){chat=e.payload;fresh=false;}}).then(off=>{if(disposed)off();else unlisten=off;}).catch(e=>error=String(e));
     return ()=>{disposed=true;unlisten?.();};
+  });
+  // The clock of a running turn ticks while one runs; started and ended times come from the turn.
+  let now=$state(Date.now());
+  $effect(()=>{
+    if(!chat.turns.some(turn=>turn.status==='running'))return;
+    now=Date.now();
+    const timer=setInterval(()=>now=Date.now(),1000);
+    return ()=>clearInterval(timer);
   });
   $effect(()=>{chat.turns;chat.running;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
   export async function translateImport(project:string, chosen:string, message:string) {
@@ -145,11 +156,23 @@
       </div>
     {/if}
     {#each chat.turns as turn (turn.id)}
-      <article class="user"><span class="who">You</span><div>{turn.prompt}</div>{#if turn.screenshot}<small class="hint">Screenshot attached</small>{/if}</article>
-      <article class="assistant"><span class="who">{label(agent)} · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>
-        {#if turn.activity.length}<details class="activity" open={turn.status==="running"}><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
-        {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{/if}
+      {@const layout=turnLayout(turn)}
+      {@const time=turnTime(turn,now)}
+      <article class="user" aria-label="Your message"><span class="who">You</span><div class="bubble">{turn.prompt}{#if turn.screenshot}<small class="hint attached">Screenshot attached</small>{/if}</div></article>
+      <article class="assistant" aria-label="{label(agent)} reply">
+        <div class="agent-head"><span class="who"><b>{label(agent)}</b> · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>{#if time}<span class="time" class:live={turn.status==='running'} role={turn.status==='running'?'timer':undefined} title={turn.startedAt?`Started ${new Date(turn.startedAt).toLocaleTimeString()}`:undefined}>{time}</span>{/if}</div>
+        {#if layout.steps.length}<ol class="steps" aria-label="Progress">
+          {#each layout.steps as step, index (step.step + step.kind)}
+            {#if step.kind==='message'}<li class="step note"><ChatMarkdown text={step.text} /></li>
+            {:else}
+              {@const failed=step.items.filter(item=>item.status==='failed').length}
+              <li class="step tools"><details open={turn.status==='running' && index===layout.steps.length-1}><summary>{step.items.length} tool {step.items.length===1?'call':'calls'}{#if failed}<span class="failed"> · {failed} failed</span>{/if}</summary>{#each step.items as item (item.id)}<div class="tool"><span class="mark-{item.status==='running'&&turn.status==='running'?'running':item.status==='failed'?'failed':'done'}">{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details></li>
+            {/if}
+          {/each}
+        </ol>{/if}
+        {#if layout.reply}<div class="reply"><ChatMarkdown text={layout.reply} /></div>{/if}
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}
+        {#if turn.files?.length || turn.editError || turn.error || (turn.status==='stopped' && !time)}<div class="outcome">
         {#if turn.files?.length}
           <details><summary>{turn.files.length} changed {turn.files.length===1?'file':'files'}</summary>{#each turn.files as file}<div>{file}</div>{/each}</details>
           {#if turn.undone}<small>Changes undone</small>
@@ -157,7 +180,8 @@
         {/if}
         {#if turn.editError}<p role="alert">{turn.editError}</p>{/if}
         {#if turn.error}<p class="error">{turn.error}</p>{/if}
-        {#if turn.status==='stopped'}<p class="hint">Stopped</p>{/if}
+        {#if turn.status==='stopped' && !time}<p class="hint">Stopped</p>{/if}
+        </div>{/if}
       </article>
     {/each}
   </div>
@@ -172,6 +196,8 @@
 </section>
 <style>
 .attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
-.agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection :global(.dropdown){font-size:12px}.connection :global(.model-pick){max-width:200px}.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:7px}article{margin-bottom:20px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.6}.user{padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}.assistant{padding:0 3px}.reply{white-space:normal}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.activity{font-size:11px;color:var(--dim);margin:8px 0;white-space:normal}.activity summary{cursor:pointer}.activity div{padding:3px 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
-.working-bubble{display:flex;align-items:center;gap:9px;width:fit-content;margin-top:12px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--raised);color:var(--dim);font-size:12px;white-space:normal}.working-dots{display:flex;gap:4px}.working-dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:working-pulse 1.2s infinite}.working-dots i:nth-child(2){animation-delay:.2s}.working-dots i:nth-child(3){animation-delay:.4s}@keyframes working-pulse{0%,80%,100%{opacity:.3}40%{opacity:1}}@media(prefers-reduced-motion:reduce){.working-dots i{animation:none}}
+.agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection :global(.dropdown){font-size:12px}.connection :global(.model-pick){max-width:200px}.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 11%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--text);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
+.steps{list-style:none;margin:4px 0 0;padding:0 0 0 14px;border-left:1px solid var(--line);font-size:12px;color:color-mix(in srgb,var(--text) 72%,var(--dim))}.step{position:relative;padding:2px 0 6px}.step::before{content:"";position:absolute;left:-18px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--raised);border:1px solid var(--dim);box-sizing:border-box}.step.tools::before{border-radius:2px;background:var(--dim);border-color:var(--dim);transform:scale(.8)}.note :global(p){margin:0 0 .5em}.note :global(p:last-child){margin-bottom:0}.note :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.tools summary{cursor:pointer;color:var(--dim);font-size:11px}.tools .failed{color:var(--bad)}.tool{padding:2px 0 2px 2px;font-size:11px;color:var(--dim);font-family:var(--mono);overflow-wrap:anywhere}.mark-done{color:var(--ok)}.mark-failed{color:var(--bad)}.mark-running{color:var(--accent)}
+.reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
+.working-bubble{display:flex;align-items:center;gap:9px;width:fit-content;margin-top:10px;padding:7px 11px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--dim);font-size:12px;white-space:normal}.working-dots{display:flex;gap:4px}.working-dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:working-pulse 1.2s infinite}.working-dots i:nth-child(2){animation-delay:.2s}.working-dots i:nth-child(3){animation-delay:.4s}@keyframes working-pulse{0%,80%,100%{opacity:.3}40%{opacity:1}}@media(prefers-reduced-motion:reduce){.working-dots i{animation:none}}
 </style>
