@@ -20,6 +20,7 @@ mod extract;
 mod flow;
 mod functions;
 mod request;
+mod sample_script;
 mod script;
 mod udp;
 mod websocket;
@@ -374,7 +375,7 @@ impl<'a> Converter<'a> {
                     if child.class.starts_with("JSR223")
                         || child.class.starts_with("BeanShell") =>
                 {
-                    match self.hook(child) {
+                    match self.after_hook(child) {
                         Some(hook) => scope.after.push(hook),
                         None => scope.data_steps.push(self.not_converted(child)),
                     }

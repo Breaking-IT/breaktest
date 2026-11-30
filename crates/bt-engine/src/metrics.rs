@@ -634,7 +634,7 @@ impl Recorder {
     ) -> serde_json::Value {
         let ms = match self.precision {
             MetricsPrecision::Milliseconds => bt_sink::rounded_millis(sample.elapsed) as f64,
-            MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
+            MetricsPrecision::Microseconds => crate::http::millis(sample.elapsed),
         };
         let measured_start = sample
             .response_stats
