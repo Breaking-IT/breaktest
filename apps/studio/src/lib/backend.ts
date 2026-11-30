@@ -39,7 +39,9 @@ export type ResponseStats = {
   dnsMs: number | null; connectionMs: number | null; sslMs: number | null;
   source: string | null; destination: string | null; tlsVersion: string | null;
   reused: boolean; ttfbMs: number; waitMs?: number; overheadMs?: number; priorMs?: number; gapMs?: number; receiveMs: number; totalMs: number;
-  encodedBytes: number; decodedBytes: number | null; compression: string | null;
+  /** The body's bytes on the wire; null for a browser response whose count Chromium does not give
+   *  (HTTP/2 or HTTP/3 with the flow's block patterns on, compressed, no Content-Length). */
+  encodedBytes: number | null; decodedBytes: number | null; compression: string | null;
 };
 
 export type Sample = {

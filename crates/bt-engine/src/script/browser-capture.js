@@ -94,6 +94,31 @@ globalThis.__btCapture = (() => {
         if (request.postDataEntries) for (const e of request.postDataEntries) if (e.bytes) n += base64Bytes(e.bytes);
         return n;
     };
+    // The header's value as a byte count, or undefined.
+    const contentLength = headers => {
+        for (const k in headers) if (k.toLowerCase() === "content-length") {
+            const v = String(headers[k]).trim();
+            return /^\d+$/.test(v) ? Number(v) : undefined;
+        }
+        return undefined;
+    };
+    // The body's bytes on the wire: all received but what Chromium had at the response, its
+    // headers. With the page's requests open to interception (`Fetch.enable`, which `block`
+    // patterns turn on) Chromium counts an HTTP/2 or HTTP/3 body into what it had at the
+    // response, so what is left is a few bytes or none. Then the body's size is its
+    // Content-Length, or the decoded size of one that was not compressed; else it is unknown
+    // (null). HTTP/1.1 is counted as it should be either way.
+    const bodyOnWire = (p, r, resp, headers, bytes, compression, error) => {
+        if (r.method === "HEAD") return 0;
+        const multiplexed = !!(resp && resp.protocol) && !/^http\/1/i.test(resp.protocol);
+        if (!(p.block && multiplexed)) {
+            const headerLength = resp && resp.encodedDataLength > 0 ? resp.encodedDataLength : 0;
+            return Math.max(0, bytes - headerLength);
+        }
+        const length = error === undefined && headers ? contentLength(headers) : undefined;
+        if (length !== undefined) return length;
+        return compression === undefined ? r.decoded : null;
+    };
     const encoding = headers => {
         for (const k in headers) if (k.toLowerCase() === "content-encoding") {
             const v = String(headers[k]).trim().toLowerCase();
@@ -284,7 +309,7 @@ globalThis.__btCapture = (() => {
         // A 304 has no body on the wire: what Chromium reads into the page is the cached copy.
         const notModified = status === 304;
         const bytes = received > 0 ? received : 0;
-        const headerLength = resp && resp.encodedDataLength > 0 ? resp.encodedDataLength : 0;
+        const compression = headers && !notModified ? encoding(headers) : undefined;
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -296,9 +321,9 @@ globalThis.__btCapture = (() => {
             receiveMs: Math.max(0, elapsed - ttfb), reused: !!(resp && resp.connectionReused),
             // The request line, headers and body as HTTP/1.1 would send them: an estimate.
             sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r.request),
-            received: bytes, encodedBytes: notModified ? 0 : Math.max(0, bytes - headerLength),
+            received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
-            compression: headers && !notModified ? encoding(headers) : undefined,
+            compression,
             error: error || (status >= 400 ? "status " + status : undefined),
         };
         done.push(r);

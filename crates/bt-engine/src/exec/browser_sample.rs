@@ -38,7 +38,10 @@ pub(super) struct BrowserRequest {
     pub sent: f64,
     /// Bytes received on the wire, headers included (`encodedDataLength`).
     pub received: f64,
-    pub encoded_bytes: f64,
+    /// The body's bytes on the wire; none when Chromium's count cannot be trusted and nothing
+    /// else gives it (`browser-capture.js`, `bodyOnWire`).
+    #[serde(default)]
+    pub encoded_bytes: Option<f64>,
     pub decoded_bytes: f64,
     pub compression: Option<String>,
     pub error: Option<String>,
@@ -300,7 +303,7 @@ impl User<'_> {
             gap_ms: request.gap_ms,
             receive_ms: request.receive_ms,
             total_ms: request.elapsed_ms.max(0.0),
-            encoded_bytes: request.encoded_bytes.max(0.0) as u64,
+            encoded_bytes: request.encoded_bytes.map(|bytes| bytes.max(0.0) as u64),
             decoded_bytes: Some(request.decoded_bytes.max(0.0) as u64),
             compression: request.compression.clone(),
         };

@@ -1062,3 +1062,72 @@ fn an_event_stream_is_a_record_at_its_response_and_its_end_is_none() {
         ])
     );
 }
+
+/// With the page's requests open to interception (a `block` pattern turns `Fetch.enable` on),
+/// Chromium 145 counts an HTTP/2 response's body into the bytes it had at the response (as
+/// measured: 3330 of 3339 for a 3306-byte body), so the rest is no measure of the body. Its
+/// size on the wire is then its Content-Length, or the decoded size of one that was not
+/// compressed; else it is unknown. HTTP/1.1, and any request without interception, are counted
+/// from Chromium's numbers as before.
+#[test]
+fn the_body_size_on_the_wire_is_never_a_guess_under_interception() {
+    let response = |id: &str,
+                    protocol: &str,
+                    at: u64,
+                    headers: &str,
+                    body: u64,
+                    decoded: u64,
+                    total: u64| {
+        format!(
+            r#"{{"method": "Network.requestWillBeSent", "params": {{"requestId": "{id}", "frameId": "MAIN", "type": "Fetch",
+                "timestamp": 1.0, "wallTime": 1000.0, "request": {{"url": "https://api.test/{id}", "method": "GET", "headers": {{}}}}}}}},
+            {{"method": "Network.responseReceived", "params": {{"requestId": "{id}", "type": "Fetch",
+                "response": {{"status": 200, "statusText": "", "headers": {headers}, "protocol": "{protocol}", "encodedDataLength": {at}}}}}}},
+            {{"method": "Network.dataReceived", "params": {{"requestId": "{id}", "dataLength": {decoded}, "encodedDataLength": {body}}}}},
+            {{"method": "Network.loadingFinished", "params": {{"requestId": "{id}", "timestamp": 1.1, "encodedDataLength": {total}}}}}"#
+        )
+    };
+    let br = r#"{"content-type": "application/json", "content-encoding": "br"}"#;
+    let br_sized = r#"{"content-type": "application/json", "content-encoding": "br", "content-length": "3306"}"#;
+    let plain = r#"{"content-type": "application/json"}"#;
+    let events = format!(
+        "[{}]",
+        [
+            // HTTP/2 as Chromium reports it under interception: the body inside `at`.
+            response("sized", "h2", 3330, br_sized, 0, 74591, 3339),
+            response("unsized", "h2", 3330, br, 0, 74591, 3339),
+            response("plain", "h2", 1615, plain, 0, 1600, 1624),
+            // HTTP/1.1: the headers at the response, the body after.
+            response("one", "http/1.1", 623, br, 3318, 74591, 3941),
+        ]
+        .join(",")
+    );
+    let size = |out: &Value, name: &str| -> Value {
+        out["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == format!("GET api.test/{name}"))
+            .unwrap_or_else(|| panic!("no {name}: {out:#}"))["encodedBytes"]
+            .clone()
+    };
+    let intercepted = filtered("", Some(&events), &["**/ads/**"], &[]);
+    assert_eq!(size(&intercepted, "sized"), 3306);
+    assert!(size(&intercepted, "unsized").is_null(), "{intercepted:#}");
+    assert_eq!(size(&intercepted, "plain"), 1600);
+    assert_eq!(size(&intercepted, "one"), 3941 - 623);
+    // The decoded size and what was received stay as Chromium gives them.
+    let unsized_record = intercepted["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "GET api.test/unsized")
+        .unwrap();
+    assert_eq!(unsized_record["decodedBytes"], 74591);
+    assert_eq!(unsized_record["received"], 3339);
+    // Without interception Chromium's split holds (here the same numbers, as an HTTP/2
+    // response without interception never has them): bytes after the response.
+    let open = filtered("", Some(&events), &[], &[]);
+    assert_eq!(size(&open, "unsized"), 9);
+    assert_eq!(size(&open, "one"), 3941 - 623);
+}
