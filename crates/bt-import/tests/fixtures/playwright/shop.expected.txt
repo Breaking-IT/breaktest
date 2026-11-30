@@ -1,0 +1,7 @@
+info: each test runs every flow once with one user, as Playwright runs each test once: set users, loops and duration for a load test
+info (shop.spec.ts): Page, locator, frame, keyboard and mouse calls are Playwright's and pass through unchanged
+info (shop.spec.ts, line 9): test.use is the browser overrides of the flows in its scope
+info (shop.spec.ts, line 11): test.beforeEach runs at the start of each flow in its scope
+info (shop.spec.ts, line 33): this expect is checked once, where Playwright retries until its timeout: add a wait in front of it if the page changes the value after it shows
+info (shop.spec.ts, line 38): close() of the user's own page, context or browser is left out: bt closes them when the user ends
+info (shop.spec.ts, line 47): a skipped test (test.skip/test.fixme) is converted into a flow that no test runs

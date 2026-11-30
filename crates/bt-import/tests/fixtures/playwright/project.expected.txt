@@ -1,0 +1,15 @@
+info: each test runs every flow once with one user, as Playwright runs each test once: set users, loops and duration for a load test
+info: the project chromium depends on setup: their flows are its test's setup, run once before the workloads; a storageState they save does not reach the flows (each user signs in itself)
+info: the project mobile depends on setup: their flows are its test's setup, run once before the workloads; a storageState they save does not reach the flows (each user signs in itself)
+info (pages/login-page.ts): Playwright's types (Page, Locator, ...) are bt's: `Playwright.<Type>` from "breaktest"
+info (playwright.config.ts, line 5): fullyParallel is left out: each flow runs with 1 user once in the converted test; set users, loops and duration for a load test
+info (playwright.config.ts, line 6): workers is left out: each flow runs with 1 user once in the converted test; set users, loops and duration for a load test
+info (playwright.config.ts, line 7): retries is left out: it has no counterpart in a bt project
+info (playwright.config.ts, line 8): reporter is left out: it has no counterpart in a bt project
+info (playwright.config.ts, line 11): trace is left out: bt starts and owns the browser
+info (playwright.config.ts, line 18): ...devices['Desktop Chrome'] is left out: bt runs Chromium with Playwright's default viewport (1280×720)
+info (tests/auth.setup.ts): Page, locator, frame, keyboard and mouse calls are Playwright's and pass through unchanged
+info (tests/orders.spec.ts): Page, locator, frame, keyboard and mouse calls are Playwright's and pass through unchanged
+info (tests/orders.spec.ts, line 5): test.beforeEach runs at the start of each flow in its scope
+info (tests/orders.spec.ts, line 20): test.afterEach runs at the end of each flow in its scope, only when the flow got there (it is not in a finally)
+warning (tests/auth.setup.ts, line 9): storageState() with a path writes no file in bt: each user signs in in its own flow (or over HTTP with vu.post and vu.cookiesToBrowser()): left as a TODO

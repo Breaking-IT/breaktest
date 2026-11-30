@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-playwright-import"
+description = "Enables the playwright_import command without any pre-configured scope."
+commands.allow = ["playwright_import"]
+
+[[permission]]
+identifier = "deny-playwright-import"
+description = "Denies the playwright_import command without any pre-configured scope."
+commands.deny = ["playwright_import"]

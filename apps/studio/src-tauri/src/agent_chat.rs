@@ -409,18 +409,26 @@ fn engine_words(engine: &Path) -> Vec<String> {
     words
 }
 /// The shell commands a Claude Code agent may run in a TypeScript project: the engine's
-/// `check` and `validate` (the guide comes over MCP).
+/// `check`, `validate` and `import-playwright`, which the guide has it run before converting
+/// Playwright tests by hand (the guide itself comes over MCP).
 fn engine_commands(engine: &Path) -> Vec<String> {
     engine_words(engine)
         .iter()
-        .flat_map(|bt| ["check", "validate"].map(|command| format!("Bash({bt} {command} *)")))
+        .flat_map(|bt| {
+            ["check", "validate", "import-playwright"]
+                .map(|command| format!("Bash({bt} {command} *)"))
+        })
         .collect()
 }
-/// The engine commands an agent without the MCP server may run: `guide`, `check` and `validate`.
+/// The engine commands an agent without the MCP server may run: `guide`, `check`, `validate`
+/// and `import-playwright`.
 fn engine_shell(engine: &Path) -> Vec<String> {
     engine_words(engine)
         .iter()
-        .flat_map(|bt| ["guide", "check", "validate"].map(|command| format!("{bt} {command}")))
+        .flat_map(|bt| {
+            ["guide", "check", "validate", "import-playwright"]
+                .map(|command| format!("{bt} {command}"))
+        })
         .collect()
 }
 /// Environment for one turn. OpenCode takes its permissions as JSON: deny every tool, then
@@ -1098,13 +1106,13 @@ fn instruction(
     // OpenCode checks every part of a shell command, so a pipe or redirect is refused too.
     let shell = if agent == "opencode" {
         format!(
-            " Use the breaktest tools for the guide, check and validate, and the file tools (read, glob, grep, list) for files; do not explore with the shell. The shell only runs `{bt} guide`, `{bt} check …` or `{bt} validate …` as a single command, without pipes, redirects or `&&`; everything else there is refused."
+            " Use the breaktest tools for the guide, check and validate, and the file tools (read, glob, grep, list) for files; do not explore with the shell. The shell only runs `{bt} guide`, `{bt} check …`, `{bt} validate …` or `{bt} import-playwright …` as a single command, without pipes, redirects or `&&`; everything else there is refused."
         )
     } else {
         String::new()
     };
-    // Codex and OpenCode may also run the engine's guide; Claude Code only its check and
-    // validate; Copilot no shell command at all.
+    // Codex and OpenCode may also run the engine's guide; Claude Code only its check, validate
+    // and import-playwright; Copilot no shell command at all.
     let cli_guide = if matches!(agent, "codex" | "opencode") {
         format!(" (or `{bt} guide`)")
     } else {
@@ -1365,7 +1373,8 @@ mod tests {
                 "Edit(./**)",
                 "Write(./**)",
                 "Bash(/opt/bt check *)",
-                "Bash(/opt/bt validate *)"
+                "Bash(/opt/bt validate *)",
+                "Bash(/opt/bt import-playwright *)"
             ]
         );
         assert!(
@@ -1405,7 +1414,7 @@ mod tests {
                 .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
             ("claude", ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
                 .chain([format!(r#"{{"mcpServers":{{"breaktest":{{"command":"/opt/bt","args":{mcp}}}}}}}"#)])
-                .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "--permission-mode", "dontAsk"].map(String::from)).collect(), &["--resume", "s-1"]),
+                .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "Bash(/opt/bt import-playwright *)", "--permission-mode", "dontAsk"].map(String::from)).collect(), &["--resume", "s-1"]),
             ("pi", ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(), &["--session", "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b"]),
             ("opencode", ["run", "--standalone", "--format", "json"].map(String::from).to_vec(), &["--session", "s-1"]),
             ("cursor", ["--print", "--output-format", "stream-json", "--sandbox", "enabled", "--workspace", "/p"].map(String::from).to_vec(), &["--resume", "s-1"]),
@@ -1586,7 +1595,7 @@ mod tests {
     fn opencode_denies_everything_but_project_files_the_server_and_the_engine_commands() {
         let (root, plan) = (Path::new("/p"), Path::new("/p/breaktest.config.ts"));
         let env = environment("opencode", Path::new("/opt/bt"), root, plan);
-        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow"},"external_directory":"deny"}"#;
+        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow","/opt/bt import-playwright":"allow","/opt/bt import-playwright *":"allow"},"external_directory":"deny"}"#;
         let server = r#"{"type":"local","command":["/opt/bt","mcp","--root","/p","--project","/p/breaktest.config.ts"],"enabled":true,"timeout":130000}"#;
         // OpenCode 1 reads the first, 2 only the config content; neither the project's config.
         assert_eq!(
@@ -1607,7 +1616,9 @@ mod tests {
         .unwrap();
         assert_eq!(spaced["bash"]["'/Apps/Break Test/bt' validate *"], "allow");
         assert_eq!(spaced["bash"]["/Apps/Break Test/bt validate *"], "allow");
-        assert_eq!(spaced["bash"].as_object().unwrap().len(), 13);
+        // `*`, and each of guide, check, validate and import-playwright alone and with
+        // arguments, for the path quoted and not.
+        assert_eq!(spaced["bash"].as_object().unwrap().len(), 17);
         assert!(environment("claude", Path::new("/opt/bt"), root, plan).is_empty());
     }
     #[test]

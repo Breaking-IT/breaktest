@@ -2649,7 +2649,7 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, OpenAPI, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, Playwright, OpenAPI, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: () => importJmx() },
     { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },

@@ -2,7 +2,7 @@
 //! commands ([`curl`]), with the correlation of dynamic values ([`correlate`]) and the store of
 //! what was recorded for each request ([`recorded`]); JMeter and BreakTest JMX plans
 //! ([`jmx`], [`registry`], [`convert`]); NeoLoad projects, by way of a BreakTest JMX
-//! ([`neoload`]); and k6 scripts ([`k6`]).
+//! ([`neoload`]); k6 scripts ([`k6`]); and Playwright tests ([`playwright`]).
 //!
 //! The converters build the plan as data; `bt_codegen` prints it as TypeScript. A recording
 //! (HAR or curl) always becomes a flow module `flows/<id>.ts` of a project, a new one or an open
@@ -19,6 +19,7 @@ pub mod jmx;
 pub mod k6;
 pub mod neoload;
 pub mod openapi;
+pub mod playwright;
 pub(crate) mod percent;
 pub mod recorded;
 pub mod registry;

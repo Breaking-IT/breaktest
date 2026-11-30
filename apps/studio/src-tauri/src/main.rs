@@ -21,6 +21,7 @@ mod file_limit;
 mod har_project;
 mod k6;
 mod menu;
+mod playwright;
 mod record;
 mod recorded;
 mod recorder_settings;
@@ -30,6 +31,7 @@ mod validation_har;
 mod validation_window;
 
 use k6::k6_import;
+use playwright::playwright_import;
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -1116,6 +1118,7 @@ fn main() {
             jmx_import,
             openapi_import,
             k6_import,
+            playwright_import,
             export_pack,
             translate::translate_script,
             har_project::har_import_project,

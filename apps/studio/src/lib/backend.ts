@@ -232,6 +232,9 @@ export interface Backend {
   pickHar(): Promise<string | null>;
   pickK6(): Promise<string | null>;
   k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
+  pickPlaywright(): Promise<string | null>;
+  /** A Playwright test, as a file (`path`) or pasted (`text`), as flows of the open project. */
+  playwrightImport(source: { path?: string; text?: string }, manifest: string): Promise<{ path: string; notes: string[] }>;
   pickJmx(): Promise<string | null>;
   /** A NeoLoad project: its .zip export or its .nlp file; converted by the same jmxImport. */
   pickNeoLoad(): Promise<string | null>;
@@ -386,6 +389,11 @@ async function tauriBackend(): Promise<Transport> {
       return typeof picked === "string" ? picked : null;
     },
     k6Import: (path, manifest) => invoke("k6_import", { path, manifest }),
+    pickPlaywright: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Playwright tests", extensions: ["ts", "js", "mts", "mjs"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    playwrightImport: ({ path, text }, manifest) => invoke("playwright_import", { path: path ?? null, text: text ?? null, manifest }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
@@ -662,6 +670,8 @@ function previewBackend(): Transport {
     pickHar: async () => "recording.har",
     pickK6: async () => { throw new Error("Open Studio on your desktop to import a local k6 script."); },
     k6Import: async () => { throw new Error("k6 conversion requires desktop Studio."); },
+    pickPlaywright: async () => { throw new Error("Open Studio on your desktop to import a local Playwright test."); },
+    playwrightImport: async () => { throw new Error("Playwright conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
     pickNeoLoad: async () => "shop-neoload.zip",
     pickOpenApi: async () => { throw new Error("Open Studio on your desktop to import a local OpenAPI document."); },
