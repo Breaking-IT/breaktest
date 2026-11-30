@@ -1026,8 +1026,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "script_api",
-            "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file (\"breaktest\" about 40 KB, \"breaktest/native\" about 32 KB).",
-            json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/native"]}}),
+            "The `breaktest` TypeScript API declarations (index.d.ts, expect.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file (\"breaktest\" about 40 KB, \"breaktest/expect\" Playwright's expect about 10 KB, \"breaktest/native\" about 32 KB).",
+            json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/expect","breaktest/native"]}}),
             &[],
         ),
     ];

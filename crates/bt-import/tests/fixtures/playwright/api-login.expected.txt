@@ -1,0 +1,9 @@
+info: each test runs every flow once with one user, as Playwright runs each test once: set users, loops and duration for a load test
+info (api-login.spec.ts): Page, locator, frame, keyboard and mouse calls are Playwright's and pass through unchanged
+info (api-login.spec.ts): expect is bt's (import { expect } from "breaktest"): Playwright's assertions, which the browser retries until they hold, as in Playwright
+info (api-login.spec.ts): process.env.NAME is env("NAME", fallback): a parameter given with --param NAME=VALUE
+info (api-login.spec.ts, line 4): context.request.post is `vu.post`: a bt request, recorded as a request sample; a status of 400 or more fails it unless a check says otherwise, and bt does not follow redirects unless http.followRedirects is set; its cookies are copied into the browser after it (`await vu.cookiesToBrowser()`), as the context's own client shares them
+info (api-login.spec.ts, line 6): the request option failOnStatusCode is left out: bt fails a request on a status of 400 or more, and takes timeouts, TLS and redirects from the profile's http settings
+info (api-login.spec.ts, line 9): params is the request's query; its values must be strings
+info (api-login.spec.ts, line 9): request.get is `vu.get`: a bt request, recorded as a request sample; a status of 400 or more fails it unless a check says otherwise, and bt does not follow redirects unless http.followRedirects is set
+info (api-login.spec.ts, line 14): close() of the user's own page, context or browser is left out: bt closes them when the user ends

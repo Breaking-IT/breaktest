@@ -52,6 +52,10 @@ enum Command {
     ImportNeoLoad(import::ImportNeoLoad),
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6(import::ImportK6),
+    /// Create a TypeScript project of browser flows from Playwright tests: a spec, a folder of
+    /// them or its playwright.config.ts. Each test becomes a flow; what is not converted is a
+    /// TODO(bt import) in the project and in the report.
+    ImportPlaywright(import::ImportPlaywright),
     /// Create a TypeScript project from an OpenAPI or Swagger JSON document (a file or its
     /// URL), or add to one:
     /// each operation becomes a request function with sample values, in a module per tag.
@@ -93,6 +97,7 @@ fn main() -> ExitCode {
         Command::ImportJmx(command) => command.run(format),
         Command::ImportNeoLoad(command) => command.run(format),
         Command::ImportK6(command) => command.run(format),
+        Command::ImportPlaywright(command) => command.run(format),
         Command::ImportOpenapi(command) => command.run(format),
         Command::Record(command) => command.run(format),
         Command::Pack(command) => command.run(format),

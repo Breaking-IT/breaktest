@@ -10,6 +10,8 @@
 use std::collections::BTreeSet;
 
 const DECLARATIONS: &str = include_str!("../../../packages/breaktest/index.d.ts");
+/// Playwright's `expect`, declared in a file of its own of the same module.
+const EXPECT_DECLARATIONS: &str = include_str!("../../../packages/breaktest/expect.d.ts");
 const PRELUDE: &str = include_str!("../src/script/prelude.js");
 const HOST: &str = include_str!("../../bt-plan/src/typescript.rs");
 
@@ -170,13 +172,18 @@ fn response_members_declared_are_the_members_the_runtime_has() {
 
 #[test]
 fn module_exports_declared_are_the_exports_the_runtime_has() {
-    let declared = names(DECLARATIONS.lines().filter_map(|line| {
-        let rest = line.strip_prefix("    export ")?;
-        let rest = ["function ", "class ", "const "]
-            .iter()
-            .find_map(|keyword| rest.strip_prefix(keyword))?;
-        identifier(rest)
-    }));
+    let declared = names(
+        DECLARATIONS
+            .lines()
+            .chain(EXPECT_DECLARATIONS.lines())
+            .filter_map(|line| {
+                let rest = line.strip_prefix("    export ")?;
+                let rest = ["function ", "class ", "const "]
+                    .iter()
+                    .find_map(|keyword| rest.strip_prefix(keyword))?;
+                identifier(rest)
+            }),
+    );
     let runtime = runtime_members(&block(HOST, "const __host = Object.freeze({", "});"), 1);
     assert_eq!(
         show(&declared),

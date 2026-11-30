@@ -817,6 +817,70 @@ requests or sleep take the user as their first parameter (`vu: VU`), and the few
 TypeScript needs (`: any` on parameters, `json<any>()`) are counted in the report; a script
 with no TODOs passes `bt check` and `bt check --typecheck`.
 
+### Converting Playwright tests
+
+`bt import-playwright <spec|folder> --out my-test` converts Playwright tests
+(`@playwright/test`) into a project of browser flows: a spec file, a folder of them, or its
+`playwright.config.ts`. In Studio, **Playwright test** in the import adds the tests of a spec,
+chosen as a file or pasted, to the open project. The conversion is source to source, as for k6:
+the script's code, values (URLs, user names, passwords) and comments stay as written, and page,
+locator, frame, keyboard and mouse calls are Playwright's on the user's own page.
+
+| Playwright | bt |
+|---|---|
+| `test(title, async ({ page, context, browser }) => …)` | `export const <name> = flow({ name }, async (vu) => …)` in `flows/<spec>.ts`, with `const page = await vu.page()` (`vu.browserContext()`, `vu.browser()`); the name is the title after those of its `describe` blocks (`Shop › checkout`) |
+| `test.describe(…)`, `.serial`, `.parallel` | flattened into the flows' names; code of the block moves to the module |
+| `test.beforeEach` / `afterEach` | the start / end of each flow in their scope |
+| `test.beforeAll` / `afterAll` | the flow's `setup` / `teardown` (once per user, not per worker) |
+| `test.use({ … })`, the configuration's `use` | the flows' `overrides.browser` / the profile: `viewport`, `actionTimeout` → `timeout`, `navigationTimeout`, `baseURL` (`http.baseUrl` in a profile), `locale`, `userAgent`, `extraHTTPHeaders`, … under `context` |
+| `test.step(name, fn)` | `await vu.transaction(name, fn)` |
+| `expect(…)` from `@playwright/test` | the same `expect(…)`, imported from `breaktest` (see [Assertions with expect](#assertions-with-expect)); `expect.soft` fails like any assertion |
+| `request.post(url, { data })`, `page.request` / `context.request` | `await vu.post(url, { json })` (recorded); after a request of the page's or context's client, `await vu.cookiesToBrowser()`, as that client shares the context's cookies; `params` → `query`, `form` → `body: { form }`, `response.ok()` / `status()` → `response.ok` / `status` |
+| `page.close()`, `context.close()` of the fixtures | left out: bt closes them |
+| `process.env.NAME ?? 'x'` | `env("NAME", 'x')` |
+| `import { type Page } from '@playwright/test'` in page objects | `type Page = Playwright.Page`, with `import type { Playwright } from "breaktest"` |
+| `projects` | a profile and a test per project; a project others depend on (a setup project) runs as their test's `setup` |
+| `workers`, `retries`, `reporter`, `trace`, `video`, `headless` | left out: each test runs every flow once with one user; set users, loops and duration for a load test |
+
+A folder is converted whole, with the modules its specs import (page objects, helpers) under
+`flows/` at the same relative paths. What has no counterpart is left as a `TODO(bt import)`
+comment with the original code and reported: snapshot assertions (`toHaveScreenshot`, `toMatchAriaSnapshot`),
+`expect.poll` and `toPass`, `test.extend` fixtures, tests made in a loop, `TestInfo`,
+`storageState` and `screenshot({ path })`, and npm or Node imports. The report (stderr, or
+`report` in `--format json`) gives each with its file and line.
+
+### Assertions with expect
+
+`import { expect } from "breaktest"` is Playwright's `expect`. Its web-first assertions on a
+locator or a page are Playwright's own: bt sends them to the browser as Playwright does, which
+retries each until it holds or its timeout ends (5 s; `{ timeout }` per assertion, or
+`expect.configure({ timeout })`), with Playwright's text matching (whitespace normalised,
+`ignoreCase`, an array of texts for a list of elements). Assertions on any other value check once.
+A failed assertion throws an error that says what was expected and what the page had, and fails
+its transaction as any thrown error does (`onError` decides what follows).
+
+```ts
+await expect(page.getByTestId("todo-title")).toHaveText(["Buy milk", "Write tests"]);
+await expect(page.getByRole("heading", { name: "Your account" })).toBeVisible();
+await expect(page.locator(".spinner")).not.toBeVisible();
+await expect(page).toHaveURL(/\/account/);
+expect(response.status).toBe(200);
+```
+
+Locators: `toBeAttached`, `toBeChecked`, `toBeDisabled`, `toBeEditable`, `toBeEmpty`,
+`toBeEnabled`, `toBeFocused`, `toBeHidden`, `toBeVisible`, `toBeInViewport`, `toContainText`,
+`toHaveText`, `toHaveAttribute`, `toHaveClass`, `toContainClass`, `toHaveCount`, `toHaveCSS`,
+`toHaveId`, `toHaveJSProperty`, `toHaveRole`, `toHaveAccessibleName`,
+`toHaveAccessibleDescription`, `toHaveAccessibleErrorMessage`, `toHaveValue`, `toHaveValues`.
+Pages: `toHaveTitle`, `toHaveURL` (a relative URL against the context's `baseURL`). Values:
+`toBe`, `toEqual`, `toStrictEqual`, `toMatchObject`, `toBeTruthy`, `toBeFalsy`, `toBeNull`,
+`toBeUndefined`, `toBeDefined`, `toBeNaN`, `toBeGreaterThan(OrEqual)`, `toBeLessThan(OrEqual)`,
+`toBeCloseTo`, `toBeInstanceOf`, `toContain`, `toContainEqual`, `toHaveLength`,
+`toHaveProperty`, `toMatch`, `toThrow`, and `toBeOK` on a response (Playwright's API client's
+or bt's own); `.not`, `.resolves` and `.rejects` as in Playwright. Not in bt: screenshot and
+snapshot comparisons, `expect.poll` and `toPass`; `expect.soft` fails like any assertion, as bt
+has no soft assertions.
+
 ### Running a browser flow
 
 Install the browser once, then validate and run as any other project:
@@ -1482,7 +1546,7 @@ export default flow({ name: "Account", onError: "continue" }, async (vu) => {
 Projects made before browser flows have an older `breaktest.d.ts`. `bt init-types` (Studio:
 **Enable editor support**) does not overwrite a declaration that differs from the bundled one: it
 stops with `existing declaration differs; kept the original` and writes none of the files after
-it, so `playwright.d.ts` does not appear. Delete `breaktest.d.ts` and `native.d.ts`, then run it
+it, so `playwright.d.ts` and `expect.d.ts` do not appear. Delete `breaktest.d.ts` and `native.d.ts`, then run it
 again. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
 library is loaded (plain `tsc`), not in Studio's editor.
 

@@ -1,4 +1,5 @@
-//! `bt import-har`, `bt import-curl`, `bt import-jmx`, `bt import-neoload` and `bt import-k6`, and what `bt record`
+//! `bt import-har`, `bt import-curl`, `bt import-jmx`, `bt import-neoload`, `bt import-k6` and
+//! `bt import-playwright`, and what `bt record`
 //! shares with them: the pauses and where the new flow goes.
 use super::Format;
 use clap::ValueEnum;
@@ -716,6 +717,63 @@ impl ImportK6 {
         })();
         match result {
             Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct ImportPlaywright {
+    /// A Playwright test (`*.spec.ts`), a folder of them, or its `playwright.config.ts`. A
+    /// folder is converted whole: its configuration's `use` and projects become profiles and
+    /// tests, and the modules the specs import (page objects, helpers) come along.
+    source: PathBuf,
+    /// The new project's folder; it must not exist. Default: a new folder beside the source,
+    /// `<name>-plan`.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+}
+
+impl ImportPlaywright {
+    pub fn run(self, format: Format) -> ExitCode {
+        let Self { source, out } = self;
+        let out = out.unwrap_or_else(|| bt_import::folder_beside(&source));
+        match bt_import::playwright::import(&source, &out) {
+            Ok((path, project)) => {
+                match format {
+                    Format::Text => {
+                        println!("{}", path.display());
+                        for note in project.notes() {
+                            eprintln!("{note}");
+                        }
+                        let warnings = project
+                            .report
+                            .iter()
+                            .filter(|f| f.level == bt_import::playwright::Level::Warning)
+                            .count();
+                        if warnings > 0 {
+                            eprintln!(
+                                "{warnings} warning(s): search the project for \"(bt import)\" for the TODOs left in it"
+                            );
+                        }
+                    }
+                    Format::Json => println!(
+                        "{}",
+                        serde_json::json!({
+                            "path": path,
+                            "folder": out,
+                            "files": project.files.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+                            "flows": project.flows,
+                            "review": project.notes(),
+                            "report": project.report,
+                        })
+                    ),
+                }
+                ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("{error}");
                 ExitCode::from(2)

@@ -85,6 +85,15 @@ fn site() -> HttpServer {
                 "<title>Access denied</title><h1>Access denied</h1><p>Request blocked by the firewall. Reference #4711</p>",
             )
             .status(403),
+            // A to-do list for `expect`: two items, a draft, a checked box, and an item that
+            // shows after 300 ms.
+            ("GET", "/todos") => html(
+                "<title>Todos</title><ul><li data-testid=todo-title>Buy milk</li>\
+                 <li data-testid=todo-title>  Write\n tests </li></ul>\
+                 <input id=new value=draft><input id=done type=checkbox checked>\
+                 <p id=later hidden>Saved</p>\
+                 <script>setTimeout(() => document.getElementById('later').hidden = false, 300)</script>",
+            ),
             ("GET", "/upload") => html(
                 "<form method=post enctype=multipart/form-data action=/upload>\
                  <label>Avatar <input type=file name=avatar></label><button>Send</button></form>",
@@ -767,6 +776,60 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
         "{}",
         describe(&output)
     );
+}
+
+#[test]
+fn expect_asserts_on_the_page_as_playwright_does() {
+    if !browser_installed("expect_asserts_on_the_page_as_playwright_does") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-expect");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Todos', async () => {
+    await page.goto('/todos');
+    await expect(page).toHaveTitle('Todos');
+    await expect(page).toHaveURL('/todos');
+    await expect(page.getByTestId('todo-title')).toHaveText(['Buy milk', 'Write tests']);
+    await expect(page.getByTestId('todo-title')).toHaveCount(2);
+    await expect(page.getByTestId('todo-title').first()).toContainText('milk');
+    await expect(page.locator('#new')).toHaveValue('draft');
+    await expect(page.locator('#done')).toBeChecked();
+    // Retried until it holds: the paragraph shows after 300 ms.
+    await expect(page.locator('#later')).toBeVisible();
+    await expect(page.locator('#gone')).not.toBeAttached();
+    expect(await page.title()).toBe('Todos');
+  });
+  await vu.transaction('Wrong', async () => {
+    await expect(page.getByTestId('todo-title'), 'the list').toHaveText(['Buy milk'], { timeout: 500 });
+  });"#,
+        "{ flow: main, stages: [{ users: 1 }], loops: 1 }",
+    );
+    // `expect` comes from the flow's module.
+    let flow = dir.join("flows/main.ts");
+    let source = std::fs::read_to_string(&flow).unwrap();
+    std::fs::write(
+        &flow,
+        source.replace("import { flow }", "import { flow, expect }"),
+    )
+    .unwrap();
+    let output = validate(&plan, &[]);
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Todos"), (1, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Wrong"), (1, 1), "{}", describe(&output));
+    let text = String::from_utf8_lossy(&output.stdout);
+    for part in [
+        "the list",
+        "expect(locator).toHaveText() failed",
+        "Expected: [\\\"Buy milk\\\"]",
+        // Two elements, the second with its text as the page has it.
+        "Received: [\\\"Buy milk\\\",",
+    ] {
+        assert!(text.contains(part), "{part}\n{}", describe(&output));
+    }
 }
 
 #[test]

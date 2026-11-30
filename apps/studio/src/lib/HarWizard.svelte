@@ -12,6 +12,7 @@
   import jmeterIcon from "../assets/import/jmeter.png";
   import neoloadIcon from "../assets/import/neoload.png";
   import openapiIcon from "../assets/import/openapi.svg";
+  import playwrightIcon from "../assets/import/playwright.svg";
   import stores from "./recorder-stores.json";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { groupHosts, groupSelection } from "./host-groups";
@@ -169,7 +170,7 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "jmx" | "neoload" | "k6" | "openapi" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "neoload" | "k6" | "playwright" | "openapi" | "curl" | "record">("har");
 
   let k6Path = $state("");
   async function chooseK6() {
@@ -189,6 +190,33 @@
       if (!k6Project) return;
       if (beforeImport && !(await beforeImport())) return;
       const result = await api.k6Import(k6Path, k6Project);
+      onImported(result.path, result.notes);
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  // A Playwright test, chosen as a file or pasted: its tests become browser flows of the open
+  // project. A pasted script wins over a chosen file.
+  let playwrightPath = $state("");
+  let playwrightText = $state("");
+  async function choosePlaywright() {
+    busy = true;
+    problem = "";
+    try {
+      const picked = await api.pickPlaywright();
+      if (picked) playwrightPath = picked;
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  async function importPlaywright() {
+    busy = true;
+    problem = "";
+    try {
+      if (!k6Project) return;
+      if (beforeImport && !(await beforeImport())) return;
+      const from = playwrightText.trim() ? { text: playwrightText } : { path: playwrightPath };
+      const result = await api.playwrightImport(from, k6Project);
       onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
@@ -458,12 +486,13 @@
 
     <div class="body" class:sources={step === 1}>
       {#if step === 1}
-        {#if newProject && source !== "k6" && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
+        {#if newProject && source !== "k6" && source !== "playwright" && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist" aria-orientation="vertical">
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
           <button role="tab" class:on={source === "neoload"} aria-selected={source === "neoload"} onclick={() => ((source = "neoload"), (problem = ""))} disabled={busy || !!recordingAt}><img src={neoloadIcon} alt="" width="18" height="18" /> NeoLoad project</button>
           <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}><img src={k6Icon} alt="" width="18" height="18" /> k6 script</button>
+          <button role="tab" class:on={source === "playwright"} aria-selected={source === "playwright"} onclick={() => ((source = "playwright"), (problem = ""))} disabled={busy || !!recordingAt}><img src={playwrightIcon} alt="" width="18" height="18" /> Playwright test</button>
           <button role="tab" class:on={source === "openapi"} aria-selected={source === "openapi"} onclick={() => ((source = "openapi"), (problem = ""))} disabled={busy || !!recordingAt}><img src={openapiIcon} alt="" width="18" height="18" /> OpenAPI</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={busy || !!recordingAt}>Paste curl</button>
           <button role="tab" disabled={busy} class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
@@ -491,6 +520,12 @@
       {:else if step === 1 && source === "k6"}
         <p>{k6Project ? "Add the flows and tests from a k6 script to this project." : "Open a project to import a k6 script."}</p>
         <div class="file"><button onclick={chooseK6} disabled={busy || !k6Project}>Choose k6 script…</button>{#if k6Path}<span class="mono">{k6Path}</span>{/if}</div>
+      {:else if step === 1 && source === "playwright"}
+        <p>{k6Project ? "Add the tests of a Playwright spec to this project as browser flows, with a test that runs each once." : "Open a project to import a Playwright test."}</p>
+        <div class="file"><button onclick={choosePlaywright} disabled={busy || !k6Project}>Choose Playwright test…</button>{#if playwrightPath}<span class="mono">{playwrightPath}</span>{/if}</div>
+        <p class="dim small">Or paste the test:</p>
+        <textarea class="mono curl" rows="10" spellcheck="false" disabled={busy || !k6Project} placeholder={"import { test, expect } from '@playwright/test';\n\ntest('checkout', async ({ page }) => {\n  await page.goto('https://shop.example.com/');\n  await expect(page.getByText('Welcome')).toBeVisible();\n});"} bind:value={playwrightText}></textarea>
+        <p class="dim small">Steps become transactions; <span class="mono">expect</span> stays as written (bt has Playwright's). What cannot be converted is marked <span class="mono">TODO(bt import)</span> in the flow. For a whole Playwright folder with its configuration and page objects, use <span class="mono">bt import-playwright</span>.</p>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "neoload"}
@@ -685,7 +720,7 @@
     </div>
 
     <footer>
-      <button class="ghost" onclick={close} disabled={busy}>{newProject && source !== "k6" && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
+      <button class="ghost" onclick={close} disabled={busy}>{newProject && source !== "k6" && source !== "playwright" && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
       <span class="spacer"></span>
       <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing || (fromValidation && step === 2)}>Back</button>
       {#if source === "record"}
@@ -696,6 +731,8 @@
         {/if}
       {:else if source === "k6"}
         <button class="primary" onclick={importK6} disabled={busy || !k6Project || !k6Path}>{busy ? "Importing…" : "Import into project"}</button>
+      {:else if source === "playwright"}
+        <button class="primary" onclick={importPlaywright} disabled={busy || !k6Project || (!playwrightPath && !playwrightText.trim())}>{busy ? "Importing…" : "Import into project"}</button>
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "neoload"}

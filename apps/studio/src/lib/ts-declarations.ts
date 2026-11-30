@@ -5,6 +5,7 @@
 import breaktest from "../../../../packages/breaktest/index.d.ts?raw";
 import native from "../../../../packages/breaktest/native.d.ts?raw";
 import playwright from "../../../../packages/breaktest/playwright.d.ts?raw";
+import expect from "../../../../packages/breaktest/expect.d.ts?raw";
 import type { Declarations } from "./ts-service.ts";
 
 const raw = import.meta.glob(
@@ -20,4 +21,5 @@ export const declarations: Declarations = {
   breaktest,
   native,
   playwright,
+  expect,
 };
