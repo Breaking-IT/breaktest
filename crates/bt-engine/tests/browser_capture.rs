@@ -899,3 +899,147 @@ fn a_websocket_handshake_is_a_record_and_cookies_are_those_chromium_sent() {
         (Some(1), Some(0))
     );
 }
+
+/// `browser/cdp-event-stream.json`: what Chromium 145 sent for a page that opens an EventSource
+/// and a fetch that reads an event stream (two events, then a piece with two more, then
+/// nothing), the page closed mid-stream (`close`: Chromium sends no end of either request), and
+/// the page navigated away mid-stream (`leave`: both end in a cancelled `loadingFailed`), with
+/// the fetch's body streamed to DevTools (`Network.streamResourceContent`, whose reply is
+/// `streamResourceContent`).
+const EVENT_STREAMS: &str = include_str!("browser/cdp-event-stream.json");
+
+#[test]
+fn an_event_stream_is_a_record_at_its_response_and_its_end_is_none() {
+    let driver = format!(
+        r#"(() => {{
+            const fixtures = {EVENT_STREAMS};
+            const out = {{}};
+            for (const [name, f] of Object.entries(fixtures)) {{
+                const page = __btCapture.page(f.mainFrame), done = [];
+                // When each record was pushed, and whether it was a running stream then.
+                const followed = {{}};
+                for (const e of f.events) {{
+                    const before = done.length;
+                    __btCapture.feed(page, e.method, e.params, done);
+                    for (const r of done.slice(before)) followed[r.id] = {{pushedAt: e.method, stream: __btCapture.stream(page, r.id) === r}};
+                }}
+                out[name] = {{
+                    open: page.requests.size, streams: page.streams.size, waiting: page.waiting.size,
+                    followed,
+                    records: done.map(r => ({{...r.sample, id: r.id, stream: r.stream, details: __btCapture.details(r)}})),
+                }};
+            }}
+            // A stream whose raw response headers have not come when its request ends: pushed then.
+            const page = __btCapture.page("MAIN"), done = [];
+            const feed = (method, params) => __btCapture.feed(page, method, params, done);
+            feed("Network.requestWillBeSent", {{requestId: "s", frameId: "MAIN", type: "Fetch", timestamp: 1, wallTime: 1000,
+                request: {{url: "https://shop.test/feed", method: "POST", headers: {{}}}}}});
+            feed("Network.responseReceived", {{requestId: "s", timestamp: 1.5, hasExtraInfo: true, type: "Fetch",
+                response: {{status: 200, mimeType: "text/event-stream", headers: {{"Content-Type": "text/event-stream"}}, encodedDataLength: 80}}}});
+            const pushedBefore = done.length;
+            feed("Network.loadingFailed", {{requestId: "s", timestamp: 9, errorText: "net::ERR_ABORTED", canceled: true}});
+            out.waited = {{pushedBefore, records: done.map(r => r.sample), streams: page.streams.size, waiting: page.waiting.size}};
+
+            // The fetch's body as an EventSource reads it, in the pieces DevTools gave, and again
+            // one character at a time.
+            const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const bytes = b64 => {{
+                let bits = 0, n = 0, s = "";
+                for (const c of b64.replace(/=+$/, "")) {{
+                    bits = ((bits << 6) | B64.indexOf(c)) & 0xffffff; n += 6;
+                    if (n >= 8) {{ n -= 8; s += String.fromCharCode((bits >> n) & 255); }}
+                }}
+                return s;
+            }};
+            const leave = fixtures.leave, fetchId = leave.streamResourceContent[0].requestId;
+            const pieces = [bytes(leave.streamResourceContent[0].bufferedData)];
+            for (const e of leave.events) if (e.method === "Network.dataReceived" && e.params.requestId === fetchId && e.params.data) pieces.push(bytes(e.params.data));
+            const utf8 = s => decodeURIComponent(escape(s));
+            const read = parts => {{ const s = __btCapture.eventStream(); return parts.flatMap(p => __btCapture.streamEvents(s, p)); }};
+            out.parsed = read(pieces.map(utf8));
+            out.byCharacter = read([...utf8(pieces.join(""))]);
+            out.received = leave.events.filter(e => e.method === "Network.eventSourceMessageReceived")
+                .map(e => ({{eventName: e.params.eventName, eventId: e.params.eventId, data: e.params.data}}));
+            // Line ends of all three kinds, cut between a CR and its LF; a comment, a field
+            // without a colon, an id with NUL, a retry; an event without data is none, and so
+            // is one the stream never ended.
+            out.edges = read(["\uFEFFdata: a\r", "\n\r\nid: 7\rdata\r\r", "event: only\n\n: note\nretry: 5\nid: x\0y\nevent: e\ndata:b\ndata:  c\n\n", "data: tail"]);
+            return JSON.stringify(out);
+        }})()"#
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    for sequence in ["close", "leave"] {
+        let all = &out[sequence];
+        let records = all["records"].as_array().unwrap();
+        // One record each: the page, the fetch and the EventSource, none twice.
+        assert_eq!(
+            names(records),
+            ["GET /", "GET /events", "GET /events"],
+            "{sequence}"
+        );
+        let mut types = Vec::new();
+        for record in &records[1..] {
+            let id = record["id"].as_str().unwrap();
+            types.push(record["resourceType"].as_str().unwrap());
+            assert_eq!(record["stream"], true, "{sequence}: {record:#}");
+            assert_eq!(record["status"], 200);
+            // Not a failure, though it never finished or was cancelled.
+            assert!(record["error"].is_null(), "{sequence}: {record:#}");
+            // It ends at its response: the stream stayed open for 1.5 s after.
+            assert!(ms(record, "elapsedMs") < 100.0, "{sequence}: {record:#}");
+            assert_phases(record);
+            assert_eq!(record["encodedBytes"], 0);
+            assert_eq!(record["decodedBytes"], 0);
+            assert!(
+                record["details"]["response"]
+                    .as_str()
+                    .unwrap()
+                    .contains("text/event-stream"),
+                "{record:#}"
+            );
+            assert_eq!(
+                all["followed"][id],
+                serde_json::json!({"pushedAt": "Network.responseReceived", "stream": true}),
+                "{sequence}"
+            );
+        }
+        types.sort();
+        assert_eq!(types, ["eventsource", "fetch"], "{sequence}");
+        assert_eq!(
+            (all["open"].as_u64(), all["waiting"].as_u64()),
+            (Some(0), Some(0))
+        );
+    }
+    // A closed page sends no end: both streams still ran when it closed.
+    assert_eq!(out["close"]["streams"], 2);
+    // A page that navigated away ended both: nothing is left of them.
+    assert_eq!(out["leave"]["streams"], 0);
+
+    let waited = &out["waited"];
+    assert_eq!(waited["pushedBefore"], 0);
+    let records = waited["records"].as_array().unwrap();
+    assert_eq!(names(records), ["POST shop.test/feed"]);
+    assert_eq!(records[0]["status"], 200);
+    assert!(records[0]["error"].is_null());
+    assert_eq!(ms(&records[0], "elapsedMs"), 500.0);
+    assert_eq!(
+        (waited["streams"].as_u64(), waited["waiting"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    // A fetch's stream reads as the EventSource's events of the same body.
+    let received = out["received"].as_array().unwrap();
+    assert_eq!(received.len(), 3);
+    assert_eq!(received[1]["data"], "11 €\nsecond line");
+    assert_eq!(out["parsed"], out["received"]);
+    assert_eq!(out["byCharacter"], out["received"]);
+    assert_eq!(
+        out["edges"],
+        serde_json::json!([
+            {"eventName": "message", "eventId": "", "data": "a"},
+            {"eventName": "message", "eventId": "7", "data": ""},
+            {"eventName": "e", "eventId": "7", "data": "b\n c"},
+        ])
+    );
+}

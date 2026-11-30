@@ -68,6 +68,17 @@ test('WebSocket frames are kept for the converter and stay in the window of the 
   assert.deepEqual(lightState(state).inputs, []);
 });
 
+test('server-sent events are kept for the converter like WebSocket frames', () => {
+  const received = { type: 'serverSentEvent', requestId: 'sse1', eventName: 'price', eventId: '7', data: `token ${SECRET}`, size: 26, startMs: 4, transactionId: 't1', flowId: 'shop', flowName: 'Shop' };
+  const state = run([request({ resourceType: 'eventsource', requestId: 'sse1', status: 200 }), received]);
+  const out = exportEvents(state.samples, state.inputs, 'shop') as Record<string, unknown>[];
+  assert.deepEqual(out.map((e) => e.type), ['sample', 'serverSentEvent']);
+  assert.equal(out[1].data, received.data);
+  assert.equal(state.frames, 1);
+  const light = JSON.stringify(lightAction({ type: 'events', events: events([received]) }));
+  assert.ok(!light.includes(SECRET) && !light.includes('serverSentEvent'));
+});
+
 test('a validation the chat ran is not saved: it comes without inputs, and those of the run before are not its own', () => {
   const state = run([request({ requestBody: `user=${SECRET}` }), secret, pause]);
   assert.equal(exportBlocked(state), '');
@@ -86,7 +97,7 @@ test('WebSocket messages do not push a secret out, and a validation that lost an
   const state = run([request({})]);
   applyAction(state, { type: 'events', events: events(Array.from({ length: MAX_FRAMES + 5 }, () => frame)) });
   assert.equal(state.frames, MAX_FRAMES);
-  assert.match(exportBlocked(state), /more input data and WebSocket messages than are kept/);
+  assert.match(exportBlocked(state), /more input data, WebSocket messages and server-sent events than are kept/);
   // The secret read after all those messages is still kept.
   applyAction(state, { type: 'events', events: events([secret]) });
   assert.ok(state.inputs.some((e) => e.type === 'inputs' && e.source === 'secret'));

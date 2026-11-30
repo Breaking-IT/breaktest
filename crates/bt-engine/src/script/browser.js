@@ -38,6 +38,8 @@
     // Playwright's text as results and diagnostics carry it: without ANSI colour codes.
     const ANSI = /\u001b\[[0-9;?]*[ -\/]*[@-~]/g;
     const plain = value => String(value).replace(ANSI, "");
+    // The prelude's, before a flow can replace them.
+    const decodeBase64 = globalThis.atob, UTF8 = globalThis.TextDecoder;
     const firstLine = e => plain(e && e.message || e).split("\n")[0];
     // The flow context the client runs in, which must be a user's main branch with its scope
     // open.
@@ -313,8 +315,10 @@
         if (status === 304) sample.bodyError = "none was sent: the server answered 304 Not Modified and the browser used its cached copy";
         // A response the browser refused (CORS, CORP): it keeps its status and headers only.
         else if (!r.response && r.responseExtra) sample.bodyError = "the browser refused this response (see the error) and keeps no body of it";
+        // An event stream's body is still arriving: a validation shows its events instead.
+        else if (r.stream) sample.bodyError = "an event stream: its body is its server-sent events, shown as they arrived";
         const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
-            || r.type === "websocket";
+            || r.type === "websocket" || r.stream;
         if (bodyless) { s.out.push(sample); return; }
         // Asked for after the request finished, on the pump: the flow does not wait for it,
         // but the transaction's end and the flow's end do, up to BODY_TIMEOUT.
@@ -345,6 +349,10 @@
                 ps.sockets.set(started.id, {key: capture.links(ps.page, started).requestId, frames: 0});
             }
         }
+        // A validation follows the events of an event stream it records, from its response on.
+        if (ps.streams && method === "Network.responseReceived") follow(s, ps, params.requestId);
+        else if (ps.streams && (method === "Network.loadingFinished" || method === "Network.loadingFailed")
+            && !capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
         if (done.length) {
             const flags = __browserCapture();
@@ -386,6 +394,79 @@
         }
         socketEvent(s, {type: "webSocketFrame", requestId: socket.key, direction, opcode: f.opcode,
             data: String(f.payloadData == null ? "" : f.payloadData), epochMs});
+    };
+    // ---- server-sent events, in a validation ----
+    // Each event a recorded event stream receives, as a `serverSentEvent` validation event of
+    // what is open when it comes (`__browserSocket`, as a WebSocket's frames), on the browser's
+    // wall clock: `{ requestId, eventName, eventId, data }`. A stream shows its first
+    // SOCKET_FRAMES events, then one `dropped` marker. An EventSource's events are Chromium's
+    // (`Network.eventSourceMessageReceived`). A fetch or XHR that reads an event stream gets
+    // none of those: its body is streamed to DevTools as it arrives
+    // (`Network.streamResourceContent`, then `data` on `Network.dataReceived`) and read here as
+    // an EventSource would; what arrived before its response was handled is in the reply. One
+    // whose body cannot be streamed shows its connection only, with a `dropped` marker. A run
+    // does not listen for them.
+    const STREAM_EVENTS = ["Network.eventSourceMessageReceived", "Network.dataReceived"];
+    const follow = (s, ps, id) => {
+        const r = capture.stream(ps.page, id);
+        if (!r || !r.start || r.ignored !== undefined || ps.streams.has(id)) return;
+        const st = {key: capture.links(ps.page, r).requestId, events: 0};
+        ps.streams.set(id, st);
+        if (r.type === "eventsource") return;
+        // Bytes up to the last line end, as text; the rest waits for the next piece.
+        st.body = capture.eventStream();
+        st.bytes = "";
+        st.pending = [];
+        ps.cdp.send("Network.streamResourceContent", {requestId: id}).then(
+            reply => {
+                const pending = st.pending;
+                st.pending = undefined;
+                read(s, ps, st, reply.bufferedData, undefined);
+                for (const [data, timestamp] of pending) read(s, ps, st, data, timestamp);
+            },
+            error => {
+                st.pending = undefined;
+                if (ps.streams.get(id) !== st) return;
+                log.warn(`browser: the events of ${r.name} are not shown: ${firstLine(error)}`);
+                streamEvent(s, ps, st, {dropped: true}, undefined);
+            });
+    };
+    // The longest line of a fetch stream's body that is read.
+    const STREAM_LINE = 1 << 20;
+    // A piece of a fetch stream's body, base64 as DevTools gives it. A line end is never part
+    // of a UTF-8 sequence: the bytes up to the last one are whole text.
+    const read = (s, ps, st, data, timestamp) => {
+        if (!data || st.events > SOCKET_FRAMES) return;
+        st.bytes += decodeBase64(data);
+        const end = Math.max(st.bytes.lastIndexOf("\n"), st.bytes.lastIndexOf("\r")) + 1;
+        if (!end) {
+            if (st.bytes.length > STREAM_LINE) { st.bytes = ""; streamEvent(s, ps, st, {dropped: true}, timestamp); }
+            return;
+        }
+        const bytes = new Uint8Array(end);
+        for (let i = 0; i < end; i++) bytes[i] = st.bytes.charCodeAt(i);
+        st.bytes = st.bytes.slice(end);
+        for (const event of capture.streamEvents(st.body, new UTF8().decode(bytes))) streamEvent(s, ps, st, event, timestamp);
+    };
+    const streamEvent = (s, ps, st, event, timestamp) => {
+        if (st.events > SOCKET_FRAMES) return;
+        const offset = ps.page.offset !== undefined ? ps.page.offset : ps.wall;
+        const epochMs = timestamp > 0 && offset !== undefined ? (timestamp + offset) * 1000 : Date.now();
+        if (++st.events > SOCKET_FRAMES || event.dropped) {
+            st.events = SOCKET_FRAMES + 1;
+            socketEvent(s, {type: "serverSentEvent", requestId: st.key, dropped: true, epochMs});
+            return;
+        }
+        socketEvent(s, {type: "serverSentEvent", requestId: st.key, eventName: String(event.eventName || "message"),
+            eventId: String(event.eventId == null ? "" : event.eventId), data: String(event.data == null ? "" : event.data), epochMs});
+    };
+    const onStream = (s, ps, method, e) => {
+        const st = ps.streams.get(e.requestId);
+        if (!st) return;
+        if (method === "Network.eventSourceMessageReceived") { streamEvent(s, ps, st, e, e.timestamp); return; }
+        if (!st.body || !e.data) return;
+        if (st.pending) st.pending.push([e.data, e.timestamp]);
+        else read(s, ps, st, e.data, e.timestamp);
     };
     // Network buffers Chromium keeps for `getResponseBody`: none when no body is fetched.
     const buffers = flags => flags & INSPECT ? {maxTotalBufferSize: 64 << 20, maxResourceBufferSize: 16 << 20}
@@ -432,6 +513,10 @@
             for (const event of SOCKET_EVENTS) cdp.on(event, params => {
                 try { onSocket(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
             });
+            ps.streams = new Map();
+            for (const event of STREAM_EVENTS) cdp.on(event, params => {
+                try { onStream(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
+            });
         }
         // In this order: no request is seen before the main frame is known.
         ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
@@ -443,6 +528,7 @@
             // Its sockets close with it.
             if (ps.sockets) for (const socket of ps.sockets.values()) socketEvent(s, {type: "webSocketClosed", requestId: socket.key, epochMs: Date.now()});
             if (ps.sockets) ps.sockets.clear();
+            if (ps.streams) ps.streams.clear();
             capture.clear(ps.page);
             if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
         });
