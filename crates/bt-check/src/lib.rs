@@ -333,7 +333,11 @@ export default defineProject({{
             let found = diagnostics(&plan, buffers.into_iter().collect());
             (found.len(), serde_json::to_string(&found).unwrap())
         };
-        assert_eq!(replies[0], r#"{"diagnostics":[]}"#);
+        // A configuration that resolved says which flows use a browser: none here.
+        assert_eq!(
+            replies[0],
+            r#"{"diagnostics":[],"browser":{"flows":[],"tests":[]}}"#
+        );
         for (reply, text) in [(replies[1], &unknown), (replies[2], &throws)] {
             let (count, json) = direct(Some(text));
             assert!(count > 0, "{json}");
