@@ -23,7 +23,10 @@ export type BrowserStatus = {
    * environment): how many, or why the value is not usable. Absent when not set. */
   endpoint?: { source?: string | null; count?: number | null; error?: string | null } | null;
 };
-/** Which flows drive a browser, and which tests run one of them (the engine's check). */
+/** Which flows drive a browser, and which tests run one of them (the engine's check: empty
+ * lists when none does). The engine finds a browser flow from its code, the module it is in
+ * and every module that imports reach (helpers, other flows it calls), or from its `browser`
+ * option. Absent where that is not known: no engine, or a configuration that did not resolve. */
 export type BrowserUse = { flows: string[]; tests: string[] };
 
 /** What each browser takes on disk once installed, when status does not say. */
@@ -37,6 +40,14 @@ export function usesBrowser(use: BrowserUse | null | undefined, run: { validate:
   if (!run.validate) return !!run.test && use.tests.includes(run.test);
   const target = run.target ?? "";
   return target === "" || target.startsWith("all-") ? true : use.flows.includes(target);
+}
+
+/** Whether a validation of `target` (a flow id, or all flows) may drive a browser, so that its
+ * browser options (Show browser, the page size) apply. When the engine's check could not say
+ * which flows drive one, they may: the options are better shown needlessly than hidden wrongly. */
+export function validationBrowser(use: BrowserUse | null | undefined, target: string): boolean {
+  if (!use) return true;
+  return target === "" || target.startsWith("all-") ? use.flows.length > 0 : use.flows.includes(target);
 }
 
 /** What is missing: support itself (headless runs fail), only full Chromium (headed runs fail),

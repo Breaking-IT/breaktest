@@ -20,7 +20,7 @@ export type Diagnostic = { severity: "error" | "warning" | "info"; code: string;
  * Top-level nodes carry the explorer `section` they belong to. */
 export type OutlineNode = { /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
-export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them; absent without any or without the engine. */ browser?: BrowserUse };
+export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them (empty lists without any); absent when that is not known: without the engine, or a configuration that did not resolve. */ browser?: BrowserUse };
 /** `bt browser install`'s progress: each line it writes, then how it ended. */
 export type InstallEvent = { type: "line"; line: string } | { type: "done"; ok: boolean; cancelled: boolean; error?: string | null };
 
@@ -306,7 +306,9 @@ export interface Backend {
   recordCancel(): Promise<void>;
   /** Converts pasted curl commands into a new project at `out`, laid out as `harImport`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
-  configurationCheck?(plan:string,buffers:Record<string,string>):Promise<{ diagnostics: Diagnostic[]; browser?: BrowserUse }>;
+  /** `diagnostics` absent: the browser preview's stand-in, which evaluates no configuration;
+   *  the interface's own diagnostics stand. `browser` absent: the configuration did not resolve. */
+  configurationCheck?(plan:string,buffers:Record<string,string>):Promise<{ diagnostics?: Diagnostic[]; browser?: BrowserUse }>;
   /** For each `block` or `ignore` pattern of browser settings, why `bt check` rejects it, or null (bt-plan's url_pattern.rs). */
   browserPatternCheck?(patterns: string[]): Promise<(string | null)[]>;
   /** What is installed for browser flows (`bt browser status`); `fresh` asks the engine again instead of reusing an answer of the last seconds. */
@@ -660,7 +662,9 @@ function previewBackend(): Transport {
     return out;
   };
   return {
-    ...(BROWSER_SUPPORT ? { ...mockBrowserSupport(BROWSER_SUPPORT), configurationCheck: async () => ({ diagnostics: [], browser: PREVIEW_BROWSER_USE }) } : {}),
+    // The engine's check as far as the preview knows it: which of its flows drive a browser.
+    configurationCheck: async () => ({ browser: PREVIEW_BROWSER_USE }),
+    ...(BROWSER_SUPPORT ? mockBrowserSupport(BROWSER_SUPPORT) : {}),
     // A stand-in for the engine's pattern check: it knows only the malformed cases of the table
     // that bt-plan's url_pattern.rs is tested with.
     browserPatternCheck: async (patterns) => patterns.map((pattern) => {

@@ -99,6 +99,13 @@ test("the engine's diagnostics replace the interface's own; without the engine t
   const browser = { flows: ["flows/shop.ts#default"], tests: ["load"] };
   const withBrowser = await withTypeScript({ readFile, configurationCheck: async () => ({ diagnostics: engine, browser }) } as unknown as Transport).check("/p/breaktest.config.ts", {});
   assert.deepEqual(withBrowser.browser, browser);
+  // None does: the lists are empty, which is known, not the absence of an answer.
+  const noBrowser = await withTypeScript({ readFile, configurationCheck: async () => ({ diagnostics: engine, browser: { flows: [], tests: [] } }) } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  assert.deepEqual(noBrowser.browser, { flows: [], tests: [] });
+  // The browser preview's stand-in says only which flows drive a browser: the interface's own diagnostics stand.
+  const standIn = await withTypeScript({ readFile, configurationCheck: async () => ({ browser }) } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  assert.deepEqual(standIn.diagnostics.map((d) => [d.code, d.message === "from the engine"]), [["ts-import", false]]);
+  assert.deepEqual(standIn.browser, browser);
 
   const alone = await withTypeScript({ readFile, configurationCheck: async () => { throw "cannot start the engine (bt): No such file or directory"; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
   assert.equal(alone.name, "Shop");

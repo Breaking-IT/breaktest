@@ -289,7 +289,7 @@ export function withTypeScript(api: Transport): Backend {
           path,
           Object.fromEntries(files.map((f) => [f, snapshot.get(f)!.text])),
         );
-        result.diagnostics = engine.diagnostics;
+        if (engine.diagnostics) result.diagnostics = engine.diagnostics;
         if (engine.browser) result.browser = engine.browser;
       } catch (error) {
         result.diagnostics.push({

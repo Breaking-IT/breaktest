@@ -70,17 +70,14 @@ pub fn diagnostics(path: &Path, buffers: Buffers) -> Vec<Diagnostic> {
     checked(path, buffers).0
 }
 
-/// [`diagnostics`], and which flows and tests use a browser when the configuration resolved
-/// and has a browser flow.
+/// [`diagnostics`], and which flows and tests use a browser when the configuration resolved:
+/// empty lists when none does, so that a reader can tell "no browser flow" from "not known"
+/// (no browser use at all: the configuration did not resolve).
 pub fn checked(path: &Path, buffers: Buffers) -> (Vec<Diagnostic>, Option<BrowserUse>) {
     let (mut checked, resolved) = project(path, buffers, &BTreeMap::new());
     let mut browser = None;
     if let Some(resolved) = resolved {
-        browser = resolved
-            .plan
-            .as_ref()
-            .map(browser_use)
-            .filter(|used| !used.flows.is_empty());
+        browser = resolved.plan.as_ref().map(browser_use);
         checked.diagnostics.extend(resolved.diagnostics);
     }
     (checked.diagnostics, browser)
