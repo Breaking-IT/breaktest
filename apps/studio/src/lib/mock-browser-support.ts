@@ -1,7 +1,7 @@
 /** The browser preview's browser support, chosen with `?browserSupport=`: `missing` (nothing
  * installed), `headless` (only the headless shell), `installed`, or an install that fails:
- * `offline`, `no-node`, `no-space`. With it, the preview's `browse` flow counts as a browser
- * flow, as the engine's check would say of one that calls `vu.page()`. */
+ * `offline`, `no-node`, `no-space`. The preview's `shopBrowser` flow counts as a browser flow
+ * (PREVIEW_BROWSER_USE), as the engine's check would say of one that calls `vu.page()`. */
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import type { InstallEvent } from "./backend.ts";
 

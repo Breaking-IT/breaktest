@@ -18,7 +18,7 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
-  import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
+  import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
@@ -60,7 +60,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -509,7 +509,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -978,7 +978,7 @@
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot: it has this run's number at once.
     await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
-    const { headed, thinkTime, viewport, onError } = run.options;
+    const { headed, thinkTime, viewport, onError } = runOptions(run.options, validationBrowser(checked.browser, run.target));
     return { started: true, run: validation.run, flow: run.target.startsWith("all-") ? null : run.target, parallel: run.target === "all-parallel", options: { headed, thinkTime, viewport: viewport || null, onError } };
   }
   /** Saves a browser flow of the validation shown as an HTTP flow, as the import wizard does
@@ -1852,7 +1852,8 @@
       return `${message}: the project has errors (plan_check lists them)`;
     }
     const target = chat?.target ?? validationTarget;
-    const options = chat?.options ?? validation.options;
+    // A validation without a browser flow runs without the browser options chosen for those.
+    const options = validate ? runOptions(chat?.options ?? validation.options, validationBrowser(checked.browser, target)) : chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
       starting = true;
       if (chat) {

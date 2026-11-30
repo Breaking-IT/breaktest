@@ -28,7 +28,7 @@ pub struct BrowserUse {
 }
 
 /// The reply to a [`Request`]: `diagnostics` to a check (with `browser` when the configuration
-/// resolved), `tests` when they were asked for, or the `error` that kept the server from
+/// resolved, its lists empty when no flow drives a browser), `tests` when they were asked for, or the `error` that kept the server from
 /// answering. The server writes the diagnostics
 /// themselves (`D` is `Vec<Diagnostic>`); Studio hands them to its interface as they came.
 #[derive(Serialize, Deserialize)]
