@@ -245,10 +245,7 @@ fn publish_live(recorder: &mut Recorder, live: &std::sync::mpsc::Sender<LiveWind
 }
 
 pub(crate) enum Report {
-    FirstUser {
-        instant: Instant,
-        at: std::time::SystemTime,
-    },
+    FirstUser { instant: Instant },
     FirstRequest,
     Finished,
 }
@@ -612,10 +609,12 @@ pub fn run_controlled(
     }
     // Workers have not started yet. Publish the real baseline even when an open
     // workload schedules its first arrival several seconds into the run.
+    let vu_origin = Instant::now();
+    let vu_wall = std::time::SystemTime::now();
     for (role, sink) in &opened {
-        if matches!(role, Role::Database { local: false }) {
+        if matches!(role, Role::Database { .. }) {
             sink.users(bt_sink::Users {
-                at: std::time::SystemTime::now(),
+                at: vu_wall,
                 active: 0,
                 started: 0,
                 finished: 0,
@@ -659,6 +658,8 @@ pub fn run_controlled(
     let report = Arc::new(report);
     let progress = Arc::new(Progress {
         text_workers: print.then(Default::default),
+        user_samples: counts_users
+            .then(|| std::sync::Mutex::new(crate::metrics::UserSamples::new(vu_origin, vu_wall))),
         first_user_signal: if final_tick || users_to.is_some() {
             Arc::downgrade(&report)
         } else {

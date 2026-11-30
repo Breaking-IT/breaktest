@@ -1258,6 +1258,9 @@ fn pump(
     let mut next_lane = 0;
     let mut buffered = 0;
     let mut request_rows = 0;
+    // The engine sends its baseline before workers start. Subsequent user rows
+    // are in event-time order, even when a delayed reporter sends several at once.
+    let mut users_through = None;
     let mut published_users = false;
     let mut published_active_user = false;
     let mut requests = Vec::new();
@@ -1318,8 +1321,8 @@ fn pump(
             }) => {
                 // `virtual_users`: time, run_id, location, node_name, active, started, finished.
                 users.extend_from_slice(&7i16.to_be_bytes());
-                // Never older than what the store was already told is complete.
-                let time = lanes[0].precision.time(at).max(lanes[0].watermark);
+                let time = lanes[0].precision.time(at);
+                users_through = Some(time);
                 int64(&mut users, time);
                 text(&mut users, lanes[0].config.run_id.as_bytes());
                 text(&mut users, lanes[0].config.location.as_bytes());
@@ -1359,6 +1362,12 @@ fn pump(
         } else {
             running.into_iter().min().flatten()
         };
+        // Worker completion does not close the VU stream. Only disconnect means
+        // the final reporter rows have also arrived.
+        let handover = handover.map(|worker_time| match users_through {
+            Some(vu_time) if open => worker_time.min(vu_time),
+            _ => worker_time,
+        });
         let watermark = handover.filter(|_| drained || !backdated_samples);
         if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
             let time = lanes[0]

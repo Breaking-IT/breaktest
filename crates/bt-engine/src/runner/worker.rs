@@ -90,8 +90,7 @@ impl ArrivalSlot {
 
 impl Drop for ArrivalSlot {
     fn drop(&mut self) {
-        self.progress.users.fetch_sub(1, Ordering::Relaxed);
-        self.progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        self.progress.change_users(-1, 0, 1);
     }
 }
 
@@ -248,8 +247,7 @@ impl Worker {
             if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
-            progress.users.fetch_sub(1, Ordering::Relaxed);
-            progress.users_finished.fetch_add(1, Ordering::Relaxed);
+            progress.change_users(-1, 0, 1);
         }
     }
 
@@ -414,7 +412,7 @@ impl Worker {
                 background.keep.set(!workload.new_user_each_iteration);
             }
             if !std::mem::take(&mut first) {
-                progress.users_started.fetch_add(1, Ordering::Relaxed);
+                progress.change_users(0, 1, 0);
             }
             // When the next iteration may start: after the pacing, within the test and stage.
             let next_at = |began: tokio::time::Instant| {
@@ -487,13 +485,13 @@ impl Worker {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
             drop(user);
-            progress.users_finished.fetch_add(1, Ordering::Relaxed);
+            progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
             if !self.wait_until(next).await || !can_continue(done) {
                 break;
             }
         }
-        progress.users.fetch_sub(1, Ordering::Relaxed);
+        progress.change_users(-1, 0, 0);
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.
