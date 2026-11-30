@@ -297,7 +297,9 @@ declare module "breaktest" {
         /** Rust regular expression applied to the event data. */
         regex?: string;
     };
-    export interface SseConnectOptions extends WsOptions {
+    export interface SseConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
+        /** Run a callback on each matching event for the life of this stream. */
+        on?: readonly SocketMatchHandler<S, SseMatch, SseResponse>[];
         /** Absolute HTTP or HTTPS event-stream URL. */
         url: string;
         /** HTTP method, defaults to GET. */
@@ -344,14 +346,15 @@ declare module "breaktest" {
         /** Maximum operation duration, default 10 seconds. */
         timeout?: Duration;
     }
-    export interface WsMatchHandler<S extends object = Record<string, unknown>> {
+    export interface SocketMatchHandler<S extends object, M, R extends Response> {
         /** Label in the Studio outline. */
         name?: string;
         /** Select incoming text or binary messages. */
-        match: WsMatch;
+        match: M;
         /** Run for each matching message with the same VU state and a separate flow scope. */
-        handle: (vu: VU<S>, message: Response) => void | Promise<void>;
+        handle: (vu: VU<S>, message: R) => void | Promise<void>;
     }
+    export type WsMatchHandler<S extends object = Record<string, unknown>> = SocketMatchHandler<S, WsMatch, Response>;
     export interface WsConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
         /** Absolute ws:// or wss:// URL. */
         url: string;
@@ -384,6 +387,8 @@ declare module "breaktest" {
     }
     export type UdpData = string | ArrayBuffer | ArrayBufferView;
     interface UdpOptions {
+        /** Record the request sample always (default), only on failure, or never. */
+        report?: "always" | "onError" | "never";
         /** Keep the matched datagram (default) or discard its body after matching and counting it. */
         response?: "keep" | "discard";
         /** Label used for this request sample. */
@@ -395,7 +400,17 @@ declare module "breaktest" {
         /** Close the socket when the operation finishes, including on timeout. */
         closeSocket?: boolean;
     }
-    export type UdpSendOptions = UdpOptions & {
+    export type UdpSendOptions<S extends object = Record<string, unknown>> = UdpOptions & ({
+        /** Register persistent datagram handlers before sending on a named socket. */
+        on: readonly SocketMatchHandler<S, WsMatch, Response>[];
+        /** Named socket that owns these handlers. */
+        socketId: string;
+        /** Keep the socket open for incoming datagrams. */
+        closeSocket?: false;
+    } | {
+        /** Omit handlers for a regular UDP send. */
+        on?: undefined;
+    }) & {
         /** One datagram, including a possible empty payload. */
         payload: UdpData;
         /** Receive a reply after sending. Defaults to true. */
@@ -535,7 +550,7 @@ declare module "breaktest" {
          */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Open an SSE session and return once its response headers arrive. */
-        sseConnect(options: SseConnectOptions): Promise<Response>;
+        sseConnect(options: SseConnectOptions<S>): Promise<Response>;
         /** Receive a queued or future matching event from this stream. */
         sseReceive(options: SseReceiveOptions): Promise<SseResponse>;
         /** Close the named stream and cancel pending receivers. */
@@ -549,7 +564,7 @@ declare module "breaktest" {
         /** Complete the close handshake and release this socket ID. */
         wsClose(options: WsOptions): Promise<Response>;
         /** Send one UDP datagram and optionally wait for a matching response. */
-        udpSend(options: UdpSendOptions): Promise<Response>;
+        udpSend(options: UdpSendOptions<S>): Promise<Response>;
         /** Wait for a matching datagram on a named socket and record the wait as a request. */
         udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.

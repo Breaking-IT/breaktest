@@ -30,7 +30,7 @@ pub(super) use request::send_callback;
 use response::ResponseEntry;
 pub(super) use response::read_callback;
 pub use response::{FlatHeaders, HttpRequestSnapshot, NativeResponse};
-pub(super) use sockets::{sse_callback, udp_callback, ws_callback, ws_match_callback};
+pub(super) use sockets::{socket_match_callback, sse_callback, udp_callback, ws_callback};
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -41,6 +41,12 @@ pub struct CustomMetricFields {
     pub connect_ms: Option<f64>,
     pub sent_bytes: u32,
     pub received_bytes: u32,
+}
+
+pub enum MatchProtocol {
+    WebSocket,
+    Udp,
+    Sse,
 }
 
 pub enum SocketOperation {
@@ -97,7 +103,8 @@ pub enum Op {
         tx: i32,
         retry: i32,
     },
-    WebSocketMatch {
+    SocketMatch {
+        protocol: MatchProtocol,
         resolver: Resolver,
         socket_id: String,
         generation: u64,

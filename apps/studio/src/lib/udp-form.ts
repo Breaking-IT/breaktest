@@ -1,13 +1,14 @@
-import { isStreamKind, type StreamKind } from "./stream-steps.ts";
+import { isMatchKind, isStreamKind, type MatchKind, type StreamKind } from "./stream-steps.ts";
 import ts from "typescript";
 import type { OutlineNode } from "./backend.ts";
 import { editOptionExpression, fieldTextExpression, literalText, stepCall } from "./typescript-forms.ts";
 import { durationSeconds, parseSource, selected, sourceRevision, type TypeScriptNode } from "./typescript-plan.ts";
 
-type Kind = "udpSend" | "udpReceive" | "wsMatch" | StreamKind;
-export type Mode = "text" | "number" | "boolean" | "hex" | "exact" | "regex" | "expression";
-type Setting = { key: string; label: string; section: string; type: "string" | "data" | "boolean" | "port" | "integer" | "code"; hint?: string; help?: string; only?: Kind; matchFormats?: boolean };
+type Kind = "udpSend" | "udpReceive" | MatchKind | StreamKind;
+export type Mode = "text" | "number" | "boolean" | "hex" | "exact" | "regex" | "eventName" | "eventId" | "expression";
+type Setting = { key: string; label: string; section: string; type: "string" | "data" | "boolean" | "port" | "integer" | "code"; hint?: string; help?: string; only?: Kind; matchFormats?: "message" | "event" };
 const settings: Setting[] = [
+  { key: "report", label: "Record request sample", section: "Sampler", type: "string", hint: "Always" },
   { key: "name", label: "Sample name", section: "Sampler", type: "string" },
   { key: "socketId", label: "Socket ID", section: "Sampler", type: "string" },
   { key: "host", label: "Hostname or IP", section: "Endpoint", type: "string", only: "udpSend" },
@@ -63,13 +64,18 @@ export type UdpField = Setting & { mode: Mode; input: string; code?: string; inh
 
 const matchSettings: Setting[] = [
   { key: "name", label: "Name", section: "Match", type: "string" },
-  { key: "match", label: "Message", section: "Match", type: "data", matchFormats: true },
+  { key: "match", label: "Message", section: "Match", type: "data", matchFormats: "message" },
+];
+
+const eventMatchSettings: Setting[] = [
+  matchSettings[0],
+  { key: "match", label: "Event", section: "Match", type: "data", matchFormats: "event" },
 ];
 
 function optionsOf(text: string, node: OutlineNode) {
-  if (node.kind === "wsMatch") {
+  if (isMatchKind(node.kind)) {
     const { root, syntax } = selected(text, node);
-    if (!ts.isObjectLiteralExpression(syntax)) throw new Error("Select a WebSocket Match.");
+    if (!ts.isObjectLiteralExpression(syntax)) throw new Error("Select a match handler.");
     return { root, arg: syntax, call: undefined };
   }
   const root = parseSource(text, "flow.ts");
@@ -107,9 +113,21 @@ function literalBytes(v: ts.Expression): string | undefined {
   return bytes.join(" ");
 }
 
+function settingsFor(kind: string): Setting[] {
+  if (kind === "sseMatch") return eventMatchSettings;
+  if (isMatchKind(kind)) return matchSettings;
+  if (kind.startsWith("sse")) return sseSettings;
+  return isStreamKind(kind) ? wsSettings : settings;
+}
+
+function patternMode(key: string, format: Setting["matchFormats"]): Mode | undefined {
+  if (key === "exact" || key === "regex") return key;
+  if (format === "event" && (key === "eventName" || key === "eventId")) return key;
+}
+
 export function udpFields(text: string, node: OutlineNode): UdpField[] {
   const { root, arg } = optionsOf(text, node);
-  return (node.kind === "wsMatch" ? matchSettings : node.kind.startsWith("sse") ? sseSettings : isStreamKind(node.kind) ? wsSettings : settings).filter(s => !s.only || s.only === node.kind).map(s => {
+  return settingsFor(node.kind).filter(s => !s.only || s.only === node.kind).map(s => {
     const { inherited, value } = member(arg, s.key);
     let mode: Mode = s.type==="code" ? "expression" : s.type === "boolean" ? "boolean" : (s.type === "port" || s.type === "integer") ? "number" : "text";
     const code = value?.getText(root);
@@ -118,10 +136,11 @@ export function udpFields(text: string, node: OutlineNode): UdpField[] {
       const hex = s.type === "data" ? literalBytes(value) : undefined;
       const pattern = s.matchFormats && ts.isObjectLiteralExpression(value) && value.properties.length === 1
         ? value.properties[0] : undefined;
+      const format = pattern && ts.isPropertyAssignment(pattern) && ts.isIdentifier(pattern.name)
+        ? patternMode(pattern.name.text, s.matchFormats) : undefined;
       if (hex !== undefined) { mode = "hex"; input = hex; }
-      else if (pattern && ts.isPropertyAssignment(pattern) && ts.isIdentifier(pattern.name) &&
-        (pattern.name.text === "exact" || pattern.name.text === "regex") && ts.isStringLiteralLike(pattern.initializer)) {
-        mode = pattern.name.text;
+      else if (format && pattern && ts.isPropertyAssignment(pattern) && ts.isStringLiteralLike(pattern.initializer)) {
+        mode = format;
         input = literalText(pattern.initializer.text);
       }
       else if (mode === "text" && ts.isStringLiteralLike(value)) input = literalText(value.text);
@@ -129,7 +148,7 @@ export function udpFields(text: string, node: OutlineNode): UdpField[] {
       else if (mode === "boolean" && (code === "true" || code === "false")) input = code;
       else { mode = "expression"; input = code!; }
     }
-    return { ...s, input, mode, inherited, code, required: (node.kind === "wsMatch" && s.key === "match") || (s.key === "payload" && ["wsSend","udpSend"].includes(node.kind)) || s.key === "url" || ((node.kind === "udpReceive" || isStreamKind(node.kind)) && s.key === "socketId") };
+    return { ...s, input, mode, inherited, code, required: (isMatchKind(node.kind) && s.key === "match") || (s.key === "payload" && ["wsSend","udpSend"].includes(node.kind)) || s.key === "url" || ((node.kind === "udpReceive" || isStreamKind(node.kind) || (node.kind === "udpSend" && !!member(arg, "on").prop)) && s.key === "socketId") };
   });
 }
 
@@ -149,13 +168,14 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   // The same `${…}` entry works in literal fields and on its own in an expression field.
   if ((mode === "text" || mode === "number" || (mode === "expression" && input.startsWith("${"))) && input.includes("${")) {
     const code = fieldTextExpression(input);
+    if (field.key === "report") return `(${code}) as "always" | "onError" | "never"`;
     if (field.key === "response") return `(${code}) as "keep" | "discard"`;
     if (field.type === "port" || field.type === "integer") return `Number(${code})`;
     if (field.type === "boolean") return `(${code} === "true")`;
     if (field.key === "timeout" && !code.startsWith('"')) return `${code} as import("breaktest").Duration`;
     return code;
   }
-  if (mode === "exact" || mode === "regex") return `{ ${mode}: ${fieldTextExpression(input)} }`;
+  if (mode === "exact" || mode === "regex" || mode === "eventName" || mode === "eventId") return `{ ${mode}: ${fieldTextExpression(input)} }`;
   if (mode === "expression") {
     const expr = input.trim();
     const source = `({ value: ${expr}\n})`;
@@ -209,7 +229,7 @@ export function editUdpField(text: string, node: OutlineNode, field: UdpField, m
   if (!arg && call) return text.slice(0, call.arguments.pos) + `{ ${assignment} }` + text.slice(call.arguments.pos);
   if (!arg) throw new Error("Select an options object.");
   if (!ts.isObjectLiteralExpression(arg) || inherited) {
-    if (!call) throw new Error("Edit computed WebSocket Match options in TypeScript.");
+    if (!call) throw new Error("Edit computed match handler options in TypeScript.");
     return text.slice(0, arg.getStart(root)) + `{ ...(${arg.getText(root)}), ${assignment} }` + text.slice(arg.end);
   }
   if (prop && ts.isShorthandPropertyAssignment(prop) && code !== undefined) {
