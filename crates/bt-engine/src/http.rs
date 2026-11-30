@@ -143,7 +143,9 @@ pub struct ResponseStats {
     pub gap_ms: f64,
     pub receive_ms: f64,
     pub total_ms: f64,
-    pub encoded_bytes: u64,
+    /// The body's bytes on the wire. Always known for bt's own requests; a browser's can be
+    /// unknown (see `exec/browser_sample.rs`).
+    pub encoded_bytes: Option<u64>,
     pub decoded_bytes: Option<u64>,
     pub compression: Option<String>,
     /// What was measured where `after` set the sample's times or status itself
@@ -247,7 +249,7 @@ impl ResponseStats {
         self.ttfb_ms = latency.as_secs_f64() * 1000.0;
         self.finish_wait();
         self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
-        self.encoded_bytes = encoded;
+        self.encoded_bytes = Some(encoded);
         self.decoded_bytes = decoded_bytes;
         let encodings = headers
             .get_all(CONTENT_ENCODING)

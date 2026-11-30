@@ -18,8 +18,8 @@ mod runtime;
 mod web;
 
 pub use flow::{
-    Extracted, FlatHeaders, FlowOps, FlowState, HttpRequestSnapshot, NativeResponse, Op, Resolver,
-    Settle, SiteMode, SocketOperation,
+    Extracted, FlatHeaders, FlowOps, FlowState, HttpRequestSnapshot, MatchProtocol, NativeResponse,
+    Op, Resolver, Settle, SiteMode, SocketOperation,
 };
 
 pub use runtime::Runtime;
@@ -244,7 +244,7 @@ impl Engine {
             native!("__flowStop", flow::stop_callback);
             native!("__sse", flow::sse_callback);
             native!("__ws", flow::ws_callback);
-            native!("__wsMatch", flow::ws_match_callback);
+            native!("__socketMatch", flow::socket_match_callback);
             native!("__udp", flow::udp_callback);
             native!("__send", flow::send_callback);
             native!("__flowAfterPromise", host::after_promise_callback);
