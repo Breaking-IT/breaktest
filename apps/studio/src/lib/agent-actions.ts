@@ -303,18 +303,9 @@ export function previewReply(flows: SaveableFlow[], flow: SaveableFlow, flowId: 
   };
 }
 
-/** The test the import added, as its note names it. */
-export function addedTest(notes: string[]): string | null {
-  for (const note of notes) {
-    const found = /run by the (?:new )?test `([^`]+)`/.exec(note);
-    if (found) return found[1];
-  }
-  return null;
-}
-
 /** What a save answers: the new flow (`flow` is its id in the plan, as validate takes it, when
- * Studio found it after reading the project again), its file, the test that runs it, counts,
- * the importer's notes, and what was applied. */
+ * Studio found it after reading the project again), its file, counts, the importer's notes,
+ * and what was applied. The import adds no test: the flow is part of the project without one. */
 export function importReply(imported: HarProjectImported, root: string, flow: string | null, proposals: CorrelationProposal[], choice: CorrelationChoice): Record<string, unknown> {
   const file = imported.path.startsWith(`${root}/`) ? imported.path.slice(root.length + 1) : `flows/${imported.flow}.ts`;
   const notes = capped(imported.notes, 20);
@@ -322,7 +313,6 @@ export function importReply(imported: HarProjectImported, root: string, flow: st
     flow: flow ?? `${file}#${imported.flow}`,
     flowId: imported.flow,
     file,
-    test: addedTest(imported.notes),
     requests: imported.requests,
     transactions: imported.transactions,
     notes: notes.items.map((n) => (n.length > 300 ? `${n.slice(0, 300)}…` : n)), ...(notes.omitted ? { notesOmitted: notes.omitted } : {}),

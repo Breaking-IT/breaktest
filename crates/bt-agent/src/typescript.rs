@@ -233,7 +233,8 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   not; it must pass (fix the browser flow first). 2. studio_save_http {preview: true}: the hosts,
   inputs, options and correlation proposals; drop third-party hosts with options.hosts, switch
   proposals with options.correlation {skip, include}. 3. studio_save_http without preview: a new
-  flow `flows/<id>.ts` and a test that runs it; secrets are read with `vu.secret()`. 4. validate
+  flow `flows/<id>.ts`, imported by the configuration (no test: add it to one to run it under
+  load); secrets are read with `vu.secret()`. 4. validate
   the new flow and repair it (topic repair). studio_open {flow} shows it to the user.
 
 ```ts

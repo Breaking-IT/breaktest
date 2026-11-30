@@ -118,7 +118,7 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
     assert!(
         after.contains("name: \"Open\"")
             && after.contains("flow: main")
-            && after.contains("flow: shop"),
+            && after.contains("import { shop } from \"./flows/shop\";"),
         "{old_main}\n{after}"
     );
     assert!(root.join("open/data/jmx-scripts/customers.csv").is_file());
@@ -136,7 +136,9 @@ fn imports_make_typescript_projects_that_bt_plan_accepts() {
         loaded.diagnostics
     );
     let plan = loaded.plan.expect("merged plan");
-    assert_eq!(plan.tests.len(), 4);
+    // The HAR's flow has no test of its own; the JMeter plans bring theirs.
+    assert_eq!(plan.tests.len(), 3);
+    assert!(plan.flows.contains_key("flows/shop.ts#shop"));
     assert!(plan.profiles["local"].default);
     assert!(!root.join("scripts-plan").exists());
     assert_eq!(

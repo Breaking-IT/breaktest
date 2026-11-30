@@ -3531,9 +3531,17 @@ fn a_browser_validation_saved_as_an_http_flow_sends_what_the_browser_sent() {
         );
     }
 
-    // The HTTP flow, in the test the import added for it, sends what the browser sent, the
+    // The HTTP flow, which needs no test of its own, sends what the browser sent, the
     // secret included.
-    let output = validate(&plan, &["--test", "main-http", "--secret", &binding]);
+    let output = validate(
+        &plan,
+        &[
+            "--flow",
+            "flows/main-http.ts#mainHttp",
+            "--secret",
+            &binding,
+        ],
+    );
     assert!(output.status.success(), "{}", describe(&output));
     let requests = site.take_requests();
     let login = requests
@@ -3843,7 +3851,7 @@ fn a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent() {
     );
 
     site.take_requests();
-    let output = validate(&plan, &["--test", "main-http"]);
+    let output = validate(&plan, &["--flow", "flows/main-http.ts#mainHttp"]);
     assert!(output.status.success(), "{}", describe(&output));
     let replayed = lines(&output);
     assert!(

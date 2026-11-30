@@ -33,6 +33,7 @@
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
+  import { tabOf, type SearchField, type SearchQuery } from "./validation-search";
 
   const chartCursor = createChartCursor();
   let {
@@ -427,6 +428,21 @@
     pickedAt = index;
     restored = true;
   }
+  let list = $state<ValidationList>();
+  /** A search's text to show in the body of the request or response it was found in. */
+  let bodyFind = $state.raw<{ query: SearchQuery; side: "request" | "response"; field: SearchField; seq: number } | null>(null);
+  let findSeq = 0;
+  /** Selects the result at `index`, in view in the list, on the tab that shows `field`, with
+   * the hits of `query` marked there. */
+  export function reveal(index: number, field: SearchField, query: SearchQuery) {
+    const item = samples[index];
+    if (!item || "flow" in item) return;
+    pick(index);
+    const side = tabOf(field);
+    if (item.kind !== "transaction" && field !== "name" && field !== "url") selectTab(side);
+    bodyFind = { query, side, field, seq: ++findSeq };
+    void list?.reveal(item);
+  }
   // Only once, and never over a result the user selected meanwhile.
   $effect(() => {
     if (restored || initialPick < 0 || samples.length <= initialPick) return;
@@ -479,11 +495,11 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
-        <LocalFind label={"validation "+tabNames[tab].toLowerCase()}>
+        <LocalFind label={"validation "+tabNames[tab].toLowerCase()} scoped={tab !== 'request' && tab !== 'response'}>
         {#if picked && !detail}
           <h4>{picked.name}</h4>
           <p class="dim pad">Loading what was sent and received…</p>
@@ -577,7 +593,7 @@
                 {#key tab}
                   <div class="response-heading"><h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>{#if detail.kind === 'request' && detail.rec && api && plan}<button class="compare" onclick={() => (compareSide = tab === 'request' ? 'request' : 'response')} title={`The ${tab} beside the recorded ${tab}`}>Compare</button>{/if}</div>
                   {#if tab === 'response' && detail.responseBodyUnavailable}<p class="dim">Response body unavailable: {detail.responseBodyUnavailable}</p>{/if}
-                  <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
+                  <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} find={bodyFind?.side === tab ? bodyFind : null} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
                 {/key}
               {/if}
             {/key}

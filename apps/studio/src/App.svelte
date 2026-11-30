@@ -56,6 +56,8 @@
   import { exportBlocked, exportEvents } from "./lib/validation-export";
   import { browserMissing, chatRun, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
   import { choiceArguments, readChoice } from "./lib/chat-model";
+  import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
+  import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
   import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
@@ -249,6 +251,8 @@
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   let validationChoice = $state("");
+  /** The target picked in the validation's dropdown, and the flow the user was on then. */
+  let targetPick: TargetPick = null;
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
   const validationTarget = $derived(validationFlows.some(n => n.detail === validationChoice) || ["all-sequential","all-parallel"].includes(validationChoice) ? validationChoice : validationFlows.find(n => n.file === activeFile)?.detail ?? validationFlows[0]?.detail ?? "all-sequential");
   const NONE: never[] = [];
@@ -357,9 +361,28 @@
     if (on) host.open();
     else { host.close(); replicaLive = false; snapshots.reset(); }
   }
-  /** Shows the validation window: the floating panel, or the window of its own. */
-  function openValidation() {
+  /** The flow the user is on: in the code editor the one the cursor is in (or the open file's
+   * only one), else the one the explorer's selection is part of; null for none. */
+  function flowContext(): string | null {
+    if (view === "code" && codeEditor) {
+      const at = codeEditor.cursor();
+      return flowAt(checked.outline, activeFile, at === null ? null : sourceOffset(text, at));
+    }
+    return selected ? flowOfNode(tree, selected) : flowAt(checked.outline, activeFile, null);
+  }
+  /** The validation comes forward: its target becomes the flow the user is on, unless they
+   * picked one in its dropdown and have not gone to another flow since. Not during a run. */
+  function preselectTarget() {
+    if (running || starting) return;
+    const next = preselect(validationChoice, targetPick, flowContext(), validationFlows.map((n) => n.detail));
+    validationChoice = next.choice;
+    targetPick = next.pick;
+  }
+  /** Shows the validation window: the floating panel, or the window of its own; `follow`
+   * preselects the flow the user is on. */
+  function openValidation(follow = true) {
     if (path === null) return;
+    if (follow) preselectTarget();
     if (!validationDetached) { validationOpen = true; return; }
     // The preview's second tab stays where it is; the desktop window comes to the front.
     if (isPreview && replicaLive) return;
@@ -399,6 +422,10 @@
     if (verdict === "join") setDetached(true);
     handleCommand(command);
   }
+  /** Searches the validation's results, here where they are whole. */
+  const searchValidation = (query: SearchQuery, update: (progress: SearchProgress) => void) => runSearch(validation.samples, query, update);
+  /** The detached window's search that runs, to stop when it asks for another. */
+  let replicaSearch: (() => void) | null = null;
   /** What the user does in the validation window, here or in the detached one. */
   function handleCommand(command: ValidationCommand) {
     switch (command.type) {
@@ -411,6 +438,7 @@
       case "target":
         if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
           validationChoice = command.value;
+          targetPick = { target: command.value, context: flowContext() };
           localStorage.setItem("bt-validation-target:" + plan, validationChoice);
         }
         break;
@@ -441,6 +469,22 @@
         snapshots.request(command.client, command.have);
         break;
       case "bye": reattach(NO_PICK); break;
+      case "focus": preselectTarget(); break;
+      case "search": {
+        replicaSearch?.();
+        replicaSearch = null;
+        if (!command.query) break;
+        // What it has found so far goes over a few times a second, and once at the end.
+        const id = command.id;
+        let sent = 0;
+        replicaSearch = searchValidation(command.query, (progress) => {
+          const now = performance.now();
+          if (!progress.done && now - sent < 150) return;
+          sent = now;
+          void validationLink?.send({ kind: "search", id, progress });
+        });
+        break;
+      }
       case "details": {
         // The whole result, which the detached window has only the light row of.
         const item = command.run === validation.run ? validation.samples[command.index] : undefined;
@@ -912,7 +956,7 @@
       validationPick = { run: validation.run, index: target.index };
       if (!validationDetached) { validationOpen = true; await tick(); validationView?.pick(target.index); }
       else if (replicaLive && host.session !== null) void validationLink?.send({ kind: "pick", run: validation.run, index: target.index });
-      else openValidation();
+      else openValidation(false);
       return { opened: target.opened };
     }
     if (validationOpen && !validationDetached) closeValidation();
@@ -1384,6 +1428,7 @@
       const tests = new Set(opened.checked.tests.map(([id]) => id));
       changeTest(setups.find(row => tests.has(row.test))?.test ?? opened.checked.tests[0]?.[0] ?? "");
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
+      targetPick = null;
       activeFile = "";
       others = {};
       revision++;
@@ -1736,7 +1781,7 @@
    * user's choices stay as they are); a lack of browser support is said to the chat, not by the
    * notice. Resolves to why nothing started, or "". */
   async function start(validate: boolean, test: string | null = null, supportChecked = false, chat: ChatRun | null = null): Promise<string> {
-    if (validate) openValidation();
+    if (validate) openValidation(!chat);
     if (!api || path === null) return "No project is open in Studio";
     if (running) return runMode === "validate" ? "A validation is already running in Studio: wait for it, or stop it" : "A load test is running in Studio";
     if (starting) return "Studio is starting a run";
@@ -2594,7 +2639,7 @@
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
     { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
-    ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
+    ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: () => openValidation() }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
@@ -2621,7 +2666,9 @@
   ]);
 
   function flagsShortcut(event: KeyboardEvent) {
-    if (!isFindShortcut(event) || openLocalFind(event) || !path) return;
+    // The floating validation panel's frame has the keys when it opens: its search takes Find.
+    const panel = event.target instanceof Element ? event.target.closest(".validation-panel")?.querySelector(".validation[data-local-find]") ?? null : null;
+    if (!isFindShortcut(event) || openLocalFind(event, panel) || !path) return;
     if (event.target instanceof Element && event.target.closest("dialog")) return;
     event.preventDefault();
     event.stopPropagation();
@@ -2762,7 +2809,7 @@
         <button class:on={view === "code"} onclick={() => (view = "code")} role="tab" aria-selected={view === "code"}>Code</button>
       </div>
       <div class="validation-actions">
-        <button onclick={openValidation} title="Open the validation window">Validate</button>
+        <button onclick={() => openValidation()} title="Open the validation window">Validate</button>
       </div>
     {/if}
     {#if path && running}
@@ -2808,7 +2855,7 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -2988,8 +3035,8 @@
   {/key}
 {/if}
 {#if validationOpen && !validationDetached && path}
-  <ValidationPanel onClose={closeValidation}>
-    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>
+  <ValidationPanel onClose={closeValidation} onFocus={preselectTarget}>
+    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel} search={searchValidation}>
       {#snippet controls()}
         <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
         <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). Validate reopens this window.">×</button>

@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { bodyFormat, layOutBody, prettyJson, type Laid } from './format-body';
-  import { BODY_PAGE, bodyPage, htmlPreview, looksBinary, responseViewFormat, type ResponseImage } from './response-view';
+  import { onDestroy } from 'svelte';
+  import { bodyFormat, layOutOffThread, type Laid } from './format-body';
+  import { htmlPreview, looksBinary, responseViewFormat, type ResponseImage } from './response-view';
+  import BodyView from './BodyView.svelte';
+  import { queryPattern, type SearchField, type SearchQuery } from './validation-search';
   import ResponseMenu from './ResponseMenu.svelte';
   import { bodySelection, menuHeadSelection, type ResponseActions, type ResponseSelection } from './response-actions';
   import { headerValue } from './recorded';
-  let { headers, body, label, actions, bodyTruncated = false, response = false, image, showHeaders = true }: {
+  let { headers, body, label, actions, bodyTruncated = false, response = false, image, showHeaders = true, find = null }: {
     headers: string | null; body: string | null | undefined; label: string;
     /** For a response: what right-clicking selected text offers (assertions, extractors). */
     actions?: ResponseActions;
@@ -13,19 +16,27 @@
     response?: boolean;
     showHeaders?: boolean;
     image?: ResponseImage | null;
+    /** A hit of the validation's search to show: in the headers or the body (`field`). */
+    find?: { query: SearchQuery; field: SearchField; seq: number } | null;
   } = $props();
   let formatted = $state<{ text: string; laid: Laid | null } | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
   // Binary data is megabytes of noise as text: it is shown only when asked for.
   let asText = $state(false);
   const hidden = $derived(!image && !!body && !asText && looksBinary(body));
   const format = $derived(!response && body && !hidden ? bodyFormat(body, headers ?? '') : null);
-  /** Lets the window paint (a busy label, the click itself) before long work on a large body. */
-  const settle = () => (body && body.length > BODY_PAGE ? new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done))) : Promise.resolve());
+  // Formatting runs in a worker: the raw body stays on screen, and the window goes on, until it is done.
+  let job: { cancel: () => void } | null = null;
+  onDestroy(() => job?.cancel());
+  function layOut(json: boolean) {
+    job?.cancel();
+    const started = layOutOffThread({ body: body ?? '', headers: headers ?? '', json });
+    job = started;
+    return started.result.finally(() => { if (job === started) job = null; });
+  }
   async function toggle() {
-    if (pretty) { pretty = false; page = 0; return; }
+    if (pretty) { pretty = false; return; }
     busy = true; error = '';
-    await settle();
-    try { formatted = await layOutBody(body ?? '', headers ?? ''); pretty = true; page = 0; }
+    try { formatted = await layOut(false); pretty = true; }
     catch { error = 'Cannot format this body. It may be incomplete or invalid; the original data is shown.'; }
     finally { busy = false; }
   }
@@ -41,20 +52,32 @@
   async function show(next: 'text' | 'html' | 'json') {
     if (next === 'json') {
       busy = true;
-      await settle();
-      try { json = prettyJson(body ?? ''); } catch { json = null; }
+      try { const laid = await layOut(true); json = laid.laid ?? { text: laid.text, pieces: [] }; } catch { json = null; }
       busy = false;
     } else json = null;
-    view = next; page = 0;
+    view = next;
   }
   const imageSrc = $derived(image?.base64 && /^image\/[a-z0-9.+-]+$/i.test(image.mimeType) ? `data:${image.mimeType};base64,${image.base64}` : null);
   const bodyText = $derived(json?.text ?? (pretty ? formatted?.text ?? '' : body || ''));
-  // A large body is on screen one part at a time, so opening it costs the same at any size.
-  let page = $state(0);
-  const part = $derived(bodyPage(bodyText, page));
   let copied = $state(false);
   function copyAll() { void navigator.clipboard?.writeText(bodyText).then(() => { copied = true; setTimeout(() => (copied = false), 1500); }).catch(() => {}); }
-  let headPre = $state<HTMLPreElement>(), bodyPre = $state<HTMLPreElement>();
+  let headPre = $state<HTMLPreElement>(), bodyView = $state<BodyView>();
+  const bodyFind = $derived(find ? { query: find.query, seq: find.seq, jump: find.field === 'requestBody' || find.field === 'responseBody' } : null);
+  // A hit in the headers: every hit marked there, and the headers in view.
+  $effect(() => {
+    const pre = headPre, wanted = find;
+    if (typeof Highlight === 'undefined' || !pre) return;
+    const ranges: Range[] = [];
+    const node = pre.firstChild;
+    if (wanted?.query.text && node instanceof Text) {
+      const re = queryPattern(wanted.query);
+      for (const m of node.data.matchAll(re)) { const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length); ranges.push(r); }
+    }
+    if (!ranges.length) return;
+    CSS.highlights.set('validation-search', new Highlight(...ranges));
+    if (wanted && /Headers$/.test(wanted.field)) pre.scrollIntoView({ block: 'nearest' });
+    return () => { CSS.highlights.delete('validation-search'); };
+  });
   let menu = $state<{ x: number; y: number; selection: ResponseSelection | { part: 'headerName'; name: string } | null; text: string; why?: string } | null>(null);
 
   /** The part of `range` inside `pre`, as offsets of `pre`'s text: a selection that starts
@@ -78,14 +101,14 @@
     const range = picked.getRangeAt(0);
     // The block right-clicked first, then the other one the selection reaches into.
     const target = event.target as Node | null;
-    const order = [headPre, bodyPre].filter((el): el is HTMLPreElement => !!el).sort((a) => (target && a.contains(target) ? -1 : 1));
-    let pre: HTMLPreElement | undefined, span: { start: number; end: number } | null = null;
-    for (const el of order) { span = within(el, range); if (span) { pre = el; break; } }
-    if (!pre || !span) return;
+    const head = headPre ? within(headPre, range) : null, inBody = bodyView?.offsetsOf(range) ?? null;
+    const inHead = !!head && (!inBody || (!!target && !!headPre?.contains(target)));
+    const span = inHead ? head : inBody;
+    if (!span) return;
     const { start, end } = span;
     let selection: ResponseSelection | { part: 'headerName'; name: string } | null = null;
     let text: string, why: string | undefined;
-    if (pre === headPre) {
+    if (inHead) {
       if (!headers?.trim()) return;
       text = headText.slice(start, end);
       selection = menuHeadSelection(headText, start, end);
@@ -94,8 +117,7 @@
       if (!selection) why = 'Select text within one header line to add an assertion or an extractor.';
     } else {
       if (!body) return;
-      // The block holds one part of the body: its offsets start at that part.
-      const from = part.from + start, to = part.from + end;
+      const from = start, to = end;
       text = bodyText.slice(from, to);
       // What the selection is in the body as received: checks and extractors work on that.
       selection = bodySelection(bodyText, body, json ?? (pretty ? formatted?.laid ?? null : null), from, to, contentType, bodyTruncated);
@@ -111,7 +133,9 @@
     <pre bind:this={headPre}>{headText || 'No headers captured.'}</pre>
   {/if}
   <div class="heading">
-    <h5>Body</h5>
+    <h5>Body{#if bodyText.length > 100_000} <span class="size">· {bodyText.length.toLocaleString()} characters</span>{/if}</h5>
+    <span class="tools">
+    {#if bodyText && !hidden && !image && !renderedHtml}<button class="ghost" onclick={copyAll} title="Copy the whole body">{copied ? 'Copied' : 'Copy all'}</button>{/if}
     {#if viewOption}
       {#if view === 'text'}
         <button class="ghost" disabled={busy} onclick={() => { if (viewOption) void show(viewOption); }}>{busy ? 'Formatting…' : viewOption === 'html' ? 'HTML View' : 'JSON View'}</button>
@@ -121,6 +145,7 @@
     {:else if format}
       <button class="ghost" disabled={busy} aria-pressed={pretty} onclick={toggle}>{busy ? 'Formatting…' : pretty ? 'Show raw' : 'Pretty print'}</button>
     {/if}
+    </span>
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if image}
@@ -138,17 +163,7 @@
     </div>
   {:else}
     {#if view === 'json' && !json}<p role="alert">This JSON could not be formatted.</p>{/if}
-    {#if part.pages > 1}
-      <div class="pager" role="group" aria-label="Parts of the body">
-        <span>Part {part.from / BODY_PAGE + 1} of {part.pages} · {bodyText.length.toLocaleString()} characters</span>
-        <button class="ghost" disabled={part.from === 0} onclick={() => (page = 0)}>First</button>
-        <button class="ghost" disabled={part.from === 0} onclick={() => (page = part.from / BODY_PAGE - 1)}>Previous</button>
-        <button class="ghost" disabled={part.from / BODY_PAGE + 1 >= part.pages} onclick={() => (page = part.from / BODY_PAGE + 1)}>Next</button>
-        <button class="ghost" disabled={part.from / BODY_PAGE + 1 >= part.pages} onclick={() => (page = part.pages - 1)}>Last</button>
-        <button class="ghost" onclick={copyAll} title="Copy the whole body, every part of it">{copied ? 'Copied' : 'Copy all'}</button>
-      </div>
-    {/if}
-    <pre class="body" bind:this={bodyPre}>{part.text || 'No body captured.'}</pre>
+    <BodyView bind:this={bodyView} text={bodyText} label={label.toLowerCase().replace(' data', ' body')} find={bodyFind} />
   {/if}
   {#if actions && !hidden}<p class="hint dim">Select text {image || renderedHtml ? 'in a header' : 'in a header or the body'} and right-click to add an assertion or an extractor.</p>{/if}
 </section>
@@ -158,13 +173,13 @@
   h5 { color:var(--dim); margin:8px 0; font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
   button { font-size:12px; }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 var(--mono); margin:0; padding:12px; border:1px solid var(--line); border-radius:6px; background:var(--bg); user-select:text; -webkit-user-select:text; }
-  .body { background:color-mix(in srgb,var(--accent) 4%,var(--bg)); }
+  .tools { display:flex; gap:4px; }
+  .size { text-transform:none; letter-spacing:0; font-weight:400; }
+  :global(::highlight(validation-search)) { background:#ffd373; color:#201600; }
   .image { display:block; max-width:100%; max-height:55vh; object-fit:contain; }
   iframe { display:block; width:100%; height:35vh; border:1px solid var(--line); border-radius:6px; background:white; }
   p { color:var(--warn); font-size:12px; }
   p.hint { color:var(--dim); font-size:11px; margin:6px 0 0; }
-  .binary, .pager { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--dim); font-size:12px; }
+  .binary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--dim); font-size:12px; }
   .binary { padding:12px; border:1px solid var(--line); border-radius:6px; background:var(--bg); justify-content:space-between; }
-  .pager { margin:0 0 6px; }
-  .pager span { margin-right:auto; }
 </style>

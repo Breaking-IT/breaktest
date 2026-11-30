@@ -1488,7 +1488,9 @@ mod typescript_import_tests {
         assert_eq!(imported.path, config.to_string_lossy());
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(
-            text.contains("import { shop } from \"./flows/shop\";") && text.contains("flow: shop,"),
+            // Imported, which makes it a flow of the project: no test is added for it.
+            text.contains("import { shop } from \"./flows/shop\";")
+                && !text.contains("flow: shop,"),
             "{text}"
         );
         assert!(dir.join("project/flows/shop.ts").is_file());
@@ -1568,7 +1570,9 @@ mod typescript_import_tests {
         );
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(
-            text.contains("defineProject") && text.contains("flow: api,"),
+            text.contains("defineProject")
+                && text.contains("import { api } from \"./flows/api\";")
+                && !text.contains("flow: api,"),
             "{text}"
         );
         assert!(bt_plan::typescript::prepare(&config).is_ok());

@@ -165,6 +165,19 @@ the latest 500 lines for its run. Load results also show **Dropped arrivals**, t
 scheduled iterations skipped because the test or open flow entry reached its `maxUsers` limit. JSON ticks and the
 final summary report this cumulative count as `droppedArrivals`.
 
+The validation window validates the flow you are on when it opens or comes to the front: the
+flow selected in the explorer (or the flow of a selected transaction or request), or in the code
+editor the flow the cursor is in. A target you pick in its dropdown stays until you go to another
+flow; with a test, a profile or nothing selected the target stays as it was.
+
+Find (⌘F) in the validation window searches its requests and responses: names, addresses,
+headers and whole bodies (case-insensitive unless **Aa** is on). It lists each result that
+matches with its number of hits and the text around the first; Enter, Shift+Enter and F3 step
+through them and open the request with its hits marked. A body is shown whole however large:
+only the lines in view are drawn, a long line is cut to the width of the view, **Copy all**
+copies it, and Find inside the body searches all of it. Pretty print and JSON View are made
+in the background while the body as received stays on screen.
+
 In the validation window, a browser flow's transactions show a **Screenshot** tab with the page as
 each ended (click it for full size; a failed one shows its error and URL), their requests show
 their resource type on the waterfall, which marks DOMContentLoaded and load (only requests that
@@ -196,9 +209,10 @@ entry without overwriting existing ones. Validation is bounded; load runs need `
 ## Recording and importing
 
 `bt import-har recording.har --out shop --host shop.example.com` writes the project folder `shop/`:
-`breaktest.config.ts` with the recording's profile and a test, and the flow `flows/recording.ts`.
+`breaktest.config.ts` with the recording's profile, importing the flow `flows/recording.ts`.
 Every import of a recording (HAR, curl, `bt record`, Studio) has this layout, and `--into <project>`
-adds the flow to an existing project the same way. Every
+adds the flow to an existing project the same way: imported in its configuration, no test. A
+flow needs no test to be checked and validated; add it to a test to run it under load. Every
 request gets an `id` and its recording is kept in `recorded/<id>.json` for comparison
 ([the store](docs/RECORDED-STORE.md)). Pauses between transactions follow the recording
 (`--delay as-recorded`) or are fixed, random or gaussian; with `--think-variables` they refer

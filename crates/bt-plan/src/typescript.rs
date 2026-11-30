@@ -218,6 +218,7 @@ pub fn prepare_cached(
     let mut builder = Builder {
         cache,
         root: root.clone(),
+        entry: entry.clone(),
         buffers,
         files: BTreeMap::new(),
         visiting: HashSet::new(),
@@ -289,6 +290,14 @@ impl Project {
             "const __btProvidedInputs = Object.freeze({});\n{}",
             serde_json::to_string(inputs).unwrap(),
             self.evaluation_script()
+        )
+    }
+    /// [`Self::evaluation_script_with_inputs`] that also gives every flow the project's modules
+    /// export, run by a test or not, as `<module>#<export>`: for checking and validating them.
+    pub fn evaluation_script_with_flows(&self, inputs: &BTreeMap<String, String>) -> String {
+        format!(
+            "const __btValidateFlows = true;\n{}",
+            self.evaluation_script_with_inputs(inputs)
         )
     }
     fn cached_bundle(&self, inputs: &Value) -> String {

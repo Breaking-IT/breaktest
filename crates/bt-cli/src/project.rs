@@ -11,13 +11,11 @@ pub fn load_for_execution(
     }
     let project = bt_plan::typescript::prepare(path)
         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
-    let script = project.evaluation_script_with_inputs(
-        &inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-    );
+    let inputs = inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let script = if validate_flows {
-        format!("const __btValidateFlows = true;\n{script}")
+        project.evaluation_script_with_flows(&inputs)
     } else {
-        script
+        project.evaluation_script_with_inputs(&inputs)
     };
     let json = bt_engine::evaluate_project(&script).map_err(|error| {
         vec![format!(
@@ -67,8 +65,9 @@ pub fn pack(
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
+        // Every flow of the project is packed, run by a test or not: the archive validates them.
         let json = bt_engine::evaluate_project(
-            &project.evaluation_script_with_inputs(&inputs.into_iter().collect()),
+            &project.evaluation_script_with_flows(&inputs.into_iter().collect()),
         )?;
         let output = options
             .output

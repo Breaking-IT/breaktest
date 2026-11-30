@@ -37,7 +37,7 @@ pub fn project(
     };
     let mut checked = project.static_loaded();
     checked.diagnostics.extend(orphaned_recordings(&project));
-    let evaluated = bt_engine::evaluate_project(&project.evaluation_script_with_inputs(inputs))
+    let evaluated = bt_engine::evaluate_project(&project.evaluation_script_with_flows(inputs))
         .map_err(|error| {
             let mut d = Diagnostic {
                 severity: Severity::Error,

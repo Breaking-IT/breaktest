@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub(super) struct Builder<'c> {
     pub(super) cache: Option<&'c mut ModuleCache>,
     pub(super) root: PathBuf,
+    /// The configuration: the modules it imports are part of the project, read or not.
+    pub(super) entry: PathBuf,
     pub(super) buffers: Buffers,
     pub(super) files: BTreeMap<String, ModuleSource>,
     pub(super) visiting: HashSet<PathBuf>,
@@ -223,6 +225,19 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+        // TypeScript drops an import whose bindings are not read; the configuration's imports
+        // stay, so a flow it imports belongs to the project without a test running it.
+        if path == self.entry {
+            let written: HashSet<String> = imports.iter().map(|(spec, _)| spec.clone()).collect();
+            for spec in value_imports(&path, &source) {
+                if written.contains(&spec) || self.find(&path, &spec).is_none() {
+                    continue;
+                }
+                let dependency = self.dependency(&path, &spec)?;
+                exports.push_str(&format!("require({});\n", q(&dependency)));
+                imports.push((spec, dependency));
+            }
+        }
         let lines = super::lines::wrapped_lines(&code, &edits, &map);
         let mut wrapped = code.clone();
         for (start, end, replacement) in edits.into_iter().rev() {
@@ -289,6 +304,17 @@ impl Builder<'_> {
                 ),
             ));
         }
+        let path = self.find(from, spec).ok_or_else(|| {
+            diagnostic(
+                from,
+                "ts-import",
+                format!("cannot resolve local import {spec:?}"),
+            )
+        })?;
+        self.module(&path)
+    }
+    /// The file a relative import `spec` of `from` names, if there is one.
+    fn find(&self, from: &Path, spec: &str) -> Option<PathBuf> {
         let base = crate::load::normalise(&from.parent().unwrap().join(spec));
         let mut candidates = vec![base.clone()];
         if !matches!(
@@ -305,16 +331,35 @@ impl Builder<'_> {
         if base.extension().is_some_and(|s| s == "js") {
             candidates.push(base.with_extension("ts"));
         }
-        let path = candidates
+        candidates
             .into_iter()
             .find(|p| self.buffers.contains_key(p) || crate::archive::is_file(p))
-            .ok_or_else(|| {
-                diagnostic(
-                    from,
-                    "ts-import",
-                    format!("cannot resolve local import {spec:?}"),
-                )
-            })?;
-        self.module(&path)
     }
+}
+
+/// The relative modules `source` imports values from, as written: not `import type`, and not an
+/// import of only `type` names.
+fn value_imports(path: &Path, source: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, super::source_type(path)).parse();
+    parsed
+        .program
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ImportDeclaration(d) if d.import_kind.is_value() => Some(d),
+            _ => None,
+        })
+        .filter(|d| {
+            d.specifiers.as_ref().is_none_or(|specifiers| {
+                specifiers.is_empty()
+                    || specifiers.iter().any(|s| match s {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => s.import_kind.is_value(),
+                        _ => true,
+                    })
+            })
+        })
+        .filter_map(|d| d.source.value.as_str().map(str::to_owned))
+        .filter(|spec| spec.starts_with("./") || spec.starts_with("../"))
+        .collect()
 }

@@ -233,6 +233,11 @@
   export function focus() {
     view?.focus();
   }
+  /** Where the cursor is, in the editor's positions (a line ending counts once); null before
+   * the editor is there. */
+  export function cursor(): number | null {
+    return view ? view.state.selection.main.head : null;
+  }
 
   /** Opens Find / Replace in the file in the editor. */
   export function find() {

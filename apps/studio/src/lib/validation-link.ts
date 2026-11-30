@@ -2,10 +2,11 @@
 // says what goes over it). In the desktop app these are Tauri events; in a plain browser, for
 // interface work, a BroadcastChannel between two tabs of the preview.
 
-import type { DetailsMessage, PickMessage, ReplyMessage, StateMessage, WireCommand } from "./validation-state.ts";
+import type { DetailsMessage, PickMessage, ReplyMessage, SearchMessage, StateMessage, WireCommand } from "./validation-state.ts";
 
-/** What the main window sends: the state, its answers to `edit` and `details`, and a result to select. */
-export type MainMessage = StateMessage | ReplyMessage | DetailsMessage | PickMessage;
+/** What the main window sends: the state, its answers to `edit`, `details` and `search`, and a
+ * result to select. */
+export type MainMessage = StateMessage | ReplyMessage | DetailsMessage | PickMessage | SearchMessage;
 
 const STATE_EVENT = "bt-validation-state";
 const COMMAND_EVENT = "bt-validation-command";

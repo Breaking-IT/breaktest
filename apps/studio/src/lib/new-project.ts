@@ -21,27 +21,16 @@ function flowExport(id: string): string {
 }
 
 /** A project as a recording import writes it, for the browser preview: `breaktest.config.ts`
- * that imports the flow module `flows/<id>.ts` and runs it in a test named after it. */
+ * that imports the flow module `flows/<id>.ts`, which makes it a flow of the project; no test. */
 export function importedProject(name: string, id: string): { config: string; flow: string } {
   const exported = flowExport(id);
-  const test = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(id) ? id : JSON.stringify(id);
   const config = `import { defineProject } from "breaktest";
 import { ${exported} } from "./flows/${id}";
 
 export default defineProject({
     name: ${JSON.stringify(name || "Recording")},
     profiles: { recorded: { default: true, http: { baseUrl: "http://localhost" } } },
-    tests: {
-        ${test}: {
-            duration: "1m",
-            flows: [
-                {
-                    flow: ${exported},
-                    loops: 1,
-                },
-            ],
-        },
-    },
+    tests: {},
 });
 `;
   const flow = `// Imported from the HAR recording.

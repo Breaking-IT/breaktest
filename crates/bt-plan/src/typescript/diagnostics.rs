@@ -2,7 +2,7 @@ use super::{MANIFEST, Project, bindings, diagnostic, scan_vars};
 use crate::{Diagnostic, Severity, load::Loaded};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
-use oxc_ast::ast::{Declaration, Expression, ObjectPropertyKind, Statement};
+use oxc_ast::ast::{Expression, ObjectPropertyKind};
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
@@ -400,7 +400,9 @@ impl Project {
                     out.push(Diagnostic {
                         severity: Severity::Warning,
                         code: "unimported-flow",
-                        message: "No module imports this flow module".into(),
+                        message: format!(
+                            "No module imports this flow module; import it in {MANIFEST} to make it a flow of the project"
+                        ),
                         file: path,
                         line,
                         column,
@@ -440,28 +442,6 @@ impl Project {
                         self.locate(&mut d);
                         out.push(d);
                     }
-                }
-            }
-            for m in self.files.iter().filter(|m| m.path != self.entry) {
-                for (name, at) in exported_flows(&m.source) {
-                    let id = format!("{}#{name}", m.path);
-                    if plan.tests.values().any(|t| {
-                        t.flows.iter().any(|w| w.flow == id)
-                            || t.setup.contains(&id)
-                            || t.teardown.contains(&id)
-                    }) {
-                        continue;
-                    }
-                    let (line, column) = position(&m.source, at);
-                    out.push(Diagnostic {
-                        severity: Severity::Info,
-                        code: "unused-flow",
-                        message: format!("Imported flow {name} is used by no test"),
-                        file: self.root.join(&m.path),
-                        line,
-                        column,
-                        path: String::new(),
-                    });
                 }
             }
         }
@@ -516,36 +496,4 @@ fn literal(expr: &Expression) -> Option<Value> {
         }
         _ => None,
     }
-}
-fn exported_flows(source: &str) -> Vec<(String, u32)> {
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-    let semantic = SemanticBuilder::new().build(&parsed.program);
-    let bindings = bindings::Bindings::discover(&parsed.program, semantic.semantic.scoping());
-    let mut result = Vec::new();
-    for statement in &parsed.program.body {
-        match statement {
-            Statement::ExportDefaultDeclaration(d) => {
-                if let Some(Expression::CallExpression(c)) = d.declaration.as_expression()
-                    && bindings.host(&c.callee, "flow")
-                {
-                    result.push(("default".into(), c.span.start));
-                }
-            }
-            Statement::ExportDeclaration(d) => {
-                if let Declaration::VariableDeclaration(v) = &d.declaration {
-                    for binding in &v.declarations {
-                        if let Some(Expression::CallExpression(c)) = &binding.init
-                            && bindings.host(&c.callee, "flow")
-                            && let Some(id) = binding.id.get_identifier_name()
-                        {
-                            result.push((id.to_string(), c.span.start));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    result
 }

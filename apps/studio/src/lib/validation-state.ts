@@ -16,6 +16,7 @@ export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
 import type { PageMetric } from "./page-metrics.ts";
 import { parseViewport } from "./browser-settings.ts";
+import type { SearchProgress, SearchQuery } from "./validation-search.ts";
 
 export type ValidationOptions = {
   /** Carry on after a failed request, or stop at the first one. */
@@ -424,6 +425,8 @@ export type ReplyMessage = { kind: "reply"; id: number; result: RequestEditResul
 export type DetailsMessage = { kind: "details"; run: number; index: number; sample: Sample | null };
 /** The result at `index` of run `run` is to be selected (the chat's `open`). */
 export type PickMessage = { kind: "pick"; run: number; index: number };
+/** What the search `id` of the detached window has found so far. */
+export type SearchMessage = { kind: "search"; id: number; progress: SearchProgress };
 
 /** What the validation view itself asks for, in the panel and in the detached window. */
 export type ViewCommand =
@@ -449,13 +452,19 @@ export type ValidationCommand =
   | { type: "hello"; client: string; have: number }
   /** The window is going away. */
   | { type: "bye" }
+  /** The window came to the front: the target follows the flow the user is on in the Studio
+   * window (validation-preselect.ts). */
+  | { type: "focus" }
   /** Back into the main window as its floating panel, with the request selected in `run`. */
   | { type: "attach"; pick: number; run: number }
   /** Change a request of the plan (add a check or an extractor, show it in the editor): the
    * plan is the main window's. The answer comes back as a `ReplyMessage` with this `id`. */
   | { type: "edit"; id: number; edit: RequestEdit }
   /** The whole result at this place of this run. The answer is a `DetailsMessage`. */
-  | { type: "details"; run: number; index: number };
+  | { type: "details"; run: number; index: number }
+  /** Search the results, which are whole only in the main window; null stops search `id`.
+   * The answers are `SearchMessage`s with this `id`. */
+  | { type: "search"; id: number; query: SearchQuery | null };
 /** A command on the wire says which session it belongs to: null before the window has one. */
 export type WireCommand = ValidationCommand & { session: number | null };
 
@@ -723,6 +732,34 @@ export function isPickMessage(value: unknown): value is PickMessage {
   return isObject(value) && value.kind === "pick" && Number.isInteger(value.run) && Number.isInteger(value.index);
 }
 
+export function isSearchMessage(value: unknown): value is SearchMessage {
+  return isObject(value) && value.kind === "search" && Number.isInteger(value.id) && isObject(value.progress) && Array.isArray(value.progress.matches) && typeof value.progress.done === "boolean";
+}
+
+/** The detached window's searches, run by the main window: one at a time, the answers of an
+ * earlier one dropped. */
+export class RemoteSearch {
+  private id = 0;
+  private current: ((progress: SearchProgress) => void) | null = null;
+  private send: (command: ValidationCommand) => void;
+  constructor(send: (command: ValidationCommand) => void) { this.send = send; }
+  /** Starts a search; the result stops it. */
+  start(query: SearchQuery, update: (progress: SearchProgress) => void): () => void {
+    const id = ++this.id;
+    this.current = update;
+    this.send({ type: "search", id, query });
+    return () => {
+      if (this.id !== id) return;
+      this.current = null;
+      this.send({ type: "search", id, query: null });
+    };
+  }
+  /** Takes an answer; one of a search that was stopped or replaced is dropped. */
+  take(message: SearchMessage) {
+    if (message.id === this.id) this.current?.(message.progress);
+  }
+}
+
 export function isDetailsMessage(value: unknown): value is DetailsMessage {
   return isObject(value) && value.kind === "details" && Number.isInteger(value.run) && Number.isInteger(value.index) && (value.sample === null || (isObject(value.sample) && typeof value.sample.name === "string"));
 }
@@ -763,7 +800,7 @@ export function isCommand(value: unknown): value is WireCommand {
   if (!isObject(value) || !(value.session === null || Number.isInteger(value.session))) return false;
   const place = (at: unknown) => Number.isInteger(at) && (at as number) >= 0;
   switch (value.type) {
-    case "bye": case "start": case "stop": case "pause": case "resume": return true;
+    case "bye": case "focus": case "start": case "stop": case "pause": case "resume": return true;
     case "hello": return typeof value.client === "string" && Number.isInteger(value.have);
     case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
@@ -772,6 +809,7 @@ export function isCommand(value: unknown): value is WireCommand {
     case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);
     case "edit": return Number.isInteger(value.id) && isObject(value.edit) && isObject(value.edit.target);
     case "details": return Number.isInteger(value.run) && place(value.index);
+    case "search": return Number.isInteger(value.id) && (value.query === null || (isObject(value.query) && typeof value.query.text === "string" && typeof value.query.caseSensitive === "boolean"));
     default: return false;
   }
 }
