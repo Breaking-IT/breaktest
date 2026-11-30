@@ -354,6 +354,13 @@ pub(crate) struct State {
     pub node_required: Option<String>,
 }
 
+/// A Chromium supplied by the platform (for example Alpine's musl build).
+pub(crate) fn chromium_executable() -> Option<PathBuf> {
+    std::env::var_os("BT_CHROMIUM_EXECUTABLE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 impl State {
     /// What the running bt would use: its bundled runtime and the browser folders of its
     /// environment.
@@ -494,6 +501,14 @@ impl State {
                     bt_engine::PLAYWRIGHT,
                     self.fix("")
                 ),
+            });
+        }
+        if let Some(path) = chromium_executable() {
+            return (!path.is_absolute() || !path.is_file()).then(|| {
+                format!(
+                    "BT_CHROMIUM_EXECUTABLE must name an absolute path to Chromium: {}",
+                    path.display()
+                )
             });
         }
         let missing = |name: &str| self.browser(name).is_none_or(|b| !b.installed);

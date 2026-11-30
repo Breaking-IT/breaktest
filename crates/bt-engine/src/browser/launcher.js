@@ -41,6 +41,7 @@ setInterval(() => {
   // Headless runs Playwright's default headless build, the headless shell; headed full Chromium.
   const launched = await chromium.launchServer({
     headless: !config.headed,
+    executablePath: process.env.BT_CHROMIUM_EXECUTABLE || undefined,
     host: config.host,
     port: config.port,
     args: config.args || [],

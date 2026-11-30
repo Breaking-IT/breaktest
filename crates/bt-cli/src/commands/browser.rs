@@ -216,6 +216,9 @@ fn install(
     if !headless_only {
         wanted.push(CHROMIUM);
     }
+    if install::chromium_executable().is_some() {
+        wanted.clear();
+    }
     let mut browsers = Vec::new();
     for name in wanted {
         let browser = state.browser(name);
@@ -271,6 +274,7 @@ fn install(
         "package": state.package_dir,
         "packageSource": state.package_source.map(Source::name),
         "browsersPath": layout.browsers(),
+        "chromiumExecutable": install::chromium_executable(),
         "node": {"path": node.path, "version": node.version, "source": node.source.name()},
         "browsers": state.browsers.iter().filter(|b| b.installed).map(|b| serde_json::json!({
             "name": b.name,
@@ -391,6 +395,7 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
                     "ignored": state.ignored,
                 },
                 "browsers": browsers,
+                "chromiumExecutable": install::chromium_executable(),
                 "node": match &node {
                     Ok(node) => serde_json::json!({"path": node.path, "version": node.version, "required": state.node_required, "source": node.source.name()}),
                     Err(error) => serde_json::json!({"error": error, "required": state.node_required}),
@@ -444,26 +449,33 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
         if let Some(ignored) = &state.ignored {
             println!("                  note: {ignored}");
         }
-        for (name, needed) in [(HEADLESS_SHELL, "headless runs"), (CHROMIUM, "--headed")] {
-            let line = match browser(name) {
-                Some(b) if b.installed => {
-                    format!(
-                        "{} (revision {})  {}{}",
-                        b.version.as_deref().unwrap_or("installed"),
+        if let Some(path) = install::chromium_executable() {
+            println!(
+                "Chromium          {} (BT_CHROMIUM_EXECUTABLE)",
+                path.display()
+            );
+        } else {
+            for (name, needed) in [(HEADLESS_SHELL, "headless runs"), (CHROMIUM, "--headed")] {
+                let line = match browser(name) {
+                    Some(b) if b.installed => {
+                        format!(
+                            "{} (revision {})  {}{}",
+                            b.version.as_deref().unwrap_or("installed"),
+                            b.revision,
+                            b.dir.display(),
+                            b.folder
+                                .map_or(String::new(), |f| format!(" ({})", f.label()))
+                        )
+                    }
+                    Some(b) => format!(
+                        "missing, needed for {needed}: revision {}, about {} MB (run `bt browser install`)",
                         b.revision,
-                        b.dir.display(),
-                        b.folder
-                            .map_or(String::new(), |f| format!(" ({})", f.label()))
-                    )
-                }
-                Some(b) => format!(
-                    "missing, needed for {needed}: revision {}, about {} MB (run `bt browser install`)",
-                    b.revision,
-                    install::browser_mb(name)
-                ),
-                None => format!("unknown, needed for {needed}"),
-            };
-            println!("{:<17} {line}", title(name));
+                        install::browser_mb(name)
+                    ),
+                    None => format!("unknown, needed for {needed}"),
+                };
+                println!("{:<17} {line}", title(name));
+            }
         }
         match &node {
             Ok(node) => println!(
