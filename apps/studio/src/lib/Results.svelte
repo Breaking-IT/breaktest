@@ -24,7 +24,7 @@
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
   import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
-  import { MARKS, phases } from "./result-timing";
+  import { ABORTED_TEXT, MARKS, phases } from "./result-timing";
   // The waterfall line of each timed page metric, for the inspector's legend.
   const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
   import { isScore, PAGE_METRICS, pageMetricOf, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
@@ -150,6 +150,8 @@
     (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
   }
   const timing = (value: number | null | undefined) => value == null ? "—" : ms(value);
+  // Why a browser response has no compressed size (`bodyOnWire` in browser-capture.js).
+  const UNKNOWN_ENCODED = "Chromium does not report the compressed size of an HTTP/2 or HTTP/3 response while the flow's block patterns intercept requests, and this response has no Content-Length";
   const bytes = (value: number | null) => value == null ? "Unavailable" : `${value.toLocaleString()} B`;
   const tlsLabel = (value: string | null) => value?.replace("TLSv1_", "TLS 1.") ?? "None";
 
@@ -568,7 +570,7 @@
                   </tbody></table>
                   <p class="timing-note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
                 {/if}
-                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
+                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.aborted}<tr title={ABORTED_TEXT}><th scope="row">Status</th><td class="aborted">Aborted after its response · its body may be incomplete</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -582,7 +584,7 @@
                 <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
                 <tr title="Includes request preparation, before scripts, resolver initialization, pool lookup and response decoding. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
                 <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {detail.resourceType ? destinationText(detail, stats.destination) : stats.destination ?? "Unavailable"}</td></tr>
-                <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
+                <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{#if stats.encodedBytes === null}<span title={UNKNOWN_ENCODED}>Unknown</span>{:else}{bytes(stats.encodedBytes)}{/if} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.encodedBytes !== null && stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
                 <tr><th scope="row">TLS version</th><td>{tlsLabel(stats.tlsVersion)}</td></tr>
               </tbody></table>
                 {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
@@ -899,4 +901,5 @@
     .split { flex-direction:column; }
     .split > .split-divider { width:auto; height:6px; cursor:row-resize; }
   }
+  .response-stats td.aborted { color: var(--warn); }
 </style>

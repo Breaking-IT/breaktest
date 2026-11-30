@@ -409,7 +409,8 @@ fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
             );
             assert!(second.connection.ssl_ms.is_none());
             assert!(second.connection.connection_ms.is_none());
-            assert_eq!(first.decoded_bytes, Some(first.encoded_bytes));
+            assert_eq!(first.decoded_bytes, first.encoded_bytes);
+            assert!(first.encoded_bytes.is_some());
             assert!(first.compression.is_none());
         }
     });

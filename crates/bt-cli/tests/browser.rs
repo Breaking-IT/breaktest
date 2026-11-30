@@ -4175,3 +4175,49 @@ const SCHEMA_BR: &[u8] = &[
     27, 38, 0, 248, 29, 9, 118, 236, 132, 27, 199, 224, 78, 45, 178, 181, 215, 183, 194, 196, 82,
     135, 165, 11, 54, 224, 68, 36, 44, 217, 238, 7, 58, 216, 68, 24, 204, 19, 84, 234, 4, 235, 3,
 ];
+
+/// A fetch the page aborts after its response arrived: the validation shows it as aborted
+/// (not failed), with the body bytes that came counted in what it received.
+#[test]
+fn a_fetch_the_page_aborts_after_its_response_is_shown_as_aborted() {
+    if !browser_installed("a_fetch_the_page_aborts_after_its_response_is_shown_as_aborted") {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/aborts" => html(
+            "<script>const c = new AbortController();\
+             fetch('/partial', {signal: c.signal}).then(async r => { await r.body.getReader().read(); c.abort(); document.title = 'aborted'; }).catch(() => {});</script>",
+        ),
+        // A chunked body whose last chunk never comes: the page has to abort it.
+        "/partial" => Response::ok(format!("bb8\r\n{}\r\n", "x".repeat(3000)))
+            .header("Content-Type", "application/json")
+            .header("Transfer-Encoding", "chunked"),
+        _ => html("x"),
+    });
+    let dir = TestDir::new("browser-aborted");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', async () => { await page.goto('/aborts'); await page.waitForFunction(() => document.title === 'aborted'); });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let partial = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "GET /partial")
+        .unwrap_or_else(|| panic!("no GET /partial: {}", describe(&output)));
+    assert_eq!(partial["aborted"], true, "{partial:#}");
+    assert_eq!(partial["ok"], true, "{partial:#}");
+    assert!(partial["error"].is_null(), "{partial:#}");
+    // Headers and the 3000-byte chunk that came, not the headers alone.
+    let received = partial["received"].as_u64().unwrap();
+    assert!(received > 3000, "{partial:#}");
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "sample" && e["name"] == "GET /aborts")
+            .all(|e| e["aborted"].is_null())
+    );
+}

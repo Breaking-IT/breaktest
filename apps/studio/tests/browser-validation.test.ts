@@ -136,6 +136,9 @@ test('the detached window gets each row with its size, and draws the size column
   assert.equal(sizeText(row.received), '1.0 kB');
   assert.equal(sizeTitle(row.received, row.responseStats?.decodedBytes), sizeTitle(full.received, full.responseStats?.decodedBytes));
   assert.equal(sizeTitle(row.received, row.responseStats?.decodedBytes), `Received ${(1024).toLocaleString()} B (headers and body as transferred) · body ${(4096).toLocaleString()} B decoded`);
+  // An aborted request stays marked in the detached window's copy; others carry no mark.
+  assert.equal(row.aborted, undefined);
+  assert.equal(lightSample({ ...full, aborted: true }).aborted, true);
   // A row without a size (an older window's copy) is drawn, not thrown on.
   assert.equal(sizeTitle(undefined, undefined), 'Size not known');
   assert.equal(sizeText(undefined as unknown as number), '—');
