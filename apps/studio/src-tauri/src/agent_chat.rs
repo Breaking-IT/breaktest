@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -93,6 +93,13 @@ pub(super) struct Chat {
     /// interim messages with the tool calls between them.
     step: u64,
     streaming_id: String,
+    /// The running turn's input, for a CLI that reads messages while it works (`streams_input`).
+    /// Closed once the agent answered every message, so the CLI exits and the turn ends.
+    input: Option<ChildStdin>,
+    /// Messages written to `input` this turn (the first is the turn's own), and how many of them
+    /// the CLI took in so far (it replays each one as it reads it).
+    sent: usize,
+    read: usize,
     undo: BTreeMap<String, edits::Changes>,
     last_saved: Option<Instant>,
     storage_error: Option<String>,
@@ -143,6 +150,60 @@ impl Chat {
         self.order.clear();
         self.step = 0;
         self.streaming_id.clear();
+        self.input = None;
+        self.sent = 0;
+        self.read = 0;
+    }
+    /// Gives the running turn's CLI its input, writing the turn's first message to it.
+    fn open_input(&mut self, mut input: ChildStdin, first: &str) -> std::io::Result<()> {
+        input.write_all(input_message(first).as_bytes())?;
+        input.flush()?;
+        self.input = Some(input);
+        self.sent = 1;
+        Ok(())
+    }
+    /// Sends `text` into the running turn. False when it cannot take a message now (the CLI
+    /// does not read input, or has answered everything and is ending), so the chat queues it.
+    fn follow_up(&mut self, text: &str) -> bool {
+        if self.turns.last().is_none_or(|t| t["status"] != "running") {
+            return false;
+        }
+        let Some(input) = self.input.as_mut() else {
+            return false;
+        };
+        if input
+            .write_all(input_message(text).as_bytes())
+            .and_then(|()| input.flush())
+            .is_err()
+        {
+            self.input = None;
+            return false;
+        }
+        self.sent += 1;
+        if let Some(turn) = self.turns.last_mut() {
+            if !turn["followUps"].is_array() {
+                turn["followUps"] = json!([]);
+            }
+            turn["followUps"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"text": text}));
+        }
+        true
+    }
+    /// The CLI took in the next message: a follow-up gets its place among the turn's steps.
+    fn replayed(&mut self) {
+        self.read += 1;
+        if self.read >= 2 {
+            let step = self.next_step();
+            if let Some(message) = self
+                .turns
+                .last_mut()
+                .and_then(|t| t["followUps"].get_mut(self.read - 2))
+            {
+                message["step"] = json!(step);
+            }
+        }
     }
     fn next_step(&mut self) -> u64 {
         self.step += 1;
@@ -159,6 +220,7 @@ impl Chat {
     pub(super) fn stop(&mut self) {
         if let Some(child) = &self.child {
             terminate(&mut child.lock().unwrap());
+            self.input = None;
             if let Some(turn) = self.turns.last_mut() {
                 turn["status"] = json!("stopped");
             }
@@ -338,6 +400,7 @@ impl Chat {
                     }
                 }
             }
+            "user" if v["isReplay"] == true => self.replayed(),
             "user" => {
                 if let Some(content) = v["message"]["content"].as_array() {
                     for c in content {
@@ -373,6 +436,11 @@ impl Chat {
                 {
                     self.block("reply", reply, false);
                 }
+                // A message sent after the agent began its answer is read as the next round of
+                // the same turn; once it answered everything, closing its input ends the CLI.
+                if self.read >= self.sent {
+                    self.input = None;
+                }
             }
             "error" | "turn.failed" => self.failure(
                 v["message"]
@@ -383,6 +451,18 @@ impl Chat {
             _ => {}
         }
     }
+}
+/// Whether the CLI takes its messages on stdin and reads more of them while a turn runs.
+fn streams_input(agent: &str) -> bool {
+    crate::agents::find(agent).is_some_and(|a| a.follow_up)
+}
+/// One user message as Claude Code's `--input-format stream-json` reads it.
+fn input_message(text: &str) -> String {
+    let mut line =
+        json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]}})
+            .to_string();
+    line.push('\n');
+    line
 }
 fn limited(text: &str, max: usize) -> String {
     let mut end = text.len().min(max);
@@ -592,6 +672,9 @@ fn arguments(
         ],
         "claude" => vec![
             "-p".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--replay-user-messages".into(),
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
@@ -788,6 +871,33 @@ fn screenshot_file(folder: &Path, encoded: &str) -> Result<tempfile::NamedTempFi
     Ok(file)
 }
 
+/// Sends a message into the running turn, for a CLI that reads messages while it works. False
+/// when the turn cannot take it (no turn runs, the CLI reads no input, or it is ending): the
+/// chat then queues it as the next turn.
+#[tauri::command]
+pub fn agent_follow_up(
+    app: AppHandle,
+    state: State<Bridge>,
+    path: String,
+    agent: String,
+    prompt: String,
+) -> Result<bool, String> {
+    if prompt.trim().is_empty() || prompt.len() > 32768 {
+        return Err("Enter a message of at most 32 KiB".into());
+    }
+    let mut inner = state.0.lock().unwrap();
+    let Some(chat) = inner.chats.get_mut(&key(&path, &agent)) else {
+        return Ok(false);
+    };
+    if !chat.active() || !chat.follow_up(&prompt) {
+        return Ok(false);
+    }
+    chat.checkpoint(true);
+    let view = chat.view();
+    drop(inner);
+    let _ = app.emit("bt-agent-chat", view);
+    Ok(true)
+}
 #[tauri::command]
 pub fn agent_stop(state: State<Bridge>, path: String, agent: String) -> Result<(), String> {
     if let Some(chat) = state.0.lock().unwrap().chats.get_mut(&key(&path, &agent)) {
@@ -915,7 +1025,7 @@ pub fn agent_send(
     if let Some(file) = &screenshot {
         attach_screenshot(&agent, file.path(), &mut args, &mut instruction);
     }
-    let mut command = turn_command(
+    let (mut command, first_message) = turn_command(
         &executable,
         &agent,
         &engine,
@@ -924,10 +1034,7 @@ pub fn agent_send(
         args,
         instruction,
     );
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -939,6 +1046,7 @@ pub fn agent_send(
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
+    let input = child.stdin.take();
     let child = Arc::new(Mutex::new(child));
     let chat = inner.chats.entry(id.clone()).or_insert_with(|| Chat {
         path: path.clone(),
@@ -963,6 +1071,12 @@ pub fn agent_send(
     chat.turns.push(json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"screenshot":screenshot.is_some(),"text":"","activity":[],"error":null,"status":"running","startedAt":chrono::Utc::now().timestamp_millis()}));
     if restarted && let Some(turn) = chat.turns.last_mut() {
         turn["activity"] = json!([{"id":"new-session","label":"The earlier conversation was for another folder, so a new OpenCode session was started.","status":"completed"}]);
+    }
+    if let (Some(input), Some(message)) = (input, &first_message)
+        && let Err(e) = chat.open_input(input, message)
+    {
+        // The CLI exited at once; its diagnostic follows when the turn ends.
+        chat.failure(&format!("The message could not be sent to the CLI: {e}"));
     }
     chat.checkpoint(true);
     if let Some(error) = chat.storage_error.clone() {
@@ -1063,6 +1177,7 @@ pub fn agent_send(
         let mut inner = shared.0.lock().unwrap();
         if let Some(chat) = inner.chats.get_mut(&id) {
             chat.child = None;
+            chat.input = None;
             chat.ended();
             if let Some(info) = &reported {
                 chat.model_info(info);
@@ -1105,7 +1220,9 @@ pub fn agent_send(
     Ok(initial)
 }
 /// The process of one turn: the arguments, the message, the permission environment, and the
-/// project folder as the working directory (the workspace the CLIs confine edits to).
+/// project folder as the working directory (the workspace the CLIs confine edits to). A CLI that
+/// streams its input reads the message from stdin instead: it is returned, to be written with
+/// `Chat::open_input`, and stdin is piped; every other CLI gets no stdin.
 fn turn_command(
     executable: &Path,
     agent: &str,
@@ -1114,20 +1231,28 @@ fn turn_command(
     plan: &Path,
     args: Vec<String>,
     instruction: String,
-) -> Command {
+) -> (Command, Option<String>) {
     let mut command = crate::agents::command(executable);
+    command.args(args);
+    let input = if streams_input(agent) {
+        command.stdin(Stdio::piped());
+        Some(instruction)
+    } else {
+        command
+            .arg(match agent {
+                "antigravity" | "copilot" => "-p",
+                _ => "--",
+            })
+            .arg(instruction)
+            .stdin(Stdio::null());
+        None
+    };
     command
-        .args(args)
-        .arg(match agent {
-            "antigravity" | "copilot" => "-p",
-            _ => "--",
-        })
-        .arg(instruction)
         .envs(environment(agent, engine, root, plan))
         // OpenCode 2 takes its project from PWD, not the real working directory.
         .env("PWD", root)
         .current_dir(root);
-    command
+    (command, input)
 }
 /// What the agent is told for one turn: the user's message, then how to work on this project.
 fn instruction(
@@ -1216,7 +1341,7 @@ mod tests {
                 .unwrap();
                 let mut prompt = "inspect".to_string();
                 attach_screenshot(agent, Path::new("/shot.png"), &mut args, &mut prompt);
-                let command = turn_command(
+                let (command, _) = turn_command(
                     engine,
                     agent,
                     engine,
@@ -1456,7 +1581,7 @@ mod tests {
         let expected: [(&str, Vec<String>, &[&str]); 7] = [
             ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "-c", "model_reasoning_effort=\"low\"", "-c"].map(String::from).into_iter()
                 .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
-            ("claude", ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
+            ("claude", ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
                 .chain([format!(r#"{{"mcpServers":{{"breaktest":{{"command":"/opt/bt","args":{mcp}}}}}}}"#)])
                 .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "Bash(/opt/bt import-k6 *)", "Bash(/opt/bt import-playwright *)", "--permission-mode", "dontAsk"].map(String::from)).collect(), &["--resume", "s-1"]),
             ("pi", ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(), &["--session", "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b"]),
@@ -1520,8 +1645,9 @@ mod tests {
                     "{agent}: {line:?}"
                 );
             }
-            // The project folder is the working directory, and the message follows the arguments.
-            let command = turn_command(
+            // The project folder is the working directory, and the message follows the arguments
+            // (Claude Code reads it from stdin, as stream-json, to take more while it works).
+            let (command, input) = turn_command(
                 Path::new("/bin/agent"),
                 agent,
                 Path::new("/opt/bt"),
@@ -1543,9 +1669,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [
                     fresh.iter().map(String::as_str).collect(),
-                    vec![separator, "Fix it"]
+                    if agent == "claude" {
+                        vec![]
+                    } else {
+                        vec![separator, "Fix it"]
+                    }
                 ]
                 .concat(),
+                "{agent}"
+            );
+            assert_eq!(
+                input.as_deref(),
+                (agent == "claude").then_some("Fix it"),
                 "{agent}"
             );
             assert_eq!(
@@ -1861,5 +1996,87 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         c.ended();
         assert_eq!(c.turns[0]["endedAt"], first);
+    }
+    /// `cat` stands in for Claude Code: what is written to its input comes back on its output.
+    fn echoing_chat() -> (Chat, Child) {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut c = chat();
+        c.agent = "claude".into();
+        c.open_input(child.stdin.take().unwrap(), "First").unwrap();
+        (c, child)
+    }
+    fn replay(c: &mut Chat, text: &str) {
+        c.event(&json!({"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":text}]}}));
+    }
+    #[test]
+    fn a_message_sent_while_claude_works_joins_the_turn_where_it_reads_it() {
+        let (mut c, child) = echoing_chat();
+        replay(&mut c, "First");
+        c.event(&json!({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t1","name":"Bash"}]}}));
+        assert!(c.follow_up("Also check the cart"));
+        assert_eq!(
+            c.turns[0]["followUps"],
+            json!([{"text":"Also check the cart"}])
+        );
+        // Read after the tool call: it takes the next step.
+        replay(&mut c, "Also check the cart");
+        assert_eq!(c.turns[0]["followUps"][0]["step"], 3);
+        c.event(&json!({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Done, cart too"}]}}));
+        assert_eq!(c.turns[0]["parts"][1]["step"], 4);
+        // Everything read and answered: the input closes, so the CLI exits and the turn ends.
+        c.event(&json!({"type":"result","result":"Done, cart too","session_id":"s"}));
+        assert!(c.input.is_none());
+        assert!(
+            !c.follow_up("Too late"),
+            "a turn that is ending queues the message"
+        );
+        let output = child.wait_with_output().unwrap();
+        let lines: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"First"}]}}),
+                json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Also check the cart"}]}})
+            ]
+        );
+    }
+    #[test]
+    fn a_message_sent_during_the_answer_keeps_the_turn_open_for_another_round() {
+        let (mut c, mut child) = echoing_chat();
+        replay(&mut c, "First");
+        assert!(c.follow_up("And PINEAPPLE"));
+        // Claude finishes the answer it was writing before it reads the message.
+        c.event(&json!({"type":"result","result":"A story","session_id":"s"}));
+        assert!(
+            c.input.is_some(),
+            "the unread message still needs its answer"
+        );
+        replay(&mut c, "And PINEAPPLE");
+        c.event(&json!({"type":"result","result":"PINEAPPLE","session_id":"s"}));
+        assert!(c.input.is_none());
+        assert!(c.turns[0]["followUps"][0]["step"].is_u64());
+        child.wait().unwrap();
+    }
+    #[test]
+    fn only_a_running_turn_with_input_takes_a_message() {
+        let mut c = chat();
+        assert!(
+            !c.follow_up("No input"),
+            "a CLI that reads no input queues it"
+        );
+        let (mut c, mut child) = echoing_chat();
+        c.turns[0]["status"] = json!("completed");
+        assert!(!c.follow_up("Finished"));
+        assert!(c.turns[0]["followUps"].is_null());
+        c.input = None;
+        child.wait().unwrap();
     }
 }

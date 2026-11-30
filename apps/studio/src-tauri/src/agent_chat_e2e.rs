@@ -105,12 +105,12 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",
         instruction(agent, prompt, &path, root, &context, &engine)
     );
-    let mut command = turn_command(&executable, agent, &engine, root, config, args, instruction);
+    let (mut command, first_message) =
+        turn_command(&executable, agent, &engine, root, config, args, instruction);
     // Studio is not itself inside an agent session; a nested Claude Code refuses to start.
     command
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     chat.turns.push(
@@ -120,6 +120,10 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     let mut child = command.spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
+    if let Some(message) = &first_message {
+        chat.open_input(child.stdin.take().unwrap(), message)
+            .unwrap();
+    }
     let stderr = std::thread::spawn(move || diagnostic_tail(stderr));
     let child = Arc::new(Mutex::new(child));
     let watchdog = {

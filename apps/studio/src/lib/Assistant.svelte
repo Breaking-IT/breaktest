@@ -10,7 +10,10 @@
   import Dropdown from './Dropdown.svelte';
   import {emptyChat, type ChatActivity, type ChatState} from './agent-chat';
   import {MARK_SIGN, toolFold, toolMark, turnLayout, turnTime} from './chat-turn';
-  import {CHAT_DEMO, playChatDemo} from './mock-chat';
+  import {CHAT_DEMO, playChatDemo, type ChatDemo} from './mock-chat';
+  import {batchPrompt, delivery, draftAfterStop, editQueued, nextBatch, queueStatus, removeQueued, unreadFollowUps, type QueuedMessage} from './chat-queue';
+  // Whether the agent's CLI reads messages while it works (agents.json `followUp`).
+  const takesFollowUps = (id:string) => !!(catalog.find(a => a.id === id) as {followUp?:boolean}|undefined)?.followUp;
   import {backend} from './backend';
   import {catalogHint, choiceArguments, effortOptions, modelOptions, OTHER, readChoice, REFRESH, storeChoice, validModel, type ModelCatalog, type ModelChoice} from './chat-model';
   let {path, defaultAgent, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
@@ -73,17 +76,27 @@
   let generation=0;
   let loading=$state(false);
   let restored:Promise<void>=Promise.resolve();
+  let demo:ChatDemo|null=null;
+  // Messages written while the agent works, per chat (plan and agent) so another plan's chat
+  // keeps its own; `held` after sending them failed, until the user sends them.
+  let queues=$state<Record<string,QueuedMessage[]>>({}), held=$state<Record<string,boolean>>({});
+  let queueId=0, editing=$state(''), editText=$state('');
+  const chatKey=$derived(`${path}\n${agent}`);
+  const queue=$derived(queues[chatKey] ?? []);
+  const busy=$derived(chat.running || sending);
+  const queued=$derived(queueStatus({queued:queue.length, busy, held:!!held[chatKey], last:chat.turns.at(-1)?.status}));
+  const mode=$derived(delivery({busy, followUp:takesFollowUps(agent), queued:queue.length, screenshot:!!screenshot}));
   $effect(()=>{
     const preferred=defaultAgent;
-    // A preference change can wait for a turn or a draft in the current chat.
-    if(preferred===appliedDefault || chat.running || sending || screenshot || draft.trim())return;
+    // A preference change can wait for a turn, a draft or a queue in the current chat.
+    if(preferred===appliedDefault || chat.running || sending || screenshot || draft.trim() || queue.length)return;
     appliedDefault=preferred;
     agent=agents.length && !agents.includes(preferred) ? agents[0] : preferred;
   });
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
     chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';screenshot=null;loading=!preview;
-    if(preview && CHAT_DEMO)playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation);
+    demo=preview && CHAT_DEMO ? playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation) : null;
     if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation && !chat.turns.length)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
@@ -113,23 +126,71 @@
     if(path!==project || agent!==chosen || round!==generation)return;
     if(preview){error='Open the desktop app to translate imported scripts.';return;}
     if(chat.running||sending){error='Wait for the current chat turn to finish, then retry Translate all.';return;}
-    await send(message, true);
+    await send(message, null, false);
   }
-  async function send(message=draft, preserveDraft=false){
-    const attachment=preserveDraft ? null : screenshot;
-    if((!message.trim() && !attachment)||loading||sending||chat.running||preview)return;
+  /** The composer's message: a turn of its own when the agent is idle; while it works, into the
+   * running turn where the CLI reads messages then, else into the queue. */
+  async function submit(){
+    const text=draft, attachment=screenshot;
+    if((!text.trim() && !attachment)||loading||(preview && !demo)||!agents.length)return;
+    if(mode==='send'){await send(text, attachment, true);return;}
+    draft='';screenshot=null;follow=true;error='';
+    if(mode==='turn' && await followUp(text))return;
+    const key=chatKey;
+    queues[key]=[...(queues[key] ?? []), {id:`queued-${++queueId}`, text, screenshot:attachment}];
+  }
+  async function followUp(text:string):Promise<boolean>{
+    if(preview)return demo?.followUp(text) ?? false;
+    try{return await invoke<boolean>('agent_follow_up',{path,agent,prompt:text});}catch(e){error=String(e);return false;}
+  }
+  /** Starts a turn; false when it did not start (the error says why). */
+  async function send(message:string, attachment:File|null, clearDraft:boolean):Promise<boolean>{
+    if((!message.trim() && !attachment)||loading||sending||chat.running)return false;
+    if(preview){
+      if(!demo)return false;
+      demo.send(message);
+      if(clearDraft){draft='';screenshot=null;}
+      return true;
+    }
     const currentPath=path,currentAgent=agent,round=generation,chosen=choiceArguments(choice);
     sending=true;error='';follow=true;
     try{
       await sync();
-      if(round!==generation)return;
+      if(round!==generation)return false;
       const image=attachment ? await imageData(attachment) : null;
-      if(round!==generation)return;
+      if(round!==generation)return false;
       const state=await invoke<ChatState>('agent_send',{path:currentPath,agent:currentAgent,prompt:message,newChat:fresh,image,...chosen});
-      if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;if(!preserveDraft){draft='';screenshot=null;}fresh=false;}
-    }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
+      if(round!==generation)return false;
+      if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;
+      if(clearDraft){draft='';screenshot=null;}
+      fresh=false;
+      return true;
+    }catch(e){if(round===generation)error=String(e);return false;}finally{sending=false;}
   }
-  async function stop(){try{await invoke('agent_stop',{path,agent});}catch(e){error=String(e);}}
+  /** Sends the queue's next messages together as one turn; held again if that fails. */
+  async function sendQueued(){
+    const key=chatKey;
+    const {batch,rest}=nextBatch(queues[key] ?? []);
+    if(!batch.length)return;
+    queues[key]=rest;held[key]=false;
+    if(!await send(batchPrompt(batch), batch.find(m=>m.screenshot)?.screenshot ?? null, false)){
+      queues[key]=[...batch, ...(queues[key] ?? [])];held[key]=true;
+    }
+  }
+  // Once the turn completed, the queue goes out on its own; after a failed or stopped turn it
+  // waits for Send now, and it never goes out while one of its messages is being edited.
+  $effect(()=>{if(queued==='ready' && !loading && !editing)untrack(()=>void sendQueued());});
+  /** Stop ends the turn and returns what the agent has not read (messages sent into the turn and
+   * the queue) to the message box, so nothing is sent or lost without the user seeing it. */
+  async function stop(){
+    const key=chatKey, waiting=queues[key] ?? [];
+    draft=draftAfterStop(unreadFollowUps(chat.turns.at(-1)), waiting, draft);
+    screenshot=screenshot ?? waiting.find(m=>m.screenshot)?.screenshot ?? null;
+    queues[key]=[];editing='';
+    if(preview){demo?.stop();return;}
+    try{await invoke('agent_stop',{path,agent});}catch(e){error=String(e);}
+  }
+  function saveEdit(id:string){const key=chatKey;queues[key]=editQueued(queues[key] ?? [], id, editText);editing='';}
   async function reset(){
     if(chat.running||sending)return;
     const round=++generation; sending=true; loading=false; error='';
@@ -168,6 +229,7 @@
         {#if layout.steps.length}<ol class="steps" aria-label="Progress">
           {#each layout.steps as step, index (step.step + step.kind)}
             {#if step.kind==='message'}<li class="step note"><ChatMarkdown text={step.text} /></li>
+            {:else if step.kind==='asked'}<li class="step asked" aria-label="Your message, read by {label(agent)}"><span class="who">You</span><div class="bubble">{step.text}</div></li>
             {:else}
               {@const fold=toolFold(step.items, turn.status==='running' && index===layout.steps.length-1)}
               <li class="step tools">
@@ -178,6 +240,7 @@
           {/each}
         </ol>{/if}
         {#if layout.reply}<div class="reply"><ChatMarkdown text={layout.reply} /></div>{/if}
+        {#each layout.sent as text, i (i)}<div class="user sent"><span class="who">You · {turn.status==='running' ? `sent, ${label(agent)} reads it at its next step` : 'not read before the turn ended'}</span><div class="bubble">{text}</div></div>{/each}
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}
         {#if turn.files?.length || turn.editError || turn.error || (turn.status==='stopped' && !time)}<div class="outcome">
         {#if turn.files?.length}
@@ -191,20 +254,33 @@
         </div>{/if}
       </article>
     {/each}
+    {#if queue.length}<section class="queue" aria-label="Queued messages">
+      <div class="queue-head"><span>{queued==='paused' ? 'Queued · held because the last turn did not complete' : queued==='waiting' && chat.running ? `Queued · sent as the next turn when ${label(agent)} finishes` : 'Queued · sending…'}</span>{#if queued==='paused'}<button class="ghost" onclick={sendQueued} disabled={busy || !!editing}>Send now</button>{/if}</div>
+      {#each queue as item (item.id)}
+        <article class="user queued" aria-label="Queued message"><span class="who">You · queued</span>
+          {#if editing===item.id}<div class="bubble editor"><textarea aria-label="Edit queued message" rows="3" bind:value={editText} {@attach el=>{el.focus();el.setSelectionRange(el.value.length,el.value.length);}} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();saveEdit(item.id);}if(e.key==='Escape')editing='';e.stopPropagation();}}></textarea><div class="queued-actions"><button onclick={()=>saveEdit(item.id)}>Save</button><button class="ghost" onclick={()=>editing=''}>Cancel</button></div></div>
+          {:else}<div class="bubble">{item.text}{#if item.screenshot}<small class="hint attached">Screenshot attached</small>{/if}</div>
+            <div class="queued-actions"><button class="ghost" onclick={()=>{editing=item.id;editText=item.text;}}>Edit</button><button class="ghost" onclick={()=>{const key=chatKey;queues[key]=removeQueued(queues[key] ?? [], item.id);}}>Remove</button></div>{/if}
+        </article>
+      {/each}
+      {#if chat.running}<p class="hint queue-note">Stop returns queued messages to the message box instead of sending them.</p>{/if}
+    </section>{/if}
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
-  <form onsubmit={e=>{e.preventDefault();void send();}}>
+  <form onsubmit={e=>{e.preventDefault();void submit();}}>
     {#if previewUrl}<div class="attachment"><img src={previewUrl} alt="Pasted screenshot"/><button type="button" disabled={sending} onclick={()=>screenshot=null}>Remove screenshot</button></div>{/if}
-    <textarea onpaste={paste} aria-label="Message" placeholder="Message about this plan or paste a screenshot…" rows="3" bind:value={draft} disabled={sending||preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
-    <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||(!draft.trim()&&!screenshot)||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
+    <textarea onpaste={paste} aria-label="Message" placeholder="Message about this plan or paste a screenshot…" rows="3" bind:value={draft} disabled={(preview&&!CHAT_DEMO)||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void submit();}e.stopPropagation();}}></textarea>
+    <div class="composer-actions"><span class="hint">{mode==='turn' ? `Enter adds it to this turn: ${label(agent)} reads it at its next step` : mode==='queue' ? `Enter queues it: it is sent when ${label(agent)} finishes` : 'Enter to send · Shift+Enter for a new line'}</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop} title={queue.length || unreadFollowUps(chat.turns.at(-1)).length ? 'Stop this turn; messages the agent has not read return to the message box' : 'Stop this turn'}>Stop</button>{/if}<button class="primary" type="submit" disabled={loading||(!draft.trim()&&!screenshot)||(preview&&!CHAT_DEMO)||!agents.length}>{sending && !chat.running && !draft.trim() ? 'Connecting…' : mode==='queue' ? 'Queue' : 'Send'}</button></div>
   </form>
 </section>
 <style>
 .attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
 .agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection :global(.dropdown){font-size:12px}.connection :global(.model-pick){max-width:200px}.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 11%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--text);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
 .steps{list-style:none;margin:4px 0 0;padding:0 0 0 14px;border-left:1px solid var(--line);font-size:12px;color:color-mix(in srgb,var(--text) 72%,var(--dim))}.step{position:relative;padding:2px 0 6px}.step::before{content:"";position:absolute;left:-18px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--raised);border:1px solid var(--dim);box-sizing:border-box}.step.tools::before{border-radius:2px;background:var(--dim);border-color:var(--dim);transform:scale(.8)}.note :global(p){margin:0 0 .5em}.note :global(p:last-child){margin-bottom:0}.note :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.tools summary{cursor:pointer;color:var(--dim);font-size:11px}.tools .failed{color:var(--bad)}.calls{list-style:none;margin:2px 0 0;padding:0}.latest{margin:0}details+.latest{margin-top:2px}.tool{display:flex;align-items:flex-start;gap:6px;padding:2px 0 2px 2px;font-size:11px;line-height:1.5;color:var(--dim)}.sign{flex:none;width:1em;text-align:center}.tool .label{font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}.latest .tool{color:color-mix(in srgb,var(--text) 72%,var(--dim))}.mark-done{color:var(--ok)}.mark-failed{color:var(--bad)}.mark-running{color:var(--accent)}.mark-stopped{color:var(--dim)}
-.reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
+.reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}
+.step.asked{display:flex;flex-direction:column;align-items:flex-end;padding:4px 0 10px}.step.asked::before{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 30%,var(--raised))}.step.asked .who{margin:0 2px 3px}.step.asked .bubble,.user.sent .bubble{font-size:12px;padding:6px 10px}.user.sent{margin:10px 0 0 28px}.user.sent .bubble{border-style:dashed;opacity:.85}
+.queue{margin:-12px 0 20px}.queue-head{display:flex;align-items:center;gap:8px;justify-content:flex-end;font-size:11px;color:var(--dim);margin-bottom:6px}.queue-head button{font-size:11px;padding:1px 7px}.user.queued{margin-bottom:8px}.user.queued .bubble{border-style:dashed;background:color-mix(in srgb,var(--accent) 5%,var(--panel))}.queued-actions{display:flex;gap:4px;margin-top:3px}.queued-actions button{font-size:11px;padding:1px 7px}.bubble.editor{width:100%}.bubble.editor textarea{min-height:54px;font-size:12px;padding:6px 8px;background:var(--panel)}.bubble.editor .queued-actions{justify-content:flex-end;margin-top:6px}.queue-note{text-align:right;margin:2px 0 0}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
 .working-bubble{display:flex;align-items:center;gap:9px;width:fit-content;margin-top:10px;padding:7px 11px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--dim);font-size:12px;white-space:normal}.working-dots{display:flex;gap:4px}.working-dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:working-pulse 1.2s infinite}.working-dots i:nth-child(2){animation-delay:.2s}.working-dots i:nth-child(3){animation-delay:.4s}@keyframes working-pulse{0%,80%,100%{opacity:.3}40%{opacity:1}}@media(prefers-reduced-motion:reduce){.working-dots i{animation:none}}
 </style>
