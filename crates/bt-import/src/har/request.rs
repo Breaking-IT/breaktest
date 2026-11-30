@@ -90,6 +90,7 @@ pub(super) fn request(
     connection: &Connection,
     correlated: &Correlated,
     base: &str,
+    labelled: bool,
     used: &[&(String, Vec<(String, String)>)],
     rec: Option<&str>,
     files: &mut Vec<(String, Vec<u8>)>,
@@ -100,14 +101,6 @@ pub(super) fn request(
     let rest = rest.split('#').next().unwrap_or(rest);
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let has_body = matches!(entry.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
-    let mut name = if options.add_index {
-        format!("{path}-{counter:03}")
-    } else {
-        path.to_owned()
-    };
-    if entry.method == "OPTIONS" {
-        name.push_str("_preflight");
-    }
     // Query parameters become a table, unless the request has a body (then they stay in the
     // path, as recorded) or a name repeats (a table cannot hold that).
     let pairs = form_pairs(query);
@@ -123,10 +116,26 @@ pub(super) fn request(
         format!("{origin}{target}")
     };
     let address = correlated.text(entry, &recorded, Raw);
+    // A request is named after its path, what changes in it replaced (`bt_plan::request_name`);
+    // another host than the base's is named when the path alone would name requests of two
+    // hosts. The name is written when it is not the address the engine would name it after.
+    let readable = bt_plan::request_name::request_name(&address);
+    let host = readable.host.clone().unwrap_or_default();
+    let mut name = match (readable.name.as_str(), origin == base) {
+        ("/", false) if !host.is_empty() => host.clone(),
+        (path, false) if labelled && !host.is_empty() => format!("{host} {path}"),
+        (path, _) => path.to_owned(),
+    };
+    if options.add_index {
+        name = format!("{name}-{counter:03}");
+    }
+    if entry.method == "OPTIONS" {
+        name.push_str("_preflight");
+    }
     let mut out = Map::new();
-    // A request is named after its path; a name is written only when it says more, or when
-    // the address holds a variable: unnamed, such a request would get a result name per value.
-    if name != path || address != recorded {
+    // A query kept in the path (a request with a body) leaves the name as it was.
+    let written = address.split('?').next().unwrap_or(&address);
+    if literal(&name) != json!(written) || readable.varies {
         out.insert("name".into(), literal(&name));
     }
     if entry.method != "GET" {
@@ -279,9 +288,10 @@ pub(super) fn request(
                 .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
                 .map(|(_, v)| v.as_str());
             let templated = correlated.text(entry, body, Raw);
+            let in_json = correlated.text(entry, body, crate::correlate::Context::Json);
             if let Some(json) = content_type
                 .filter(|c| says_json(c))
-                .and_then(|_| exact_json(body, &templated))
+                .and_then(|_| exact_json(body, &in_json))
             {
                 // The content type is written with the headers as recorded, so the request sends it unchanged.
                 out.insert("body".into(), json!({ "json": json }));

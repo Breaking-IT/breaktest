@@ -1,5 +1,5 @@
 //! Reading a HAR file: its entries, sorted by when they started.
-use super::{Connection, Entry, Har, Param, Post};
+use super::{Connection, Entry, Har, Input, Outside, Param, Post, ScriptCookie, Validation};
 use crate::Error;
 use serde_json::Value;
 
@@ -229,6 +229,22 @@ pub fn from_root(root: &Value) -> Result<Har, Error> {
             response_mime: text(&response["content"]["mimeType"]),
             response_body: response_text(&response["content"]),
             resource_type: resource,
+            initiator: initiator_url(&node["_initiator"]),
+            outside: outside_of(recorder),
+            set_cookies: recorder["setCookies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["name"].is_string())
+                .map(|c| ScriptCookie {
+                    name: text(&c["name"]),
+                    value: text(&c["value"]),
+                    domain: text(&c["domain"]).trim_start_matches('.').to_owned(),
+                    path: c["path"].as_str().unwrap_or("/").to_owned(),
+                    secure: c["secure"] == true,
+                    removed: c["removed"] == true,
+                })
+                .collect(),
         });
     }
     entries.sort_by(|a, b| {
@@ -240,6 +256,90 @@ pub fn from_root(root: &Value) -> Result<Har, Error> {
     Ok(Har {
         entries,
         connection: Connection::default(),
+        validation: validation(&root["log"]["_breaktest"]),
+    })
+}
+
+/// Where a marker puts a request sent outside every transaction.
+pub(super) fn outside_of(marker: &Value) -> Option<Outside> {
+    match (marker["outside"] == true, marker["before"] == true) {
+        (true, true) => Some(Outside::Before),
+        (true, false) => Some(Outside::After),
+        _ => None,
+    }
+}
+
+/// The document or script that sent a request: `_initiator.url` (a parser), else the first
+/// script on its call stack, as Chrome writes it.
+fn initiator_url(initiator: &Value) -> Option<String> {
+    if let Some(url) = initiator["url"].as_str().filter(|u| !u.is_empty()) {
+        return Some(url.to_owned());
+    }
+    let mut stack = &initiator["stack"];
+    while stack.is_object() {
+        if let Some(url) = stack["callFrames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|frame| frame["url"].as_str())
+            .find(|url| !url.is_empty())
+        {
+            return Some(url.to_owned());
+        }
+        stack = &stack["parent"];
+    }
+    None
+}
+
+/// `log._breaktest` of a HAR made of a browser validation.
+fn validation(node: &Value) -> Option<Validation> {
+    if node["source"] != "validation" {
+        return None;
+    }
+    let values = |values: &Value| -> Vec<(String, String)> {
+        values
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_owned())))
+            .collect()
+    };
+    let inputs = node["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|input| match input["source"].as_str()? {
+            "variables" => Some(Input::Variables {
+                values: values(&input["values"]),
+            }),
+            "data" => Some(Input::Data {
+                file: text(&input["file"]),
+                options: input["options"].as_object().cloned().unwrap_or_default(),
+                transaction_id: text(&input["transactionId"]),
+                at_ms: input["startedDateTime"].as_str().and_then(timestamp_ms),
+                values: values(&input["values"]),
+            }),
+            "secret" => Some(Input::Secret {
+                name: text(&input["name"]),
+                token: input["token"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())?
+                    .to_owned(),
+            }),
+            _ => None,
+        })
+        .collect();
+    Some(Validation {
+        flow_id: text(&node["flowId"]),
+        flow_name: text(&node["flowName"]),
+        think_time: node["thinkTime"] == true,
+        inputs,
+        notes: node["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str().map(str::to_owned))
+            .collect(),
     })
 }
 

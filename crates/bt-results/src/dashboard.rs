@@ -206,6 +206,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
         &format!("/runs/{id}/query"),
         w.origin / 1000 * 1000,
         w.end,
+        &[],
     )?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
@@ -214,6 +215,9 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
         &json!({"table":"generator_hardware"}),
     ) {
         dashboard["summary"]["logicalCpus"] = hardware["statistics"]["totals"]["total_cpu"].clone();
+    }
+    if let Some(state) = metadata["browserResources"].as_str() {
+        dashboard["summary"]["browserResources"] = state.into();
     }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
@@ -229,48 +233,150 @@ fn stored_error_type(code: &str, reason: &str) -> String {
     }
 }
 
-pub(super) fn latest_errors(db: &Embedded, path: &str, start: i64, end: i64) -> Result<Vec<Value>> {
+/// How many errors a run's error list holds.
+const LATEST_ERRORS: usize = 20;
+
+/// The latest errors from `start` to `end`; with `types`, only those of these types (the series
+/// of the errors chart: [`stored_error_type`] of the row's code and message, as the chart
+/// counts them), so that a rare type is listed though newer errors are of others.
+pub(super) fn latest_errors(
+    db: &Embedded,
+    path: &str,
+    start: i64,
+    end: i64,
+    types: &[String],
+) -> Result<Vec<Value>> {
     if end <= start {
         return Ok(Vec::new());
     }
-    let errors = db.admin(
-        path,
-        &json!({"table":"requests_error",
-        "start_us":start,"end_us":end,"latest":true,"limit":20}),
-    )?;
-    let errors: Vec<_> = rows(&errors)?
+    let latest = |filters: Option<Value>| -> Result<Vec<Value>> {
+        let mut query = json!({"table":"requests_error",
+            "start_us":start,"end_us":end,"latest":true,"limit":LATEST_ERRORS});
+        if let Some(filters) = filters {
+            query["filters"] = filters;
+        }
+        Ok(rows(&db.admin(path, &query)?)?.clone())
+    };
+    let found = if types.is_empty() {
+        latest(None)?
+    } else {
+        // The codes and messages of the wanted types, from the chart's own grouping.
+        let groups = db.admin(
+            path,
+            &json!({"table":"error_groups","start_us":start,"end_us":end,
+                "group_by":"type","bucket_us":(end - start + SECOND - 1) / SECOND * SECOND}),
+        )?;
+        let pairs = rows(&groups)?.iter().map(|r| (r[1].clone(), r[2].clone()));
+        let mut found = Vec::new();
+        for filters in type_filters(pairs, types) {
+            found.extend(latest(Some(filters))?);
+        }
+        found.sort_by_key(|r| std::cmp::Reverse(r[0].as_i64()));
+        found
+    };
+    Ok(found
         .iter()
-        .map(|r| {
-            let code = r[6].as_str().unwrap_or_default();
-            let status = code.parse::<u16>().unwrap_or(0);
-            let reason = r[11]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| r[10].as_str().unwrap_or(""));
-            let request = r[12].as_str().unwrap_or_default();
-            let (headers, body) = request
-                .split_once("\r\n\r\n")
-                .or_else(|| request.split_once("\n\n"))
-                .unwrap_or((request, ""));
-            json!({
-                "type": "sample", "kind": "request", "ok": false,
-                "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
-                "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
-                "status": status, "errorType": stored_error_type(code, reason),
-                "error": reason,
-                "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
-                "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
-            })
-        })
-        .collect();
-    Ok(errors)
+        .map(error_row)
+        .filter(|e| types.is_empty() || types.iter().any(|t| e["errorType"] == t.as_str()))
+        .take(LATEST_ERRORS)
+        .collect())
 }
 
-pub(super) fn window_errors(root: &Path, id: &str, range: [f64; 2]) -> Result<Vec<Value>> {
+/// The `requests_error` filters that find the errors of `types` among the (code, message)
+/// pairs of a range: one per code, by the code alone when every message of it is of a wanted
+/// type (an HTTP status), else by the code and the wanted messages.
+fn type_filters(pairs: impl IntoIterator<Item = (Value, Value)>, types: &[String]) -> Vec<Value> {
+    let mut codes = BTreeMap::<String, (Value, Vec<Value>, bool)>::new();
+    for (code, message) in pairs {
+        let kind = stored_error_type(
+            code.as_str().unwrap_or_default(),
+            message.as_str().unwrap_or_default(),
+        );
+        let (_, messages, all) = codes
+            .entry(code.to_string())
+            .or_insert_with(|| (code.clone(), Vec::new(), true));
+        if !types.contains(&kind) {
+            *all = false;
+        } else if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    codes
+        .into_values()
+        .filter(|(_, messages, _)| !messages.is_empty())
+        .map(|(code, messages, all)| {
+            if all {
+                json!({"response_code":[code]})
+            } else {
+                json!({"response_code":[code],"response_message":messages})
+            }
+        })
+        .collect()
+}
+
+/// An error row of `requests_error` as the error list shows it.
+fn error_row(r: &Value) -> Value {
+    // The error's type, as the chart counts it: of its code and its message.
+    let message = r[11].as_str().unwrap_or_default();
+    // A failed browser transaction: no code and no times, named by its error's first line
+    // under the transaction's name (bt-writer-db's `browser_error`). Shown as the
+    // transaction, with its message, page and the hash of its screenshot.
+    if r[6].is_null() && r[7].is_null() {
+        return json!({
+            "type": "sample", "kind": "transaction", "ok": false,
+            "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS, "atUs": r[0],
+            "transaction": null, "name": r[4], "ms": null, "connectMs": null, "url": r[9],
+            "status": 0, "errorType": stored_error_type("", message), "error": message,
+            "protocol": bt_sink::BROWSER,
+            "screenshotHash": r[14].as_str().filter(|s| *s != "null"),
+            "sent": null, "received": null,
+        });
+    }
+    let code = r[6].as_str().unwrap_or_default();
+    let status = code.parse::<u16>().unwrap_or(0);
+    let reason = Some(message)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| r[10].as_str().unwrap_or(""));
+    let request = r[12].as_str().unwrap_or_default();
+    let (headers, body) = request
+        .split_once("\r\n\r\n")
+        .or_else(|| request.split_once("\n\n"))
+        .unwrap_or((request, ""));
+    json!({
+        "type": "sample", "kind": "request", "ok": false,
+        "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
+        "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
+        "status": status, "errorType": stored_error_type(code, message),
+        "error": reason,
+        "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
+        "responseHeaders": r[13], "responseBody": r[14].as_str().filter(|s| *s != "null")
+    })
+}
+
+/// The screenshot of a failed browser transaction: the `browser_screenshots` row its error
+/// row (at `at_us`, the store's time) names by `hash`, as `{ mimeType, base64 }`.
+pub(super) fn screenshot(root: &Path, id: &str, hash: &str, at_us: i64) -> Result<Option<Value>> {
+    let db = Embedded::open(root, native::key()?, true)?;
+    let answer = db.admin(
+        &format!("/runs/{id}/query"),
+        &json!({"table":"browser_screenshots","start_us":at_us,"end_us":at_us + 1,
+            "filters":{"screenshot_hash":hash},"limit":1,"columns":["mime_type","data"]}),
+    )?;
+    Ok(rows(&answer)?
+        .first()
+        .map(|r| json!({"mimeType": r[0], "base64": r[1]})))
+}
+
+pub(super) fn window_errors(
+    root: &Path,
+    id: &str,
+    range: [f64; 2],
+    types: &[String],
+) -> Result<Vec<Value>> {
     let db = Embedded::open(root, native::key()?, true)?;
     let w = Window::open(&db, id, &metadata(root, id)?, 1)?;
     let (start, end) = w.range(range)?;
-    latest_errors(&db, &format!("/runs/{id}/query"), start, end)
+    latest_errors(&db, &format!("/runs/{id}/query"), start, end, types)
 }
 
 fn custom_keys(
@@ -592,7 +698,8 @@ fn chart_ticks(
             right,
             json!({
                 "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest-rs",
-                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes"]}
+                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                    "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
             }),
         )?;
         for row in rows(&metrics)? {
@@ -714,4 +821,91 @@ pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -
     Ok(
         json!({"observed":observed,"ticks":chart.ticks,"start":(from-w.origin) as f64/SECOND as f64,"width":step as f64/SECOND as f64}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_of_a_type_are_found_by_the_codes_and_messages_the_chart_counts_them_by() {
+        let pairs = [
+            (json!("500"), json!("Internal Server Error")),
+            (json!("500"), json!("upstream failed")),
+            (json!("error"), json!("operation timed out")),
+            (json!("error"), json!("connection refused")),
+            (json!("error"), json!("net::ERR_TIMED_OUT")),
+            (
+                json!("Read timeout"),
+                json!("no complete response within 60.00 s"),
+            ),
+            // A failed browser transaction: no code, its message whole.
+            (
+                Value::Null,
+                json!("locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting"),
+            ),
+        ];
+        let types = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // Every message of the code is an HTTP 500: the code alone.
+        assert_eq!(
+            type_filters(pairs.clone(), &types(&["HTTP 500"])),
+            [json!({"response_code":["500"]})]
+        );
+        // A code with messages of other types too: the code and the wanted messages.
+        assert_eq!(
+            type_filters(pairs.clone(), &types(&["Timeout"])),
+            [
+                json!({"response_code":["error"],"response_message":["operation timed out","net::ERR_TIMED_OUT"]}),
+                json!({"response_code":[null]}),
+            ]
+        );
+        assert_eq!(
+            type_filters(pairs.clone(), &types(&["Read timeout", "Transport error"])),
+            [
+                json!({"response_code":["Read timeout"]}),
+                json!({"response_code":["error"],"response_message":["connection refused"]}),
+            ]
+        );
+        assert!(type_filters(pairs, &types(&["DNS"])).is_empty());
+    }
+
+    #[test]
+    fn an_error_row_has_the_type_the_chart_counts_it_as() {
+        let row = |code: Value, ms: Value, message: &str, assertions: &str| {
+            let mut r = vec![Value::Null; 16];
+            r[0] = json!(1_000_000);
+            r[6] = code;
+            r[7] = ms;
+            r[10] = json!(assertions);
+            r[11] = json!(message);
+            Value::Array(r)
+        };
+        // A failed browser transaction: of its whole message, as the chart's groups have it.
+        let step = error_row(&row(
+            Value::Null,
+            Value::Null,
+            "page.goto: net::ERR_NAME_NOT_RESOLVED\nCall log:\n  - navigating, waiting until load",
+            "",
+        ));
+        assert_eq!(step["kind"], "transaction");
+        assert_eq!(
+            step["errorType"],
+            stored_error_type(
+                "",
+                "page.goto: net::ERR_NAME_NOT_RESOLVED\nCall log:\n  - navigating, waiting until load"
+            )
+        );
+        // A failed request of the browser: its Chromium code.
+        let browser = error_row(&row(
+            json!("error"),
+            json!(3),
+            "net::ERR_FAILED · CORS: no Access-Control-Allow-Origin",
+            "",
+        ));
+        assert_eq!(browser["errorType"], "CORS");
+        // A failed check shows its assertion as the reason, typed by its (empty) message.
+        let check = error_row(&row(json!("200"), json!(3), "", "Text not found"));
+        assert_eq!(check["error"], "Text not found");
+        assert_eq!(check["errorType"], stored_error_type("200", ""));
+    }
 }

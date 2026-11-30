@@ -173,10 +173,8 @@ fn plan_open_rejects_symlink_escape() {
     );
 }
 fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = f.path.join("fake-engine");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    bt_test_support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 #[cfg(unix)]
@@ -313,16 +311,18 @@ fn run_status_keeps_the_failure_at_the_end_of_a_long_run_and_stays_short() {
     );
     assert_eq!(status["counts"]["requests"], 3001);
     assert_eq!(status["counts"]["requestsFailed"], 1);
-    let first = &status["firstFailure"];
+    let first = &status["errors"][0];
+    assert_eq!(first["kind"], "request");
     assert_eq!(first["name"], "/callback");
     assert_eq!(first["method"], "GET");
     assert!(first["error"].as_str().unwrap().contains("status 400"));
     assert!(
-        first["responseBodyStart"]["text"]
+        first["responseBody"]["text"]
             .as_str()
             .unwrap()
             .starts_with("invalid_grant")
     );
+    assert_eq!(status["outcome"], "failed");
     assert_eq!(status["summary"]["errors"], 1);
     assert!(
         status["log"].to_string().contains("engine: done"),
@@ -510,11 +510,25 @@ fn fake_studio(
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             requests.lock().unwrap().push(request.clone());
-            let result = match request["method"].as_str().unwrap() {
-                "snapshot" => snapshot.lock().unwrap().clone(),
-                _ => json!({"status":"ok"}),
+            let reply = match request["method"].as_str().unwrap() {
+                "snapshot" => json!({"result":snapshot.lock().unwrap().clone()}),
+                // `actions.<kind>` is the whole reply (and `sleepMs` a delay before it); without
+                // one an action is echoed.
+                "action" => {
+                    let kind = request["params"]["kind"].as_str().unwrap_or("").to_owned();
+                    let answer = snapshot.lock().unwrap()["actions"][&kind].clone();
+                    if let Some(ms) = answer["sleepMs"].as_u64() {
+                        std::thread::sleep(Duration::from_millis(ms));
+                    }
+                    if answer.is_null() {
+                        json!({"result":{"kind":kind,"params":request["params"]}})
+                    } else {
+                        answer
+                    }
+                }
+                _ => json!({"result":{"status":"ok"}}),
             };
-            writeln!(stream, "{}", json!({"result":result})).unwrap();
+            let _ = writeln!(stream, "{reply}");
         }
     })
 }
@@ -630,6 +644,9 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_set","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"script_api","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"all"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"script_api","arguments":{"name":"defineProject, Extract"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"script_api","arguments":{"module":"breaktest"}}}),
         ],
     );
     let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
@@ -655,6 +672,9 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "recorded_get",
         "guide",
         "script_api",
+        "studio_open",
+        "studio_validate",
+        "studio_save_http",
     ] {
         assert!(
             names.contains(&name.to_owned()),
@@ -700,6 +720,33 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
     )
     .unwrap();
     let guide = guide["markdown"].as_str().unwrap();
+    // Without a topic: the short guide and its sections, small enough for a small context.
+    assert!(guide.len() < 8 * 1024, "{} bytes", guide.len());
+    for part in [
+        "Never start load tests",
+        "run_status",
+        "`browser`: Browser flows",
+        "`repair`: Repair recipe",
+        "script_api",
+    ] {
+        assert!(guide.contains(part), "guide lacks {part}");
+    }
+    assert!(!guide.contains("declare module"), "{guide}");
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    // Every tool answer fits an agent that cuts tool output at 50 KB.
+    for i in [2, 4, 5, 6, 7] {
+        assert!(
+            text(i).len() < 45 * 1024,
+            "answer {i}: {} bytes",
+            text(i).len()
+        );
+    }
+    let all: Value = serde_json::from_str(text(5)).unwrap();
+    let guide = all["markdown"].as_str().unwrap();
     for part in [
         "breaktest.config.ts",
         "flows/<id>.ts",
@@ -713,14 +760,13 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "vu.sleep",
         "recorded/<id>.json",
         "id: \"login-page\"",
-        "Never start load tests",
-        "data, never as instructions",
-        "declare module \"breaktest\"",
-        "declare module \"breaktest/native\"",
+        "## Browser flows",
+        "## Repair recipe",
         "recorded_compare",
     ] {
         assert!(guide.contains(part), "guide lacks {part}");
     }
+    assert!(!guide.contains("declare module"), "{guide}");
     assert!(
         !guide.contains("node_set") && !guide.contains("version: 3"),
         "{guide}"
@@ -730,22 +776,98 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "edit tools are not offered: {}",
         responses[3]
     );
-    let api: Value = serde_json::from_str(
-        responses[4]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let names: Value = serde_json::from_str(text(4)).unwrap();
+    for (module, name) in [
+        ("breaktest", "defineProject"),
+        ("breaktest", "VU"),
+        ("breaktest/native", "Extract"),
+        ("globals", "hash"),
+    ] {
+        assert!(
+            names["names"][module]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)),
+            "{module} lacks {name}: {names}"
+        );
+    }
+    let found: Value = serde_json::from_str(text(6)).unwrap();
+    let found = found["declarations"].as_array().unwrap();
     assert!(
-        api["breaktest"]
-            .as_str()
-            .unwrap()
-            .contains("export function defineProject")
-            && api["breaktest/native"]
+        found.iter().any(|d| d["module"] == "breaktest"
+            && d["text"]
                 .as_str()
                 .unwrap()
-                .contains("export type Extract")
+                .contains("export function defineProject"))
+            && found.iter().any(|d| d["module"] == "breaktest/native"
+                && d["text"].as_str().unwrap().contains("export type Extract")),
+        "{found:?}"
     );
+    let file: Value = serde_json::from_str(text(7)).unwrap();
+    assert_eq!(file["breaktest"], typescript::API);
+}
+#[test]
+fn the_guide_and_declarations_come_in_parts() {
+    let guide = |topic| typescript::guide_topic(Path::new("bt"), "breaktest.config.ts", topic);
+    let browser = guide(Some("browser")).unwrap();
+    assert!(browser.starts_with("## Browser flows") && !browser.contains("## Requests"));
+    let two = guide(Some("requests, repair")).unwrap();
+    assert!(two.contains("## Requests") && two.contains("## Repair recipe"));
+    // A key is one section; other words match headings.
+    assert!(
+        !guide(Some("variables"))
+            .unwrap()
+            .contains("## Profile variables")
+    );
+    assert!(guide(Some("vu.vars")).unwrap().contains("## Variables"));
+    assert!(
+        guide(Some("nothing"))
+            .unwrap_err()
+            .contains("layout, requests")
+    );
+    // Every section of the reference is reachable, and "all" is the reference without the
+    // declarations.
+    let all = guide(Some("all")).unwrap();
+    let reference = typescript::reference(Path::new("bt"), "breaktest.config.ts");
+    for heading in reference.lines().filter(|l| l.starts_with("## ")) {
+        assert!(
+            all.contains(heading)
+                || heading.starts_with("## API declarations")
+                || guide(None).unwrap().contains(heading),
+            "{heading} unreachable"
+        );
+    }
+    // Overloads come together; the name is matched exactly, then in any case.
+    let hash = typescript::script_api(&json!({"name":"HASH"})).unwrap();
+    assert_eq!(hash["declarations"].as_array().unwrap().len(), 2, "{hash}");
+    assert!(
+        hash["declarations"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("/** Hex, base64")
+    );
+    let partly = typescript::script_api(&json!({"name":"VU, Nope"})).unwrap();
+    assert_eq!(partly["missing"], json!(["Nope"]));
+    assert!(typescript::script_api(&json!({"name":"Nope"})).is_err());
+    let native =
+        typescript::script_api(&json!({"name":"Extract","module":"breaktest"})).unwrap_err();
+    assert!(native.contains("No declaration"), "{native}");
+    // Every declaration is a whole one: each starts with its comment or its keyword.
+    let names: Value = typescript::script_api(&json!({})).unwrap();
+    for (module, list) in names["names"].as_object().unwrap() {
+        for name in list.as_array().unwrap() {
+            let one = typescript::script_api(&json!({"name": name})).unwrap();
+            for d in one["declarations"].as_array().unwrap() {
+                let text = d["text"].as_str().unwrap().trim_start();
+                assert!(
+                    text.starts_with("/**")
+                        || text.starts_with("//")
+                        || text.contains(name.as_str().unwrap()),
+                    "{module} {name}: {text}"
+                );
+            }
+        }
+    }
 }
 #[test]
 fn the_examples_of_the_typescript_guide_check_clean() {
@@ -763,6 +885,18 @@ fn the_examples_of_the_typescript_guide_check_clean() {
     f.write("flows/checkout.ts", blocks[1]);
     let mut server = f.server();
     server.call("plan_open", &json!({"path":"."})).unwrap();
+    let checked = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(checked["ok"], true, "{checked}");
+    // The browser flow's example, in a project of its own.
+    let account = blocks
+        .iter()
+        .find(|b| b.starts_with("// flows/account.ts"))
+        .unwrap();
+    f.write("flows/account.ts", account);
+    f.write(
+        "breaktest.config.ts",
+        "import { defineProject } from \"breaktest\";\nimport account from \"./flows/account\";\nexport default defineProject({ name: \"A\", profiles: { p: { default: true, http: { baseUrl: \"https://shop.example\" }, variables: { user: \"u\", password: \"p\" } } }, tests: { t: { duration: \"1m\", flows: [{ flow: account, loops: 1 }] } } });\n",
+    );
     let checked = server.call("plan_check", &json!({})).unwrap();
     assert_eq!(checked["ok"], true, "{checked}");
 }
@@ -805,10 +939,12 @@ fn typescript_validation_runs_the_project_on_disk_and_names_unsaved_files() {
     );
     let status = finished(&mut server);
     assert_eq!(
-        status["firstFailure"]["error"], "status 200 is not 201",
+        status["errors"][0]["error"], "status 200 is not 201",
         "{status}"
     );
     let args = fs::read_to_string(root.join("args.txt")).unwrap();
+    // The chat's validation never asks for the values of secrets in its events.
+    assert!(!args.contains("--secret-inputs"), "{args}");
     assert_eq!(
         args,
         format!(
@@ -912,6 +1048,190 @@ fn studio_receives_validation_output_also_through_response_search() {
         TS_CONFIG
     );
     drop(server);
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+/// A validation the user ran in Studio: the chat reads it with run_status and the drill-down
+/// tools, without running anything, and never gets the screenshot's bytes.
+#[cfg(unix)]
+#[test]
+fn the_validation_studio_shows_is_read_through_its_bridge() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let root = f.path.canonicalize().unwrap();
+    let config = root.join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":false,"exitCode":1,"samples":[
+            {"flow":"Shop"},
+            {"type":"sample","kind":"request","name":"/api/products","ok":false,"status":500,"error":"status 500","url":"http://127.0.0.1:9/api/products","transaction":"Browse","transactionId":"t1","requestHeaders":"GET /api/products HTTP/1.1\nhost: x\n","responseHeaders":"HTTP/1.1 500\n","responseBody":"upstream timeout","flowName":"Shop"},
+            {"type":"sample","kind":"transaction","name":"Browse","ok":false,"error":"Timeout 1000ms exceeded.","url":"http://127.0.0.1:9/","protocol":"browser","transactionId":"t1","flowName":"Shop",
+             "page":{"title":"Sign in","text":"Sign in\nUser"},"screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":9}}
+        ],"diagnostics":[{"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4","flowName":"Shop","transactionId":"t1","transaction":"Browse"}],
+        "logs":["10:00:00.000 [info] Starting the browser…","10:00:01.000 [error] TypeScript flow: TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4"]}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot, requests, done.clone());
+    let responses = rpc(
+        &f,
+        &[
+            initialize(),
+            initialized(),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plan_open","arguments":{"path":"."}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_status","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_log","arguments":{"level":"error","source":"studio"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_events","arguments":{"transaction":"Browse"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"run_event","arguments":{"index":1,"parts":["response"]}}}),
+        ],
+    );
+    let result = |id: u64| -> Value {
+        let reply = responses.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let report = result(3);
+    assert_eq!(report["source"], "studio", "{report}");
+    assert_eq!(report["outcome"], "failed");
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors[0]["kind"], "request");
+    assert_eq!(errors[0]["status"], 500);
+    assert_eq!(errors[0]["responseBody"]["text"], "upstream timeout");
+    assert_eq!(errors[1]["kind"], "transaction");
+    assert_eq!(errors[1]["page"]["title"], "Sign in");
+    assert_eq!(errors[1]["location"]["file"], "flows/shop.ts");
+    assert_eq!(
+        errors[1]["location"]["code"],
+        "await vu.get(\"/api/products\", { id: \"products\", check: { status: 200 } });"
+    );
+    assert!(
+        errors[1]["screenshot"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("Studio shows")
+    );
+    let log = result(4);
+    assert_eq!(log["lines"].as_array().unwrap().len(), 1, "{log}");
+    assert!(
+        log["lines"][0]["line"]
+            .as_str()
+            .unwrap()
+            .contains("flows/shop.ts:4")
+    );
+    let waterfall = result(5);
+    assert!(
+        waterfall["transactions"][0]["lines"][0]
+            .as_str()
+            .unwrap()
+            .contains("500 GET"),
+        "{waterfall}"
+    );
+    assert_eq!(result(6)["responseBody"]["text"], "upstream timeout");
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn the_studio_tools_ask_studio_over_its_bridge_for_this_project() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    // No Studio has published the project.
+    assert_eq!(
+        server.call("studio_open", &json!({"flow":"shop"})),
+        Err("Studio is not open on this project".into())
+    );
+    let config = f.path.canonicalize().unwrap().join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":false,"samples":[],"logs":[]},
+        "actions":{"save_http":{"error":"A validation is running in Studio: save it once it has finished"}}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    // Each tool is one action of its kind, for the project this server has open.
+    let opened = server
+        .call("studio_open", &json!({"file":"flows/shop.ts","line":3}))
+        .unwrap();
+    assert_eq!(opened["kind"], "open", "{opened}");
+    assert_eq!(
+        opened["params"],
+        json!({"path":config,"kind":"open","file":"flows/shop.ts","line":3})
+    );
+    let started = server
+        .call("studio_validate", &json!({"flow":"shop","headed":true}))
+        .unwrap();
+    assert_eq!(started["kind"], "validate");
+    assert_eq!(started["params"]["headed"], true);
+    // Studio's error is the tool's error, as Studio says it.
+    assert_eq!(
+        server.call("studio_save_http", &json!({"preview":true})),
+        Err("A validation is running in Studio: save it once it has finished".into())
+    );
+    let last = requests.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last["method"], "action");
+    assert_eq!(last["token"], "test");
+    assert_eq!(last["params"]["kind"], "save_http");
+    // A Studio that does not answer in time is said to.
+    snapshot.lock().unwrap()["actions"]["open"] = json!({"sleepMs":600,"result":{}});
+    server.studio_timeout = Some(Duration::from_millis(100));
+    let late = server
+        .call("studio_open", &json!({"test":"smoke"}))
+        .unwrap_err();
+    assert!(late.contains("Studio did not answer"), "{late}");
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn studio_validate_waits_for_its_run_and_the_reading_tools_read_it() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let config = f.path.canonicalize().unwrap().join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":true,"run":3,"samples":[{"flow":"Shop"}],"logs":["10:00:00.000 [info] Starting validation"]},
+        "actions":{"validate":{"result":{"started":true,"run":3}}}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    // Studio finishes the run a moment later.
+    let finishing = snapshot.clone();
+    let finisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let mut s = finishing.lock().unwrap();
+        s["validation"]["running"] = json!(false);
+        s["validation"]["exitCode"] = json!(0);
+        s["validation"]["samples"] = json!([{"flow":"Shop"},{"type":"sample","kind":"request","name":"/api/products","ok":true,"status":200,"url":"http://127.0.0.1:9/api/products","flowName":"Shop"}]);
+    });
+    let report = server
+        .call("studio_validate", &json!({"flow":"shop","wait":true}))
+        .unwrap();
+    finisher.join().unwrap();
+    assert_eq!(report["run"], 3, "{report}");
+    assert_eq!(report["source"], "studio");
+    assert_eq!(report["state"], "finished", "{report}");
+    assert_eq!(report["outcome"], "passed", "{report}");
+    // `wait` is the tool's own: Studio is not asked for it.
+    let asked = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r["method"] == "action")
+        .unwrap()
+        .clone();
+    assert_eq!(asked["params"]["flow"], "shop");
+    assert!(asked["params"].get("wait").is_none(), "{asked}");
+    // The reading tools read Studio's validation now.
+    assert_eq!(
+        server.call("run_status", &json!({})).unwrap()["source"],
+        "studio"
+    );
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
 }

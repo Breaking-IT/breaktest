@@ -17,6 +17,13 @@ Closed-model workloads now start a fresh virtual user on each iteration by defau
 This resets cookies, connections and the per-user iteration counter and can change benchmark timings.
 Set `newUserEachIteration: false` on the flow or workload to preserve returning-user behavior.
 
+## Install
+
+Installers for macOS (`.pkg`), Windows (setup `.exe`) and Linux (`.deb`, `.rpm`, Arch) put
+Studio and `bt` on the machine together, with the Node and Playwright that browser flows run
+on; Chromium is downloaded when browser support is chosen. See [Installing](docs/INSTALL.md)
+(unsigned for now; Windows is untested until the release workflow has run).
+
 ## Quick start
 
 ```sh
@@ -78,8 +85,17 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 [execution contract](docs/typescript/EXECUTION-CONTRACT.md) and the declarations in
 [`packages/breaktest/index.d.ts`](packages/breaktest/index.d.ts). Maintained examples:
 [typescript](examples/typescript) (a purchase flow), [shop](examples/shop/README.md),
-[uploads](examples/uploads/README.md) and the
+[uploads](examples/uploads/README.md), [browser](examples/browser/README.md) (a flow that drives
+a real browser) and the
 [Synthetic HTTP benchmark](examples/benchmark-rust/README.md) (97 requests).
+
+A flow can also drive a real browser: `await vu.page()` returns the user's own Playwright page,
+transactions time its steps, and every request the browser sends is a request sample in its
+transaction. After `bt browser install` (the installers ship the Node it needs; a `bt` built
+from source uses Node from `PATH`), bt starts and stops the browsers itself; `--browser-endpoint ws://…` uses browser servers elsewhere instead (see
+[Browser flows](docs/TYPESCRIPT.md#browser-flows), and [Browser servers](docs/BROWSER-SERVERS.md)
+for load generators and containers). Protocol flows, the `vu.get` kind, stay
+browserless.
 
 ## Commands
 
@@ -88,12 +104,13 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
+| `bt browser install` | Installs the browser of browser flows into `~/.bt/browser` (`--system`: the machine-wide folder, for all users): Chromium through Playwright's installer, and the pinned `playwright-core` (checksum verified) unless the installation ships it. Node is `BT_NODE`, else the one shipped beside `bt`, else `node` on `PATH`. `--headless-only` skips full Chromium. `bt browser status` shows the install and starts a browser once; `bt browser serve` runs browser servers for `--browser-endpoint` on another machine (`--host`, `--port`, `--count`, `--headed`). Delete the folder to remove it |
 | `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
 | `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
 | `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-neoload <project>` | Creates a project from a NeoLoad project (its `.nlp`, its folder or a ZIP): each User Path becomes a flow. `--list` shows the User Paths, `--user-path <uid>` picks them, `--project-name` picks one project of a ZIP that holds several; the report lists what needs review |
-| `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
+| `bt import-k6 <script.js>` | Converts a bounded subset of k6, and k6 browser scripts into browser flows; unsupported semantics are diagnosed (TODOs in the output for browser scripts), not guessed |
 | `bt import-openapi <api.json or URL>` | Creates a project from an OpenAPI 3 or Swagger 2 JSON document (a file, or the URL it is served at), or adds to one with `--into <project>`: each operation becomes a request function with sample values, in a module per tag |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
 | `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
@@ -107,6 +124,11 @@ optional (`[project]`) it defaults to the current folder.
 Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file file.json`
 (read by `env()` in the configuration; `check` takes them too), `--secret NAME=VALUE` and
 `--secret-file file.json` (read by `vu.secret()`), `--insecure` (accept any TLS certificate),
+`--headed` (browser flows show their window, with full Chromium), `--viewport WxH` (the page
+size of every browser flow of the run, over its settings), `--users-per-browser N`
+(users sharing one browser bt starts, default 50), `--browser-endpoint ws://…` (Playwright
+browser servers elsewhere instead, which bt does not start; repeat it or give a comma list, or
+set `BT_BROWSER_ENDPOINT`),
 `--csv`, `--events`, `--control`, `--db-url`.
 
 `--format json` (before or after the command) prints JSON instead of text for programs:
@@ -119,7 +141,7 @@ and progress always go to standard error.
 
 Studio edits a project: an outline of tests, flows, transactions and requests; the TypeScript
 source with live checks; forms for the parts that have them (profiles, tests, requests,
-headers, extractors, checks, delays); Validate with a request inspector and Run with live
+headers, extractors, checks, delays, browser settings and a flow's browser overrides); Validate with a request inspector and Run with live
 results; comparison of a validation run with the recording a request came from; import of HAR,
 curl and JMX; the recording proxy with transaction markers; and the **Chat** with a
 coding agent.
@@ -143,6 +165,29 @@ the latest 500 lines for its run. Load results also show **Dropped arrivals**, t
 scheduled iterations skipped because the test or open flow entry reached its `maxUsers` limit. JSON ticks and the
 final summary report this cumulative count as `droppedArrivals`.
 
+The validation window validates the flow you are on when it opens or comes to the front: the
+flow selected in the explorer (or the flow of a selected transaction or request), or in the code
+editor the flow the cursor is in. A target you pick in its dropdown stays until you go to another
+flow; with a test, a profile or nothing selected the target stays as it was.
+
+Find (⌘F) in the validation window searches its requests and responses: names, addresses,
+headers and whole bodies (case-insensitive unless **Aa** is on). It lists each result that
+matches with its number of hits and the text around the first; Enter, Shift+Enter and F3 step
+through them and open the request with its hits marked. A body is shown whole however large:
+only the lines in view are drawn, a long line is cut to the width of the view, **Copy all**
+copies it, and Find inside the body searches all of it. Pretty print and JSON View are made
+in the background while the body as received stays on screen.
+
+In the validation window, a browser flow's transactions show a **Screenshot** tab with the page as
+each ended (click it for full size; a failed one shows its error and URL), their requests show
+their resource type on the waterfall, which marks DOMContentLoaded and load (only requests that
+went over the network are shown: a cache hit is no request, a `304` revalidation is one), and
+**All types** shows the requests of one type. **Show browser** opens the browser's window
+(`--headed`; off by default), the page size picker beside it runs the browser flows of that
+validation at another viewport (`--viewport`; **Page size as configured** by default) and **Pause** (F8) holds a running validation at its next step so
+you can act in that window, until **Resume**. Studio passes the `node` of your login shell to
+`bt` as `BT_NODE` unless you set one, so a Studio opened from Finder finds it.
+
 Studio shows the engine's path and PID during a run. **Stop** cancels active validation requests and skips the remaining
 steps, flushing completed results; load runs finish active iterations and flush the database writer.
 The toolbar's **On error** selector overrides the flows' `onError` for one execution (CLI:
@@ -164,9 +209,10 @@ entry without overwriting existing ones. Validation is bounded; load runs need `
 ## Recording and importing
 
 `bt import-har recording.har --out shop --host shop.example.com` writes the project folder `shop/`:
-`breaktest.config.ts` with the recording's profile and a test, and the flow `flows/recording.ts`.
+`breaktest.config.ts` with the recording's profile, importing the flow `flows/recording.ts`.
 Every import of a recording (HAR, curl, `bt record`, Studio) has this layout, and `--into <project>`
-adds the flow to an existing project the same way. Every
+adds the flow to an existing project the same way: imported in its configuration, no test. A
+flow needs no test to be checked and validated; add it to a test to run it under load. Every
 request gets an `id` and its recording is kept in `recorded/<id>.json` for comparison
 ([the store](docs/RECORDED-STORE.md)). Pauses between transactions follow the recording
 (`--delay as-recorded`) or are fixed, random or gaussian; with `--think-variables` they refer
@@ -231,7 +277,7 @@ name and description, and start recording to BreakTest DB with live metrics. Ret
 to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains the first 100,000 points for the selected series and time range and coarsens older chart
 intervals. Open a stored run in **Results** to see the same dashboard with its saved time series, final statistics, and captured errors. Selecting a metric or zooming the table queries the sealed database for that series or time range.
 
-The network chart shows request bytes sent and received in KiB/s. The process charts show resident memory in MiB and CPU usage for the load generator and, for Studio runs, BreakTest Studio. One fully occupied logical core is 100% CPU. The stacked error chart counts failed samples by type in each interval. Drag across a chart and select **Zoom All** to see the latest 20 recorded errors within that period.
+The network chart shows request bytes sent and received in KiB/s. The process charts show memory in MiB (resident memory for bt and Studio) and CPU usage for the load generator and, for Studio runs, BreakTest Studio; for a browser flow, also for the browsers bt started (all their processes, with the memory measure the platform offers: PSS on Linux, physical footprint on macOS, summed resident memory elsewhere). A browser behind `--browser-endpoint` is not measured, and the charts say so. One fully occupied logical core is 100% CPU. The stacked error chart counts failed samples by type in each interval. Drag across a chart and select **Zoom All** to see the latest 20 recorded errors within that period.
 
 In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
 
@@ -302,7 +348,9 @@ dedicated writer thread flushes every second and at completion; its bounded queu
 most 1024 rows of 64 KiB each. Queue saturation or disk errors stop new iterations, mark the
 CSV incomplete in the summary and cause a nonzero exit. `--events` prints JSON lines instead of
 text and cannot be combined with `--csv -`. `--control` accepts a `stop` line on stdin:
-cancel validation immediately, or drain active load-test iterations.
+cancel validation immediately, or drain active load-test iterations. A validation also takes
+`pause` and `resume` lines: its flows hold at their next step (see [Pausing a
+validation](docs/TYPESCRIPT.md#pausing-a-validation)).
 
 Response time runs from the first required network operation (DNS lookup, connection attempt,
 or request send on a reused connection) through the last received response byte, as observed
@@ -332,7 +380,8 @@ session.
 
 There is no browser cache: every request is sent as written, every time. Recorded headers
 such as `If-None-Match`, `If-Modified-Since` and `Cache-Control` are sent as they are; the
-engine adds, drops and interprets none of them. Embedded resources are not fetched.
+engine adds, drops and interprets none of them. Embedded resources are not fetched. This holds for protocol flows; a browser flow gets a real browser, with its own cache and
+embedded resources (see [Browser flows](docs/TYPESCRIPT.md#browser-flows)).
 
 ## Layout
 
@@ -366,6 +415,7 @@ cargo test
 
 ## Documentation
 
+- [Installing](docs/INSTALL.md): the installers, browser support, removal
 - [TypeScript guide](docs/TYPESCRIPT.md), [execution contract](docs/typescript/EXECUTION-CONTRACT.md)
 - [Agent chat](docs/AGENT-CHAT.md), [the store of recordings](docs/RECORDED-STORE.md)
 - Benchmarks: the harnesses and their results live on the `benchmarks` branch

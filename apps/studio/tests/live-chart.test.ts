@@ -265,10 +265,49 @@ test("resource comparisons preserve process, side, units and missing measurement
   const a = savedRun([{...tick(1, 2, 4), resources:{generator_cpu_percent:0, controller_rss_bytes:2*1048576}}]);
   const b = savedRun([{...tick(1, 2, 4), resources:{generator_cpu_percent:24}}]);
   const {charts, resourceCharts} = comparisonGraphs([a,b]);
-  assert.ok(charts.every(chart => chart.title !== "Process CPU usage" && chart.title !== "Resident memory"));
+  assert.ok(charts.every(chart => chart.title !== "Process CPU usage" && chart.title !== "Process memory"));
   assert.deepEqual(resourceCharts.map(chart => chart.series.map(s => [s.name, s.unit, s.values])), [
     [["Load generator (Test A)", "%", [0]], ["Load generator (Test B)", "%", [24]]],
     [["BreakTest Studio (Test A)", "MiB", [2]]],
   ]);
   assert.deepEqual(comparisonGraphs([savedRun([]),savedRun([])]).resourceCharts, []);
+});
+
+test("browser processes bt started appear as their own CPU and memory series, labelled by measure", async () => {
+  const {BROWSER_MEMORY, BROWSER_NOT_MEASURED, browserNote} = await import("../src/lib/live-chart.ts");
+  const mib = 1048576;
+  const ticks = [1, 2].map(s => ({...tick(s, 2, 4), browserResources: "measured" as const,
+    resources: {generator_cpu_percent: 5, generator_rss_bytes: 100*mib, browser_cpu_percent: 40*s, browser_footprint_bytes: 600*mib, browser_processes: 8}}));
+  const charts = runSeries(ticks).charts;
+  const cpu = charts.find(c => c.key === "cpu")!.series, memory = charts.find(c => c.key === "memory")!;
+  assert.deepEqual(cpu.map(s => [s.name, s.values]), [["Load generator", [5, 5]], ["Browsers", [40, 80]]]);
+  assert.match(cpu[1].description!, /All browser processes bt started/);
+  assert.match(cpu[1].description!, /8 at the last sample/);
+  assert.equal(memory.title, "Process memory");
+  assert.deepEqual(memory.series.map(s => [s.name, s.values]), [["Load generator", [100, 100]], ["Browsers (footprint)", [600, 600]]]);
+  assert.match(memory.series[1].description!, /Physical footprint \(macOS\)/);
+  // Each platform's figure has its own name, and summed RSS says it overstates.
+  for (const [key, name] of BROWSER_MEMORY) {
+    const series = runSeries([{...tick(1, 1, 1), resources: {[key]: 2*mib}}]).charts.find(c => c.key === "memory")!.series;
+    assert.deepEqual(series.map(s => [s.name, s.values]), [[name, [2]]]);
+  }
+  assert.match(BROWSER_MEMORY.find(m => m[0] === "browser_rss_bytes")![2], /overstates/);
+  assert.equal(browserNote(ticks), undefined);
+  // A browser behind --browser-endpoint: no series, and a note, from the live ticks or a saved run's summary.
+  const external = [{...tick(1, 1, 1), browserResources: "external" as const, resources: {generator_cpu_percent: 3}}];
+  assert.deepEqual(runSeries(external).charts.find(c => c.key === "cpu")!.series.map(s => s.name), ["Load generator"]);
+  assert.equal(browserNote(external), BROWSER_NOT_MEASURED);
+  assert.equal(browserNote([tick(1, 1, 1)], {browserResources: "external"}), BROWSER_NOT_MEASURED);
+  // A run without a browser flow shows nothing new.
+  const plain = runSeries([{...tick(1, 1, 1), resources: {generator_cpu_percent: 3}}]).charts;
+  assert.equal(browserNote([tick(1, 1, 1)], {}), undefined);
+  assert.ok(plain.flatMap(c => c.series).every(s => !s.name.startsWith("Browsers") && s.description === undefined));
+});
+
+test("a comparison notes the side whose browser ran elsewhere", async () => {
+  const {comparisonBrowserNote} = await import("../src/lib/run-comparison.ts");
+  const a = savedRun([tick(1, 1, 1)]), b = savedRun([tick(1, 1, 1)]);
+  assert.equal(comparisonBrowserNote([a, b]), undefined);
+  b.summary.browserResources = "external";
+  assert.match(comparisonBrowserNote([a, b])!, /^Test B: browser ran elsewhere/);
 });

@@ -1,0 +1,23 @@
+# pacman's install hooks of the breaktest package. They ask nothing and download nothing.
+
+post_install() {
+  echo "BreakTest Studio and bt are installed. For browser flows, add browser support:"
+  echo "  sudo bt browser install --system --headless-only   (headless shell, about 190 MB)"
+  echo "  sudo bt browser install --system                   (also full Chromium, about 520 MB)"
+  echo "or use \"Install browser support\" in BreakTest Studio."
+}
+
+post_upgrade() {
+  if [ -d /opt/breaktest/browser/ms-playwright ]; then
+    echo "BreakTest: the browsers in /opt/breaktest/browser are kept."
+    echo "  If this version needs newer ones: sudo bt browser install --system [--headless-only]"
+  fi
+}
+
+# pacman has no purge: the downloaded browsers are not the package's and are kept.
+post_remove() {
+  if [ -d /opt/breaktest/browser ]; then
+    echo "BreakTest: the downloaded browsers in /opt/breaktest/browser are kept."
+    echo "  To remove them too: sudo rm -rf /opt/breaktest"
+  fi
+}

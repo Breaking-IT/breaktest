@@ -25,24 +25,29 @@ pub struct Runtime {
     /// V8's code cache per script (the built-in objects first), made by the first engine and
     /// used by the others, so each script is parsed and compiled once per run.
     pub(super) code: OnceLock<Vec<Option<Box<[u8]>>>>,
+    /// Where browser flows connect, when the run has one: only then do the engines load the
+    /// browser glue, the Playwright client and their natives.
+    pub browser: Option<Arc<crate::browser::Config>>,
 }
 
 impl Runtime {
     pub fn new(dir: impl Into<PathBuf>, timeout: Duration) -> Arc<Runtime> {
-        Self::create(dir, timeout, None)
+        Self::create(dir, timeout, None, None)
     }
 
     pub fn for_run(
         dir: impl Into<PathBuf>,
         stop: Arc<std::sync::atomic::AtomicBool>,
+        browser: Option<Arc<crate::browser::Config>>,
     ) -> Arc<Runtime> {
-        Self::create(dir, Duration::from_secs(5), Some(stop))
+        Self::create(dir, Duration::from_secs(5), Some(stop), browser)
     }
 
     fn create(
         dir: impl Into<PathBuf>,
         timeout: Duration,
         stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+        browser: Option<Arc<crate::browser::Config>>,
     ) -> Arc<Runtime> {
         Arc::new(Runtime {
             dir: dir.into(),
@@ -55,6 +60,7 @@ impl Runtime {
             watched: Arc::default(),
             watchdog: OnceLock::new(),
             code: OnceLock::new(),
+            browser,
         })
     }
 

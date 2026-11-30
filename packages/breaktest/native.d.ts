@@ -115,6 +115,8 @@ declare module "breaktest/native" {
         "default"?: boolean;
         /** HTTP settings used when sending requests. */
         "http"?: HttpSettings;
+        /** Settings of the browser flows' pages. */
+        "browser"?: BrowserSettings;
         /** Headers sent with every request. */
         "headers"?: {
         [key: string]: string
@@ -143,17 +145,17 @@ declare module "breaktest/native" {
         "followRedirects"?: boolean | null;
         /** `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it. */
         "version"?: (HttpVersion) | (null);
-        /** Local IP address to send from, on a machine that has several. */
+        /** Local IP address to send from, on a machine that has several. Not applied to browser flows: Chromium cannot be given one. */
         "sourceAddress"?: string | null;
-        /** Send requests through a proxy. */
+        /** Send requests through a proxy. Browser flows use it too, per browser context. */
         "proxy"?: (Proxy) | (null);
-        /** Address family for connections. Auto accepts both IPv4 and IPv6. */
+        /** Address family for connections. Auto accepts both IPv4 and IPv6. Not applied to browser flows: Chromium has no switch for it and falls back between IPv6 and IPv4 by itself. */
         "dnsFamily"?: (DnsFamily) | (null);
-        /** Resolve names independently for each virtual user. Default false. */
+        /** Resolve names independently for each virtual user. Default false. Not applied to browser flows, whose users share a browser's resolver. */
         "dnsPerUser"?: boolean | null;
-        /** DNS server IP address, optionally with a port. Omitted uses the system resolver. */
+        /** DNS server IP address, optionally with a port. Omitted uses the system resolver. Not applied to browser flows, which use the system's DNS servers. */
         "dnsServer"?: string | null;
-        /** Map a hostname to an IP address or another hostname when connecting. */
+        /** Map a hostname to an IP address or another hostname when connecting. Browser flows use it too (Chromium's `--host-resolver-rules`), in the browser bt starts. */
         "hosts"?: {
         [key: string]: string
     };
@@ -193,6 +195,102 @@ declare module "breaktest/native" {
         /** Project-relative PEM private key file. */
         "key": string
     };
+    export type BrowserSettings = {
+        /** Size of the page in pixels. Playwright's default (1280×720) when unset. */
+        "viewport"?: (BrowserViewport) | (null);
+        /** Default time limit of page actions such as `click` and `fill`. Playwright's 30 s when unset. */
+        "timeout"?: (Duration) | (null);
+        /** Default time limit of navigations such as `goto` and `reload`. `timeout` when unset. */
+        "navigationTimeout"?: (Duration) | (null);
+        /** Record every request the browser sends as a request sample, through a Chrome DevTools session per page (Chromium only). Default true; false records only transactions. */
+        "capture"?: boolean | null;
+        /** Page metrics to record as custom samples under their transaction: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but `INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's override replaces the list whole. */
+        "metrics"?: (BrowserMetrics) | (null);
+        /** Screenshots of the page: of a failed transaction in a run, for its error in the results store. */
+        "screenshots"?: BrowserScreenshots;
+        /** Options of the browser context each user gets: a subset of Playwright's `browser.newContext()` options. */
+        "context"?: ContextSettings;
+        /** Requests the browser does not send: host patterns (`google-analytics.com` matches that host and its subdomains, `*.doubleclick.net` only its subdomains, optionally with a `:port`) or URL globs on the whole URL (`*` any characters but `/`, `**` any characters). A blocked request is no sample and fails nothing, unless it is a page's main document. A flow's override replaces the list whole; `[]` blocks nothing. */
+        "block"?: ReadonlyArray<string> | null;
+        /** Requests sent as usual but not recorded: no sample, nothing in a validation's list, and a failure fails nothing, unless it is a page's main document. Patterns as for `block`, which wins when both match. A flow's override replaces the list whole; `[]` ignores nothing. */
+        "ignore"?: ReadonlyArray<string> | null;
+        /** What a headless browser identifies as. `chrome` (the default): the regular Chrome it is, as the same build reports when headed, in its user agent and client hints, without the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A `context.userAgent` replaces either: the page then sends that user agent, and the client hints are Playwright's for it. A headed browser identifies as regular Chrome anyway. */
+        "headlessIdentity"?: (HeadlessIdentity) | (null)
+    };
+    export type BrowserViewport = {
+        /** Width in pixels. */
+        "width": number;
+        /** Height in pixels. */
+        "height": number
+    };
+    export type BrowserMetrics = (boolean) | (ReadonlyArray<"FCP" | "LCP" | "CLS" | "INP" | "DOMContentLoaded" | "Load">);
+    export type BrowserScreenshots = {
+        /** Take one when a transaction that used the browser fails, for its error in the results store. Default true. Taken only when the run stores error details. */
+        "onError"?: boolean | null;
+        /** Image format. Default `png`. */
+        "type"?: (BrowserScreenshotType) | (null);
+        /** JPEG quality, from 1 to 100. Only for `jpeg`. */
+        "quality"?: number | null
+    };
+    export type BrowserScreenshotType = "png" | "jpeg";
+    export type ContextSettings = {
+        /** Locale of the page, for example `nl-NL`. Sets `navigator.language` and the `Accept-Language` header. */
+        "locale"?: string | null;
+        /** Time zone of the page, for example `Europe/Amsterdam`. */
+        "timezoneId"?: string | null;
+        /** User agent the page sends. */
+        "userAgent"?: string | null;
+        /** Headers the page sends with every request. */
+        "extraHTTPHeaders"?: {
+        [key: string]: string
+    };
+        /** Accept invalid certificates. A run with `--insecure` does so whatever this says. */
+        "ignoreHTTPSErrors"?: boolean | null;
+        /** Run the page's JavaScript. Default true. */
+        "javaScriptEnabled"?: boolean | null;
+        /** Device pixel ratio of the page. Default 1. */
+        "deviceScaleFactor"?: number | null;
+        /** Emulate a mobile device: the `meta viewport` tag is honoured. Default false. */
+        "isMobile"?: boolean | null;
+        /** The page supports touch events. Default false. */
+        "hasTouch"?: boolean | null;
+        /** Value of the `prefers-color-scheme` media feature. */
+        "colorScheme"?: (BrowserColorScheme) | (null);
+        /** Value of the `prefers-reduced-motion` media feature. */
+        "reducedMotion"?: (BrowserReducedMotion) | (null);
+        /** Position the page reports. Needs the `geolocation` permission to be read. */
+        "geolocation"?: (BrowserGeolocation) | (null);
+        /** Permissions granted to the page, for example `geolocation` or `notifications`. */
+        "permissions"?: ReadonlyArray<string>;
+        /** Start with the network offline. Default false. */
+        "offline"?: boolean | null;
+        /** Credentials for HTTP authentication. */
+        "httpCredentials"?: (BrowserCredentials) | (null);
+        /** Bypass the Content-Security-Policy of pages. Default false. */
+        "bypassCSP"?: boolean | null;
+        /** `block` keeps service workers from registering. Default `allow`. */
+        "serviceWorkers"?: (BrowserServiceWorkers) | (null);
+        /** Base for relative URLs given to `page.goto()` and similar calls. Defaults to the profile's `http.baseUrl`. */
+        "baseURL"?: string | null
+    };
+    export type BrowserColorScheme = "light" | "dark" | "no-preference";
+    export type BrowserReducedMotion = "reduce" | "no-preference";
+    export type BrowserGeolocation = {
+        /** Degrees north, from -90 to 90. */
+        "latitude": number;
+        /** Degrees east, from -180 to 180. */
+        "longitude": number;
+        /** Accuracy in meters, at least 0. Default 0. */
+        "accuracy"?: number | null
+    };
+    export type BrowserCredentials = {
+        /** Username sent to servers that ask for it. */
+        "username": string;
+        /** Password sent to servers that ask for it. */
+        "password": string
+    };
+    export type BrowserServiceWorkers = "allow" | "block";
+    export type HeadlessIdentity = ("chrome") | ("headless");
     export type Scalar = (boolean) | (number) | (string);
     export type ProfileFile = (string) | (Csv) | (RecordFile);
     export type Csv = {
@@ -242,6 +340,8 @@ declare module "breaktest/native" {
         "onError"?: (OnError) | (null);
         /** Start each closed-model iteration with a fresh virtual user. */
         "newUserEachIteration"?: boolean | null;
+        /** The flow drives a real browser through `vu.page()`: a run of it needs a Playwright browser server. Set by the TypeScript compiler when the flow's code calls `page`, `browserContext` or `browser` on its virtual user. */
+        "browser"?: boolean | null;
         /** Profile settings this flow replaces, whichever profile runs. */
         "overrides"?: (Overrides) | (null);
         /** The flow's script, starting with `"use flow"`: inline, or a project file. */
@@ -251,6 +351,8 @@ declare module "breaktest/native" {
     export type Overrides = {
         /** HTTP settings used when sending requests. */
         "http"?: HttpSettings;
+        /** Browser settings used by the flow's pages; what is set replaces the profile's. */
+        "browser"?: BrowserSettings;
         /** Headers added to, or replacing, the profile's. */
         "headers"?: {
         [key: string]: string

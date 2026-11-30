@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -75,6 +75,29 @@ test('a transaction with a failed request, or that failed itself, stays expanded
   // The engine can report the transaction as passed while a request in it failed.
   const [mixed] = waterfalls([sample({ ok: false }), transaction({ ok: true })]);
   assert.equal(autoCollapsed(mixed), false);
+});
+
+test('a failed request of the browser fails neither its transaction nor the validation', () => {
+  // A page whose image answered 500, in a transaction that passed: only a check fails it.
+  const image = sample({ name: 'GET /logo.png', ok: false, status: 500, error: 'status 500', resourceType: 'image' });
+  const [page] = waterfalls([image, transaction({ ok: true })]);
+  assert.equal(failed(page), false);
+  assert.equal(groupStatus(page, false), 'ok');
+  const [check] = waterfalls([image, transaction({ ok: false, error: "Timeout 500ms exceeded. waiting for locator('#missing')" })]);
+  assert.equal(groupStatus(check, false), 'failed');
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [image, transaction({ ok: true })] });
+  applyAction(state, { type: 'exit', code: 0 });
+  assert.deepEqual([state.failed, state.browserFailed], [0, 1]);
+  assert.equal(statusText(state), 'Passed · 1 request · 1 failed in the browser');
+  // The detached window counts the same from its light rows.
+  applyAction(state, { type: 'replace', samples: [lightSample(image), transaction({ ok: true })], logs: [], summary: null, running: false, phase: '', exitCode: 0 });
+  assert.deepEqual([state.failed, state.browserFailed], [0, 1]);
+  // A protocol request that fails still fails it.
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [sample({ ok: false, status: 500 })] });
+  assert.equal(state.failed, 1);
 });
 
 test('requests outside a transaction never collapse by themselves', () => {
@@ -177,6 +200,21 @@ test('the log keeps its last lines only', () => {
   applyAction(state, { type: 'events', events: Array.from({ length: MAX_LOG_LINES + 20 }, (_, i) => ({ type: 'log' as const, line: `line ${i}` })) });
   assert.equal(state.logs.length, MAX_LOG_LINES);
   assert.equal(state.logs.at(-1), `line ${MAX_LOG_LINES + 19}`);
+});
+
+test('diagnostics are kept as the engine wrote them, with their transaction, for the chat; a new run clears them', () => {
+  const state = emptyValidation();
+  const d = { type: 'diagnostic' as const, severity: 'error' as const, name: 'TypeScript flow', message: 'Error: second\n    at flows/a.ts:5', flowName: 'A', transactionId: 'two', transaction: 'Step' };
+  applyAction(state, { type: 'events', events: [transaction({ transactionId: 'one', name: 'Step' }), transaction({ transactionId: 'two', name: 'Step', ok: false }), d] });
+  assert.deepEqual(state.diagnostics, [d]);
+  applyAction(state, { type: 'events', events: Array.from({ length: MAX_DIAGNOSTICS + 5 }, (_, i) => ({ ...d, message: `m${i}` })) });
+  assert.equal(state.diagnostics.length, MAX_DIAGNOSTICS);
+  assert.equal(state.diagnostics.at(-1)?.message, `m${MAX_DIAGNOSTICS + 4}`);
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.deepEqual(state.diagnostics, []);
+  applyAction(state, { type: 'replace', samples: [], diagnostics: [d], logs: [], summary: null, running: false, phase: '', exitCode: 1 });
+  assert.deepEqual(state.diagnostics, [d], 'the chat\'s run brings its own');
+  assert.deepEqual(lightState(state).diagnostics, [d], 'a detached window has them too');
 });
 
 test('a run reported whole (from the chat) replaces the results and keeps its number while it grows', () => {
@@ -570,6 +608,10 @@ test('what crosses has the rows of the list, not what was sent and received', ()
   assert.deepEqual(near(phases(lightSample(old))), near(phases(old)));
   const row = lightSample(old);
   assert.equal(lightSample(row), row, 'a row stays a row');
+  // A browser transaction's screenshot stays in the main window, as a request's body does.
+  const shot = { mimeType: 'image/jpeg', width: 1280, height: 720, size: 3, base64: 'AAAA' };
+  const browsed = { ...sample({ kind: 'transaction', name: 'Checkout', transaction: null }), screenshot: shot } as Sample;
+  assert.equal(JSON.stringify(lightSample(browsed)).includes('screenshot'), false);
 });
 
 test('a snapshot of 5,000 requests with bodies is small, and is plain data', () => {
@@ -749,21 +791,53 @@ test('the snapshot carries the selected request only when there is one', () => {
 
 test('only well-formed messages and commands are taken from the wire', () => {
   const session = 100;
-  for (const good of [{ type: 'hello', client: 'w', have: -1, session: null }, { type: 'hello', client: 'w', have: 12, session }, { type: 'bye', session }, { type: 'start', session }, { type: 'stop', session }, { type: 'options', options: { onError: 'stop', thinkTime: false }, session }, { type: 'navigate', index: 0, session }, { type: 'attach', pick: -1, run: 0, session }, { type: 'details', run: 1, index: 3, session }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
-  for (const bad of [null, 'start', {}, { type: 'start' }, { type: 'start', session: 'x' }, { type: 'hello', session }, { type: 'hello', client: 'w', session }, { type: 'run', session }, { type: 'options', session }, { type: 'options', options: { onError: 'never', thinkTime: false }, session }, { type: 'options', options: { onError: 'stop' }, session }, { type: 'navigate', index: -1, session }, { type: 'navigate', index: 'x', session }, { type: 'attach', session }, { type: 'attach', pick: 1, session }, { type: 'details', run: 1, index: -1, session }, { type: 'details', index: 1, session }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
+  for (const good of [{ type: 'hello', client: 'w', have: -1, session: null }, { type: 'hello', client: 'w', have: 12, session }, { type: 'bye', session }, { type: 'start', session }, { type: 'stop', session }, { type: 'options', options: { onError: 'stop', thinkTime: false, headed: true }, session }, { type: 'pause', session }, { type: 'resume', session }, { type: 'navigate', index: 0, session }, { type: 'attach', pick: -1, run: 0, session }, { type: 'details', run: 1, index: 3, session }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
+  for (const bad of [null, 'start', {}, { type: 'start' }, { type: 'start', session: 'x' }, { type: 'hello', session }, { type: 'hello', client: 'w', session }, { type: 'run', session }, { type: 'options', session }, { type: 'options', options: { onError: 'never', thinkTime: false, headed: false }, session }, { type: 'options', options: { onError: 'stop' }, session }, { type: 'options', options: { onError: 'stop', thinkTime: false }, session }, { type: 'options', options: { onError: 'stop', thinkTime: false, headed: 'yes' }, session }, { type: 'pause' }, { type: 'navigate', index: -1, session }, { type: 'navigate', index: 'x', session }, { type: 'attach', session }, { type: 'attach', pick: 1, session }, { type: 'details', run: 1, index: -1, session }, { type: 'details', index: 1, session }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
   for (const bad of [null, {}, { kind: 'snapshot', seq: 0, session }, { kind: 'snapshot', seq: 0, session, state: {} }, { kind: 'snapshot', seq: 0, state: emptyValidation() }, { kind: 'actions', seq: 1, session }, { kind: 'actions', seq: 'x', session, actions: [] }, { kind: 'actions', seq: 1, session, actions: [1] }, { kind: 'actions', seq: 1, actions: [] }, { kind: 'other', seq: 1, session, actions: [] }]) assert.equal(isStateMessage(bad), false, JSON.stringify(bad));
 });
 
 // ---- Options and what is kept ------------------------------------------------------------
 
-test('validation continues on error and runs without think time unless chosen otherwise', () => {
+test('validation continues on error and runs without think time and headless unless chosen otherwise', () => {
   const store = memory();
-  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false });
-  storeOptions(store, { onError: 'stop', thinkTime: true });
+  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '' });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
-  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true });
-  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false }), 'stop');
-  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false }), 'continue');
+  assert.equal(store.getItem('bt-validate-headed'), 'on');
+  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
+  storeOptions(store, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
+  assert.equal(readOptions(store).headed, false);
+  assert.equal(emptyValidation().options.headed, false, 'a new window is headless');
+  assert.equal(onErrorPolicy({ onError: 'stop', thinkTime: false, headed: false, viewport: '' }), 'stop');
+  assert.equal(onErrorPolicy({ onError: 'continue', thinkTime: false, headed: false, viewport: '' }), 'continue');
+});
+
+test('the page size picker is kept, defaults to as configured and becomes --viewport of a validation only', () => {
+  const store = memory();
+  assert.equal(readOptions(store).viewport, '', 'as configured');
+  assert.equal(emptyValidation().options.viewport, '');
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '390x844' });
+  assert.equal(store.getItem('bt-validate-viewport'), '390x844');
+  assert.equal(readOptions(store).viewport, '390x844');
+  assert.equal(viewportArgument(readOptions(store)), '390x844');
+  // Written as people type it, it is the engine's spelling; a broken value is as configured.
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '1366×768' });
+  assert.equal(readOptions(store).viewport, '1366x768');
+  store.setItem('bt-validate-viewport', '0x10');
+  assert.equal(readOptions(store).viewport, '');
+  assert.equal(viewportArgument({ onError: 'continue', thinkTime: false, headed: false, viewport: '' }), null);
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '' });
+  assert.equal(store.getItem('bt-validate-viewport'), '');
+  // The options command carries it; a malformed size is refused on the wire.
+  const session = 1;
+  assert.equal(isCommand({ type: 'options', options: { onError: 'stop', thinkTime: false, headed: true, viewport: '390x844' }, session }), true);
+  assert.equal(isCommand({ type: 'options', options: { onError: 'stop', thinkTime: false, headed: true, viewport: 'big' }, session }), false);
+  // The run shown says the size it ran at, and a later run without one does not.
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false, viewport: '390x844' });
+  assert.equal(state.viewport, '390x844');
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.equal(state.viewport, '');
 });
 
 test('the view follows the newest result and shows the list beside the details by default', () => {

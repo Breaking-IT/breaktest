@@ -2,12 +2,16 @@
   // The result list of a validation: each transaction with its requests on a shared time axis.
   // A transaction that finished without a failure collapses to one row; the list follows the
   // newest result while the run goes on, unless the user scrolled away from it.
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
-  import { phases, WaterfallBuilder } from "./result-timing";
+  import Dropdown from "./Dropdown.svelte";
+  import { groupMarks, marksByTransaction, phases, splitName, typeBadge, WaterfallBuilder, type Mark } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
-  import type { Sample } from "./backend";
+  import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
+  import { filteredLines, filteredSummary } from "./request-filter";
+  import { consoleCounts, transactionConsole } from "./browser-console";
+  import type { BrowserConsoleEvent, Sample } from "./backend";
 
   let {
     samples,
@@ -21,6 +25,11 @@
     seconds = 0,
     run = 1,
     autoScroll = true,
+    marks = [],
+    metrics = [],
+    consoleEntries = [],
+    paused = false,
+    held = "",
   }: {
     samples: (Sample | { flow: string })[];
     picked: Sample | null;
@@ -35,6 +44,16 @@
     /** The number of the run shown; 0 before the first. A new number forgets what was expanded by hand. */
     run?: number;
     autoScroll?: boolean;
+    /** Page-load marks of browser transactions. */
+    marks?: Mark[];
+    /** Page metrics of browser transactions: all of them in the heading's tooltip, CLS and
+     * INP in the heading (FCP and LCP are lines on the time axis). */
+    metrics?: PageMetric[];
+    /** The browser console: a transaction heading counts its errors and warnings. */
+    consoleEntries?: BrowserConsoleEvent[];
+    /** The validation is paused; `held`: where its flow holds. */
+    paused?: boolean;
+    held?: string;
   } = $props();
 
   const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
@@ -44,6 +63,17 @@
   const groups = $derived(builder.sync(samples));
   const hasDiff = $derived(samples.some(s => "kind" in s && s.responseDiff !== undefined));
   const completed = $derived(groups.reduce((sum, group) => sum + group.requests.length, 0));
+  const marksBy = $derived(marksByTransaction(marks));
+  // Browser requests can be shown by their resource type.
+  let typeFilter = $state("");
+  const types = $derived.by(() => {
+    const seen = new Set<string>();
+    for (const group of groups) for (const request of group.requests) if (request.resourceType) seen.add(request.resourceType);
+    return [...seen].sort();
+  });
+  $effect(() => { run; untrack(() => (typeFilter = "")); });
+  const shown = (requests: Sample[]) => (typeFilter ? requests.filter((r) => r.resourceType === typeFilter) : requests);
+  const lightShot = (sample: Sample | undefined) => !!sample && (!!sample.screenshot || (sample as { shot?: boolean }).shot === true);
 
   // What the user expanded or collapsed by hand, by group; the rule decides for the others.
   const manual = new SvelteMap<string, boolean>();
@@ -53,6 +83,17 @@
   }
 
   let scroller = $state<HTMLDivElement>();
+  /** Shows `sample` in the list, selected elsewhere (a search): its transaction open, and in view. */
+  export async function reveal(sample: Sample) {
+    const group = groups.find((g) => g.transaction === sample || g.requests.includes(sample));
+    if (!group) return;
+    if (group.transaction !== sample) {
+      manual.set(group.id, false);
+      if (typeFilter && sample.resourceType !== typeFilter) typeFilter = "";
+    }
+    await tick();
+    scroller?.querySelector(".sample.picked, .group-heading.picked")?.scrollIntoView({ block: "nearest" });
+  }
   function heading(group: Element) {
     return group.querySelector<HTMLButtonElement>(".group-name:enabled") ?? group.querySelector<HTMLButtonElement>(".twist")!;
   }
@@ -160,6 +201,7 @@
     <div class="tools">
       <span class="dim">{groups.length} {groups.length === 1 ? "group" : "groups"} · {completed} {completed === 1 ? "sample" : "samples"}</span>
       <span class="spacer"></span>
+      {#if types.length}<Dropdown aria-label="Show requests of a resource type" title="Show only the browser requests of one resource type" value={typeFilter} onchange={(value) => (typeFilter = value)} options={[{ value: "", label: "All types" }, ...types.map((type) => ({ value: type, label: type }))]} />{/if}
       <button class="ghost" onclick={() => setAll(false)} title="Show the requests of every transaction">Expand all</button>
       <button class="ghost" onclick={() => setAll(true)} title="Show every transaction as one row">Collapse all</button>
     </div>
@@ -169,29 +211,37 @@
     {#each groups as group (group.id)}
       {@const collapsed = isCollapsed(group, manual)}
       {@const status = groupStatus(group, running)}
+      {@const lines = groupMarks(group, marksBy, metrics)}
+      {@const values = transactionMetrics(metrics, group.transactionId)}
+      {@const logged = consoleCounts(transactionConsole(consoleEntries, group.transactionId))}
       <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`}>
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
         <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
           <button class="ghost twist" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name}`} title={collapsed ? "Show the requests" : "Hide the requests"} onclick={() => manual.set(group.id, !collapsed)}>{collapsed ? "▸" : "▾"}</button>
-          <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? "Show the transaction's timing" : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
+          <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? `Show the transaction's timing${values.length ? `\nPage metrics: ${metricsLine(values)}` : ""}${group.transaction.filtered?.length ? `\nNot recorded (browser block and ignore):\n${filteredLines(group.transaction.filtered).join("\n")}` : ""}` : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
             <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
             <strong class:bad={status === "failed"}>{group.name}</strong>
-            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}</span>
+            {#if lightShot(group.transaction)}<span class="shot" role="img" aria-label="Has a screenshot" title="A screenshot of the page: select the transaction to see it">▣</span>{/if}
+            {#if logged.errors || logged.warnings}<span class="logged" class:errors={logged.errors > 0} role="img" aria-label={`${logged.errors} console errors, ${logged.warnings} warnings`} title={`The browser console: ${logged.errors} ${logged.errors === 1 ? "error" : "errors"}, ${logged.warnings} ${logged.warnings === 1 ? "warning" : "warnings"}. Select the transaction and open its Console tab`}>{logged.errors ? `✕ ${logged.errors}` : `⚠ ${logged.warnings}`}</span>{/if}
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)} · <span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
           </button>
         </div>
         {#if !collapsed}
-          {#each group.requests as item}
-            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""} · Double-click to open in the editor`}>
+          {#each shown(group.requests) as item (item)}
+            {@const [method, head, tail] = splitName(item.name)}
+            {@const browser = item.resourceType != null}
+            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""}$ · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>
               <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
-              <span class="name" class:bad={!item.ok}>{item.name}</span>
-              <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} /></span>
+              <span class="name" class:bad={!item.ok}>{#if browser}<span class="type">{typeBadge(item.resourceType ?? "")}</span>{/if}{#if method}<span class="method">{method}</span>{/if}<span class="head">{head}</span>{#if tail}<span class="tail">{tail}</span>{/if}</span>
+              <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} marks={lines} /></span>
               {#if hasDiff}<span class="diff" title={item.responseDiff == null ? "No comparable recorded response" : "Changed response lines"}>{item.responseDiff == null ? "—" : item.responseDiff > 0 && item.responseDiff < 0.1 ? "<0.1%" : item.responseDiff.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%"}</span>{/if}
             </button>
           {/each}
         {/if}
       </section>
     {/each}
-    {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {seconds.toFixed(0)} s · {completed} completed</div>{/if}
+    {#if running && paused}<div class="pad paused" role="status"><strong>Paused</strong> · {held || "the flow holds at its next step"} · {completed} completed</div>
+    {:else if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {seconds.toFixed(0)} s · {completed} completed</div>{/if}
     {#if run === 0 && !running && samples.length === 0}<div class="dim pad">Validate runs the selected flows once and shows each request here.</div>
     {:else if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>
       {#if samples.length === 0}<div class="dim pad">Nothing ran. See the engine log for details.</div>{/if}
@@ -216,8 +266,8 @@
   .twist { flex: none; width: 24px; justify-content: center; padding: 3px 0 3px 6px; border-radius: 0; color: var(--dim); font-size: 11px; }
   .group-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; padding: 3px 12px 3px 2px; text-align: left; border-radius: 0; }
   .group-name:disabled { opacity: 1; color: var(--text); }
-  .group-name strong { overflow: hidden; text-overflow: ellipsis; }
-  .summary { margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .group-name strong { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .summary { flex: 0 1 auto; min-width: 0; margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .waterfall-cell { min-width: 0; }
   .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%); gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
   .sample.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 48px; }
@@ -228,6 +278,17 @@
   .mark { color: var(--ok); width: 12px; flex: none; }
   .mark.live { color: var(--dim); }
   .bad { color: var(--bad); }
-  .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .name { flex: 1; min-width: 0; display: flex; align-items: baseline; text-align: left; overflow: hidden; white-space: nowrap; }
+  .method { flex: none; white-space: pre; }
+  .head { flex: 0 1 auto; min-width: 1.5ch; overflow: hidden; text-overflow: ellipsis; }
+  .tail { flex: 0 0 auto; max-width: 75%; overflow: hidden; text-overflow: ellipsis; }
+  .type { flex: none; min-width: 3.2em; margin-right: 5px; padding: 1px 3px; border-radius: 3px; background: var(--raised); color: var(--dim); font: 500 9px/1.3 var(--mono); text-align: center; text-transform: lowercase; }
+  .shot { flex: none; color: var(--dim); font-size: 11px; }
+  .logged { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+  .logged.errors { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
+  .legend { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; }
+  .legend i { width: 2px; height: 10px; }
+  .paused { color: var(--warn); }
+  .paused strong { color: var(--text); }
   .latest { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 11px; padding: 3px 10px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); box-shadow: 0 4px 14px #0005; }
 </style>

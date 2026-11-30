@@ -20,6 +20,9 @@ export type FormModel = {
   plan?: Json;
   textJson?: string;
   requestDefaults?: Fields;
+  /** Settings of a flow, test or profile the form cannot read (a spread, a computed object):
+   *  their source text, by key. The form shows them and leaves them to the code. */
+  computed?: Record<string, string>;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 type Fields = Record<string, Value>;
@@ -64,8 +67,23 @@ function templateParts(text: string): { literal: string; code?: string }[] | nul
   return parts;
 }
 
+/** An expression shown as `${expression}` and written back as it was. */
+function codeValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, string>): Value {
+  const code = node.getText(root), shown = "${" + code + "}";
+  if (!templateParts(shown) || templateParts(shown)!.length !== 2) throw new Code();
+  codes.set(shown, code);
+  return shown;
+}
+/** Reads data as toValue does, except that a list or object the form cannot read (a spread, a
+ *  computed name) is code, as any other expression is: browser settings (browser-settings.ts)
+ *  show it as set in code and edit the members around it. */
+function looseValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, string>): Value {
+  try { return toValue(root, node, codes, true); }
+  catch (error) { if (error instanceof Code) return codeValue(root, node, codes); throw error; }
+}
 /** Reads data; `codes` remembers which form values stand for an expression that is not a string. */
-function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, string>): Value {
+function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, string>, loose = false): Value {
+  const child = (n: ts.Expression) => loose ? looseValue(root, n, codes) : toValue(root, n, codes);
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return literalText(node.text);
   if (ts.isTemplateExpression(node)) {
     // Text that ends in `$` right before `${…}` would read back as `$${`: that one is code.
@@ -79,23 +97,35 @@ function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, st
   if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
   if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
   if (node.kind === ts.SyntaxKind.NullKeyword) return null;
-  if (ts.isArrayLiteralExpression(node)) { if (node.elements.some(ts.isSpreadElement)) throw new Code(); return node.elements.map((e) => toValue(root, e, codes)); }
+  if (ts.isArrayLiteralExpression(node)) { if (node.elements.some(ts.isSpreadElement)) throw new Code(); return node.elements.map(child); }
   if (ts.isObjectLiteralExpression(node)) {
     const out: { [key: string]: Value } = {};
     for (const p of node.properties) {
       const key = p.name && keyOf(p.name);
       if (key == null) throw new Code();
-      if (ts.isPropertyAssignment(p)) out[key] = toValue(root, p.initializer, codes);
+      if (ts.isPropertyAssignment(p)) out[key] = child(p.initializer);
       else if (ts.isShorthandPropertyAssignment(p)) { out[key] = "${" + key + "}"; codes.set(out[key] as string, key); }
       else throw new Code();
     }
     return out;
   }
   // Any other expression is shown as `${expression}` and written back as it was.
-  const code = node.getText(root), shown = "${" + code + "}";
-  if (!templateParts(shown) || templateParts(shown)!.length !== 2) throw new Code();
-  codes.set(shown, code);
-  return shown;
+  return codeValue(root, node, codes);
+}
+/** The value of a member of a flow, test or profile. Browser settings are read loosely
+ *  (looseValue): a profile's `browser`, and a flow's `overrides.browser`. */
+function memberValue(named: Named, key: string, node: ts.Expression, codes: Map<string, string>): Value {
+  if (named.kind === "profile" && key === "browser") return looseValue(named.root, node, codes);
+  if (named.kind === "flow" && key === "overrides" && ts.isObjectLiteralExpression(node)) {
+    const out: { [key: string]: Value } = {};
+    for (const p of node.properties) {
+      const name = p.name && keyOf(p.name);
+      if (name == null || !ts.isPropertyAssignment(p)) throw new Code();
+      out[name] = name === "browser" ? looseValue(named.root, p.initializer, codes) : toValue(named.root, p.initializer, codes);
+    }
+    return out;
+  }
+  return toValue(named.root, node, codes);
 }
 
 /** Text of the source as a form shows it: a `${` of the text is written `$${`. */
@@ -350,9 +380,9 @@ function namedAt(text: string, node: OutlineNode): Named | null {
 /** What the code of a flow keeps for itself: the form shows and writes the rest. */
 const FLOW_CODE = ["state", "setup", "teardown"];
 const REFERENCE = /^\$\{([A-Za-z_$][\w$]*)\}$/;
-type NamedRead = { raw: Fields; shown: Fields; codes: Map<string, string>; notes: string[] };
+type NamedRead = { raw: Fields; shown: Fields; codes: Map<string, string>; notes: string[]; computed: Record<string, string> };
 function namedFields(named: Named): NamedRead {
-  const codes = new Map<string, string>(), notes: string[] = [], raw: Fields = {}, code: string[] = [];
+  const codes = new Map<string, string>(), notes: string[] = [], raw: Fields = {}, code: string[] = [], computed: Record<string, string> = {};
   for (const p of named.object.properties) {
     const key = p.name && keyOf(p.name);
     if (ts.isSpreadAssignment(p)) { notes.push(`Settings from \`${p.expression.getText(named.root)}\` are in the code.`); continue; }
@@ -360,8 +390,8 @@ function namedFields(named: Named): NamedRead {
     if (named.kind === "flow" && FLOW_CODE.includes(key)) { code.push(key); continue; }
     try {
       if (ts.isShorthandPropertyAssignment(p)) { raw[key] = "${" + key + "}"; codes.set(raw[key] as string, key); }
-      else raw[key] = toValue(named.root, p.initializer, codes);
-    } catch (error) { if (!(error instanceof Code)) throw error; notes.push(`\`${key}\` is computed and edited as code.`); }
+      else raw[key] = memberValue(named, key, p.initializer, codes);
+    } catch (error) { if (!(error instanceof Code)) throw error; notes.push(`\`${key}\` is computed and edited as code.`); computed[key] = (ts.isPropertyAssignment(p) ? p.initializer : p).getText(named.root); }
   }
   if (code.length) notes.push(`${code.map((k) => `\`${k}\``).join(", ")} ${code.length === 1 ? "is" : "are"} code and left as it is.`);
   // A workload names its flow as the code does: `flow: login` is `login` in the form.
@@ -371,7 +401,7 @@ function namedFields(named: Named): NamedRead {
     const name = typeof flow === "string" ? REFERENCE.exec(flow)?.[1] : undefined;
     return name && codes.get(flow as string) === name ? { ...(entry as { [key: string]: Value }), flow: name } : entry;
   });
-  return { raw, shown, codes, notes };
+  return { raw, shown, codes, notes, computed };
 }
 /** What a form needs to know of the project besides the file of the item. */
 export type FormProject = {
@@ -501,7 +531,7 @@ function profilesPlan(root: ts.SourceFile): Json | undefined {
     if (ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)) for (const q of p.initializer.properties) {
       const name = q.name && keyOf(q.name);
       if (name == null || !ts.isPropertyAssignment(q)) continue;
-      try { data[name] = toValue(root, q.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
+      try { data[name] = name === "browser" ? looseValue(root, q.initializer, new Map()) : toValue(root, q.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
     }
     profiles[key] = data;
   }
@@ -622,7 +652,7 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (named) {
     const read = namedFields(named);
     // The profiles are the config's, whichever file the flow is in.
-    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root) };
+    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root), ...(Object.keys(read.computed).length ? { computed: read.computed } : {}) };
   }
   const set = headerSetAt(text, node);
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
@@ -651,7 +681,8 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
     // Remove the option with its comma; the last one takes the comma before it.
     const index = options.properties.indexOf(existing), last = index === options.properties.length - 1;
     const comma = current.indexOf(",", existing.end), hasComma = comma >= 0 && comma < (last ? options.end : options.properties[index + 1].getStart(root));
-    const start = last && !hasComma && index > 0 ? options.properties[index - 1].end : existing.getFullStart();
+    // A comment at the end of the line before belongs to that line, and stays.
+    const start = last && !hasComma && index > 0 ? options.properties[index - 1].end : ts.getTrailingCommentRanges(current, existing.getFullStart())?.at(-1)?.end ?? existing.getFullStart();
     edits.push({ start, end: hasComma ? comma + 1 : existing.end, text: "" }); return;
   }
   if (value === undefined) return;
@@ -670,7 +701,9 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
   }
   if (code) { const at = code.getStart(root); edits.push({ start: at, end: at, text: multiline ? `${written},\n${inner}` : `${written}, ` }); return; }
   if (!options.properties.length) { edits.push({ start: options.getStart(root), end: options.end, text: `{ ${written} }` }); return; }
-  const lastProperty = options.properties[options.properties.length - 1], at = options.properties.hasTrailingComma ? current.indexOf(",", lastProperty.end) + 1 : lastProperty.end;
+  const lastProperty = options.properties[options.properties.length - 1], after = options.properties.hasTrailingComma ? current.indexOf(",", lastProperty.end) + 1 : lastProperty.end;
+  // A comment at the end of the last line stays on that line: the new option goes after it.
+  const at = multiline && options.properties.hasTrailingComma ? ts.getTrailingCommentRanges(current, after)?.at(-1)?.end ?? after : after;
   edits.push({ start: at, end: at, text: `${options.properties.hasTrailingComma ? "" : ","}${multiline ? `\n${inner}` : " "}${written}${multiline && options.properties.hasTrailingComma ? "," : ""}` });
 }
 
@@ -708,6 +741,8 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
         named.object.properties.some(p => p.name && keyOf(p.name) === "thresholds")) {
       throw new Error("This test computes its thresholds. Edit the expression in the code view.");
     }
+    // A setting the form could not read is never written over.
+    for (const key of Object.keys(read.computed)) if (next[key] !== undefined) throw new Error(`\`${key}\` is computed in the code. Edit it in the code view.`);
     if (named.kind === "test" && next.flows !== undefined) {
       const taken = topNames(named.root), imported = new Map<string, string>();
       next.flows = withFlowReferences(next.flows, read.codes, (chosen) => {
@@ -725,7 +760,9 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     diffMembers(ctx, named.object, read.raw, next);
     if (!edits.length) return current;
     let result = current;
-    for (const edit of edits.sort((a, b) => b.start - a.start)) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+    // From the end; insertions at one place keep the order they were made in.
+    const order = new Map(edits.map((edit, i) => [edit, i]));
+    for (const edit of edits.sort((a, b) => b.start - a.start || order.get(b)! - order.get(a)!)) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
     if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
     return result;
   }

@@ -109,7 +109,14 @@ main.__options = {
 
 #[test]
 fn next_iteration_and_stop_user_do_not_skip_teardown() {
-    for action in ["iteration", "user"] {
+    // With a new user each iteration a stopped user ends only itself: its slot goes on with the
+    // next user. A stopped returning user ends its slot.
+    for (action, new_users, bodies) in [
+        ("iteration", true, 3),
+        ("user", true, 3),
+        ("iteration", false, 3),
+        ("user", false, 1),
+    ] {
         let main = common::module(&format!(
             r#"async function main(vu) {{
     await vu.get('/body');
@@ -123,7 +130,7 @@ main.__options = {{
         ));
         let (_dir, p, seen) = fixture(
             &[("main", main)],
-            json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}),
+            json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": new_users}]}),
         );
         run(&p);
         let log = seen.lock().unwrap();
@@ -132,7 +139,8 @@ main.__options = {{
         assert!(!log.iter().any(|s| s == "/never"), "{log:?}");
         assert_eq!(
             log.iter().filter(|s| *s == "/body").count(),
-            if action == "user" { 1 } else { 3 }
+            bodies,
+            "{action} {new_users}: {log:?}"
         );
     }
 }

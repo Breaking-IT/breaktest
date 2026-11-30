@@ -19,9 +19,11 @@ fn stream_replay_url(entry: &Entry, options: &Options) -> String {
 /// The transaction of a recorded message: the recorder's marker on it, else that of the last
 /// kept request that started before it.
 fn place(event: &mut Entry, message: &Value, kept: &[&Entry]) {
+    event.set_cookies.clear();
     if let Some(marker) = message.get("_breaktest") {
         event.transaction_id = text(&marker["transactionId"]);
         event.transaction_name = text(&marker["transactionName"]);
+        event.outside = super::parse::outside_of(marker);
     } else if let Some(last) = kept
         .iter()
         .rev()
@@ -29,6 +31,7 @@ fn place(event: &mut Entry, message: &Value, kept: &[&Entry]) {
     {
         event.transaction_id = last.transaction_id.clone();
         event.transaction_name = last.transaction_name.clone();
+        event.outside = last.outside;
     }
 }
 

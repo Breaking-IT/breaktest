@@ -1,0 +1,5 @@
+BreakTest Studio is in /Applications, and bt is available in Terminal.
+
+Browser support: if you chose it, it was downloaded, unless the download failed (for example without an internet connection); what happened is in /Library/Application Support/BreakTest/installer.log. Without it, BreakTest Studio offers "Install browser support" when a project needs it.
+
+To remove BreakTest Studio: sudo "/Applications/BreakTest Studio.app/Contents/Resources/uninstall.sh"

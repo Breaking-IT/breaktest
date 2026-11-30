@@ -17,8 +17,8 @@
   import { groupHosts, groupSelection } from "./host-groups";
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
-  import { correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
-  import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
+  import { alwaysApplied, correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
+  import { flowIdFor, httpFlowId, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
   let { api, initial = null, project = null, k6Project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
@@ -105,9 +105,22 @@
   let proposing = $state(false);
   const proposalGroups = $derived(groupProposals(proposals));
 
+  // A HAR made of a browser validation ("Save as HTTP flow"): it starts at the hosts, and its
+  // inputs come back as input data.
+  const fromValidation = $derived(analysis?.source === "validation");
+  const inputs = $derived(analysis?.inputs ?? []);
+  const noRecordedPauses = $derived(fromValidation && analysis?.recordedThinkTime === false);
+  const inputSummary = $derived.by(() => {
+    const count = (source: string) => new Set(inputs.filter((i) => i.source === source).map((i) => i.name)).size;
+    const parts = [[count("variables"), "variable"], [count("data"), "data column"], [count("secret"), "secret"]]
+      .filter(([n]) => n)
+      .map(([n, what]) => `${n} ${what}${n === 1 ? "" : "s"}`);
+    return parts.length ? `Input data of the browser flow (${parts.join(", ")}) is put back as variables. Review it in the next step.` : "";
+  });
+
   function baseOptions(): HarOptions {
     return {
-      name: fileName.replace(/\.har$/i, ""),
+      name: fromValidation ? `${analysis?.flowName ?? analysis?.flowId ?? "Flow"} (HTTP)` : fileName.replace(/\.har$/i, ""),
       hosts: analysis && chosen.length === analysis.hosts.length ? null : chosen,
       ignoreErrors,
       addIndex,
@@ -367,7 +380,9 @@
       customBase = "";
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
       out = await freeProject(picked.replace(/\.har$/i, ""));
-      flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", takenFlowIds(flows));
+      flowId = analysis.source === "validation" ? httpFlowId(analysis.flowId, analysis.flowName, takenFlowIds(flows)) : flowIdFor(picked.split(/[\\/]/).pop() ?? "", takenFlowIds(flows));
+      // A validation without think time recorded no pauses to take over.
+      if (analysis.source === "validation") delay = analysis.recordedThinkTime === false ? "none" : "asRecorded";
     } catch (error) {
       analysis = null;
       problem = String(error);
@@ -376,7 +391,8 @@
   }
 
   $effect(() => {
-    if (initial && !harPath) void load(initial);
+    // A HAR of a browser validation has no file to choose and goes straight to the hosts, as a recording does.
+    if (initial && !harPath) void load(initial).then(() => { if (analysis?.source === "validation") step = 2; });
   });
 
   // The user's and the project's own correlation rules count from the start.
@@ -428,7 +444,7 @@
 <div class="backdrop">
   <div class="wizard" role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1" onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3 id="import-title">{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : "Import"}</h3>
+      <h3 id="import-title">{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : fromValidation ? "Save as HTTP flow" : "Import"}</h3>
       {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
@@ -513,6 +529,7 @@
           </div>
         </aside>
       {:else if step === 2 && analysis}
+        {#if fromValidation}<p>From a browser validation of flow “{analysis.flowName ?? analysis.flowId}”: the requests its browser sent.</p>{/if}
         <p>Select the hostnames to include:</p>
         <div class="bulk">
           <button onclick={() => setAll(true)}>Select All</button>
@@ -539,6 +556,7 @@
           {/each}
         </ul>
       {:else if step === 3 && analysis}
+        {#if inputSummary}<p class="dim small">{inputSummary}</p>{/if}
         {#if origins.length}
           <div class="base-origin" class:custom={baseSelection === "custom"}>
             <label for="import-base-url">Base URL</label>
@@ -570,9 +588,10 @@
           <legend>Transaction delay</legend>
           <div class="modes">
             {#each [["asRecorded", "As Recorded"], ["fixed", "Fixed"], ["random", "Random"], ["gaussian", "Gaussian"], ["none", "None"]] as [value, label] (value)}
-              <label><input type="radio" name="delay" {value} bind:group={delay} /> {label}</label>
+              <label><input type="radio" name="delay" {value} bind:group={delay} disabled={value === "asRecorded" && noRecordedPauses} /> {label}</label>
             {/each}
           </div>
+          {#if noRecordedPauses}<p class="dim small">The validation ran without think time, so there are no recorded pauses.</p>{/if}
           {#if thinkOffered(delay)}
             <label class="check"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
           {/if}
@@ -632,11 +651,11 @@
                 {#each group.items as proposal (proposal.id)}
                   <li>
                     <label>
-                      <input type="checkbox" bind:checked={chosenCorrelations[proposal.id]} />
+                      <input type="checkbox" bind:checked={chosenCorrelations[proposal.id]} disabled={alwaysApplied(proposal)} />
                       <span><b>{proposal.name}</b> → <span class="mono">${"{"}{proposal.variable}{"}"}</span></span>
                     </label>
                     <div class="detail dim small">
-                      <span class="mono value" title={proposal.value}>{proposal.value}</span>
+                      {#if alwaysApplied(proposal)}<span>Secrets are always read with vu.secret()</span>{:else}<span class="mono value" title={proposal.value}>{proposal.value}</span>{/if}
                       <span>from <span class="mono">{proposal.sourceLabel}</span>, sent by {proposal.targets.length} later request{proposal.targets.length === 1 ? "" : "s"}{#if proposal.targetLabels.length}&nbsp;(<span class="mono">{proposal.targetLabels.slice(0, 2).join(", ")}{proposal.targetLabels.length > 2 ? ", …" : ""}</span>){/if}</span>
                     </div>
                   </li>
@@ -668,7 +687,7 @@
     <footer>
       <button class="ghost" onclick={close} disabled={busy}>{newProject && source !== "k6" && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
       <span class="spacer"></span>
-      <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing}>Back</button>
+      <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing || (fromValidation && step === 2)}>Back</button>
       {#if source === "record"}
         {#if recordingAt}
           <button class="primary" onclick={stopRecording} disabled={busy}>{busy ? "Stopping…" : "Stop and import"}</button>
@@ -690,9 +709,9 @@
         <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
       {:else}
         {#if step === 3}
-          <button onclick={next} disabled={!analysis || busy || !!baseProblem || !!rangeProblem}>Check correlation rules</button>
+          <button class:primary={inputs.length > 0} onclick={next} disabled={!analysis || busy || !!baseProblem || !!rangeProblem}>Check correlation rules</button>
         {/if}
-        <button class="primary" onclick={() => finish(step === 3)} disabled={busy || proposing || !!baseProblem || !!rangeProblem || (project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : step === 3 ? "Import without correlations" : "Finish import"}</button>
+        <button class:primary={step !== 3 || inputs.length === 0} onclick={() => finish(step === 3)} disabled={busy || proposing || !!baseProblem || !!rangeProblem || (project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : step === 3 ? "Import without correlations" : "Finish import"}</button>
       {/if}
     </footer>
   </div>

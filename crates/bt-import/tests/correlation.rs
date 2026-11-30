@@ -179,10 +179,11 @@ fn rules_find_values_and_later_requests_use_the_variable() {
         "{:#}",
         converted.plan
     );
-    // A variable in the address: the request is named after the recorded path, so the results
-    // keep one row whatever the value. Without one, the path is the name and none is written.
+    // A variable in the address: the request is named after its path with the variable as a
+    // placeholder, so the results keep one row whatever the value. Without one, the path is the
+    // name and none is written.
     assert_eq!(
-        all[4]["name"], "/api/orders/ORD-778899",
+        all[4]["name"], "/api/orders/{orderId}",
         "{:#}",
         converted.plan
     );
@@ -284,6 +285,7 @@ fn values_are_found_encoded_and_decoded() {
             generic: false,
             enabled: true,
             extract: json!({"regex": "(.*)"}),
+            input: None,
         }],
         &correlate::Choice::default(),
     );

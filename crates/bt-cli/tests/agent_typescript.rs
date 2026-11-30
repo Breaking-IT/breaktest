@@ -124,9 +124,9 @@ export default flow({ name: "Products" }, async (vu) => {
 
     let failed = mcp.validated();
     assert_eq!(failed["counts"]["requestsFailed"], 1, "{failed}");
-    assert_eq!(failed["firstFailure"]["status"], 200, "{failed}");
-    assert_eq!(failed["firstFailure"]["rec"], "products", "{failed}");
-    let index = failed["firstFailure"]["index"].as_u64().unwrap();
+    assert_eq!(failed["errors"][0]["status"], 200, "{failed}");
+    assert_eq!(failed["errors"][0]["rec"], "products", "{failed}");
+    let index = failed["errors"][0]["index"].as_u64().unwrap();
     let event = mcp.call(
         "run_event",
         json!({"index":index,"parts":["response","variables"]}),
@@ -144,6 +144,7 @@ export default flow({ name: "Products" }, async (vu) => {
     .unwrap();
     let passed = mcp.validated();
     assert_eq!(passed["counts"]["requestsFailed"], 0, "{passed}");
-    assert!(passed["firstFailure"].is_null(), "{passed}");
+    assert_eq!(passed["outcome"], "passed", "{passed}");
+    assert!(passed["errors"].is_null(), "{passed}");
     drop(mcp);
 }

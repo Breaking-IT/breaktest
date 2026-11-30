@@ -1,4 +1,5 @@
 /// <reference path="./native.d.ts" />
+/// <reference path="./playwright.d.ts" />
 /** Write a message to the engine log from a flow. */
 declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
 declare const log: typeof logs;
@@ -177,6 +178,8 @@ declare module "breaktest" {
         get(name: string, url?: string): string | undefined;
         /** Add a cookie, or replace the one with the same name, domain and path. */
         set(cookie: CookieInit): void;
+        /** Remove the cookie with this name, domain and path (default "/"). */
+        delete(cookie: Pick<CookieInit, "name" | "domain" | "path">): void;
         /** Remove every cookie. */
         clear(): void;
     }
@@ -574,6 +577,42 @@ declare module "breaktest" {
          * @example await vu.background({ key: "refresh" }, async vu => { await vu.get("/session"); });
          */
         background(options: BackgroundOptions, body: (vu: VU<S>) => Promise<void>): Promise<BackgroundHandle>;
+        /** This user's own page in a real browser: on the first call bt creates a browser context
+         * for the user from the profile's `browser` settings, and a page in it. A new user gets a new
+         * context, so cookies, cache and storage are per user; a returning user
+         * (`newUserEachIteration: false`) keeps it. Allowed in the flow, in `vu.parallel` branches,
+         * setup and teardown, not in `vu.background`. Use `vu.sleep` for think time rather than
+         * `page.waitForTimeout`.
+         * @example const page = await vu.page(); await page.goto("/login"); await page.getByRole("button", { name: "Sign in" }).click();
+         */
+        page(): Promise<Playwright.Page>;
+        /** The browser context of this user, the one `vu.page()` opens its page in; created from
+         * the profile's `browser` settings on first use, with the same lifetime and rules as `page()`.
+         * @example const context = await vu.browserContext(); const cookies = await context.cookies();
+         */
+        browserContext(): Promise<Playwright.BrowserContext>;
+        /** The browser this user's context runs in, which other users may share. A context the
+         * flow makes with its `newContext()` is the flow's to close.
+         * @example const browser = await vu.browser(); const version = browser.version();
+         */
+        browser(): Promise<Playwright.Browser>;
+        /** Copy this user's HTTP cookies (those `vu.get`, `vu.post` and the other requests received)
+         * into its browser context, so the page is signed in after a login over HTTP. Each call copies
+         * the cookies the HTTP client has at that moment, with their domain (a cookie for
+         * `example.com` and its subdomains reaches `www.example.com`; a host-only one only its host),
+         * path, `Secure`, `HttpOnly`, expiry and `SameSite`; expired ones are left out, and one
+         * already in the context with the same name, domain and path is replaced. Nothing is copied
+         * without this call. Resolves to the number of cookies copied. Same rules as `page()`.
+         * @example await vu.post("/api/login", { json: { user: vu.vars.user, password: vu.vars.password } }); await vu.cookiesToBrowser(); const page = await vu.page(); await page.goto("/account");
+         */
+        cookiesToBrowser(): Promise<number>;
+        /** Copy the cookies of this user's browser context into its HTTP client, so requests
+         * sent with `vu.get` and its relatives carry what the page signed in with. A domain cookie
+         * stays one for its subdomains, a host-only cookie stays host-only; each replaces the client's
+         * cookie of the same name, domain and path. Resolves to the number of cookies copied.
+         * @example await page.getByRole("button", { name: "Sign in" }).click(); await vu.cookiesFromBrowser(); await vu.get("/api/profile");
+         */
+        cookiesFromBrowser(): Promise<number>;
         /** End this iteration, virtual user or test.
          * @example if (!vu.vars.token) vu.stop("iteration");
          */
@@ -586,6 +625,12 @@ declare module "breaktest" {
         onError?: OnError;
         /** Create a fresh virtual user for each closed-model iteration (default true). A test entry can override this setting. */
         newUserEachIteration?: boolean;
+        /** The flow drives a real browser with `vu.page()`, so its runs need a Playwright browser
+         * server (`--browser-endpoint`). Found from the code when the flow, or a module it imports,
+         * calls `page`, `browserContext`, `browser` or a cookie copy on its `vu`; set it when that is not visible,
+         * or `false` to say a flow that is found does not.
+         */
+        browser?: boolean;
         /** Select a named environment for this run. */
         profile?: string;
         /** Override profile settings for this flow. */
@@ -666,7 +711,8 @@ declare module "breaktest" {
             order?: "together" | "sequence";
         }>>;
     }
-    /** Declare profiles and the tests that run the imported flows.
+    /** Declare profiles and the tests that run the imported flows. Every flow of a module this
+     * configuration imports is a flow of the project, checked and validated with or without a test.
      * @example export default defineProject({ profiles: { local: { default: true } }, tests: { smoke: { flows: [{ flow: browse, loops: 1 }] } } });
      */
     export function defineProject(project: Project): Project;

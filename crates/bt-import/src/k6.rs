@@ -1,5 +1,8 @@
 //! Conservative k6 source converter. It does not execute k6 and diagnoses unsupported APIs.
+//! Scripts that import `k6/browser` are converted by [`browser`] into bt browser flows.
+pub mod browser;
 mod headers;
+mod options;
 mod requests;
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -14,17 +17,32 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug)]
 pub struct Converted {
     pub source: String,
+    /// What to review, one line each: the report's findings as text.
     pub notes: Vec<String>,
+    /// The import report of a browser script: per construct, converted with a note, not
+    /// converted (a `TODO(bt import)` in the output) or changed in behaviour. Empty for a
+    /// protocol script, whose notes say what to review.
+    pub report: Vec<browser::Finding>,
+    /// Type annotations the conversion added for TypeScript (browser scripts).
+    pub annotations: usize,
 }
-/// Convert a script to a standalone project without replacing an existing file.
+/// Convert a script to a standalone project without replacing an existing file. `out` is the
+/// project file, or a folder (a path without the `.ts` extension) that gets its
+/// `breaktest.config.ts`, made when it does not exist. Returns the file written.
 pub fn convert_file(
     script: &std::path::Path,
     out: &std::path::Path,
-) -> Result<Vec<String>, String> {
+) -> Result<(std::path::PathBuf, Converted), String> {
     use std::io::Write;
     let source =
         std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let converted = convert(&source).map_err(|errors| errors.join("\n"))?;
+    let out = if out.extension().is_some_and(|e| e == "ts") {
+        out.to_owned()
+    } else {
+        std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        out.join(bt_plan::typescript::MANIFEST)
+    };
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -33,9 +51,9 @@ pub fn convert_file(
         .map_err(|e| format!("{}: {e}", parent.display()))?;
     file.write_all(converted.source.as_bytes())
         .map_err(|e| format!("{}: {e}", out.display()))?;
-    file.persist_noclobber(out)
+    file.persist_noclobber(&out)
         .map_err(|e| format!("{}: {}", out.display(), e.error))?;
-    Ok(converted.notes)
+    Ok((out, converted))
 }
 
 #[derive(Clone)]
@@ -182,6 +200,9 @@ fn convert_script(
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.iter().map(ToString::to_string).collect());
+    }
+    if browser::is_browser_script(&parsed.program) {
+        return browser::convert(source, export, module_name);
     }
     let program = allocator.alloc(parsed.program);
     let semantics = oxc_semantic::SemanticBuilder::new()
@@ -529,6 +550,8 @@ fn convert_script(
     Ok(Converted {
         source: format!("{prefix}{out}\n{helpers}{WORKLOADS}\n{declaration}\n"),
         notes,
+        report: vec![],
+        annotations: 0,
     })
 }
 const PARAMS: &str = r#"

@@ -51,6 +51,7 @@ pub fn validate(loaded: &mut Loaded) {
         c.script(0, &at(&[], &["flows", id, "script"]), &flow.script);
     }
     c.flow_profiles();
+    c.browser_network();
     c.tests();
 }
 

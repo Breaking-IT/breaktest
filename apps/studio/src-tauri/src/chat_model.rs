@@ -1,11 +1,13 @@
 //! Codex exec streams tool activity over stdout and records its effective model and
 //! reasoning effort in the matching session's turn_context record.
 use chrono::{DateTime, Local, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
 };
 
 pub(super) fn codex_session(id: &str) -> Option<PathBuf> {
@@ -58,6 +60,78 @@ pub(super) fn context(file: &mut File, since_ms: i64) -> Option<Value> {
             (record["type"] == "turn_context" && time.timestamp_millis() >= since_ms)
                 .then(|| record["payload"].clone())
         })
+}
+
+/// OpenCode's JSON events name no model; its session export does, on each assistant message.
+/// Asked of a private server after the turn, bounded to a few seconds.
+pub(super) fn opencode(executable: &Path, root: &Path, session: &str) -> Option<Value> {
+    opencode_model(&opencode_export(executable, root, session)?)
+}
+/// An OpenCode 2 session keeps the folder it was created in, whatever the later turns run in.
+pub(super) fn opencode_directory(executable: &Path, root: &Path, session: &str) -> Option<String> {
+    opencode_export(executable, root, session)?["info"]["location"]["directory"]
+        .as_str()
+        .map(str::to_owned)
+}
+fn opencode_export(executable: &Path, root: &Path, session: &str) -> Option<Value> {
+    let mut child = crate::agents::command(executable)
+        .args(["session", "export", "--standalone", session])
+        .env("PWD", root)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        (&mut stdout)
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .ok()
+            .map(|_| bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    serde_json::from_slice(&reader.join().ok()??).ok()
+}
+/// Whether two folder names are the same folder (symlinks such as /tmp resolved when they exist).
+pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+/// Whether an OpenCode session may be continued for `root`: the folder recorded when Studio
+/// first saw the session, else the one the session itself reports. An unknown folder (a failed
+/// or empty export) keeps the session, as before.
+pub(super) fn opencode_session_fits(
+    recorded: Option<&str>,
+    root: &Path,
+    reported: impl FnOnce() -> Option<String>,
+) -> bool {
+    recorded
+        .map(str::to_owned)
+        .or_else(reported)
+        .is_none_or(|dir| same_folder(Path::new(&dir), root))
+}
+fn opencode_model(export: &Value) -> Option<Value> {
+    let model = export["messages"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|m| m["type"] == "assistant" && m["model"]["id"].is_string())
+        .map(|m| &m["model"])?;
+    let id = model["id"].as_str()?;
+    Some(json!({"model": match model["providerID"].as_str() {
+        Some(provider) => format!("{provider}/{id}"),
+        None => id.to_owned(),
+    }}))
 }
 
 /// Older Studio checkpoints lack metadata. Recover it only for uniquely matched Studio
@@ -135,5 +209,57 @@ mod tests {
         assert_eq!(value["model"], "second");
         assert_eq!(value["effort"], "medium");
         assert!(context(&mut file, since).is_none());
+    }
+    #[test]
+    fn opencode_session_fits_only_its_own_folder() {
+        let root = Path::new("/proj");
+        let never = || panic!("a recorded folder needs no export");
+        assert!(opencode_session_fits(Some("/proj"), root, never));
+        assert!(!opencode_session_fits(Some("/other"), root, never));
+        assert!(opencode_session_fits(None, root, || Some("/proj".into())));
+        assert!(!opencode_session_fits(None, root, || Some("/a".into())));
+        assert!(opencode_session_fits(None, root, || None));
+    }
+    /// Manual check against an installed OpenCode 2: BT_OPENCODE_SESSION (a session created in
+    /// another folder), BT_OPENCODE_ROOT (the folder to continue in).
+    #[test]
+    #[ignore]
+    fn real_opencode_session_is_for_another_folder() {
+        let (session, root) = (
+            std::env::var("BT_OPENCODE_SESSION").unwrap(),
+            std::env::var("BT_OPENCODE_ROOT").unwrap(),
+        );
+        let exe = crate::agents::find("opencode")
+            .unwrap()
+            .executable()
+            .unwrap();
+        let reported = opencode_directory(&exe, Path::new(&root), &session);
+        println!("reported directory: {reported:?}");
+        assert!(!opencode_session_fits(None, Path::new(&root), || reported));
+    }
+    #[test]
+    fn folders_compare_through_symlinks() {
+        let dir = bt_test_support::TestDir::new("chat-folder");
+        std::fs::create_dir(dir.join("real")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+            assert!(same_folder(&dir.join("link"), &dir.join("real")));
+        }
+        assert!(!same_folder(&dir.join("real"), &dir.join("nope")));
+    }
+    #[test]
+    fn opencode_reports_the_last_assistant_model() {
+        let export = serde_json::json!({"info":{"id":"ses_1"},"messages":[
+            {"type":"user"},
+            {"type":"assistant","model":{"id":"first","providerID":"ollama"}},
+            {"type":"assistant","model":{"id":"inkling-2-mini:latest","providerID":"ollama"}},
+            {"type":"user"}
+        ]});
+        assert_eq!(
+            opencode_model(&export).unwrap()["model"],
+            "ollama/inkling-2-mini:latest"
+        );
+        assert!(opencode_model(&serde_json::json!({"messages":[{"type":"user"}]})).is_none());
     }
 }

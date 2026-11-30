@@ -111,9 +111,10 @@ pub(super) fn line(out: &mut String, depth: usize, text: &str) {
         out.push('\n');
     }
 }
-/// Text for a one-line comment.
-pub(super) fn one_line(text: &str) -> String {
-    text.split(['\n', '\r'])
+/// Text for a one-line comment: line breaks (also U+2028 and U+2029, which end a comment in
+/// JavaScript) and other control characters are spaces.
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()

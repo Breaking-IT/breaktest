@@ -496,6 +496,10 @@
           "description": "HTTP settings used when sending requests.",
           "$ref": "#/$defs/HttpSettings"
         },
+        "browser": {
+          "description": "Settings of the browser flows' pages.",
+          "$ref": "#/$defs/BrowserSettings"
+        },
         "headers": {
           "description": "Headers sent with every request.",
           "type": "object",
@@ -594,14 +598,14 @@
           ]
         },
         "sourceAddress": {
-          "description": "Local IP address to send from, on a machine that has several.",
+          "description": "Local IP address to send from, on a machine that has several. Not applied to browser\nflows: Chromium cannot be given one.",
           "type": [
             "string",
             "null"
           ]
         },
         "proxy": {
-          "description": "Send requests through a proxy.",
+          "description": "Send requests through a proxy. Browser flows use it too, per browser context.",
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
@@ -612,7 +616,7 @@
           ]
         },
         "dnsFamily": {
-          "description": "Address family for connections. Auto accepts both IPv4 and IPv6.",
+          "description": "Address family for connections. Auto accepts both IPv4 and IPv6. Not applied to\nbrowser flows: Chromium has no switch for it and falls back between IPv6 and IPv4 by\nitself.",
           "anyOf": [
             {
               "$ref": "#/$defs/DnsFamily"
@@ -623,21 +627,21 @@
           ]
         },
         "dnsPerUser": {
-          "description": "Resolve names independently for each virtual user. Default false.",
+          "description": "Resolve names independently for each virtual user. Default false. Not applied to\nbrowser flows, whose users share a browser's resolver.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "dnsServer": {
-          "description": "DNS server IP address, optionally with a port. Omitted uses the system resolver.",
+          "description": "DNS server IP address, optionally with a port. Omitted uses the system resolver. Not\napplied to browser flows, which use the system's DNS servers.",
           "type": [
             "string",
             "null"
           ]
         },
         "hosts": {
-          "description": "Map a hostname to an IP address or another hostname when connecting.",
+          "description": "Map a hostname to an IP address or another hostname when connecting. Browser flows\nuse it too (Chromium's `--host-resolver-rules`), in the browser bt starts.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -781,6 +785,428 @@
       "required": [
         "cert",
         "key"
+      ]
+    },
+    "BrowserSettings": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "description": "Size of the page in pixels. Playwright's default (1280×720) when unset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserViewport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "description": "Default time limit of page actions such as `click` and `fill`. Playwright's 30 s when\nunset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "navigationTimeout": {
+          "description": "Default time limit of navigations such as `goto` and `reload`. `timeout` when unset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capture": {
+          "description": "Record every request the browser sends as a request sample, through a Chrome DevTools\nsession per page (Chromium only). Default true; false records only transactions.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "metrics": {
+          "description": "Page metrics to record as custom samples under their transaction: a list of `FCP`,\n`LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but\n`INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's\noverride replaces the list whole.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "screenshots": {
+          "description": "Screenshots of the page: of a failed transaction in a run, for its error in the results\nstore.",
+          "$ref": "#/$defs/BrowserScreenshots"
+        },
+        "context": {
+          "description": "Options of the browser context each user gets: a subset of Playwright's\n`browser.newContext()` options.",
+          "$ref": "#/$defs/ContextSettings"
+        },
+        "block": {
+          "description": "Requests the browser does not send: host patterns (`google-analytics.com` matches that\nhost and its subdomains, `*.doubleclick.net` only its subdomains, optionally with a\n`:port`) or URL globs on the whole URL (`*` any characters but `/`, `**` any\ncharacters). A blocked request is no sample and fails nothing, unless it is a page's\nmain document. A flow's override replaces the list whole; `[]` blocks nothing.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignore": {
+          "description": "Requests sent as usual but not recorded: no sample, nothing in a validation's list, and\na failure fails nothing, unless it is a page's main document. Patterns as for `block`,\nwhich wins when both match. A flow's override replaces the list whole; `[]` ignores\nnothing.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "headlessIdentity": {
+          "description": "What a headless browser identifies as. `chrome` (the default): the regular Chrome it\nis, as the same build reports when headed, in its user agent and client hints, without\nthe headless marker. `headless`: its own headless identity (`HeadlessChrome`). A\n`context.userAgent` replaces either: the page then sends that user agent, and the client\nhints are Playwright's for it. A headed browser identifies as regular Chrome anyway.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeadlessIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "BrowserViewport": {
+      "description": "Size of the page.",
+      "type": "object",
+      "properties": {
+        "width": {
+          "description": "Width in pixels.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "height": {
+          "description": "Height in pixels.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ]
+    },
+    "BrowserMetrics": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "FCP",
+              "LCP",
+              "CLS",
+              "INP",
+              "DOMContentLoaded",
+              "Load"
+            ]
+          },
+          "uniqueItems": true
+        }
+      ]
+    },
+    "BrowserScreenshots": {
+      "description": "Screenshots of the page of a failed transaction.",
+      "type": "object",
+      "properties": {
+        "onError": {
+          "description": "Take one when a transaction that used the browser fails, for its error in the results\nstore. Default true. Taken only when the run stores error details.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "Image format. Default `png`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserScreenshotType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality, from 1 to 100. Only for `jpeg`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "BrowserScreenshotType": {
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg"
+      ]
+    },
+    "ContextSettings": {
+      "description": "Options of a user's browser context. Each is Playwright's option of the same name.",
+      "type": "object",
+      "properties": {
+        "locale": {
+          "description": "Locale of the page, for example `nl-NL`. Sets `navigator.language` and the\n`Accept-Language` header.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timezoneId": {
+          "description": "Time zone of the page, for example `Europe/Amsterdam`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userAgent": {
+          "description": "User agent the page sends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extraHTTPHeaders": {
+          "description": "Headers the page sends with every request.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ignoreHTTPSErrors": {
+          "description": "Accept invalid certificates. A run with `--insecure` does so whatever this says.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "javaScriptEnabled": {
+          "description": "Run the page's JavaScript. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "deviceScaleFactor": {
+          "description": "Device pixel ratio of the page. Default 1.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "isMobile": {
+          "description": "Emulate a mobile device: the `meta viewport` tag is honoured. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hasTouch": {
+          "description": "The page supports touch events. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "colorScheme": {
+          "description": "Value of the `prefers-color-scheme` media feature.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserColorScheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reducedMotion": {
+          "description": "Value of the `prefers-reduced-motion` media feature.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserReducedMotion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "geolocation": {
+          "description": "Position the page reports. Needs the `geolocation` permission to be read.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserGeolocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permissions": {
+          "description": "Permissions granted to the page, for example `geolocation` or `notifications`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "offline": {
+          "description": "Start with the network offline. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "httpCredentials": {
+          "description": "Credentials for HTTP authentication.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserCredentials"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bypassCSP": {
+          "description": "Bypass the Content-Security-Policy of pages. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "serviceWorkers": {
+          "description": "`block` keeps service workers from registering. Default `allow`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserServiceWorkers"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseURL": {
+          "description": "Base for relative URLs given to `page.goto()` and similar calls. Defaults to the\nprofile's `http.baseUrl`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "BrowserColorScheme": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark",
+        "no-preference"
+      ]
+    },
+    "BrowserReducedMotion": {
+      "type": "string",
+      "enum": [
+        "reduce",
+        "no-preference"
+      ]
+    },
+    "BrowserGeolocation": {
+      "description": "A position on Earth.",
+      "type": "object",
+      "properties": {
+        "latitude": {
+          "description": "Degrees north, from -90 to 90.",
+          "type": "number",
+          "format": "double"
+        },
+        "longitude": {
+          "description": "Degrees east, from -180 to 180.",
+          "type": "number",
+          "format": "double"
+        },
+        "accuracy": {
+          "description": "Accuracy in meters, at least 0. Default 0.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "latitude",
+        "longitude"
+      ]
+    },
+    "BrowserCredentials": {
+      "description": "Credentials for HTTP authentication.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "description": "Username sent to servers that ask for it.",
+          "type": "string"
+        },
+        "password": {
+          "description": "Password sent to servers that ask for it.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "password"
+      ]
+    },
+    "BrowserServiceWorkers": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "block"
+      ]
+    },
+    "HeadlessIdentity": {
+      "description": "What a headless browser identifies as: the regular Chrome it is, or its own headless identity.",
+      "oneOf": [
+        {
+          "description": "The regular Chrome it is: user agent and client hints as the same build reports when\nheaded.",
+          "type": "string",
+          "const": "chrome"
+        },
+        {
+          "description": "Its own headless identity, `HeadlessChrome` in the user agent and client hints.",
+          "type": "string",
+          "const": "headless"
+        }
       ]
     },
     "Scalar": {
@@ -1025,6 +1451,13 @@
             "null"
           ]
         },
+        "browser": {
+          "description": "The flow drives a real browser through `vu.page()`: a run of it needs a Playwright\nbrowser server. Set by the TypeScript compiler when the flow's code calls `page`,\n`browserContext` or `browser` on its virtual user.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "overrides": {
           "description": "Profile settings this flow replaces, whichever profile runs.",
           "anyOf": [
@@ -1078,6 +1511,10 @@
         "http": {
           "description": "HTTP settings used when sending requests.",
           "$ref": "#/$defs/HttpSettings"
+        },
+        "browser": {
+          "description": "Browser settings used by the flow's pages; what is set replaces the profile's.",
+          "$ref": "#/$defs/BrowserSettings"
         },
         "headers": {
           "description": "Headers added to, or replacing, the profile's.",

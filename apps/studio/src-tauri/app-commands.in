@@ -2,10 +2,10 @@
 // an `allow-<command>` permission of each, which a capability grants to a window; a test
 // keeps this list and main.rs the same.
 &[
-    "bridge_publish",
-    "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop", "agent_undo",
-    "configuration_check", "read_file", "create_project", "list_files", "enable_editor_support", "add_project_entry", "delete_file", "save_plan", "initial_path", "initial_editor",
-    "start", "stop", "result_history", "result_library", "transfer_result", "edit_result", "scatter", "error_range", "open_recorder_store", "note",
+    "bridge_publish", "bridge_action_done",
+    "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop", "agent_undo", "chat_models",
+    "configuration_check", "browser_pattern_check", "browser_status", "browser_install", "browser_install_cancel", "read_file", "create_project", "list_files", "enable_editor_support", "add_project_entry", "delete_file", "save_plan", "initial_path", "initial_editor",
+    "start", "stop", "validation_pause", "validation_har", "validation_har_discard","result_history", "result_library", "transfer_result", "edit_result", "scatter", "error_range", "open_recorder_store", "note",
     "har_analyze", "har_import", "curl_import", "curl_requests", "har_correlations",
     "recorder_settings_load", "recorder_settings_save", "record_prepare_certificate", "record_start", "record_open_certificate", "record_mark", "record_status", "record_stop", "record_cancel",
     "jmx_import", "openapi_import", "k6_import", "export_pack", "translate_script", "har_import_project",

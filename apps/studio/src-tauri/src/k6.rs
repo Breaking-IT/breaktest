@@ -199,4 +199,48 @@ mod tests {
         assert!(import().is_err());
         assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
     }
+
+    #[test]
+    fn imports_a_browser_script_as_a_browser_flow_with_its_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
+        let script = dir.path().join("journey.js");
+        fs::write(
+            &script,
+            "import { browser } from 'k6/browser';\nimport { group, sleep } from 'k6';\nexport const options = { scenarios: { ui: { executor: 'per-vu-iterations', vus: 2, iterations: 3, options: { browser: { type: 'chromium' } } } }, blockHostnames: ['*.tracker.example.test'] };\nexport default async function () {\n  const page = await browser.newPage();\n  await group('Home', async () => { await page.goto('https://shop.example.test/'); });\n  sleep(1);\n  await page.screenshot({ path: 'home.png' });\n  await page.close();\n}\n",
+        )
+        .unwrap();
+        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        let code = fs::read_to_string(&imported.path).unwrap();
+        assert!(
+            code.contains("await vu.page()") && code.contains("await vu.transaction('Home'"),
+            "{code}"
+        );
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.starts_with("warning (line 8): screenshot()")),
+            "{:?}",
+            imported.notes
+        );
+        assert!(
+            imported.notes.iter().any(|n| n.starts_with("info")),
+            "{:?}",
+            imported.notes
+        );
+        let (_, resolved) = bt_check::project(&manifest, Default::default(), &Default::default());
+        let plan = resolved.unwrap().plan.unwrap();
+        let run = &plan.tests["k6Journey-ui"].flows[0];
+        assert_eq!(run.loops, Some(3));
+        assert_eq!(run.stages[0].users, Some(2));
+        let flow = &plan.flows[&run.flow];
+        assert_eq!(flow.browser, Some(true));
+        let block = flow
+            .overrides
+            .as_ref()
+            .and_then(|o| o.browser.block.clone())
+            .unwrap();
+        assert_eq!(block, vec!["*.tracker.example.test".to_owned()]);
+    }
 }

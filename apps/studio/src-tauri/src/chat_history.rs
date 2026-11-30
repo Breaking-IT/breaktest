@@ -15,6 +15,9 @@ pub(super) struct History {
     path: String,
     agent: String,
     pub session: Option<String>,
+    /// The project folder the session was created for (absent in older checkpoints).
+    #[serde(default, rename = "sessionRoot")]
+    pub session_root: Option<String>,
     pub turns: Vec<Value>,
 }
 #[derive(Deserialize)]
@@ -109,10 +112,11 @@ pub(super) fn save(
     agent: &str,
     session: &Option<String>,
     turns: &[Value],
+    session_root: Option<&str>,
 ) -> Result<(), String> {
     let file = location(path, agent, true)?;
     let bytes = serde_json::to_vec(
-        &json!({"version":1,"path":path,"agent":agent,"session":session,"turns":turns}),
+        &json!({"version":1,"path":path,"agent":agent,"session":session,"sessionRoot":session_root,"turns":turns}),
     )
     .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_HISTORY {
@@ -164,6 +168,7 @@ mod tests {
                 agent,
                 &Some(format!("{agent}-session")),
                 &[turn("completed")],
+                None,
             )
             .unwrap();
         }
@@ -176,6 +181,22 @@ mod tests {
         assert!(load(&f.plan("other.ts"), "codex").unwrap().is_none());
     }
     #[test]
+    fn session_root_round_trips_and_is_optional() {
+        let f = Fixture::new();
+        let plan = f.plan("breaktest.config.ts");
+        save(&plan, "opencode", &Some("s".into()), &[], Some("/proj")).unwrap();
+        let h = load(&plan, "opencode").unwrap().unwrap();
+        assert_eq!(h.session_root.as_deref(), Some("/proj"));
+        save(&plan, "opencode", &Some("s".into()), &[], None).unwrap();
+        assert!(
+            load(&plan, "opencode")
+                .unwrap()
+                .unwrap()
+                .session_root
+                .is_none()
+        );
+    }
+    #[test]
     fn interrupted_reply_becomes_stopped_but_session_survives() {
         let f = Fixture::new();
         let plan = f.plan("breaktest.config.ts");
@@ -184,6 +205,7 @@ mod tests {
             "codex",
             &Some("resume-me".into()),
             &[turn("running")],
+            None,
         )
         .unwrap();
         let h = load(&plan, "codex").unwrap().unwrap();
@@ -195,14 +217,21 @@ mod tests {
     fn new_chat_overwrites_checkpoint_and_corruption_is_reported() {
         let f = Fixture::new();
         let plan = f.plan("breaktest.config.ts");
-        save(&plan, "claude", &Some("old".into()), &[turn("completed")]).unwrap();
-        save(&plan, "claude", &None, &[]).unwrap();
+        save(
+            &plan,
+            "claude",
+            &Some("old".into()),
+            &[turn("completed")],
+            None,
+        )
+        .unwrap();
+        save(&plan, "claude", &None, &[], None).unwrap();
         let h = load(&plan, "claude").unwrap().unwrap();
         assert!(h.session.is_none());
         assert!(h.turns.is_empty());
         fs::write(location(&plan, "claude", false).unwrap(), "{broken").unwrap();
         assert!(load(&plan, "claude").is_err());
-        save(&plan, "claude", &None, &[]).unwrap();
+        save(&plan, "claude", &None, &[], None).unwrap();
         assert!(load(&plan, "claude").is_ok());
     }
     #[cfg(unix)]
@@ -211,7 +240,7 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let f = Fixture::new();
         let plan = f.plan("breaktest.config.ts");
-        save(&plan, "codex", &None, &[]).unwrap();
+        save(&plan, "codex", &None, &[], None).unwrap();
         assert_eq!(
             fs::metadata(location(&plan, "codex", false).unwrap())
                 .unwrap()
@@ -227,6 +256,6 @@ mod tests {
         )
         .unwrap();
         assert!(load(&f.plan("other.ts"), "codex").is_err());
-        assert!(save(&f.plan("other.ts"), "codex", &None, &[]).is_err());
+        assert!(save(&f.plan("other.ts"), "codex", &None, &[], None).is_err());
     }
 }

@@ -11,6 +11,7 @@
 //! script sampler fails as a transaction named after it), or left out, with a `TODO(bt import)`
 //! or `REVIEW(bt import)` comment at its place and a [`Manual`] entry for the import report.
 mod code;
+pub use code::one_line as comment_text;
 mod controllers;
 mod headers;
 mod names;

@@ -4,7 +4,7 @@
   // of the Studio. Escape hides it; a run goes on, and opening it again shows it.
   import { onMount, type Snippet } from "svelte";
 
-  let { onClose, children }: { onClose: () => void; children: Snippet } = $props();
+  let { onClose, onFocus, children }: { onClose: () => void; /** The keyboard came into the panel from the rest of the window. */ onFocus?: () => void; children: Snippet } = $props();
 
   let frame = $state<HTMLDivElement>();
   // Moved by hand: where its corner is. Until then it sits in the middle with a margin around.
@@ -38,6 +38,9 @@
     handle.addEventListener("pointercancel", finish);
     handle.addEventListener("lostpointercapture", finish);
   }
+  function focusin(event: FocusEvent) {
+    if (!frame?.contains(event.relatedTarget as Node | null)) onFocus?.();
+  }
   function key(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.stopPropagation();
@@ -46,7 +49,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="validation-panel" class:placed={place !== null} role="dialog" aria-label="Validation" tabindex="-1" bind:this={frame} style:left={place ? `${place.x}px` : undefined} style:top={place ? `${place.y}px` : undefined} onpointerdown={move} onkeydown={key}>
+<div class="validation-panel" class:placed={place !== null} role="dialog" aria-label="Validation" tabindex="-1" bind:this={frame} style:left={place ? `${place.x}px` : undefined} style:top={place ? `${place.y}px` : undefined} onpointerdown={move} onkeydown={key} onfocusin={focusin}>
   {@render children()}
 </div>
 

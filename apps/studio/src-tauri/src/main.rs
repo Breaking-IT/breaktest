@@ -12,6 +12,8 @@
 
 mod agents;
 mod bridge;
+mod browser_support;
+mod chat_models;
 mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -24,6 +26,7 @@ mod recorded;
 mod recorder_settings;
 mod rules;
 mod translate;
+mod validation_har;
 mod validation_window;
 
 use k6::k6_import;
@@ -35,17 +38,27 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Every diagnostic of the project, static and of its evaluated configuration, as the
-/// engine's check wrote them.
+/// engine's check wrote them, and which flows and tests drive a browser.
 #[tauri::command]
 async fn configuration_check(
     checker: State<'_, check::Checker>,
     plan: PathBuf,
     buffers: bt_plan::Buffers,
-) -> Result<Box<serde_json::value::RawValue>, String> {
+) -> Result<check::Checked, String> {
     let checker = checker.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || checker.diagnostics(&engine(), &plan, buffers))
+    tauri::async_runtime::spawn_blocking(move || checker.check(&engine(), &plan, buffers))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The browser settings' `block` and `ignore` patterns as `bt check` reads them: for each, why
+/// it is not a valid pattern, or none. The profile form checks a pattern as it is typed.
+#[tauri::command]
+fn browser_pattern_check(patterns: Vec<String>) -> Vec<Option<String>> {
+    patterns
+        .iter()
+        .map(|pattern| bt_plan::url_pattern::UrlPattern::parse(pattern).err())
+        .collect()
 }
 
 /// Reads one of a project's files to edit it.
@@ -601,7 +614,7 @@ struct ActiveEngine {
 
 /// Finds the engine: `BT_BIN`, next to this program, in the Cargo target directory it was
 /// built into (`engine::find`), or on the PATH.
-fn engine() -> PathBuf {
+pub(crate) fn engine() -> PathBuf {
     if let Ok(path) = std::env::var("BT_BIN") {
         return PathBuf::from(path);
     }
@@ -629,6 +642,8 @@ fn start(
     proxy: Option<String>,
     run_name: Option<String>,
     description: Option<String>,
+    headed: Option<bool>,
+    viewport: Option<String>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -643,6 +658,8 @@ fn start(
         .env("BT_CONTROLLER_PID", std::process::id().to_string())
         .env("BT_STUDIO_INFO_LOG", "1")
         .env("BT_STUDIO_RUN_DETAILS", "1");
+    // Browser flows need Node, which Studio opened from Finder does not have on its PATH.
+    agents::offer_node(&mut command);
     command
         .arg(if validate { "validate" } else { "run" })
         .arg(&path)
@@ -663,6 +680,9 @@ fn start(
         }
     }
     if validate {
+        // The values of the secrets the flows read, for "Save as HTTP flow" to replace: Studio
+        // reads them from this pipe and keeps them in memory only.
+        command.arg("--secret-inputs");
         if let Some(flow) = flow {
             command.args(["--flow", &flow]);
         }
@@ -681,6 +701,13 @@ fn start(
     }
     if validate && think_time == Some(true) {
         command.arg("--think-time");
+    }
+    if validate && headed == Some(true) {
+        command.arg("--headed");
+    }
+    // The validation toolbar's resolution: for this run only, never a load run's.
+    if validate && let Some(size) = viewport.filter(|size| !size.is_empty()) {
+        command.arg(format!("--viewport={size}"));
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -806,9 +833,18 @@ async fn result_history(
     range: Option<[f64; 2]>,
     chart_width: Option<f64>,
     errors: Option<bool>,
+    types: Option<Vec<String>>,
+    screenshot: Option<String>,
+    at_us: Option<i64>,
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
+        // The screenshot a failed browser transaction's error names.
+        if let (Some(id), Some(hash), Some(at)) = (id.as_deref(), screenshot.as_deref(), at_us) {
+            return Ok(tauri::ipc::Response::new(json(&bt_results::screenshot(
+                &root, id, hash, at,
+            )?)?));
+        }
         if let (Some(offset), Some(id)) = (log_offset, id.as_deref()) {
             return Ok(tauri::ipc::Response::new(json(&bt_results::log_page(
                 &root, id, offset,
@@ -833,9 +869,9 @@ async fn result_history(
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?
             }
-            (Some(id), None, Some(range), None) if errors == Some(true) => {
-                json(&bt_results::window_errors(&root, &id, range)?)?
-            }
+            (Some(id), None, Some(range), None) if errors == Some(true) => json(
+                &bt_results::window_errors(&root, &id, range, &types.unwrap_or_default())?,
+            )?,
             (Some(id), None, Some(range), None) => {
                 json(&bt_results::window_statistics(&root, &id, range)?)?
             }
@@ -903,12 +939,20 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
 }
 
 #[tauri::command]
-fn error_range(running: State<Running>, range: Option<[i64; 2]>) -> Result<(), String> {
+fn error_range(
+    running: State<Running>,
+    range: Option<[i64; 2]>,
+    types: Option<Vec<String>>,
+) -> Result<(), String> {
     if let Some(engine) = running.0.lock().unwrap().as_mut()
         && let Some(stdin) = &mut engine.child.stdin
     {
-        writeln!(stdin, "{}", serde_json::json!({"errorRange":range}))
-            .map_err(|e| e.to_string())?;
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"errorRange":range,"errorTypes":types.unwrap_or_default()})
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -922,6 +966,23 @@ fn scatter(
         && let Some(stdin) = &mut engine.child.stdin
     {
         writeln!(stdin, "{}", serde_json::json!({"scatter":series})).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Pauses the running validation at its next step, or resumes it: a `pause` or `resume` line
+/// on its control input. The engine reports `paused` and `resumed` back.
+#[tauri::command]
+fn validation_pause(running: State<Running>, paused: bool) -> Result<(), String> {
+    if let Some(active) = running.0.lock().unwrap().as_mut()
+        && active.validate
+        && !active.exited
+        && let Some(stdin) = &mut active.child.stdin
+    {
+        stdin
+            .write_all(if paused { b"pause\n" } else { b"resume\n" })
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("cannot pause the validation: {e}"))?;
     }
     Ok(())
 }
@@ -979,12 +1040,14 @@ fn main() {
         .manage(menu::MenuState::default())
         .manage(validation_window::Closing::default())
         .manage(check::Checker::default())
+        .manage(browser_support::Support::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             menu::install(app.handle())?;
             validation_window::install(app.handle());
+            agents::find_node_soon();
             // The first check of a project asks the engine's check server. Start it while
             // Studio opens, without blocking the UI: a newly built bt can take over a second
             // to launch on macOS.
@@ -1001,13 +1064,19 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bridge::bridge_publish,
+            bridge::bridge_action_done,
             bridge::chat::agent_list,
             bridge::chat::agent_send,
             bridge::chat::agent_undo,
             bridge::chat::agent_chat_state,
             bridge::chat::agent_new_chat,
             bridge::chat::agent_stop,
+            chat_models::chat_models,
             configuration_check,
+            browser_pattern_check,
+            browser_support::browser_status,
+            browser_support::browser_install,
+            browser_support::browser_install_cancel,
             read_file,
             create_project,
             list_files,
@@ -1019,6 +1088,9 @@ fn main() {
             initial_editor,
             start,
             stop,
+            validation_pause,
+            validation_har::validation_har,
+            validation_har::validation_har_discard,
             result_history,
             error_range,
             result_library,
@@ -1072,6 +1144,63 @@ fn main() {
                 app.state::<bridge::Bridge>().cleanup();
             }
         });
+}
+
+#[cfg(test)]
+mod browser_pattern_tests {
+    use super::browser_pattern_check;
+
+    /// The same answers as `bt check`: its own table of malformed patterns, and good ones.
+    #[test]
+    fn patterns_are_checked_as_bt_check_reads_them() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../crates/bt-plan/tests/url-patterns.json"
+        ))
+        .unwrap();
+        for case in table["malformed"].as_array().unwrap() {
+            let pattern = case["pattern"].as_str().unwrap();
+            let [answer] = browser_pattern_check(vec![pattern.into()])
+                .try_into()
+                .unwrap();
+            let message = answer.unwrap_or_else(|| panic!("`{pattern}` passed"));
+            assert!(
+                message.contains(case["says"].as_str().unwrap()),
+                "{pattern}: {message}"
+            );
+        }
+        let good: Vec<String> = table["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["pattern"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(browser_pattern_check(good).iter().all(Option::is_none));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    /// The product version is written in three places: the workspace's Cargo.toml (bt, Studio's
+    /// executable and the installers' default), Studio's package.json and tauri.conf.json (the
+    /// bundle Tauri builds). They must say the same.
+    #[test]
+    fn cargo_package_json_and_tauri_conf_agree_on_the_version() {
+        let version = |text: &str| -> String {
+            let json: serde_json::Value = serde_json::from_str(text).unwrap();
+            json["version"].as_str().unwrap().to_owned()
+        };
+        let workspace = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            version(include_str!("../../package.json")),
+            workspace,
+            "apps/studio/package.json and the workspace Cargo.toml disagree"
+        );
+        assert_eq!(
+            version(include_str!("../tauri.conf.json")),
+            workspace,
+            "apps/studio/src-tauri/tauri.conf.json and the workspace Cargo.toml disagree"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1359,7 +1488,9 @@ mod typescript_import_tests {
         assert_eq!(imported.path, config.to_string_lossy());
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(
-            text.contains("import { shop } from \"./flows/shop\";") && text.contains("flow: shop,"),
+            // Imported, which makes it a flow of the project: no test is added for it.
+            text.contains("import { shop } from \"./flows/shop\";")
+                && !text.contains("flow: shop,"),
             "{text}"
         );
         assert!(dir.join("project/flows/shop.ts").is_file());
@@ -1439,7 +1570,9 @@ mod typescript_import_tests {
         );
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(
-            text.contains("defineProject") && text.contains("flow: api,"),
+            text.contains("defineProject")
+                && text.contains("import { api } from \"./flows/api\";")
+                && !text.contains("flow: api,"),
             "{text}"
         );
         assert!(bt_plan::typescript::prepare(&config).is_ok());

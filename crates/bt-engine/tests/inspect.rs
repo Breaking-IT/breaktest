@@ -55,7 +55,8 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
     let validation = || Arc::new(bt_engine::compile_for(&loaded, &target).unwrap());
     bt_engine::run(validation(), &options(true, false)).unwrap();
     assert_eq!(snapshots(), 0);
-    // For the Studio: one before and one after each of the two requests.
+    // For the Studio: one before and one after each of the two requests, and one as setup
+    // and as the iteration start for their `inputs` events.
     bt_engine::run(validation(), &options(true, true)).unwrap();
-    assert_eq!(snapshots(), 4);
+    assert_eq!(snapshots(), 6);
 }

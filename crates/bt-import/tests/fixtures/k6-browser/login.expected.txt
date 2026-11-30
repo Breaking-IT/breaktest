@@ -1,0 +1,10 @@
+info: 5 type annotations (`: any`, `json<any>()`) where TypeScript needs a type the JavaScript does not give
+info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
+info (line 25): k6/http requests are bt's own requests (vu.get, vu.post, ...): recorded as request samples, with their headers and bodies in a validation
+info (line 43): collecting the responses' cookies (lines 21, 26, 34, 35) and context.addCookies() is `await vu.cookiesToBrowser()`: it copies every cookie the user's HTTP client holds at that moment into the browser, with the scope the server gave it (a cookie set without a Domain stays for its host only, where the script may have added a leading dot to every domain)
+info (line 56): blockHostnames "*.tracker.example.test", "cdn.ads.example.test" is browser.block of every flow: "*.tracker.example.test", "*://cdn.ads.example.test/**", "*://cdn.ads.example.test:*/**". A k6 name without `*` blocks that host only, so it is written as two URL globs (a bt host pattern `name` would block its subdomains too); `*.name` means the same in both. bt blocks the browser's requests only, not those of vu.get/vu.post
+info (line 61): browser.newContext() is `await vu.browserContext()`, the user's context bt makes from the flow's browser settings; viewport is in the flow's overrides.browser; computed options are set by setExtraHTTPHeaders when the script runs; its close() is bt's
+info (line 67): setDefaultTimeout(60000) is the flow's overrides.browser.timeout: "1m"
+info (line 69): the try/finally that closed the page and context is gone with the closes; its block runs as it did
+info (line 77): sleep(seconds) is vu.sleep("<seconds>s") (a computed value stays computed); bt skips it in a validation unless think time is on, as it does every vu.sleep
+info (line 79): page.close() / context.close() of the user's own page and context are left out: bt closes them when the user ends

@@ -46,6 +46,11 @@ pub fn enable(dir: &Path) -> Result<String, Error> {
             "native.d.ts",
             include_str!("../../../packages/breaktest/native.d.ts"),
         ),
+        // The types of browser flows, which `breaktest.d.ts` references.
+        (
+            "playwright.d.ts",
+            include_str!("../../../packages/breaktest/playwright.d.ts"),
+        ),
         ("vars.d.ts", vars.as_str()),
         ("tsconfig.json", CONFIG),
     ] {

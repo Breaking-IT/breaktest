@@ -119,7 +119,7 @@ pub(in crate::script) fn csv_callback(
                     .set(Some(if other == bt_plan::model::CsvEnd::StopTest {
                         Stop::Test
                     } else {
-                        Stop::User
+                        Stop::DataEnd
                     }));
                 return host::throw(scope, "CSV exhausted");
             }
@@ -133,10 +133,22 @@ pub(in crate::script) fn csv_callback(
         .zip(row)
         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
         .collect();
-    let mut text = serde_json::Value::Object(object).to_string();
+    let values = serde_json::Value::Object(object);
+    let mut text = values.to_string();
     if call.verbose {
         // Validation runs only: the leading `!` tells `vu.csv` to guard unknown columns.
         text.insert(0, '!');
+        // The row, as an `inputs` event of the transaction the flow read it in.
+        let index = args.get(2).int32_value(scope).unwrap_or(-1);
+        let mut event = serde_json::Map::new();
+        event.insert("source".into(), "data".into());
+        event.insert("file".into(), path.into());
+        event.insert(
+            "options".into(),
+            serde_json::from_str(&options).unwrap_or_default(),
+        );
+        event.insert("values".into(), values);
+        show_inputs(scope, index, event);
     }
     if let Some(s) = v8::String::new(scope, &text) {
         rv.set(s.into())

@@ -15,6 +15,10 @@ pub struct Validate {
     /// workload's `pacing` never applies to a validation run.
     #[arg(long)]
     think_time: bool,
+    /// Print the values of the secrets the flows read in their `inputs` events: for Studio's
+    /// "Save as HTTP flow", which keeps them in memory; never for logs or CI.
+    #[arg(long, hide = true)]
+    secret_inputs: bool,
     /// Validate only this flow ID.
     #[arg(long, conflicts_with = "test")]
     flow: Option<String>,
@@ -29,6 +33,7 @@ impl Validate {
             project,
             mut target,
             think_time,
+            secret_inputs,
             flow,
             parallel,
         } = self;
@@ -42,6 +47,7 @@ impl Validate {
             None,
             Default::default(),
             think_time,
+            secret_inputs,
             flow,
             parallel,
         )
@@ -92,6 +98,7 @@ impl Run {
             quiet,
             Some(store),
             overrides,
+            false,
             false,
             None,
             false,
@@ -189,9 +196,32 @@ struct Target {
     /// Profile to run with, instead of the test's (or, validating, the flow's).
     #[arg(long)]
     profile: Option<String>,
-    /// Accept any TLS certificate.
+    /// Accept any TLS certificate (browser flows too).
     #[arg(long)]
     insecure: bool,
+    /// Browser flows: show the browser's window (full Chromium) instead of running the
+    /// headless shell. Needs `bt browser install` without --headless-only.
+    #[arg(long)]
+    headed: bool,
+    /// Browser flows: users that share one browser. A run starts one browser for every this
+    /// many browser users at its peak; a validation starts one.
+    #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
+    users_per_browser: u32,
+    /// Browser flows: the page size of every browser flow in this run, as WIDTHxHEIGHT in
+    /// pixels (for example 390x844), instead of its `viewport` setting. The project is not
+    /// changed.
+    #[arg(long, value_name = "WxH", value_parser = viewport)]
+    viewport: Option<bt_plan::model::BrowserViewport>,
+    /// Playwright browser server for browser flows, as the ws:// endpoint its `launchServer`
+    /// prints; repeat it or give a comma list for several, which users share in turn. Without
+    /// it bt starts the browsers itself, from `bt browser install`.
+    #[arg(
+        long = "browser-endpoint",
+        env = "BT_BROWSER_ENDPOINT",
+        value_name = "WS-URL",
+        value_delimiter = ','
+    )]
+    browser_endpoints: Vec<String>,
     /// Print what happens as JSON lines instead of text (for the Studio and other tools).
     #[arg(long)]
     events: bool,
@@ -205,6 +235,34 @@ struct Target {
     /// `stopUser` (end the user) or `stopTest`.
     #[arg(long, value_parser = ["continue", "stop", "stopUser", "stopTest"])]
     on_error: Option<String>,
+}
+
+/// `--viewport`: `WIDTHxHEIGHT`, each at least 1.
+fn viewport(text: &str) -> Result<bt_plan::model::BrowserViewport, String> {
+    text.parse()
+}
+
+/// Sets `flag` on Ctrl+C (and on SIGTERM on Unix); a second one exits at once.
+pub(crate) fn on_interrupt(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let flag = flag.clone();
+        // The handler only touches an atomic.
+        unsafe {
+            signal_hook_registry::register(signal, move || {
+                if flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    libc::_exit(130);
+                }
+            })
+        }?;
+    }
+    #[cfg(windows)]
+    handle_console_stop(flag)?;
+    #[cfg(not(any(unix, windows)))]
+    let _ = flag;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -345,6 +403,29 @@ fn writer(
     Ok((Some(config), None))
 }
 
+/// The first flow of the run that drives a browser: the test's, or in a validation without
+/// one, the flow asked for or every flow.
+fn browser_flow<'p>(
+    program: &'p bt_engine::Program,
+    test: Option<&str>,
+    flow: Option<&'p str>,
+) -> Option<&'p str> {
+    let browser = |id: &&str| program.flows.get(*id).is_some_and(|f| f.browser);
+    match test.and_then(|test| program.tests.get(test)) {
+        Some(test) => test
+            .workloads
+            .iter()
+            .map(|w| w.flow.as_str())
+            .chain(test.setup.iter().map(String::as_str))
+            .chain(test.teardown.iter().map(String::as_str))
+            .find(browser),
+        None => match flow {
+            Some(flow) => Some(flow).filter(browser),
+            None => program.flows.keys().map(String::as_str).find(browser),
+        },
+    }
+}
+
 fn execute(
     plan: &Path,
     target: Target,
@@ -354,6 +435,7 @@ fn execute(
     store: Option<Store>,
     overrides: bt_engine::Overrides,
     think_time: bool,
+    secret_inputs: bool,
     flow: Option<String>,
     parallel: bool,
 ) -> ExitCode {
@@ -405,8 +487,9 @@ fn execute(
             return ExitCode::FAILURE;
         }
     }
-    let loaded = match project::load_for_execution(plan, &inputs, validate && target.test.is_none())
-    {
+    // Without a test the plan has every flow of the project: they are validated, and a run
+    // says which tests there are rather than that the plan has no flow.
+    let loaded = match project::load_for_execution(plan, &inputs, target.test.is_none()) {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors {
@@ -484,6 +567,7 @@ fn execute(
                 program.flows.retain(|id, _| unique.contains(id));
             }
             program.think_time = think_time;
+            program.secret_inputs = secret_inputs;
             program.info_log = studio_info_log;
             std::sync::Arc::new(program)
         }
@@ -494,6 +578,29 @@ fn execute(
             return ExitCode::FAILURE;
         }
     };
+    // The engine starts or checks the browser servers before any user starts; what a
+    // browser flow is missing is reported here already, before a run is stored for it.
+    let mut browser_launch = None;
+    if let Some(id) = browser_flow(&program, target.test.as_deref(), flow.as_deref()) {
+        if target.browser_endpoints.is_empty() {
+            match super::browser::launch(target.headed, target.users_per_browser) {
+                Ok(launch) => browser_launch = Some(launch),
+                Err(message) => {
+                    eprintln!(
+                        "error: flow `{id}` drives a browser, and {message}. Or pass --browser-endpoint with the ws:// endpoint of a Playwright {} browser server",
+                        bt_engine::PLAYWRIGHT
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else if target.headed {
+            eprintln!(
+                "warning: --headed has no effect with --browser-endpoint: the browser server decides"
+            );
+        }
+    } else if let Some(size) = target.viewport {
+        eprintln!("warning: --viewport {size} has no effect: no flow of this run drives a browser");
+    }
     let (writer, local_run) = match store
         .map(|store| writer(store, plan, target.test.as_deref(), target.events))
         .transpose()
@@ -555,11 +662,13 @@ fn execute(
         return ExitCode::FAILURE;
     }
     let (scatter, subscription) = bt_engine::scatter_channel();
+    // A validation can be paused by hand: its flows hold at their next step boundary.
+    let pause = (validate && target.control).then(|| std::sync::Arc::new(bt_engine::Pause::new()));
     if target.control {
-        let errors = local_run.as_ref().map(|run| run.error_history(|range, result| {
+        let errors = local_run.as_ref().map(|run| run.error_history(|(range, types), result| {
             let event = match result {
-                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"errors":rows}),
-                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"message":e.to_string()}),
+                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"errors":rows}),
+                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"message":e.to_string()}),
             };
             println!("{event}");
         }));
@@ -573,12 +682,26 @@ fn execute(
             })
         });
         let flag = stop.clone();
+        let switch = pause.clone();
+        let announce = target.events;
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                 if line.trim() == "stop" {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                     break;
+                }
+                if let (Some(pause), command @ ("pause" | "resume")) = (&switch, line.trim()) {
+                    // Said before it takes effect: where a flow then holds comes after it.
+                    let paused = command == "pause";
+                    if pause.is_paused() != paused {
+                        if announce {
+                            let kind = if paused { "paused" } else { "resumed" };
+                            println!("{}", serde_json::json!({ "type": kind }));
+                        }
+                        pause.set(paused);
+                    }
+                    continue;
                 }
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                     continue;
@@ -587,7 +710,10 @@ fn execute(
                     && let Ok(selected) = serde_json::from_value::<Option<[i64; 2]>>(range.clone())
                     && let Some(errors) = &errors
                 {
-                    let _ = errors.send(selected);
+                    // Of the errors chart's series picked, if any.
+                    let types = serde_json::from_value::<Vec<String>>(value["errorTypes"].clone())
+                        .unwrap_or_default();
+                    let _ = errors.send(selected.map(|range| (range, types)));
                 }
                 if let Some(series) = value.get("scatter")
                     && let Ok(selected) =
@@ -611,6 +737,10 @@ fn execute(
         .run_details(studio_run_details);
     options.test = target.test;
     options.workers = workers;
+    options.browser_endpoints = target.browser_endpoints;
+    options.browser_launch = browser_launch;
+    options.viewport = target.viewport;
+    options.pause = pause;
     if let Some(config) = writer {
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
     }
@@ -715,7 +845,9 @@ fn execute(
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
             if summary.thresholds.results.iter().any(|rule| !rule.passed)
-                || (validate && summary.errors() > 0)
+                // A validation fails on a failed sample, but not on a failed request of a
+                // browser: a browser flow fails only by what it throws (a script error).
+                || (validate && summary.errors() > summary.browser_errors)
                 || summary.script_errors > 0
                 || summary.failure.is_some()
                 || unwritten
@@ -759,6 +891,9 @@ fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
     }
     fields.push(("droppedArrivals", json!(summary.dropped_arrivals)));
     fields.push(("interrupted", json!(summary.interrupted)));
+    if let Some(state) = summary.browser_resources {
+        fields.push(("browserResources", json!(state)));
+    }
     bt_results::Outcome {
         fields,
         delivered: match &summary.written {

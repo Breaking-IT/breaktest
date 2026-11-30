@@ -5,13 +5,31 @@
   import FlowOverrides from './FlowOverrides.svelte';
   import Dropdown from './Dropdown.svelte';
   import { placeKey } from './key-order';
+  import BrowserSettings from './BrowserSettings.svelte';
 
-  let { data, path, onEdit, id, profiles }: { data: Json; path: (string | number)[]; onEdit: (data: Json) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[] } = $props();
+  let { data, path, onEdit, id, profiles, browserFlows, check, computed, onShowCode }: {
+    data: Json; path: (string | number)[]; onEdit: (data: Json) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[];
+    /** The flows the engine's check found to drive a browser; undefined without the engine. */
+    browserFlows?: string[];
+    /** Checks browser `block` and `ignore` patterns as `bt check` does. */
+    check?: (patterns: string[]) => Promise<(string | null)[]>;
+    /** Settings of the flow the form could not read, by key: their source (typescript-forms.ts). */
+    computed?: Record<string, string>;
+    onShowCode?: () => void;
+  } = $props();
 
   const flow: any = $derived(getIn(data, path) ?? {});
   const defaultProfile = $derived(profiles.find(p => p.isDefault) ?? (profiles.length === 1 ? profiles[0] : undefined));
-  const tabs = ['General', 'Overrides'] as const;
-  let tab = $state<(typeof tabs)[number]>('General');
+  // A browser flow by its option, else as the check found it.
+  const detected = $derived(browserFlows === undefined ? undefined : browserFlows.includes(id));
+  const browser = $derived(flow.browser === true || (flow.browser !== false && detected === true));
+  const browserSet = $derived(flow.overrides?.browser !== undefined);
+  let tab = $state<string>('General');
+  // The tab stays while it is open, also when its last setting goes.
+  const tabs = $derived(['General', 'Overrides', ...(browser || browserSet || tab === 'Browser' ? ['Browser'] : [])]);
+  // The profile the flow's browser settings are shown over: its validation profile.
+  const runsWith = $derived(profiles.find(p => p.id === flow.profile) ?? defaultProfile);
+  const detectedText = $derived(detected === undefined ? 'As the check finds it' : detected ? 'Yes, found in its code' : 'No, none found in its code');
   let error = $state('');
   function set(key: string[], value: unknown) {
     try {
@@ -46,6 +64,17 @@
     ]} />
   </label>
   <p class="hint">This profile applies during validation. Load tests use the profile selected for the test.</p>
+  <label class="row"><span>Browser flow</span>
+    <Dropdown aria-label="Browser flow" unset={flow.browser == null} value={flow.browser == null ? '' : String(flow.browser)} onchange={v => set(['browser'], v === '' ? undefined : v === 'true')} options={[
+      { value: '', label: `${detectedText} (default)` },
+      { value: 'true', label: 'Yes: it drives a browser' },
+      { value: 'false', label: 'No browser' },
+    ]} />
+  </label>
+  <p class="hint">A flow drives a browser when its code calls <code>vu.page()</code>, <code>vu.browserContext()</code> or <code>vu.browser()</code>. Set it only for code the check cannot see through.</p>
+  {:else if tab === 'Browser'}
+    <p class="hint">Shown over the settings of profile {runsWith ? `“${runsWith.id}”, which validation uses` : '(none marked default)'}. A load test can run the flow with another profile.</p>
+    {#key id}<BrowserSettings {data} base={[...path, 'overrides', 'browser']} root={[...path, 'overrides']} {onEdit} mode="flow" inherited={runsWith?.data?.browser} baseUrl={flow.overrides?.http?.baseUrl ?? runsWith?.data?.http?.baseUrl} {check} {onShowCode} computed={computed?.overrides} />{/key}
   {:else}
     {#key id}<FlowOverrides {data} {path} {onEdit} />{/key}
   {/if}

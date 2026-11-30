@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { browserUse, computed, onShowCode, onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -55,6 +55,12 @@
     flowChoices?: { id: string; name: string }[];
     /** What `${…}` completes in the form's fields. */
     variables?: FieldVariables;
+    /** The flows and tests that drive a browser, as the engine's check found them. */
+    browserUse?: import("./browser-support").BrowserUse;
+    /** Settings of the item the form could not read, by key, with their source. */
+    computed?: Record<string, string>;
+    /** Shows the code of the item. */
+    onShowCode?: () => void;
   } = $props();
   // A newly picked item starts at the top of its screen.
   let pane = $state<HTMLDivElement>();
@@ -437,9 +443,9 @@
       <p class="dim note">A shared header set. Requests add it with <code>headers: {"{"} ...{node.label} {"}"}</code>, before their own headers.</p>
       <HeaderTable {data} path={base} title={node.label} onEdit={onEdit}/>
     {:else if node.kind === "profile"}
-      <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged}/>
+      <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged} browserProject={!!browserUse?.flows.length} {computed} {onShowCode}/>
     {:else if node.kind === "flow"}
-      <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles}/>
+      <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles} browserFlows={browserUse?.flows} check={api.browserPatternCheck} {computed} {onShowCode}/>
     {:else if node.kind === "test"}
       <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
     {:else if node.kind === "transaction"}

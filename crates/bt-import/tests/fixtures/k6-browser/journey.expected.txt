@@ -1,0 +1,6 @@
+info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
+info: The script has no options: the test runs one user for one iteration, as k6 does
+info (line 8): browser.newPage() is `await vu.page()`, the user's page in the context bt makes from the flow's browser settings; its close() is bt's
+info (line 14): sleep(seconds) is vu.sleep("<seconds>s") (a computed value stays computed); bt skips it in a validation unless think time is on, as it does every vu.sleep
+info (line 27): waitForFunction(fn, options, arg) is Playwright's waitForFunction(fn, arg, options): the arguments are swapped
+info (line 30): page.close() / context.close() of the user's own page and context are left out: bt closes them when the user ends

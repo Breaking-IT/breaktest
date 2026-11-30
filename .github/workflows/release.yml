@@ -1,0 +1,351 @@
+# Builds the installers of BreakTest Studio and bt, installs each on a clean runner (or in
+# clean containers) and checks it, and uploads them as artefacts of the run. Nothing is
+# published: no release, no package repository, no secrets. Unsigned (see
+# tools/installer/README.md, "Signing").
+#
+# Runs only by hand (Actions > Release > Run workflow) or for a pushed tag v*; never for
+# branch pushes or pull requests. tools/installer/README.md, "The release workflow", has the
+# jobs and what each proves.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the installers, SemVer such as 0.1.0 or 0.1.0-rc.1 (default the tag without its v, else the workspace version)
+        required: false
+        default: ""
+      macos:
+        description: Build and test the macOS package
+        type: boolean
+        default: true
+      linux:
+        description: Build and test the Linux packages
+        type: boolean
+        default: true
+      windows:
+        description: Build and test the Windows setup (and compile and test the Windows code)
+        type: boolean
+        default: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # pnpm as ci.yml uses it; Node is the runner's own (ci.yml's 22 or newer: checked below).
+  PNPM_VERSION: "10"
+  NODE_MINIMUM_MAJOR: "22"
+
+jobs:
+  prepare:
+    name: Version and toolchain
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      file_version: ${{ steps.version.outputs.file_version }}
+      rust: ${{ steps.version.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-}"
+          if [ -z "$version" ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$version" ]; then
+            version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          fi
+          # The tag's v, or one typed into the input.
+          version="${version#v}"
+          # SemVer, checked and translated per package format by the scripts' own rules
+          # (tools/installer/version.sh: 0.1.0-rc.1 is 0.1.0~rc.1 for dpkg and rpm, 0.1.0rc.1
+          # for pacman, 0.1.0 for macOS). File names carry the SemVer without build metadata.
+          . tools/installer/version.sh
+          if ! version_check "$version" 2>"$RUNNER_TEMP/check.err"; then
+            echo "::error::$(cat "$RUNNER_TEMP/check.err")"
+            exit 1
+          fi
+          tools/installer/test-version.sh
+          file_version="$(version_file "$version")"
+          rust="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
+          [ -n "$rust" ] || { echo "::error::no rust-version in Cargo.toml"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "file_version=$file_version" >>"$GITHUB_OUTPUT"
+          echo "rust=$rust" >>"$GITHUB_OUTPUT"
+          {
+            echo "Version $version (files $file_version; deb and rpm $(version_deb "$version"), pacman $(version_pacman "$version"), macOS $(version_macos "$version"), Windows $(version_windows "$version")), Rust $rust"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: macOS package (universal)
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
+      RUST: ${{ needs.prepare.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust ${{ env.RUST }} for Apple silicon and Intel
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default "$RUST"
+          rustc --version
+      - name: Node and pnpm
+        run: |
+          node --version
+          major="$(node -p 'process.versions.node.split(".")[0]')"
+          [ "$major" -ge "$NODE_MINIMUM_MAJOR" ] || { echo "::error::Node $major on the runner; the frontend build needs $NODE_MINIMUM_MAJOR or newer"; exit 1; }
+          npm install --global "pnpm@$PNPM_VERSION"
+          pnpm --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/installer-cache
+          key: installer-${{ runner.os }}-${{ hashFiles('tools/installer/pins.sh', 'crates/bt-engine/src/browser/version.rs', 'Cargo.lock') }}
+          restore-keys: installer-${{ runner.os }}-
+      - name: Studio's packages
+        working-directory: apps/studio
+        run: pnpm install --frozen-lockfile
+      - name: Build the package (build-macos.sh --arch universal)
+        run: tools/installer/build-macos.sh --arch universal --version "$VERSION"
+      - name: Install, check and remove it (macos/test-install.sh)
+        run: tools/installer/macos/test-install.sh "target/installer/macos/BreakTest-$FILE_VERSION-macos-universal.pkg"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: macos
+          path: target/installer/macos/*.pkg
+          if-no-files-found: warn
+
+  linux:
+    name: Linux packages (${{ matrix.arch }})
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            deb: amd64
+            rpm: x86_64
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            deb: arm64
+            rpm: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space for the build volume
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          df -h /
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/installer-cache
+          key: installer-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('tools/installer/pins.sh', 'crates/bt-engine/src/browser/version.rs', 'Cargo.lock') }}
+          restore-keys: installer-${{ runner.os }}-${{ matrix.arch }}-
+      # Everything is built in containers (Ubuntu 22.04, the Rust of rust-version): see
+      # build-linux.sh. The Arch package is built for x86_64 only.
+      - name: Build the packages (build-linux.sh)
+        run: tools/installer/build-linux.sh --arch "${{ matrix.arch }}" --version "$VERSION"
+      - name: Install and check them in clean containers (linux/test-install.sh)
+        run: |
+          set -uo pipefail
+          out=target/installer/linux
+          tests=(
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb debian:stable"
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb ubuntu:22.04"
+            "$out/breaktest_${FILE_VERSION}_${{ matrix.deb }}.deb ubuntu:latest"
+            "$out/breaktest-${FILE_VERSION}-1.${{ matrix.rpm }}.rpm fedora:latest"
+          )
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            tests+=("$out/breaktest-${FILE_VERSION}-1-x86_64.pkg.tar.zst archlinux:latest")
+          fi
+          failed=()
+          for test in "${tests[@]}"; do
+            set -- $test
+            echo "::group::$(basename "$1") in $2"
+            tools/installer/linux/test-install.sh "$1" "$2" || failed+=("$(basename "$1") in $2")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            printf '::error::failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            target/installer/linux/*.deb
+            target/installer/linux/*.rpm
+            target/installer/linux/*.pkg.tar.zst
+            target/installer/linux/dependencies-*.txt
+          if-no-files-found: warn
+
+  # The Windows code of bt, the engine and Studio (job objects, process groups, console
+  # handling, paths) is compiled and tested here for the first time.
+  windows-tests:
+    name: Windows tests (bt-engine, bt-cli, Studio)
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      RUST: ${{ needs.prepare.outputs.rust }}
+    steps:
+      # The shell scripts must keep LF line endings for Git Bash.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust ${{ env.RUST }}
+        run: |
+          rustup toolchain install $env:RUST --profile minimal --component clippy
+          rustup default $env:RUST
+          rustc --version
+      - name: Node and pnpm
+        run: |
+          node --version
+          $major = [int](node -p 'process.versions.node.split(".")[0]')
+          if ($major -lt [int]$env:NODE_MINIMUM_MAJOR) { Write-Error "Node $major on the runner; the frontend build needs $env:NODE_MINIMUM_MAJOR or newer" }
+          npm install --global "pnpm@$env:PNPM_VERSION"
+          pnpm --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      # tauri::generate_context!() embeds the built frontend in Studio.
+      - name: Build the Studio frontend
+        working-directory: apps/studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: cargo test (bt-engine, bt-cli, bt-studio)
+        run: cargo test --locked --no-fail-fast -p bt-engine -p bt-cli -p bt-studio
+      - name: Browser tests with a real headless browser (bt-cli)
+        if: always()
+        run: |
+          $env:BT_BROWSER_DIR = Join-Path $env:RUNNER_TEMP 'bt-browser'
+          cargo run --locked -p bt-cli --bin bt -- browser install --headless-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:BT_TEST_BROWSER = '1'
+          cargo test --locked --no-fail-fast -p bt-cli --test browser
+      # Windows-only warnings: shown, not failing the job (the gate is ci.yml's clippy on Linux).
+      - name: clippy (Windows)
+        if: always()
+        continue-on-error: true
+        run: cargo clippy --locked -p bt-engine -p bt-cli -p bt-studio --all-targets -- -D warnings
+
+  windows:
+    name: Windows setup (x64)
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
+      RUST: ${{ needs.prepare.outputs.rust }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust ${{ env.RUST }}
+        run: |
+          rustup toolchain install $env:RUST --profile minimal
+          rustup default $env:RUST
+          rustc --version
+      - name: Node and pnpm
+        run: |
+          node --version
+          $major = [int](node -p 'process.versions.node.split(".")[0]')
+          if ($major -lt [int]$env:NODE_MINIMUM_MAJOR) { Write-Error "Node $major on the runner; the frontend build needs $env:NODE_MINIMUM_MAJOR or newer" }
+          npm install --global "pnpm@$env:PNPM_VERSION"
+          pnpm --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/installer-cache
+          key: installer-${{ runner.os }}-${{ hashFiles('tools/installer/pins.sh', 'crates/bt-engine/src/browser/version.rs', 'Cargo.lock') }}
+          restore-keys: installer-${{ runner.os }}-
+      - name: Studio's packages
+        working-directory: apps/studio
+        run: pnpm install --frozen-lockfile
+      - name: Build the setup (build-windows.ps1)
+        run: ./tools/installer/build-windows.ps1 -Version $env:VERSION
+      - name: Install, check and remove it (windows/test-install.ps1)
+        run: ./tools/installer/windows/test-install.ps1 "target/installer/windows/BreakTest-$env:FILE_VERSION-windows-x64-setup.exe"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: windows-x64
+          path: target/installer/windows/*-setup.exe
+          if-no-files-found: warn
+
+  summary:
+    name: Artefacts
+    needs: [prepare, macos, linux, windows]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: artefacts
+      - name: Sizes and SHA-256 sums
+        run: |
+          set -euo pipefail
+          {
+            echo "## Installers ${{ needs.prepare.outputs.version }} (unsigned)"
+            echo
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            find artefacts -type f \( -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' -o -name '*-setup.exe' \) | sort |
+              while read -r file; do
+                echo "| $(basename "$file") | $(du -h "$file" | cut -f1) | \`$(sha256sum "$file" | cut -d' ' -f1)\` |"
+              done
+            echo
+            echo "Jobs: macOS ${{ needs.macos.result }}, Linux ${{ needs.linux.result }}, Windows ${{ needs.windows.result }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          find artefacts -type f \( -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' -o -name '*-setup.exe' \) -exec sha256sum {} + |
+            sed 's:  artefacts/[^/]*/:  :' | sort -k2 >SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: SHA256SUMS
+          path: SHA256SUMS
+          if-no-files-found: warn

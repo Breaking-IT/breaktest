@@ -6,11 +6,18 @@
   import HeaderTable from './HeaderTable.svelte';
   import Dropdown from './Dropdown.svelte';
   import { placeKey } from './key-order';
+  import BrowserSettings from './BrowserSettings.svelte';
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
-  let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged }: {
+  let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged, browserProject = false, computed, onShowCode }: {
     data: Json; path: (string | number)[]; onEdit: (data: Json) => void; api: Backend;
+    /** The project has a browser flow (the engine's check): the Browser tab is offered. */
+    browserProject?: boolean;
+    /** Settings of the profile the form could not read, by key: their source (typescript-forms.ts). */
+    computed?: Record<string, string>;
+    /** Shows the profile's code in the inspector. */
+    onShowCode?: () => void;
     /** The project folder (where breaktest.config.ts is): profile files are relative to it. */
     folder: string;
     /** The project's files, relative to `folder`. */
@@ -20,10 +27,11 @@
     onFilesChanged?: () => void;
   } = $props();
 
-  const tabs = ['Variables', 'Test Data', 'Files', 'HTTP Settings', 'DNS', 'Proxy', 'Auth', 'Certificates'] as const;
-  let tab = $state<(typeof tabs)[number]>('Variables');
   const httpFields = { DNS: 'hosts', Proxy: 'proxy', Auth: 'auth', Certificates: 'clientCertificate' } as const;
   const profile: any = $derived(getIn(data, path) ?? {});
+  // Browser settings: for a project with a browser flow, and a profile that has them anyway.
+  let tab = $state<string>('Variables');
+  const tabs = $derived(['Variables', 'Test Data', 'Files', 'HTTP Settings', ...(browserProject || profile.browser !== undefined || computed?.browser !== undefined || tab === 'Browser' ? ['Browser'] : []), 'DNS', 'Proxy', 'Auth', 'Certificates']);
   const profileFiles: unknown[] = $derived(Array.isArray(profile.files) ? profile.files : []);
   let error = $state('');
   let creating = $state<string | null>(null);
@@ -152,6 +160,8 @@
       {/if}
     </div>
   </section>
+  {:else if tab === 'Browser'}
+    <section><BrowserSettings {data} base={[...path, 'browser']} {onEdit} mode="profile" baseUrl={profile.http?.baseUrl} check={api.browserPatternCheck} {onShowCode} computed={computed?.browser} /></section>
   {:else if tab === 'DNS'}
     <section>
       <div class="row">
@@ -160,16 +170,18 @@
           options={[{value: 'auto', label: 'Auto'}, {value: 'ipv4', label: 'IPv4 only'}, {value: 'ipv6', label: 'IPv6 only'}]}
           onchange={value => act(() => placeKey(data, [...path, 'http'], 'dnsFamily', value))}/>
       </div>
-      <label class="row"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
+      {#if (profile.http?.dnsFamily ?? 'auto') !== 'auto'}<p class="hint">Browser flows: not applied. Chromium has no switch for the address family; it connects over IPv6 or IPv4 as the system offers and falls back between them by itself.</p>{/if}
+      <label class="row" title="Browser flows: not applied, their users share a browser's resolver"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
       <label class="row">DNS server <input class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
         const value = e.currentTarget.value.trim();
         act(() => value ? placeKey(data, [...path, 'http'], 'dnsServer', value) : deleteIn(data, [...path, 'http', 'dnsServer']));
       }}/></label>
-      <p class="hint">Map a request hostname to an IP address or another hostname.</p>
+      {#if profile.http?.dnsServer}<p class="hint">Browser flows: not applied. The browser resolves with the system's DNS servers.</p>{/if}
+      <p class="hint">Map a request hostname to an IP address or another hostname. Browser flows use it too, in the browser bt starts (not in one given with <code>--browser-endpoint</code>).</p>
       <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
     </section>
-  {:else}
-    <section><SchemaForm {data} path={[...path,'http',httpFields[tab]]} {onEdit} label={tab}/></section>
+  {:else if tab in httpFields}
+    <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>
   {/if}
 </div>
 

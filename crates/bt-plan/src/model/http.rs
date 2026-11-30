@@ -33,22 +33,28 @@ pub struct HttpSettings {
     #[schemars(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
-    /// Local IP address to send from, on a machine that has several.
+    /// Local IP address to send from, on a machine that has several. Not applied to browser
+    /// flows: Chromium cannot be given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_address: Option<String>,
-    /// Send requests through a proxy.
+    /// Send requests through a proxy. Browser flows use it too, per browser context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
-    /// Address family for connections. Auto accepts both IPv4 and IPv6.
+    /// Address family for connections. Auto accepts both IPv4 and IPv6. Not applied to
+    /// browser flows: Chromium has no switch for it and falls back between IPv6 and IPv4 by
+    /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_family: Option<DnsFamily>,
-    /// Resolve names independently for each virtual user. Default false.
+    /// Resolve names independently for each virtual user. Default false. Not applied to
+    /// browser flows, whose users share a browser's resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_per_user: Option<bool>,
-    /// DNS server IP address, optionally with a port. Omitted uses the system resolver.
+    /// DNS server IP address, optionally with a port. Omitted uses the system resolver. Not
+    /// applied to browser flows, which use the system's DNS servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_server: Option<String>,
-    /// Map a hostname to an IP address or another hostname when connecting.
+    /// Map a hostname to an IP address or another hostname when connecting. Browser flows
+    /// use it too (Chromium's `--host-resolver-rules`), in the browser bt starts.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
     /// Credentials sent to servers that ask for them.

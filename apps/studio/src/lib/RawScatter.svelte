@@ -5,7 +5,9 @@
   import {formatChartMetric, niceStep} from "./live-chart";
   import type {RawPoint} from "./backend";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {running,emptyMessage,endSeconds,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset}:{
+  let {running,emptyMessage,endSeconds,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset,score=false}:{
+    /** The points hold a score times 1000 (CLS): shown as the score. */
+    score?:boolean;
     emptyMessage?:string;endSeconds?:number;running:boolean;name:string;points:RawPoint[];total:number;onClose:()=>void;startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
     zoom:TimeRange|null;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
@@ -54,7 +56,7 @@
     }
     if (!best) return null;
     const seconds = (best[0] - startMs) / 1000;
-    return {seconds, us:best[1], time:timeLabel(seconds,startMs,absolute), ms:formatChartMetric(best[1]/1000,"ms",timingDecimals), ok:best[2] !== false};
+    return {seconds, us:best[1], time:timeLabel(seconds,startMs,absolute), ms:score ? (best[1]/1e6).toFixed(3) : formatChartMetric(best[1]/1000,"ms",timingDecimals)+" ms", ok:best[2] !== false};
   });
   // Build the marker paths on the tick range so advancing the live clock only scales the layer.
   const dotRange = $derived<TimeRange>(zoom ?? [0, axisEnd]);
@@ -76,7 +78,7 @@
   <header><h2>{name}</h2><ChartClock {absolute} onChange={onTimeChange}/>{#if zoom || yZoom}<button onclick={reset}>Reset zoom</button>{/if}{#if zoom}<button onclick={()=>onZoomAll(zoom!)}>Zoom All</button>{/if}<button onclick={onClose}>Close</button></header>
   <p>Raw response times · {points.length.toLocaleString()} of {Math.max(points.length,total).toLocaleString()} samples · <span class="ok">Success</span> / <span class="bad">Error</span></p>
     <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom,vertical:{range:yRange,select:r=>{if(r[1]-r[0]>=1)yZoom=r;}}}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} ondblclick={reset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
-      <text x="65" y="19">Response time (ms)</text>
+      <text x="65" y="19">{score ? "Score" : "Response time (ms)"}</text>
       <defs>
         <clipPath id={clip}><rect x="63" y="30" width="644" height="224"/></clipPath>
         <clipPath id={clip+"-axis"}><rect x="0" y="23" width="705" height="238"/></clipPath>
@@ -85,7 +87,7 @@
       {#each yTicks as {value,opacity} (value)}
         {@const pos = y(value*1000)}
         <line x1="65" x2="705" y1={pos} y2={pos} {opacity}/>
-        <text x="59" y={pos+4} text-anchor="end" {opacity}>{yZoom ? Number(value.toFixed(3)) : formatChartMetric(value,"ms",timingDecimals)}</text>
+        <text x="59" y={pos+4} text-anchor="end" {opacity}>{score ? (value/1000).toFixed(3) : yZoom ? Number(value.toFixed(3)) : formatChartMetric(value,"ms",timingDecimals)}</text>
       {/each}
       </g>
       <g clip-path={"url(#"+clip+")"}>
@@ -102,7 +104,7 @@
           <circle cx={sampleX} cy={sampleY} r="5" fill="none" stroke={nearest.ok ? "#41ae86" : "#e35f61"} stroke-width="2"/>
           <g transform={`translate(${sampleX > 525 ? sampleX - 175 : sampleX + 8},${sampleY > 200 ? sampleY - 46 : sampleY + 7})`}>
             <rect width="167" height="40" rx="4"/>
-            <text x="8" y="16">{nearest.time} · {nearest.ms} ms</text>
+            <text x="8" y="16">{nearest.time} · {nearest.ms}</text>
             <text x="8" y="32">{nearest.ok ? "Success" : "Error"}</text>
           </g>
         </g>

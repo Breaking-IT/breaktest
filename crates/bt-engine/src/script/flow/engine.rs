@@ -355,9 +355,53 @@ impl Engine {
             v8::PromiseState::Fulfilled => FlowState::Done,
             v8::PromiseState::Rejected => {
                 promise.mark_as_handled();
-                FlowState::Failed(promise.result(scope).to_rust_string_lossy(scope))
+                let error = promise.result(scope);
+                let mut text = error.to_rust_string_lossy(scope);
+                // The transaction it failed (see `vu.transaction` in the prelude).
+                ops.error_tx.set(
+                    v8::Local::<v8::Object>::try_from(error)
+                        .ok()
+                        .and_then(|object| {
+                            let key = v8::String::new(scope, "__btTransaction")?;
+                            let value = object.get(scope, key.into())?;
+                            v8::Local::<v8::Int32>::try_from(value).ok()
+                        })
+                        .map(|index| index.value()),
+                );
+                // Where in the project's sources it was thrown, from its stack.
+                if let (Some((before, table)), Ok(object)) =
+                    (&self.lines, v8::Local::<v8::Object>::try_from(error))
+                    && let Some(key) = v8::String::new(scope, "stack")
+                    && let Some(stack) = object.get(scope, key.into()).filter(|s| s.is_string())
+                    && let Some(at) = bt_plan::typescript::lines::stack_location(
+                        &stack.to_rust_string_lossy(scope),
+                        table,
+                        *before,
+                    )
+                {
+                    text = format!("{}\n    at {at}", text.trim_end());
+                }
+                FlowState::Failed(text)
             }
         }
+    }
+    /// The iteration of a browser flow ends: the glue finalises its pages' metrics, which it
+    /// queues on `ops`.
+    pub fn flow_browser_finish(
+        &mut self,
+        vu: &v8::Global<v8::Object>,
+        call: &Call<'_>,
+        ops: &FlowOps,
+    ) {
+        if self.flow_poisoned {
+            return;
+        }
+        self.flow_enter(call, ops, |scope, _| {
+            let finish = global_function(scope, "__flowBrowserFinish");
+            let vu = v8::Local::new(scope, vu);
+            let undef = v8::undefined(scope).into();
+            finish.call(scope, undef, &[vu.into()]);
+        });
     }
     pub fn flow_close(&mut self, vu: &v8::Global<v8::Object>, call: &Call<'_>, ops: &FlowOps) {
         if !self.flow_poisoned {

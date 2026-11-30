@@ -422,6 +422,7 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
         har: Har {
             entries,
             connection,
+            validation: None,
         },
         notes,
     })
@@ -979,6 +980,9 @@ fn entry(
         response_body: None,
         response_mime: String::new(),
         resource_type: String::new(),
+        initiator: None,
+        outside: None,
+        set_cookies: Vec::new(),
     }
 }
 

@@ -2,7 +2,7 @@
   import { tick, type Snippet } from "svelte";
   import { pattern } from "./plan-flags";
 
-  let {label, editable=false, children}: {label:string; editable?:boolean; children:Snippet} = $props();
+  let {label, editable=false, scoped=true, children}: {label:string; editable?:boolean; /** Off: Find goes to the search around it. */ scoped?:boolean; children:Snippet} = $props();
   let content:HTMLDivElement;
   let input=$state<HTMLInputElement>();
   let opened=$state(false), term=$state(""), replacement=$state(""), at=$state(0);
@@ -183,7 +183,7 @@
     };
   });
 </script>
-<div data-local-find use:listen tabindex="-1">
+<div data-local-find={scoped ? "" : undefined} use:listen tabindex="-1">
   {#if opened}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape closes search from every control in the bar.) -->
     <div class="bar" role="search" aria-label={'Find in '+label} onkeydown={e=>{

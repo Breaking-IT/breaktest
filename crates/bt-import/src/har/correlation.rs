@@ -53,6 +53,13 @@ pub(super) fn exchanges(
                         .map(|p| (Context::Decoded, p.value.clone())),
                 );
             }
+            // A cookie the flow sets before the request is written as the request's text.
+            request.extend(
+                entry
+                    .set_cookies
+                    .iter()
+                    .map(|c| (Context::Raw, c.value.clone())),
+            );
             let (path, _) = rest.split_once('?').unwrap_or((rest, ""));
             Exchange {
                 request,
@@ -71,16 +78,25 @@ pub(super) fn exchanges(
         .collect()
 }
 
-/// The correlations proposed for a recording with these options (hosts decide what is kept).
+/// The correlations proposed for a recording with these options (hosts decide what is kept):
+/// the input data of a browser validation first (`input` set), then the correlations, without
+/// those of a value that is input data the options apply.
 pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, Error> {
     let replay = for_replay(har, options);
     let har = replay.as_ref();
     let rules = crate::correlate::load_rules(&options.correlation.rule_files)?;
     let (kept, _) = kept(har, options);
-    Ok(crate::correlate::propose(
-        &exchanges(&kept, &har.connection),
-        &rules,
-    ))
+    let exchanges = exchanges(&kept, &har.connection);
+    let transactions = super::plan::transactions(&kept, options);
+    let mut list = super::inputs::proposals(har, &kept, &transactions, &exchanges);
+    let chosen: Vec<_> = list
+        .iter()
+        .filter(|p| options.correlation.applies(p))
+        .collect();
+    let mut correlations = crate::correlate::propose(&exchanges, &rules);
+    super::inputs::prefer(&chosen, &mut correlations);
+    list.extend(correlations);
+    Ok(list)
 }
 
 /// The applied correlations, by entry.

@@ -94,7 +94,7 @@ fn har_curl_and_jmx_imports_make_projects_that_check_passes() {
 }
 
 #[test]
-fn importing_curl_keeps_transport_settings_scoped_to_the_new_test_and_flow() {
+fn importing_curl_keeps_transport_settings_scoped_to_the_new_flow() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     // A single existing profile has an implicit default and occupies the first-choice name.
@@ -124,9 +124,13 @@ fn importing_curl_keeps_transport_settings_scoped_to_the_new_test_and_flow() {
     let name = "curl-api-2";
     assert_eq!(plan["profiles"]["curl-api"]["default"], true);
     assert!(plan["profiles"]["curl-api"]["http"]["hosts"].is_null());
-    assert_eq!(plan["tests"]["api"]["profile"], name);
-    let flow = plan["tests"]["api"]["flows"][0]["flow"].as_str().unwrap();
-    assert_eq!(plan["flows"][flow]["profile"], name);
+    // The flow is added without a test, and selects the transport profile itself.
+    assert!(
+        plan["tests"]
+            .as_object()
+            .is_none_or(|tests| tests.is_empty())
+    );
+    assert_eq!(plan["flows"]["flows/api.ts#api"]["profile"], name);
     let http = &plan["profiles"][name]["http"];
     assert_eq!(http["hosts"]["api.example.com"], "127.0.0.1");
     assert_eq!(http["version"], "1.1");

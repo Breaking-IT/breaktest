@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod assert;
+mod browser;
 mod data;
 mod extract;
 mod flow;
@@ -19,6 +20,7 @@ mod request;
 mod workload;
 
 pub use assert::*;
+pub use browser::*;
 pub use data::*;
 pub use extract::*;
 pub use flow::*;
@@ -88,6 +90,9 @@ pub struct Profile {
     /// HTTP settings used when sending requests.
     #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
     pub http: HttpSettings,
+    /// Settings of the browser flows' pages.
+    #[serde(default, skip_serializing_if = "BrowserSettings::is_empty")]
+    pub browser: BrowserSettings,
     /// Headers sent with every request.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub headers: Map<String>,
@@ -173,6 +178,9 @@ pub struct Overrides {
     /// HTTP settings used when sending requests.
     #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
     pub http: HttpSettings,
+    /// Browser settings used by the flow's pages; what is set replaces the profile's.
+    #[serde(default, skip_serializing_if = "BrowserSettings::is_empty")]
+    pub browser: BrowserSettings,
     /// Headers added to, or replacing, the profile's.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub headers: Map<String>,
@@ -183,7 +191,10 @@ pub struct Overrides {
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.http.is_empty() && self.headers.is_empty() && self.variables.is_empty()
+        self.http.is_empty()
+            && self.browser.is_empty()
+            && self.headers.is_empty()
+            && self.variables.is_empty()
     }
 }
 
@@ -191,6 +202,7 @@ impl Overrides {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Effective {
     pub http: HttpSettings,
+    pub browser: BrowserSettings,
     pub headers: Map<String>,
     pub variables: Map<Scalar>,
     pub cookies: bool,
@@ -218,6 +230,7 @@ impl Plan {
         let mut out = match base {
             Some(p) => Effective {
                 http: p.http.clone(),
+                browser: p.browser.clone(),
                 headers: p.headers.clone(),
                 variables: p.variables.clone(),
                 cookies: p.cookies.unwrap_or(true),
@@ -229,6 +242,7 @@ impl Plan {
         };
         if let Some(overrides) = flow.and_then(|f| f.overrides.as_ref()) {
             out.http = overrides.http.over(&out.http);
+            out.browser = overrides.browser.over(&out.browser);
             for (name, value) in &overrides.headers {
                 // Header names are case-insensitive: an override replaces the profile's spelling.
                 out.headers
@@ -285,6 +299,11 @@ pub struct Flow {
     /// Start each closed-model iteration with a fresh virtual user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_user_each_iteration: Option<bool>,
+    /// The flow drives a real browser through `vu.page()`: a run of it needs a Playwright
+    /// browser server. Set by the TypeScript compiler when the flow's code calls `page`,
+    /// `browserContext` or `browser` on its virtual user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<bool>,
     /// Profile settings this flow replaces, whichever profile runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Overrides>,

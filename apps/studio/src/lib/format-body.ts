@@ -131,6 +131,59 @@ export async function layOutBody(body: string, headers: string): Promise<{ text:
   return { text: await format(body, { parser, plugins: [babel.default, estree.default, html.default, postcss.default], printWidth: 100 }), laid: null };
 }
 
+/** `pieces` as four numbers each (`at`, `length`, `raw`, `rawLength`), to send between threads
+ * as one buffer instead of millions of objects. */
+export function packPieces(pieces: readonly Piece[]): Int32Array {
+  const packed = new Int32Array(pieces.length * 4);
+  pieces.forEach((p, i) => { packed[i * 4] = p.at; packed[i * 4 + 1] = p.length; packed[i * 4 + 2] = p.raw; packed[i * 4 + 3] = p.rawLength; });
+  return packed;
+}
+/** Packed pieces read as a list of pieces: each is made when it is read (`toRaw` reads a few). */
+export function unpackPieces(packed: Int32Array): Piece[] {
+  const count = packed.length / 4;
+  return new Proxy([] as Piece[], {
+    get(target, key) {
+      if (key === "length") return count;
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        const i = Number(key);
+        return i < count ? { at: packed[i * 4], length: packed[i * 4 + 1], raw: packed[i * 4 + 2], rawLength: packed[i * 4 + 3] } : undefined;
+      }
+      return Reflect.get(target, key);
+    },
+  });
+}
+
+/** What `layOutOffThread` asks of the worker: the body laid out (`pretty`) or as JSON (`json`). */
+export type LayoutJob = { body: string; headers: string; json: boolean };
+export type LayoutAnswer = { text: string; pieces: Int32Array | null } | { error: string };
+/** Does a job of the worker: what it answers. */
+export async function layOut(job: LayoutJob): Promise<LayoutAnswer> {
+  try {
+    const result = job.json ? (() => { const laid = prettyJson(job.body); return { text: laid.text, laid }; })() : await layOutBody(job.body, job.headers);
+    return { text: result.text, pieces: result.laid ? packPieces(result.laid.pieces) : null };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Lays out a body in a worker, so the window goes on while a large body is formatted; without
+ * workers, here. `cancel` ends the worker and the result never comes. */
+export function layOutOffThread(job: LayoutJob): { result: Promise<{ text: string; laid: Laid | null }>; cancel: () => void } {
+  let worker: Worker | null = null;
+  const answered = (answer: LayoutAnswer) => {
+    if ("error" in answer) throw new Error(answer.error);
+    return { text: answer.text, laid: answer.pieces ? { text: answer.text, pieces: unpackPieces(answer.pieces) } : null };
+  };
+  if (typeof Worker === "undefined") return { result: layOut(job).then(answered), cancel: () => {} };
+  const result = new Promise<LayoutAnswer>((resolve, reject) => {
+    worker = new Worker(new URL("./format-body.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = ({ data }: MessageEvent<LayoutAnswer>) => { worker?.terminate(); resolve(data); };
+    worker.onerror = (event) => { worker?.terminate(); reject(new Error(event.message || "The body could not be formatted.")); };
+    worker.postMessage(job);
+  }).then(answered);
+  return { result, cancel: () => worker?.terminate() };
+}
+
 export async function formatBody(body: string, headers: string): Promise<string> {
   return (await layOutBody(body, headers)).text;
 }

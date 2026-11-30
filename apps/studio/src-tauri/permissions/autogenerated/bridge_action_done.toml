@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bridge-action-done"
+description = "Enables the bridge_action_done command without any pre-configured scope."
+commands.allow = ["bridge_action_done"]
+
+[[permission]]
+identifier = "deny-bridge-action-done"
+description = "Denies the bridge_action_done command without any pre-configured scope."
+commands.deny = ["bridge_action_done"]

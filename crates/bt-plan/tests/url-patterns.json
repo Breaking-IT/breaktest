@@ -1,0 +1,148 @@
+{
+  "about": "The cases of the block and ignore pattern language (bt-plan's url_pattern.rs). bt-plan runs them with the regex crate, bt-engine with V8's RegExp.",
+  "matches": [
+    {
+      "pattern": "google-analytics.com",
+      "match": [
+        "https://google-analytics.com/",
+        "https://www.google-analytics.com/g/collect?v=2",
+        "http://a.b.google-analytics.com:8080/x",
+        "https://google-analytics.com",
+        "https://google-analytics.com?x=1"
+      ],
+      "miss": [
+        "https://notgoogle-analytics.com/",
+        "https://google-analytics.com.evil.net/",
+        "https://example.com/?u=https://google-analytics.com/",
+        "https://example.com/google-analytics.com/x"
+      ]
+    },
+    {
+      "pattern": "Google-Analytics.COM",
+      "match": ["https://www.google-analytics.com/"],
+      "miss": ["https://example.com/"]
+    },
+    {
+      "pattern": "*.doubleclick.net",
+      "match": ["https://ad.doubleclick.net/x", "https://a.b.doubleclick.net/"],
+      "miss": ["https://doubleclick.net/x", "https://xdoubleclick.net/"]
+    },
+    {
+      "pattern": "localhost:8080",
+      "match": ["http://localhost:8080/", "https://localhost:8080/a?b"],
+      "miss": ["http://localhost/", "http://localhost:80801/", "http://localhost:9090/"]
+    },
+    {
+      "pattern": "example.com:443",
+      "match": ["https://example.com/", "https://www.example.com/a", "http://example.com:443/"],
+      "miss": ["http://example.com/", "https://example.com:8443/"]
+    },
+    {
+      "pattern": "example.com:80",
+      "match": ["http://example.com/", "https://example.com:80/"],
+      "miss": ["https://example.com/"]
+    },
+    {
+      "pattern": "127.0.0.1",
+      "match": ["http://127.0.0.1:4000/x"],
+      "miss": ["http://127.0.0.10/"]
+    },
+    {
+      "pattern": "https://cdn.example.com/**/*.woff2",
+      "match": [
+        "https://cdn.example.com/fonts/a.woff2",
+        "https://cdn.example.com/fonts/v2/latin/b.woff2"
+      ],
+      "miss": [
+        "http://cdn.example.com/fonts/a.woff2",
+        "https://cdn.example.com/a.woff2",
+        "https://cdn.example.com/fonts/a.woff2?v=1",
+        "https://cdn.example.com/fonts/a.WOFF2",
+        "https://cdn.example.com.evil.net/fonts/a.woff2"
+      ]
+    },
+    {
+      "pattern": "**/collect?*",
+      "match": [
+        "https://www.google-analytics.com/collect?v=1&tid=UA-1",
+        "https://example.com/g/collect?",
+        "http://localhost:3000/collect?x"
+      ],
+      "miss": [
+        "https://example.com/collect",
+        "https://example.com/collectx?v=1",
+        "https://example.com/collect?a=b/c"
+      ]
+    },
+    {
+      "pattern": "cdn.example.com/Fonts/*",
+      "match": ["https://cdn.example.com/Fonts/a.woff", "http://cdn.example.com/Fonts/b"],
+      "miss": [
+        "https://cdn.example.com/fonts/a.woff",
+        "https://cdn.example.com/Fonts/sub/a.woff",
+        "https://www.cdn.example.com/Fonts/a.woff",
+        "https://cdn.example.com:8443/Fonts/a.woff"
+      ]
+    },
+    {
+      "pattern": "*.example.com/**",
+      "match": ["https://www.example.com/", "http://a.b.example.com/x/y?z"],
+      "miss": ["https://example.com/", "https://www.example.com"]
+    },
+    {
+      "pattern": "*://*/api/*",
+      "match": ["https://example.com/api/items", "http://localhost:8080/api/x?y=1"],
+      "miss": ["https://example.com/api/items/1", "https://example.com/v1/api/items"]
+    },
+    {
+      "pattern": "https://example.com/app.js",
+      "match": ["https://example.com/app.js", "https://example.com/app.js#top"],
+      "miss": ["https://example.com/app.js?v=2", "https://example.com/appxjs", "https://example.com/app.js/x"]
+    },
+    {
+      "pattern": "https://example.com/search?q=*",
+      "match": ["https://example.com/search?q=shoes", "https://example.com/search?q="],
+      "miss": ["https://example.com/searchxq=shoes", "https://example.com/search?q=a/b"]
+    },
+    {
+      "pattern": "http://localhost:*/track/**",
+      "match": ["http://localhost:3000/track/a/b", "http://localhost:/track/x"],
+      "miss": ["http://localhost/track/x", "http://localhost.evil:3000/track/x"]
+    },
+    {
+      "pattern": "https://(a)+[b].example.com/$^|.x",
+      "match": ["https://(a)+[b].example.com/$^|.x"],
+      "miss": ["https://aab.example.com/x"]
+    },
+    {
+      "pattern": "http://[::1]:8080/**",
+      "match": ["http://[::1]:8080/a"],
+      "miss": ["http://[::2]:8080/a"]
+    }
+  ],
+  "malformed": [
+    {"pattern": "", "says": "cannot be empty"},
+    {"pattern": "   ", "says": "cannot be empty"},
+    {"pattern": "example.com/a b", "says": "percent-encodes"},
+    {"pattern": "https://example.com/#top", "says": "fragment"},
+    {"pattern": "**/{a,b}.js", "says": "alternatives"},
+    {"pattern": "**/a\\b", "says": "percent-encodes"},
+    {"pattern": "**/***", "says": "three `*`"},
+    {"pattern": "cdn*.example.com", "says": "not a leading `*.`"},
+    {"pattern": "**", "says": "not a leading `*.`"},
+    {"pattern": "*", "says": "not a leading `*.`"},
+    {"pattern": "example..com", "says": "empty label"},
+    {"pattern": ".example.com", "says": "empty label"},
+    {"pattern": "example.com:0", "says": "port"},
+    {"pattern": "example.com:99999", "says": "port"},
+    {"pattern": "example.com:", "says": "port"},
+    {"pattern": "exa$mple.com", "says": "not a label"},
+    {"pattern": "collect?v=1", "says": "`?` cannot be in one"},
+    {"pattern": "[::1]:8080", "says": "IPv6"},
+    {"pattern": "/api/**", "says": "a path alone"},
+    {"pattern": "ws://example.com/socket", "says": "only http and https"},
+    {"pattern": "https:///x", "says": "no host"},
+    {"pattern": "https://example.com:443/**", "says": "default of https"},
+    {"pattern": "http://example.com:80/x", "says": "default of http"}
+  ]
+}

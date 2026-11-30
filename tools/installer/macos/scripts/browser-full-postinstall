@@ -1,0 +1,7 @@
+#!/bin/bash
+# Postinstall of the "Full Chromium (visible browser)" choice (a package without payload):
+# full Chromium for "Show browser" and `--headed`, and the headless shell if it is not there
+# yet. Never fails the installation (see common.sh).
+. "$(dirname "$0")/common.sh"
+install_browser "Full Chromium (visible browser)"
+exit 0

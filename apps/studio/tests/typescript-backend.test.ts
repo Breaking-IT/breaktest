@@ -91,9 +91,14 @@ test("the engine's diagnostics replace the interface's own; without the engine t
   const readFile = async (path: string) => { if (!(path in files)) throw new Error(`missing ${path}`); return files[path]; };
   const engine = [{ severity: "error" as const, code: "ts-import", message: "from the engine", file: "/p/breaktest.config.ts", line: 2, column: 1, path: "" }];
   const asked: [string, Record<string, string>][] = [];
-  const checked = await withTypeScript({ readFile, configurationCheck: async (plan: string, buffers: Record<string, string>) => { asked.push([plan, buffers]); return engine; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  const checked = await withTypeScript({ readFile, configurationCheck: async (plan: string, buffers: Record<string, string>) => { asked.push([plan, buffers]); return { diagnostics: engine }; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
   assert.deepEqual(asked, [["/p/breaktest.config.ts", files]]);
   assert.deepEqual(checked.diagnostics, engine);
+  assert.equal(checked.browser, undefined);
+  // The engine also says which flows and tests drive a browser.
+  const browser = { flows: ["flows/shop.ts#default"], tests: ["load"] };
+  const withBrowser = await withTypeScript({ readFile, configurationCheck: async () => ({ diagnostics: engine, browser }) } as unknown as Transport).check("/p/breaktest.config.ts", {});
+  assert.deepEqual(withBrowser.browser, browser);
 
   const alone = await withTypeScript({ readFile, configurationCheck: async () => { throw "cannot start the engine (bt): No such file or directory"; } } as unknown as Transport).check("/p/breaktest.config.ts", {});
   assert.equal(alone.name, "Shop");

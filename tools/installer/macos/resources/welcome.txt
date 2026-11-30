@@ -1,0 +1,5 @@
+BreakTest Studio @VERSION@
+
+This installs BreakTest Studio in /Applications and the bt command for Terminal (/usr/local/bin/bt), for every user of this Mac.
+
+After the licence you choose whether to install browser support: Chromium for flows that drive a real browser, downloaded during the installation. You need an administrator password.

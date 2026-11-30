@@ -55,6 +55,47 @@ fn modules_strip_types_resolve_imports_and_validate_native_config() {
     );
 }
 #[test]
+fn a_flow_the_configuration_imports_belongs_to_the_project_without_a_test() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", "import {defineProject} from 'breaktest';\nimport {browse} from './flows/browse';\nimport type {Shape} from './types';\nimport {type Other} from './more';\nimport {Gone} from './declared';\nexport default defineProject({profiles:{local:{default:true}},tests:{}});");
+    f.write(
+        "flows/browse.ts",
+        "import {flow} from 'breaktest';\nexport const browse = flow({name:'Browse'}, async vu => {});",
+    );
+    f.write("types.ts", "export interface Shape { a: string }");
+    f.write("more.ts", "export interface Other { a: string }");
+    // Only a declaration file: an import of its types names no module to load.
+    f.write("declared.d.ts", "export interface Gone { a: string }");
+    let project = typescript::prepare(&f.0).unwrap();
+    let mut files: Vec<&str> = project.files.iter().map(|m| m.path.as_str()).collect();
+    files.sort();
+    assert_eq!(files, ["breaktest.config.ts", "flows/browse.ts"]);
+    let script = format!(
+        "process.stdout.write(eval({}));",
+        serde_json::to_string(&project.evaluation_script_with_flows(&Default::default())).unwrap()
+    );
+    let result = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let loaded = project
+        .resolve(std::str::from_utf8(&result.stdout).unwrap())
+        .unwrap();
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let plan = loaded.plan.unwrap();
+    assert!(plan.tests.is_empty());
+    assert_eq!(
+        plan.flows["flows/browse.ts#browse"].name.as_deref(),
+        Some("Browse")
+    );
+}
+#[test]
 fn static_check_never_evaluates_configuration() {
     let f = Fixture::new();
     f.write(
@@ -646,4 +687,126 @@ export default flow({}, async vu => {
     assert_eq!(code.matches("}, \"metadata\")").count(), 1, "{code}");
     assert!(code.contains("\"once\" }, \"readOnce\")"), "{code}");
     assert!(code.contains("\"keep\" })"), "{code}");
+}
+/// A flow whose code calls `page`, `browserContext` or `browser` on its virtual user, in its
+/// module or one it imports, is a browser flow; the `browser` option, when written, stands.
+#[test]
+fn browser_flows_are_found_from_their_code() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        r#"import {defineProject} from 'breaktest';
+import direct from './flows/direct';
+import helped from './flows/helped';
+import http from './flows/http';
+import declined from './flows/declined';
+import declared from './flows/declared';
+import named from './flows/named';
+export default defineProject({tests:{all:{duration:'1s',flows:[direct,helped,http,declined,declared,named].map(flow=>({flow,loops:1}))}}});"#,
+    );
+    f.write("flows/direct.ts", "import {flow} from 'breaktest'; export default flow({name:'Direct'}, async vu => { const page = await vu.page(); await page.goto('/'); });");
+    f.write("flows/helped.ts", "import {flow} from 'breaktest'; import {open} from '../steps/browser'; export default flow({name:'Helped'}, async vu => { await open(vu); });");
+    f.write("steps/browser.ts", "import type {VU} from 'breaktest'; export async function open(vu: VU) { const context = await vu.browserContext(); return context; }");
+    // An object that is not a virtual user is no browser flow.
+    f.write("flows/http.ts", "import {flow} from 'breaktest'; const tab = {page: async () => 1}; export default flow({name:'Http'}, async vu => { await tab.page(); await vu.get('/'); });");
+    f.write("flows/declined.ts", "import {flow} from 'breaktest'; export default flow({name:'Declined', browser: false}, async vu => { await vu.browser(); });");
+    f.write("flows/declared.ts", "import {flow} from 'breaktest'; const drive = (v: any) => v.page(); export default flow({name:'Declared', browser: true}, async vu => { await drive(vu); });");
+    f.write("flows/named.ts", "import {flow} from 'breaktest'; async function body(user) { const alias = user; await alias.page(); } export default flow({name:'Named'}, body);");
+    let project = typescript::prepare(&f.0).unwrap();
+    let loaded = project.resolve(&evaluate(&project)).unwrap();
+    let plan = loaded.plan.unwrap();
+    let browser = |id: &str| plan.flows[&format!("flows/{id}.ts#default")].browser;
+    assert_eq!(browser("direct"), Some(true));
+    assert_eq!(browser("helped"), Some(true));
+    assert_eq!(browser("http"), None);
+    assert_eq!(browser("declined"), Some(false));
+    assert_eq!(browser("declared"), Some(true));
+    assert_eq!(browser("named"), Some(true));
+    assert!(project.uses_browser("flows/helped.ts"));
+    assert!(!project.uses_browser("flows/http.ts"));
+}
+#[test]
+fn the_browser_flow_option_is_a_boolean() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        "import {defineProject, flow} from 'breaktest'; const main = flow({name:'Main', browser: 'yes'} as any, async vu => {}); export default defineProject({tests:{t:{duration:'1s',flows:[{flow:main,loops:1}]}}});",
+    );
+    let project = typescript::prepare(&f.0).unwrap();
+    let script = format!(
+        "process.stdout.write(eval({}));",
+        serde_json::to_string(&project.evaluation_script()).unwrap()
+    );
+    let result = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("flow browser must be true or false"));
+}
+
+#[test]
+fn requests_whose_address_changes_without_a_name_warn_with_a_suggestion() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        r#"import {flow} from 'breaktest';
+import {get} from './helper';
+export default flow({}, async vu => {
+    const id = vu.vars.id, q = 'x', base = 'https://shop.test', opts = {name: 'Mine'};
+    await vu.get(`/users/${vu.vars.userId}/orders`);
+    await vu.get(`/search?q=${q}`);
+    await vu.get(`${base}/api/items`);
+    await vu.get('/plain/161228022047873');
+    await vu.get('https://cdn.test/v/161228022047873/a.m4s');
+    await vu.get(`/users/${id}`, {name: 'User'});
+    await vu.get(`/u/${id}`, opts);
+    await vu.get(`/u/${id}`, {...opts});
+    await vu.request("GET", "/x/" + id, {headers: {a: "b"}});
+    await get(vu, `/h/${id}`, 'Helper');
+});
+"#,
+    );
+    f.write("helper.ts", "import type {VU} from 'breaktest'; export async function get(vu: VU, path: string, name: string) { await vu.get(path, { name }); }");
+    let project = typescript::prepare(&f.0).unwrap();
+    let found = project.unnamed_requests();
+    let lines: Vec<(usize, &str)> = found.iter().map(|d| (d.line, d.message.as_str())).collect();
+    assert_eq!(found.len(), 3, "{lines:#?}");
+    assert!(
+        found
+            .iter()
+            .all(|d| d.code == "request-name" && d.severity == bt_plan::Severity::Warning)
+    );
+    assert_eq!(found[0].line, 5);
+    assert!(
+        found[0]
+            .message
+            .contains("`name: \"/users/{userId}/orders\"`"),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(found[1].line, 9);
+    assert!(
+        found[1].message.contains("\"/v/{id}/a.m4s\""),
+        "{}",
+        found[1].message
+    );
+    assert_eq!(found[2].line, 13);
+    assert!(
+        found[2].message.contains("\"/x/{id}\""),
+        "{}",
+        found[2].message
+    );
+    // `bt check` reports them as warnings: the project is accepted.
+    let loaded = bt_plan::check(&f.0);
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "request-name")
+            .count(),
+        3
+    );
+    assert!(!loaded.has_errors());
 }

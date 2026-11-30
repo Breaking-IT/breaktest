@@ -2,15 +2,17 @@
 // the newest result.
 
 import type { WaterfallGroup } from "./result-timing.ts";
+import { browserRequest } from "./validation-state.ts";
 
 /** A transaction is done when its own result arrived; requests outside a transaction never are. */
 export function finished(group: WaterfallGroup): boolean {
   return group.transaction !== undefined;
 }
 
-/** Whether the transaction, or one of its requests, failed. */
+/** Whether the transaction, or one of its requests, failed. A failed request of the browser
+ * does not count: it fails only itself, and its row says so. */
 export function failed(group: WaterfallGroup): boolean {
-  return (group.transaction !== undefined && !group.transaction.ok) || group.requests.some((request) => !request.ok);
+  return (group.transaction !== undefined && !group.transaction.ok) || group.requests.some((request) => !request.ok && !browserRequest(request));
 }
 
 /** Collapsed unless chosen otherwise: a transaction that finished without a failure. */

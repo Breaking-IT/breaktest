@@ -61,7 +61,13 @@ impl Chat {
                     "text" => self.block(id, part["text"].as_str().unwrap_or_default(), false),
                     "tool_use" => self.activity(
                         id,
-                        part["tool"].as_str().unwrap_or("tool"),
+                        &match (
+                            part["tool"].as_str().unwrap_or("tool"),
+                            part["state"]["input"]["command"].as_str(),
+                        ) {
+                            (tool, Some(command)) => format!("{tool} · {command}"),
+                            (tool, None) => tool.to_owned(),
+                        },
                         match part["state"]["status"].as_str() {
                             Some("error") => "failed",
                             Some("completed") => "completed",
@@ -158,6 +164,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Lines as OpenCode 2.4 writes them with `--format json`: a refused shell call, then the reply.
+    #[test]
+    fn opencode_2_events_show_the_reply_and_the_refused_command() {
+        let mut chat = Chat {
+            agent: "opencode".into(),
+            ..Default::default()
+        };
+        chat.turns.push(json!({"activity":[]}));
+        for line in [
+            r#"{"type":"step_start","timestamp":1,"sessionID":"ses_1","part":{"id":"prt_1","sessionID":"ses_1","messageID":"msg_1","type":"step-start"}}"#,
+            r#"{"type":"tool_use","timestamp":2,"sessionID":"ses_1","part":{"partID":"prt_2","sessionID":"ses_1","messageID":"msg_1","type":"tool","id":"call_1","tool":"shell","state":{"status":"error","input":{"command":"echo hi"},"error":"Permission denied: shell"}}}"#,
+            r#"{"type":"step_finish","timestamp":3,"sessionID":"ses_1","part":{"id":"prt_3","type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"input":1,"output":1}}}"#,
+            r#"{"type":"text","timestamp":4,"sessionID":"ses_1","part":{"id":"prt_4","sessionID":"ses_1","messageID":"msg_2","type":"text","text":"It was refused.","time":{"start":4,"end":4}}}"#,
+            r#"{"type":"step_finish","timestamp":5,"sessionID":"ses_1","part":{"id":"prt_5","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":1,"output":1}}}"#,
+        ] {
+            chat.output_line(line);
+        }
+        assert_eq!(chat.session.as_deref(), Some("ses_1"));
+        assert_eq!(chat.turns[0]["text"], "It was refused.");
+        assert_eq!(
+            chat.turns[0]["activity"],
+            json!([{"id":"call_1","label":"shell · echo hi","status":"failed"}])
+        );
+        assert!(chat.turns[0]["error"].is_null());
+    }
+
     #[test]
     fn provider_transcripts_resume_the_same_session() {
         let session = "8eb727ce-af46-4397-8ebc-8e56786170bf";
@@ -212,8 +244,15 @@ mod tests {
             assert_eq!(chat.turns[0]["text"], "hello", "{agent}");
             assert_eq!(chat.session.as_deref(), Some(session), "{agent}");
             let path = std::path::Path::new("/p");
-            let args =
-                super::super::arguments(agent, path, path, path, chat.session.as_deref()).unwrap();
+            let args = super::super::arguments(
+                agent,
+                path,
+                path,
+                path,
+                chat.session.as_deref(),
+                &Default::default(),
+            )
+            .unwrap();
             assert!(args.ends_with(&[resume.into(), session.into()]), "{agent}");
         }
     }

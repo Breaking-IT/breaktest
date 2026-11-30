@@ -44,6 +44,15 @@ struct Server {
     built: Option<SystemTime>,
 }
 
+/// A check's reply as the interface gets it: the diagnostics as the engine wrote them, and
+/// the flows and tests that drive a browser (absent without any).
+#[derive(serde::Serialize)]
+pub struct Checked {
+    pub diagnostics: Box<RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<bt_plan::check_server::BrowserUse>,
+}
+
 /// Why a server gave no reply.
 enum Unanswered {
     /// Not within the deadline.
@@ -192,12 +201,19 @@ impl Checker {
 
     /// Every diagnostic of the project at `plan` with the unsaved `buffers`, static and of
     /// its evaluated configuration: the JSON of `bt_check::diagnostics`.
+    #[cfg(test)]
     pub fn diagnostics(
         &self,
         engine: &Path,
         plan: &Path,
         buffers: Buffers,
     ) -> Result<Box<RawValue>, String> {
+        self.check(engine, plan, buffers)
+            .map(|checked| checked.diagnostics)
+    }
+
+    /// The diagnostics, and which flows and tests drive a browser.
+    pub fn check(&self, engine: &Path, plan: &Path, buffers: Buffers) -> Result<Checked, String> {
         let reply = self.ask(
             engine,
             &Request {
@@ -207,7 +223,10 @@ impl Checker {
             },
         )?;
         match (reply.diagnostics, reply.error) {
-            (Some(diagnostics), _) => Ok(diagnostics),
+            (Some(diagnostics), _) => Ok(Checked {
+                diagnostics,
+                browser: reply.browser,
+            }),
             (None, Some(error)) => Err(error),
             (None, None) => Err("the engine's project check gave no diagnostics".into()),
         }
@@ -239,29 +258,25 @@ impl Checker {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// An engine that answers each request with a line of `reply`, and ends after `limit`
     /// requests (0: never). It notes each start in `starts`.
     fn engine(dir: &Path, reply: &str, limit: usize) -> PathBuf {
         let path = dir.join("bt");
-        std::fs::write(
+        bt_test_support::write_script(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\necho started >> '{starts}'\nn=0\nwhile read -r line; do\n  n=$((n+1))\n  if [ {limit} -gt 0 ] && [ $n -gt {limit} ]; then exit 1; fi\n  echo '{reply}'\ndone\n",
                 starts = dir.join("starts").display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
     /// An engine running `body` as its check server.
     fn script(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("bt");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bt_test_support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
@@ -407,8 +422,7 @@ mod tests {
         );
         let other = tempfile::tempdir().unwrap();
         let silent = other.path().join("bt");
-        std::fs::write(&silent, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bt_test_support::write_script(&silent, "#!/bin/sh\nexit 0\n");
         let error = checker
             .diagnostics(&silent, plan, Buffers::new())
             .unwrap_err();

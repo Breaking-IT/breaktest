@@ -76,6 +76,11 @@ impl Inspect {
     pub(crate) fn take(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
         self.shown.take()
     }
+
+    /// What the next request event carries: for a browser request, which has no variables.
+    pub(super) fn show(&self, shown: serde_json::Map<String, serde_json::Value>) {
+        self.shown.set(Some(shown));
+    }
 }
 
 impl User<'_> {
@@ -107,6 +112,30 @@ impl User<'_> {
         );
         out.sort();
         out
+    }
+
+    /// The user's variables as an `inputs` event shows them: `values` by name, each cut at
+    /// [`VALUE_LIMIT`] bytes, and `truncated`, the names of those that were cut, when any were.
+    pub(super) fn input_variables(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut values = serde_json::Map::new();
+        let mut truncated = Vec::new();
+        for (name, value) in self.snapshot() {
+            let mut end = value.len().min(VALUE_LIMIT);
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end < value.len() {
+                truncated.push(serde_json::Value::from(name.as_str()));
+            }
+            values.insert(name, value[..end].into());
+        }
+        let mut event = serde_json::Map::new();
+        event.insert("source".into(), "variables".into());
+        event.insert("values".into(), values.into());
+        if !truncated.is_empty() {
+            event.insert("truncated".into(), truncated.into());
+        }
+        event
     }
 
     /// Notes the variables before `request` is prepared and sent.

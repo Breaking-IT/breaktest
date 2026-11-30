@@ -16,7 +16,7 @@ pub(super) fn transpile(
     path: &Path,
     source: &str,
     module: &str,
-) -> Result<(String, String, Vec<SourceCall>, Vec<String>), Diagnostic> {
+) -> Result<(String, String, Vec<SourceCall>, Vec<String>, bool), Diagnostic> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type(path)).parse();
     if let Some(error) = parsed.diagnostics.first() {
@@ -66,6 +66,7 @@ pub(super) fn transpile(
         depth: 0,
         calls: vec![],
         assets: vec![],
+        browser: false,
         error: None,
     };
     scanner.visit_program(&parsed.program);
@@ -134,6 +135,7 @@ pub(super) fn transpile(
         result.map.map(|m| m.to_json_string()).unwrap_or_default(),
         scanner.calls,
         scanner.assets,
+        scanner.browser,
     ))
 }
 
@@ -434,6 +436,8 @@ struct Scan<'s> {
     depth: usize,
     calls: Vec<SourceCall>,
     assets: Vec<String>,
+    /// A virtual user's `page`, `browserContext` or `browser` is called: a browser flow.
+    browser: bool,
     error: Option<String>,
 }
 impl Scan<'_> {
@@ -517,6 +521,17 @@ impl<'a> Visit<'a> for Scan<'_> {
                 });
                 if let oxc_ast::ast::Expression::StaticMemberExpression(member) = &call.callee {
                     let method = member.property.name.as_str();
+                    if matches!(
+                        method,
+                        "page"
+                            | "browserContext"
+                            | "browser"
+                            | "cookiesToBrowser"
+                            | "cookiesFromBrowser"
+                    ) && self.receivers.known_vu(&member.object)
+                    {
+                        self.browser = true;
+                    }
                     if self.receivers.known_vu(&member.object)
                         && !self.receivers.is_vu(&member.object)
                     {

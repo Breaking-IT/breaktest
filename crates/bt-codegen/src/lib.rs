@@ -9,10 +9,17 @@ pub mod config;
 pub mod emit;
 mod error;
 pub mod ir;
+mod secret;
 pub mod starter;
 
+pub use emit::comment_text;
 pub use emit::{
     Emitted, EmittedFiles, Hints, Manual, ScriptHint, Status, emit, emit_files, emit_project,
     flow_module, identifier, project_config,
 };
 pub use error::Error;
+
+pub use secret::{
+    SECRET_KINDS, SECRET_PREFIX, secret_encoding, secret_expression, secret_kind, secret_parts,
+    secret_spelling, secret_variable,
+};

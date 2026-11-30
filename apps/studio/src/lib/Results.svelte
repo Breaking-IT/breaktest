@@ -18,14 +18,22 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { formatChartMetric,runSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { errorsOfTypes, nothingPicked } from "./run-errors";
+  import { browserNote,formatChartMetric,runSeries,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
-  import { phases } from "./result-timing";
+  import ScreenshotView from "./ScreenshotView.svelte";
+  import ConsoleList from "./ConsoleList.svelte";
+  import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
+  import { MARKS, phases } from "./result-timing";
+  // The waterfall line of each timed page metric, for the inspector's legend.
+  const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
+  import { isScore, PAGE_METRICS, pageMetricOf, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
+  import { tabOf, type SearchField, type SearchQuery } from "./validation-search";
 
   const chartCursor = createChartCursor();
   let {
@@ -49,6 +57,11 @@
     initialPick = -1,
     onRequestEdit,
     details,
+    marks = [],
+    pageMetrics = [],
+    consoleEntries = [],
+    paused = false,
+    held = "",
   }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
@@ -70,6 +83,15 @@
     /** Validation, in the detached window: `samples` are light rows, and the details of one
      * come from here: `get` gives them when they are there, `want` asks for them. */
     details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
+    /** Validation: page-load marks of browser transactions. */
+    marks?: import("./result-timing").Mark[];
+    /** Validation: page metrics of browser transactions (FCP, LCP, CLS, INP, …). */
+    pageMetrics?: PageMetric[];
+    /** Validation: the browser console of browser flows. */
+    consoleEntries?: import("./backend").BrowserConsoleEvent[];
+    /** Validation: paused by hand, and where its flow holds. */
+    paused?: boolean;
+    held?: string;
   } = $props();
 
   // The selected result, by its place in `samples`: the same result when the list is replaced
@@ -89,11 +111,29 @@
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
   });
-  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata';
+  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata' | 'screenshot' | 'console';
   const savedTab = localStorage.getItem("bt-sampler-tab");
   let samplerTab = $state<InspectorTab>(savedTab === "request" || savedTab === "variables" || savedTab === "metadata" ? savedTab : "response");
-  let transactionTab = $state<InspectorTab>("metadata");
-  const tab = $derived(picked?.kind === "transaction" ? transactionTab : samplerTab);
+  /** The tab chosen for transactions; none chosen: a screenshot first, else the timing. */
+  let transactionTab = $state<InspectorTab | null>(null);
+  // A browser transaction with a screenshot shows it instead of the request and response,
+  // which a transaction has none of. Its light row (detached window) says it has one.
+  const shotTabs = ['screenshot', 'metadata', 'variables'] as const;
+  const sampleTabs = ['request', 'response', 'variables', 'metadata'] as const;
+  // A browser transaction whose pages logged something has its console as a tab.
+  const shotConsoleTabs = ['screenshot', 'console', 'metadata', 'variables'] as const;
+  const consoleTabs = ['console', 'metadata', 'variables'] as const;
+  const hasShot = $derived(picked?.kind === "transaction" && (!!picked.screenshot || (picked as { shot?: boolean }).shot === true));
+  const txConsole = $derived(picked?.kind === "transaction" ? transactionConsole(consoleEntries, picked.transactionId) : []);
+  const txCounts = $derived(consoleCounts(txConsole));
+  const tabs = $derived<readonly InspectorTab[]>(hasShot ? (txConsole.length ? shotConsoleTabs : shotTabs) : txConsole.length ? consoleTabs : sampleTabs);
+  // A failed request of the browser: the console lines that explain it, beside its error.
+  const related = $derived(detail?.kind === "request" && detail.resourceType && !detail.ok ? relatedConsole(consoleEntries, detail) : []);
+  const tab = $derived.by((): InspectorTab => {
+    if (picked?.kind !== "transaction") return samplerTab;
+    const chosen = transactionTab ?? (hasShot ? "screenshot" : "metadata");
+    return tabs.includes(chosen) ? chosen : "metadata";
+  });
   function selectTab(next:InspectorTab) {
     if (picked?.kind === "transaction") transactionTab = next;
     else { samplerTab = next; localStorage.setItem("bt-sampler-tab", next); }
@@ -101,8 +141,7 @@
   // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
   let recordedView = $state<'response' | null>(null);
   let compareSide = $state<'request' | 'response' | null>(null);
-  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata' };
-  const tabs = ['request', 'response', 'variables', 'metadata'] as const;
+  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot', console: 'Console' };
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
@@ -131,6 +170,8 @@
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
   const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
+  // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
+  const rowValue = (row:{kind:string;name:string}, value:number) => isScore(row.kind, row.name) ? scoreText(value) : metricValue(value);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
   const timestamp = new Intl.DateTimeFormat(undefined, {
     year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
@@ -225,29 +266,49 @@
   const errorRange = $derived<[number,number]|null>(sharedZoom && [
     Math.ceil(runStartMs + sharedZoom[0]*1000), Math.ceil(runStartMs + sharedZoom[1]*1000)
   ]);
+  // The series picked in the errors chart's legend (null: all): the error list shows only
+  // errors of these types.
+  let errorTypes = $state.raw<string[]|null>(null);
   let storedErrors = $state.raw<import("./backend").RunError[]|null>(null);
   let errorQueryMessage = $state("");
+  // What the running engine was asked for: the zoomed period, or (types picked) the run up to
+  // `since`, after which the errors it reports as they come are added.
+  let liveQuery = $state.raw<{range:[number,number];types:string[];since:number|null}|null>(null);
   $effect(() => {
     storedErrors = null;
     errorQueryMessage = "";
-    if (!sharedZoom || !api || !plan || !errorRange) return;
+    liveQuery = null;
+    const types = errorTypes;
+    // No series picked shows no errors; the store and the engine read an empty list of types
+    // as all of them, so they are not asked.
+    if (nothingPicked(types) || (!sharedZoom && !types) || !api || !plan) return;
     let current = true;
     const backend = api;
     const failed = (error:unknown) => { if (current) errorQueryMessage = String(error); };
     if (resultId) {
-      backend.historicalErrors(plan, resultId, storedRange(sharedZoom)).then(rows => {
+      // A saved run's list holds its latest 20: a rare type is asked of the store.
+      backend.historicalErrors(plan, resultId, sharedZoom ? storedRange(sharedZoom) : [0, 1e9], types).then(rows => {
         if (current) storedErrors = rows;
       }).catch(failed);
     } else if (running) {
-      backend.errorRange(errorRange).catch(failed);
+      const since = errorRange ? null : Date.now();
+      const range = errorRange ?? [runStartMs, since!] as [number,number];
+      liveQuery = {range, types:types ?? [], since};
+      backend.errorRange(range, types).catch(failed);
       return () => { current = false; void backend.errorRange(null).catch(() => {}); };
     }
     return () => { current = false; };
   });
-  const liveErrorWindow = $derived(!resultId && errorRange && errorHistory?.range[0] === errorRange[0]
-    && errorHistory.range[1] === errorRange[1] ? errorHistory : null);
-  const visibleErrors = $derived(errorRange ? storedErrors ?? liveErrorWindow?.errors ??
-    runErrors.filter(e => e.endMs >= errorRange![0] && e.endMs < errorRange![1]) : runErrors);
+  const liveErrorWindow = $derived(!resultId && liveQuery && errorHistory?.range[0] === liveQuery.range[0]
+    && errorHistory.range[1] === liveQuery.range[1] && (errorHistory.types ?? []).join("\n") === liveQuery.types.join("\n") ? errorHistory : null);
+  const visibleErrors = $derived.by(() => {
+    if (nothingPicked(errorTypes)) return [];
+    if (storedErrors) return storedErrors;
+    const typed = errorsOfTypes(runErrors, errorTypes);
+    const since = liveQuery?.since;
+    if (liveErrorWindow?.errors) return since == null ? liveErrorWindow.errors : [...typed.filter(e => e.endMs >= since), ...liveErrorWindow.errors].slice(0, 20);
+    return errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
+  });
   let errorSection=$state<HTMLElement>();
   let granularity = $state(0);
   let selectedSeries = $state.raw<MetricRow|null>(null);
@@ -344,9 +405,8 @@
     const data=chartWindows[rangeKey(range,width)];
     if(data) {
       const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true});
-      const titles:Record<string,string>={request:"Response time per request",transaction:"Duration per transaction",custom:"Custom sample response time"};
       for(const [kind,name,points] of data.observed ?? []) {
-        const series=view.charts.find(c=>c.title===titles[kind])?.series.find(s=>s.name===name);
+        const series=timeSeries(view,kind,name);
         if(series) {series.times=points.map(p=>p[0]);series.values=points.map(p=>p[1]);}
       }
       return view;
@@ -361,6 +421,27 @@
   // selection goes with it, as the request's place in `samples`.
   export function pickedIndex(): number {
     return picked ? pickedAt : -1;
+  }
+  /** Selects the result at `index` of `samples`, as a click on it does. */
+  export function pick(index: number) {
+    if (index < 0 || index >= samples.length) return;
+    pickedAt = index;
+    restored = true;
+  }
+  let list = $state<ValidationList>();
+  /** A search's text to show in the body of the request or response it was found in. */
+  let bodyFind = $state.raw<{ query: SearchQuery; side: "request" | "response"; field: SearchField; seq: number } | null>(null);
+  let findSeq = 0;
+  /** Selects the result at `index`, in view in the list, on the tab that shows `field`, with
+   * the hits of `query` marked there. */
+  export function reveal(index: number, field: SearchField, query: SearchQuery) {
+    const item = samples[index];
+    if (!item || "flow" in item) return;
+    pick(index);
+    const side = tabOf(field);
+    if (item.kind !== "transaction" && field !== "name" && field !== "url") selectTab(side);
+    bodyFind = { query, side, field, seq: ++findSeq };
+    void list?.reveal(item);
   }
   // Only once, and never over a result the user selected meanwhile.
   $effect(() => {
@@ -414,11 +495,11 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
-        <LocalFind label={"validation "+tabNames[tab].toLowerCase()}>
+        <LocalFind label={"validation "+tabNames[tab].toLowerCase()} scoped={tab !== 'request' && tab !== 'response'}>
         {#if picked && !detail}
           <h4>{picked.name}</h4>
           <p class="dim pad">Loading what was sent and received…</p>
@@ -427,7 +508,8 @@
           <table class="response-stats"><tbody>
             <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
             {#if detail.error}<tr><th scope="row">Error</th><td>{detail.error}</td></tr>{/if}
-            <tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>
+            {#if isScore(detail.kind, detail.name)}<tr><th scope="row">Score</th><td>{scoreText(detail.ms)}</td></tr>
+            {:else}<tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>{/if}
             {#if detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
             {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
             {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
@@ -435,7 +517,12 @@
           </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
-          {#if detail.error}<pre class="error">{detail.error}</pre>{/if}
+          {#if detail.error && !(tab === 'screenshot' && detail.screenshot)}<pre class="error">{detail.error}</pre>{/if}
+          {#if related.length}
+            <div class="console-related"><h5>Browser console</h5><ConsoleList entries={related} start={detail.transactionStartMs ?? null} /></div>
+          {:else if detail.kind === "transaction" && !detail.ok && txCounts.errors && tab !== "console"}
+            <div class="console-related"><h5>Console errors in this transaction <button class="ghost link" onclick={() => selectTab("console")}>Show the console</button></h5><ConsoleList entries={txConsole.filter((e) => e.level === "error").slice(0, 5)} start={detail.startMs ?? null} /></div>
+          {/if}
           {#if detail.kind === 'request' && detail.rec && api && plan}
             <div class="recorded-actions">
               <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
@@ -443,11 +530,17 @@
             </div>
           {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
-            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => selectTab(name)} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => selectTab(name)} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}{#if name === 'console' && txCounts.errors}<span class="changed-count console-errors" title={`${txCounts.errors} console ${txCounts.errors === 1 ? "error" : "errors"}`}>{txCounts.errors}</span>{/if}</button>{/each}
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
-              {#if tab === 'metadata'}
+              {#if tab === 'console'}
+                <ConsoleList entries={txConsole} start={detail.startMs ?? null} />
+                <p class="timing-note dim">What the transaction's pages logged, their uncaught errors and what the browser said about them (a CORS refusal is explained only here), as it came; at most 200 lines per transaction.</p>
+              {:else if tab === 'screenshot'}
+                {#if detail.screenshot}<ScreenshotView screenshot={detail.screenshot} error={detail.error} url={detail.url} failed={!detail.ok} />
+                {:else}<p class="dim">This transaction has no screenshot.</p>{/if}
+              {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
                   <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
                 {/if}
@@ -455,7 +548,27 @@
                 <TimingBar segments={phases(detail)} total={detail.ms} />
                 <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
-                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
+                {#if detail.kind === 'transaction'}
+                  {@const metrics = transactionMetrics(pageMetrics, detail.transactionId ?? undefined)}
+                  {#if metrics.length}
+                    <h5>Page metrics</h5>
+                    <table class="response-stats page-metrics"><tbody>
+                      {#each metrics as metric (metric.name)}
+                        {@const line = MARKS[LINE_OF[metric.name] ?? ""]}
+                        <tr title={`${PAGE_METRICS[metric.name]?.label ?? metric.name}: ${PAGE_METRICS[metric.name]?.explain ?? ""}${line ? " The line of this colour on the waterfall." : ""}`}><th scope="row"><i class="swatch" class:value={!line} style:background={line?.color}></i>{metric.name}</th><td><b>{pageMetricText(metric)}</b>{#if metric.element || metric.url}<div class="lcp-element">{metric.element ?? ""}{metric.element && metric.url ? " · " : ""}{metric.url ?? ""}</div>{/if}</td></tr>
+                      {/each}
+                    </tbody></table>
+                    <p class="timing-note dim">Measured in the browser bt drives: times from the navigation's start; CLS and INP once the page load is final. Comparable between runs on the same setup, not a measure of real users' devices.</p>
+                  {/if}
+                {/if}
+                {#if detail.kind === 'transaction' && detail.filtered?.length}
+                  <h5>Blocked and ignored requests</h5>
+                  <table class="response-stats filtered"><thead><tr><th scope="col">Pattern</th><th scope="col">Blocked</th><th scope="col">Ignored</th></tr></thead><tbody>
+                    {#each detail.filtered as count (count.pattern)}<tr><th scope="row"><code>{count.pattern}</code></th><td>{count.blocked}</td><td>{count.ignored}</td></tr>{/each}
+                  </tbody></table>
+                  <p class="timing-note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
+                {/if}
+                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -468,7 +581,7 @@
                 {#if stats.priorMs}<tr title="Network time spent on earlier preflight, redirect, authentication or retry exchanges"><th scope="row">Earlier exchanges</th><td>{ms(stats.priorMs)}</td></tr>{/if}
                 <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
                 <tr title="Includes request preparation, before scripts, resolver initialization, pool lookup and response decoding. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
-                <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</td></tr>
+                <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {detail.resourceType ? destinationText(detail, stats.destination) : stats.destination ?? "Unavailable"}</td></tr>
                 <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
                 <tr><th scope="row">TLS version</th><td>{tlsLabel(stats.tlsVersion)}</td></tr>
               </tbody></table>
@@ -479,7 +592,8 @@
               {:else}
                 {#key tab}
                   <div class="response-heading"><h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>{#if detail.kind === 'request' && detail.rec && api && plan}<button class="compare" onclick={() => (compareSide = tab === 'request' ? 'request' : 'response')} title={`The ${tab} beside the recorded ${tab}`}>Compare</button>{/if}</div>
-                  <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
+                  {#if tab === 'response' && detail.responseBodyUnavailable}<p class="dim">Response body unavailable: {detail.responseBodyUnavailable}</p>{/if}
+                  <MessageBody showHeaders={detail.protocol !== "WebSocket" || !!(tab === "request" ? detail.requestHeaders : detail.responseHeaders)} label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} response={tab === 'response'} find={bodyFind?.side === tab ? bodyFind : null} image={tab === 'response' ? detail.responseImage : undefined} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={tab === 'request' ? !!detail.requestBodyTruncated : detail.responseBodyTruncated ?? ((detail.responseStats?.decodedBytes ?? 0) > 65536)} />
                 {/key}
               {/if}
             {/key}
@@ -518,7 +632,8 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []} />
+          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
+            picked={chart.key==="error-types" ? errorTypes : undefined} onPick={chart.key==="error-types" ? names=>errorTypes=names : undefined} />
         {/each}
       </div>
       <table class="metrics-table">
@@ -528,26 +643,27 @@
         </thead>
         <tbody>
           {#each tableRows as row (JSON.stringify([row.kind,row.name,row.parent]))}
+            {@const page = row.kind === "custom" ? pageMetricOf(row.name) : null}
             <!-- svelte-ignore a11y_click_events_have_key_events (the metric name is a keyboard-accessible button) -->
             <tr class="metric-row" onclick={()=>{if(running || history || savedRun)selectedSeries=row}}>
               <td class:child-row={row.kind!=="transaction" && row.parent!=null}>
                 {#if row.kind==="transaction"}<button class="ghost metric-toggle" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
-                <button class="metric-name" disabled={!running && !history && !savedRun} title="Show individual response times">{row.name}</button>
+                <button class="metric-name" disabled={!running && !history && !savedRun} title={page ? `Page metric ${page.metric} of ${page.context} · Show individual values` : "Show individual response times"}>{page && page.context === row.parent ? page.metric : row.name}</button>{#if isScore(row.kind, row.name)}<span class="dim unit" title="A unitless score, not milliseconds">score</span>{/if}
               </td>
               <td class="num">{(row.count - row.errors).toLocaleString()}</td>
               <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
               <td class="failure-percent" class:bad={row.errors > 0}>({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
-              <td class="num">{metricValue(row.avgMs)}</td>
-              <td class="num">{metricValue(row.minMs ?? NaN)}</td>
-              <td class="num">{metricValue(row.p50Ms)}</td>
-              <td class="num">{metricValue(row.p95Ms)}</td>
-              <td class="num">{metricValue(row.maxMs)}</td>
+              <td class="num">{rowValue(row, row.avgMs)}</td>
+              <td class="num">{rowValue(row, row.minMs ?? NaN)}</td>
+              <td class="num">{rowValue(row, row.p50Ms)}</td>
+              <td class="num">{rowValue(row, row.p95Ms)}</td>
+              <td class="num">{rowValue(row, row.maxMs)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
-      <div bind:this={errorSection} tabindex="-1"><RunErrors errors={visibleErrors} zoomed={!!sharedZoom} message={errorQueryMessage || liveErrorWindow?.message || (sharedZoom && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
-      {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
+      <div bind:this={errorSection} tabindex="-1"><RunErrors runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
+      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}
@@ -562,6 +678,10 @@
   .compare { font-size:12px; }
   .rec-id { font-family:var(--mono); }
   .changed-count { margin-left:6px; padding:0 5px; border-radius:999px; font-size:10px; background:color-mix(in srgb,var(--warn) 30%,transparent); }
+  .changed-count.console-errors { background:color-mix(in srgb,var(--bad) 30%,transparent); }
+  .console-related { margin: 0 0 8px; max-height: 40%; overflow: auto; }
+  .console-related h5 { display: flex; align-items: baseline; gap: 8px; margin: 4px 0; }
+  .console-related .link { font-size: 11px; padding: 0 4px; }
   .inspector-tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
   .inspector-tabs button { border-radius:4px 4px 0 0; padding:9px 14px; }
   .inspector-tabs [aria-selected=true] { color:var(--accent); border-bottom:2px solid var(--accent); background:var(--raised); }
@@ -579,6 +699,11 @@
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
   .response-stats th,.response-stats td { padding:4px 8px;text-align:left;border-bottom:1px solid var(--line); }
   .response-stats th { color:var(--dim);font-weight:normal;width:36%; }
+  .page-metrics th { width:22%; white-space:nowrap; }
+  .swatch { display:inline-block; width:2px; height:11px; margin-right:6px; vertical-align:-1px; }
+  .swatch.value { width:6px; height:6px; border-radius:50%; background:var(--dim); vertical-align:1px; }
+  .lcp-element { font:11px var(--mono); color:var(--dim); overflow-wrap:anywhere; }
+  .unit { margin-left:6px; font-size:10px; }
   .response-stats td { font:12px/1.5 var(--mono);overflow-wrap:anywhere; }
 
 

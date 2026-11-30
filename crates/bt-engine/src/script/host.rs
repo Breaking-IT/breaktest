@@ -201,8 +201,23 @@ pub(super) fn secret_callback(
         return;
     }
     let key = format!("__bt_secret_{name}");
-    match call(&host).params.and_then(|params| params.get(&key)) {
-        Some(value) => set_text(scope, &mut rv, value),
+    let call = call(&host);
+    match call.params.and_then(|params| params.get(&key)) {
+        Some(value) => {
+            if call.verbose {
+                // A validation shows it as an `inputs` event of the transaction that read it:
+                // by name, and with its value only when asked to (Studio's export).
+                let index = args.get(1).int32_value(scope).unwrap_or(-1);
+                let mut event = serde_json::Map::new();
+                event.insert("source".into(), "secret".into());
+                event.insert("name".into(), name.as_str().into());
+                if call.secret_inputs {
+                    event.insert("value".into(), value.as_str().into());
+                }
+                super::flow::show_inputs(scope, index, event);
+            }
+            set_text(scope, &mut rv, value)
+        }
         None => throw(scope, &format!("missing runtime secret binding: {name}")),
     }
 }
@@ -322,6 +337,28 @@ pub(super) fn cookie_callback(
                 return throw(scope, &format!("`{name}` is not a cookie name"));
             }
             client.script_set_cookie(name, value, domain, path, secure);
+        }
+        // `vu.cookiesToBrowser()` and `vu.cookiesFromBrowser()` (`browser.js`): the jar as
+        // Playwright's cookies, and Playwright's cookies into the jar.
+        3 => {
+            let cookies = serde_json::Value::from(client.browser_cookies()).to_string();
+            set_text(scope, &mut rv, &cookies);
+        }
+        4 => {
+            let text = arg(scope, &args, 1);
+            let cookies: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            rv.set_int32(client.take_browser_cookies(&cookies) as i32);
+        }
+        5 => {
+            let name = arg(scope, &args, 1);
+            let Some(domain) = optional_arg(scope, &args, 2) else {
+                return throw(
+                    scope,
+                    "cookies.delete needs a `domain`, for example \"example.com\"",
+                );
+            };
+            let path = optional_arg(scope, &args, 3).unwrap_or_else(|| "/".into());
+            client.script_delete_cookie(&name, &domain, &path);
         }
         _ => client.script_clear_cookies(),
     }

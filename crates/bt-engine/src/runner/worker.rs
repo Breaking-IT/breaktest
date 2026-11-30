@@ -98,6 +98,8 @@ impl Drop for ArrivalSlot {
 pub(super) struct Worker {
     pub(super) script_stop: Arc<AtomicBool>,
     pub(super) run_stop: crate::exec::RunStop,
+    /// A validation's pause switch.
+    pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
     pub(super) tls: Arc<Tls>,
     pub(super) dns: Dns,
@@ -108,6 +110,8 @@ pub(super) struct Worker {
     pub(super) test: String,
     pub(super) validation_test: Option<Arc<LoadTest>>,
     pub(super) scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    /// Where browser flows connect, in a run with one: each user gets a session.
+    pub(super) browser: Option<Arc<crate::browser::Config>>,
     /// Numbers users across all workers, starting at 1.
     pub(super) users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
@@ -190,8 +194,12 @@ impl Worker {
         if !self.validate {
             user.run_stop = Some(&self.run_stop);
         }
+        if let Some(config) = &self.browser {
+            user.browser = Some(Box::new(crate::browser::Session::new(config.clone())));
+        }
         if self.validate {
             user.validation_flow = Some((flow_id, &flow.name));
+            user.pause = self.pause.clone();
         }
         if !user.csv_cursors.borrow().is_empty() {
             user.csv_cursors.borrow_mut()[0] = index;
@@ -395,17 +403,48 @@ impl Worker {
                 && deadline.is_none_or(|d| now < d)
                 && until.is_none_or(|u| now < u)
         };
+        // The slot is one active user from here until it ends, through the pacing waits
+        // between the new users of `newUserEachIteration`; each of those users is counted as
+        // started and finished.
+        progress.start_user();
+        let mut first = true;
         loop {
             let user = crate::exec::Held::new(self.user(workload, index));
             if let Some(background) = &user.background {
                 background.keep.set(!workload.new_user_each_iteration);
             }
-            progress.start_user();
+            if !std::mem::take(&mut first) {
+                progress.users_started.fetch_add(1, Ordering::Relaxed);
+            }
+            // When the next iteration may start: after the pacing, within the test and stage.
+            let next_at = |began: tokio::time::Instant| {
+                let next = pacing
+                    .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
+                    .unwrap_or(began);
+                let next = deadline.map_or(next, |d| next.min(d));
+                until.map_or(next, |u| next.min(u))
+            };
+            // A stopped user (a failed setup, `stopUser`, `vu.stop("user")`) ends only itself
+            // when every iteration has a new user anyway: the slot starts the next user after
+            // the pacing. A data file that ran out ends the slot, as every new user would stop
+            // on it too; so does a stopped returning user.
+            let slot_goes_on = |outcome: &Result<(), Abort>| {
+                matches!(outcome, Err(Abort::StopUser))
+                    && workload.new_user_each_iteration
+                    && !user.data_ended.get()
+            };
+            let setup_began = tokio::time::Instant::now();
             let mut outcome = match user.profile_rows() {
                 Ok(()) => self.iteration(&user, &flow.setup).await,
                 error => error,
             };
             let mut next_user_at = None;
+            if slot_goes_on(&outcome) {
+                // The failed setup counts as this user's iteration, so an iteration limit ends
+                // a slot whose setup keeps failing.
+                done += 1;
+                next_user_at = Some(next_at(setup_began));
+            }
             while outcome.is_ok() && can_continue(done) {
                 let began = tokio::time::Instant::now();
                 outcome = match deadline {
@@ -415,15 +454,13 @@ impl Worker {
                     None => self.iteration(&user, steps).await,
                 };
                 done += 1;
-                if matches!(outcome, Err(Abort::StopUser | Abort::StopTest)) || !can_continue(done)
-                {
+                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
                     break;
                 }
-                let next = pacing
-                    .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
-                    .unwrap_or(began);
-                let next = deadline.map_or(next, |d| next.min(d));
-                let next = until.map_or(next, |u| next.min(u));
+                if matches!(outcome, Err(Abort::StopUser)) && !slot_goes_on(&outcome) {
+                    break;
+                }
+                let next = next_at(began);
                 if workload.new_user_each_iteration {
                     next_user_at = Some(next);
                     break;
@@ -450,13 +487,13 @@ impl Worker {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
             drop(user);
-            progress.users.fetch_sub(1, Ordering::Relaxed);
             progress.users_finished.fetch_add(1, Ordering::Relaxed);
             let Some(next) = next_user_at else { break };
             if !self.wait_until(next).await || !can_continue(done) {
                 break;
             }
         }
+        progress.users.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 /// The engine Studio runs: for its live project checks (on every project it opens, with the
 /// unsaved files), Validate and Run alike. Only two places are trusted:
 ///
-/// - next to Studio's own executable: a packaged install;
+/// - next to Studio's own executable: a packaged install (on Linux `/usr/bin/bt`, the
+///   package's link to `/usr/lib/breaktest/bt`, beside Studio in `/usr/bin`);
 /// - the Cargo target directory Studio itself was built into (marked by Cargo's
 ///   `CACHEDIR.TAG`), also when Studio is an app bundled inside it. A debug Studio uses
 ///   whichever of the release and debug engines was built last, so a stale build of either
@@ -129,6 +130,38 @@ mod tests {
         let bundled = Path::new("/Applications/Studio.app/Contents/MacOS/bt");
         assert_eq!(find(exe, "bt", |p| p == bundled).as_deref(), Some(bundled));
         assert_eq!(find(exe, "bt", |_| false), None);
+    }
+
+    #[test]
+    fn linux_package_uses_the_link_beside_studio() {
+        // The .deb, .rpm and Arch packages install Studio in /usr/bin and bt as
+        // /usr/lib/breaktest/bt, with /usr/bin/bt a link to it.
+        let exe = Path::new("/usr/bin/bt-studio");
+        let link = Path::new("/usr/bin/bt");
+        let installed = Path::new("/usr/lib/breaktest/bt");
+        assert_eq!(
+            find(exe, "bt", |p| p == link || p == installed).as_deref(),
+            Some(link)
+        );
+        // Only what lies beside Studio counts, not the installation folder by itself.
+        assert_eq!(find(exe, "bt", |p| p == installed), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_beside_studio_is_an_engine_and_a_dangling_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let lib = dir.path().join("lib/breaktest");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let exe = bin.join("bt-studio");
+        std::fs::write(&exe, "").unwrap();
+        std::os::unix::fs::symlink("../lib/breaktest/bt", bin.join("bt")).unwrap();
+        // The link is there, the engine it names not yet.
+        assert_eq!(find(&exe, "bt", Path::is_file), None);
+        std::fs::write(lib.join("bt"), "").unwrap();
+        assert_eq!(find(&exe, "bt", Path::is_file), Some(bin.join("bt")));
     }
 
     #[test]

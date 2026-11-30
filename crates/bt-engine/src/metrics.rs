@@ -35,8 +35,23 @@ pub struct Sample<'a> {
     pub error: Option<&'a str>,
     /// The transaction this request ran in.
     pub parent: Option<&'a str>,
-    /// Request and response of a failed request, for the results store.
+    /// Request and response of a failed request, for the results store; for a failed browser
+    /// transaction its error, page URL and screenshot.
     pub detail: Option<&'a ErrorDetail<'a>>,
+    /// What a validation run's event of a browser transaction shows of its page (`screenshot`).
+    pub screenshot: Option<&'a serde_json::Value>,
+    /// What a validation run's event of a browser transaction shows of the requests its
+    /// `block` and `ignore` patterns kept out (`filtered`): counts per pattern.
+    pub filtered: Option<&'a serde_json::Value>,
+    /// What a validation run's event of a failed browser transaction shows of the page it
+    /// left (`page`): its title and the start of its visible text.
+    pub page: Option<&'a serde_json::Value>,
+    /// What a validation run's event of a page metric shows (`pageMetric`): its value in its
+    /// own unit, and for LCP the element and URL.
+    pub page_metric: Option<&'a serde_json::Value>,
+    /// A request the user's browser sent: when it failed, it failed only itself, so a
+    /// validation's verdict leaves it out (`Summary::browser_errors`).
+    pub browser: bool,
 }
 
 impl<'a> Sample<'a> {
@@ -63,6 +78,11 @@ impl<'a> Sample<'a> {
             error: None,
             parent: None,
             detail: None,
+            screenshot: None,
+            filtered: None,
+            page: None,
+            page_metric: None,
+            browser: false,
         }
     }
 
@@ -104,6 +124,7 @@ pub struct Kept {
     error: Option<String>,
     parent: Option<String>,
     detail: Option<KeptDetail>,
+    browser: bool,
     end: std::time::SystemTime,
     attempt: u32,
     /// The `--events` line, made when the result happened.
@@ -119,6 +140,8 @@ struct KeptDetail {
     response_body: Option<String>,
     request_body: Option<String>,
     protocol: String,
+    /// MIME type and base64 data.
+    screenshot: Option<(String, String)>,
 }
 
 pub struct Stats {
@@ -218,7 +241,7 @@ impl Stats {
     }
 
     fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
-        serde_json::json!({
+        let mut row = serde_json::json!({
             "kind": kind.as_str(),
             "name": name,
             "count": self.count,
@@ -231,7 +254,12 @@ impl Stats {
             "maxMs": self.max_ms(),
             "perSecond": self.count as f64 / seconds,
             "reasons": self.reasons,
-        })
+        });
+        // Its `…Ms` fields hold a score times 1000 (CLS).
+        if kind == Kind::Custom && bt_sink::is_score(name) {
+            row["unit"] = "score×1000".into();
+        }
+        row
     }
 }
 
@@ -267,6 +295,8 @@ pub struct Progress {
     pub(crate) text_workers: Option<std::sync::Mutex<Vec<WorkerTotals>>>,
     pub requests: AtomicU64,
     pub errors: AtomicU64,
+    /// Of `errors`, the failed requests of browsers ([`Sample::browser`]).
+    pub browser_errors: AtomicU64,
     pub users: AtomicI64,
     pub max_users: AtomicI64,
     // A subsecond spike must survive the one-second VU reporting interval.
@@ -459,14 +489,42 @@ impl Recorder {
         }
     }
 
-    pub fn diagnostic(&mut self, name: &str, message: &str, source_path: Option<&[String]>) {
+    /// A validation event that is no sample (`held`, `browserMark`), printed among the samples.
+    pub(crate) fn show_event(&self, event: serde_json::Value) {
+        if self.trace && self.json {
+            println!("{event}");
+        }
+    }
+
+    /// Milliseconds from the clock origin of the samples' `startMs` to `at`.
+    pub(crate) fn origin_ms(&self, at: std::time::Instant) -> f64 {
+        at.saturating_duration_since(self.origin).as_secs_f64() * 1000.0
+    }
+
+    /// A diagnostic, with where it came from: the validation's flow (`flowId`, `flowName`) and
+    /// the transaction whose failure it is (`transactionId`, `transaction`: its name), each
+    /// left out when not known. `transactionId` is the id of that transaction's sample.
+    pub fn diagnostic(
+        &mut self,
+        name: &str,
+        message: &str,
+        source_path: Option<&[String]>,
+        flow: Option<(&str, &str)>,
+        transaction: Option<(&str, &str)>,
+    ) {
         self.script_errors += 1;
         crate::run_log::record(format_args!("[error] {name}: {message}"));
         if self.json {
-            println!(
-                "{}",
-                serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path})
-            );
+            let mut event = serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path});
+            if let Some((id, flow)) = flow {
+                event["flowId"] = id.into();
+                event["flowName"] = flow.into();
+            }
+            if let Some((id, tx)) = transaction {
+                event["transactionId"] = id.into();
+                event["transaction"] = tx.into();
+            }
+            println!("{event}");
         } else {
             eprintln!("{name}: {message}");
         }
@@ -518,7 +576,11 @@ impl Recorder {
                 response_body: d.response_body.map(str::to_owned),
                 request_body: d.request_body.map(str::to_owned),
                 protocol: d.protocol.to_owned(),
+                screenshot: d
+                    .screenshot
+                    .map(|s| (s.mime_type.to_owned(), s.data.to_owned())),
             }),
+            browser: sample.browser,
             end,
             attempt,
             event: (self.trace && self.json)
@@ -537,6 +599,10 @@ impl Recorder {
             response_body: d.response_body.as_deref(),
             request_body: d.request_body.as_deref(),
             protocol: &d.protocol,
+            screenshot: d
+                .screenshot
+                .as_ref()
+                .map(|(mime_type, data)| bt_sink::Screenshot { mime_type, data }),
         });
         // The retained event already carries the flow identity.
         let sample = Sample {
@@ -554,6 +620,7 @@ impl Recorder {
             error: kept.error.as_deref(),
             parent: kept.parent.as_deref(),
             detail: detail.as_ref(),
+            browser: kept.browser,
             ..Sample::new(kept.kind, &kept.name)
         };
         self.write(&sample, kept.end, Some(kept.attempt), kept.event.as_deref());
@@ -620,6 +687,24 @@ impl Recorder {
                 .as_millis() as u64)
                 .into();
         }
+        if sample.kind == Kind::Transaction {
+            // A failed browser transaction: its error, whole, beside the page URL.
+            if let Some(detail) = sample.detail {
+                event["error"] = detail.message.into();
+            }
+            if let Some(screenshot) = sample.screenshot {
+                event["screenshot"] = screenshot.clone();
+            }
+            if let Some(filtered) = sample.filtered {
+                event["filtered"] = filtered.clone();
+            }
+            if let Some(page) = sample.page {
+                event["page"] = page.clone();
+            }
+        }
+        if let Some(metric) = sample.page_metric {
+            event["pageMetric"] = metric.clone();
+        }
         if let Some((id, name)) = sample.flow {
             event["flowId"] = id.into();
             event["flowName"] = name.into();
@@ -682,6 +767,9 @@ impl Recorder {
         }
         if sample.kind != Kind::Transaction && !sample.ok {
             self.progress.errors.fetch_add(1, Ordering::Relaxed);
+            if sample.browser {
+                self.progress.browser_errors.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let first_request = if sample.kind == Kind::Request {
             if let Some(totals) = &self.text_totals {
@@ -868,6 +956,9 @@ pub struct Summary {
     pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
     pub(crate) errors: u64,
+    /// Of `errors`, the failed requests of browsers: request-level errors that fail no
+    /// transaction, flow or validation.
+    pub browser_errors: u64,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -886,6 +977,9 @@ pub struct Summary {
     /// Why the run ended before its time: a worker or virtual user failed. The results are
     /// what was measured until then.
     pub failure: Option<String>,
+    /// For a run with a browser flow: `measured` when bt started the browsers and measured
+    /// their processes, `external` when they ran behind `--browser-endpoint`, unmeasured.
+    pub browser_resources: Option<&'static str>,
 }
 
 impl Summary {
@@ -917,6 +1011,7 @@ impl Summary {
             "seconds": seconds,
             "requests": self.requests(),
             "errors": self.errors(),
+            "browserErrors": self.browser_errors,
             "scriptErrors": self.script_errors,
             "interrupted": self.interrupted,
             "droppedArrivals": self.dropped_arrivals,
@@ -937,6 +1032,9 @@ impl Summary {
         });
         if let Some(failure) = &self.failure {
             summary["failure"] = failure.as_str().into();
+        }
+        if let Some(state) = self.browser_resources {
+            summary["browserResources"] = state.into();
         }
         summary
     }
@@ -959,6 +1057,11 @@ pub fn human(duration: Duration) -> String {
     } else {
         format!("{us:.0} µs")
     }
+}
+
+/// A score recorded times 1000 as a duration (CLS): `0.075`.
+fn score_text(duration: Duration) -> String {
+    format!("{:.3}", duration.as_secs_f64())
 }
 
 impl Summary {
@@ -989,6 +1092,9 @@ impl Summary {
                 "count", "errors", "avg", "p50", "p95", "p99", "max", "per s"
             )?;
             for ((_, name), stats) in rows {
+                // A page metric's score (CLS) is recorded times 1000 as milliseconds.
+                let score = kind == Kind::Custom && bt_sink::is_score(name);
+                let human = |d: Duration| if score { score_text(d) } else { human(d) };
                 let at = |q: f64| {
                     human(Duration::from_micros(
                         stats.times.value_at_quantile(q) * stats.micros_per_tick,
@@ -1228,6 +1334,7 @@ mod timing_tests {
             event_rows,
             requests: 4,
             errors: 0,
+            browser_errors: 0,
             request_bytes: first.request_bytes,
             elapsed,
             dropped_arrivals: 7,
@@ -1236,8 +1343,10 @@ mod timing_tests {
             written: None,
             csv_written: None,
             failure: None,
+            browser_resources: None,
         };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
+        assert!(summary.to_json().get("browserResources").is_none());
         let row = &summary.to_json()["rows"][0];
         assert_eq!(
             row["avgMs"].as_f64().unwrap(),

@@ -564,6 +564,81 @@ export default flow({{ name: "f" }}, async (vu) => {{
     }
 }
 
+/// `bt init-types` writes the Playwright types next to the API, and the real compiler checks a
+/// browser flow with them (the DOM library loaded, as the generated tsconfig.json leaves `lib`
+/// unset) and rejects a misspelt page method.
+#[test]
+fn init_types_lets_the_compiler_check_a_browser_flow() {
+    let f = Fixture::new();
+    let flow = |call: &str| {
+        format!(
+            r#"import {{ flow }} from "breaktest";
+import type {{ Playwright }} from "breaktest";
+
+async function search(page: Playwright.Page, term: string): Promise<number> {{
+    await page.getByRole("searchbox").fill(term);
+    await page.getByRole("button", {{ name: "Search" }}).click();
+    await page.waitForURL(url => url.pathname === "/results");
+    return page.locator(".result").count();
+}}
+
+export default flow({{ name: "f" }}, async (vu) => {{
+    const page = await vu.page();
+    page.on("response", response => {{ if (response.status() >= 500) log.warn(response.url()); }});
+    await page.{call}("/");
+    const found: number = await search(page, "shoes");
+    await page.locator("input[type=file]").setInputFiles({{ name: "a.txt", mimeType: "text/plain", buffer: new Uint8Array([1]) }});
+    const cookies = await (await vu.browserContext()).cookies();
+    const title = await page.evaluate(() => document.title);
+    if (found === 0 || !cookies.length || !title) throw new Error("nothing found");
+}});
+"#
+        )
+    };
+    f.write("flow.ts", &flow("goto"));
+    let output = f.bt(&["init-types", "."]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let types = std::fs::read_to_string(f.dir.join("playwright.d.ts")).unwrap();
+    assert!(types.contains("export namespace Playwright {"));
+    let output = f.bt(&["check", "flow.ts"]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/studio/node_modules/typescript");
+    if !tsc.is_dir() {
+        eprintln!("apps/studio/node_modules/typescript is missing: the compiler check is skipped");
+        return;
+    }
+    std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+    let output = f.bt(&["check", "--typecheck", "flow.ts"]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    f.write("flow.ts", &flow("gotoo"));
+    let output = f.bt(&["check", "--typecheck", "flow.ts"]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success() && text.contains("Property 'gotoo' does not exist on type 'Page'"),
+        "{text}"
+    );
+}
+
 /// A JMX with a JSR223 sampler and pre- and post-processor scripts imports into a project that
 /// runs: the untranslated sampler fails as a transaction named after it, with an error that says
 /// what to translate, and the rest of the flow runs, the requests around the scripts included.
@@ -927,8 +1002,10 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
     ]);
     assert_eq!(good["errors"], 0, "{good}");
     for (code, file, line) in [
-        ("unused-flow", "flows/other.ts", 2),
         ("unimported-flow", "flows/loose.ts", 2),
+        // A flow the configuration imports is a flow of the project, no test needed: it is
+        // checked like the others, and nothing says it is unused.
+        ("unset-variable", "flows/other.ts", 3),
         ("unset-variable", "flows/used.ts", 3),
     ] {
         assert!(
@@ -967,7 +1044,7 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
 fn examples_and_guide_projects_pass_check() {
     let f = Fixture::new();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for folder in ["shop", "benchmark-rust", "uploads", "typescript"] {
+    for folder in ["shop", "benchmark-rust", "uploads", "typescript", "browser"] {
         let out = f.bt(&["check", root.join(folder).to_str().unwrap()]);
         assert!(out.status.success(), "{folder}: {}", stderr_of(&out));
     }
@@ -1164,6 +1241,220 @@ export default function() {
     assert_eq!(requests[3].header("cookie"), None);
 }
 
+/// A flow that calls `vu.page()` is a browser flow: without a browser server it fails before
+/// anything runs or is stored, and `bt check` needs none.
+#[test]
+fn browser_flows_need_a_browser_before_anything_runs() {
+    let f = Fixture::new();
+    f.write("flows/shop.ts", "import {flow} from 'breaktest'; export default flow({name:'Shop'}, async vu => { const page = await vu.page(); await page.goto('/'); });");
+    f.write("breaktest.config.ts", "import {defineProject} from 'breaktest'; import shop from './flows/shop'; export default defineProject({tests:{smoke:{duration:'3s',flows:[{flow:shop,loops:1}]}}});");
+    assert!(f.bt(&["check", "."]).status.success());
+    for args in [
+        &["run", ".", "--test", "smoke"][..],
+        &["validate", ".", "--test", "smoke"],
+        &["validate", "."],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .current_dir(&f.dir)
+            .env_remove("BT_BROWSER_ENDPOINT")
+            // No browser installed there.
+            .env("BT_BROWSER_DIR", f.dir.join("no-browser"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("drives a browser, and the browser is not installed")
+                && stderr.contains("run `bt browser install`")
+                && stderr.contains("Or pass --browser-endpoint"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!f.dir.join("results").exists(), "a run was stored");
+    let refused = f.bt(&["validate", ".", "--browser-endpoint", "ws://127.0.0.1:9/"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("browser server ws://127.0.0.1:9/"));
+}
+
+#[test]
+fn check_accepts_browser_settings_and_reports_their_mistakes() {
+    let f = Fixture::new();
+    let project = |profile_browser: &str, override_browser: &str| {
+        format!(
+            "import {{flow,defineProject}} from 'breaktest';\nexport const main = flow({{name:'Browse',browser:true,overrides:{{browser:{override_browser}}}}}, async vu => {{ await vu.sleep('1ms'); }});\nexport default defineProject({{profiles:{{x:{{http:{{baseUrl:'http://localhost'}},browser:{profile_browser}}}}},tests:{{smoke:{{duration:'5s',profile:'x',flows:[{{flow:main,loops:1}}]}}}}}});\n"
+        )
+    };
+    let report = |f: &Fixture| -> (bool, serde_json::Value) {
+        let checked = f.bt(&["--format", "json", "check", "."]);
+        (
+            checked.status.success(),
+            serde_json::from_slice(&checked.stdout).unwrap(),
+        )
+    };
+    f.write(
+        "breaktest.config.ts",
+        &project(
+            "{viewport:{width:1024,height:768},timeout:'10s',navigationTimeout:'45s',context:{locale:'nl-NL',colorScheme:'dark',geolocation:{latitude:52,longitude:4},extraHTTPHeaders:{'x-a':'1'},httpCredentials:{username:'u',password:'p'},serviceWorkers:'block'}}",
+            "{timeout:'2s',context:{locale:'de-DE',baseURL:'http://localhost/app/'}}",
+        ),
+    );
+    let (ok, checked) = report(&f);
+    assert!(ok && checked["errors"] == 0, "{checked}");
+
+    // A mistyped key is reported where it is, as in every other setting; the configuration
+    // resolves to the first one.
+    for (profile, overrides, key, path) in [
+        (
+            "{viewprt:{width:1,height:1}}",
+            "{}",
+            "viewprt",
+            "profiles.x.browser.viewprt",
+        ),
+        (
+            "{}",
+            "{context:{localee:'nl'}}",
+            "localee",
+            "flows.main.overrides.browser.context.localee",
+        ),
+    ] {
+        f.write("breaktest.config.ts", &project(profile, overrides));
+        let (ok, checked) = report(&f);
+        assert!(!ok, "{checked}");
+        let found = &checked["diagnostics"][0];
+        assert_eq!(found["code"], "ts-config", "{checked}");
+        assert!(
+            found["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("unknown field `{key}`")),
+            "{checked}"
+        );
+        assert!(
+            found["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(".{key}")),
+            "{checked} {path}"
+        );
+    }
+
+    // A value out of range is a model diagnostic.
+    f.write(
+        "breaktest.config.ts",
+        &project("{viewport:{width:0,height:720}}", "{timeout:'0s'}"),
+    );
+    let (ok, checked) = report(&f);
+    assert!(!ok, "{checked}");
+    let text = checked.to_string();
+    assert!(text.contains("viewport width must be at least 1"), "{text}");
+    assert!(text.contains("timeout must be longer than zero"), "{text}");
+}
+
+/// An error a flow throws names the line of the project's source it was thrown at, also in a
+/// module the flow imports and below an `import` block whose lines the bundle rewrites.
+#[test]
+fn a_script_error_names_its_source_line() {
+    let f = Fixture::new();
+    f.write(
+        "shared/helpers.ts",
+        "import { flow } from 'breaktest';\n\nexport function check(value: number): number {\n  if (value > 1) {\n    throw new Error(`too big: ${value}`);\n  }\n  return value;\n}\n",
+    );
+    f.write(
+        "flows/main.ts",
+        "import { flow } from 'breaktest';\nimport { check } from '../shared/helpers';\n\ntype Row = { id: number };\n\nexport default flow({ name: 'Main' }, async (vu) => {\n  await vu.transaction('Step', async () => {\n    check(1);\n    const rows: Row[] | undefined = undefined;\n    if (vu.vars.mode === 'helper') check(2);\n    rows!.map((row) => row.id);\n  });\n});\n",
+    );
+    f.write(
+        "breaktest.config.ts",
+        "import { defineProject } from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({ name: 'Lines', profiles: { p: { default: true, http: { baseUrl: 'http://127.0.0.1:9' }, variables: { mode: env('MODE', 'flow') } } }, tests: { t: { duration: '1m', flows: [{ flow: main, loops: 1 }] } } });\n".replace("import { defineProject }", "import { defineProject, env }").as_str(),
+    );
+    for (mode, place, message) in [
+        ("flow", "flows/main.ts:11", "TypeError"),
+        ("helper", "shared/helpers.ts:5", "too big: 2"),
+    ] {
+        let out = f.bt(&[
+            "validate",
+            ".",
+            "--events",
+            "--param",
+            &format!("MODE={mode}"),
+        ]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let diagnostic: serde_json::Value = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|e| e["type"] == "diagnostic")
+            .unwrap_or_else(|| panic!("{mode}: {text}"));
+        let message_text = diagnostic["message"].as_str().unwrap();
+        assert!(message_text.contains(message), "{mode}: {message_text}");
+        assert!(
+            message_text.ends_with(&format!("\n    at {place}")),
+            "{mode}: {message_text}"
+        );
+    }
+}
+
+/// `bt import-k6` turns each k6 browser fixture into a project folder that `bt check` accepts,
+/// and that the real compiler accepts with the Playwright types (`bt check --typecheck`) when
+/// the repository has TypeScript installed (Studio's `node_modules`).
+#[test]
+fn converted_k6_browser_scripts_check_and_type_check() {
+    let f = Fixture::new();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../bt-import/tests/fixtures/k6-browser");
+    let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/studio/node_modules/typescript");
+    for name in ["journey", "scenarios", "login", "unsupported"] {
+        let script = fixtures.join(format!("{name}.js"));
+        let output = f.bt(&[
+            "--format",
+            "json",
+            "import-k6",
+            script.to_str().unwrap(),
+            "--out",
+            name,
+        ]);
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            result["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("breaktest.config.ts"),
+            "{result}"
+        );
+        assert!(result["report"].as_array().is_some_and(|r| !r.is_empty()));
+        let checked = f.bt(&["check", &format!("{name}/breaktest.config.ts")]);
+        assert!(
+            checked.status.success(),
+            "{name}: {}{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        if !tsc.is_dir() {
+            continue;
+        }
+        let types = f.bt(&["init-types", name]);
+        assert!(types.status.success());
+        std::fs::create_dir_all(f.dir.join(name).join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&tsc, f.dir.join(name).join("node_modules/typescript")).unwrap();
+        let typed = f.bt(&[
+            "check",
+            "--typecheck",
+            &format!("{name}/breaktest.config.ts"),
+        ]);
+        assert!(
+            typed.status.success(),
+            "{name}: {}{}",
+            String::from_utf8_lossy(&typed.stdout),
+            String::from_utf8_lossy(&typed.stderr)
+        );
+    }
+}
+
 #[test]
 fn openapi_request_functions_run_from_a_flow() {
     let f = Fixture::new();
@@ -1237,4 +1528,95 @@ fn openapi_request_functions_run_from_a_flow() {
     // A folder that exists is not written into.
     let refused = f.bt(&["import-openapi", "shop.json", "--out", "shop"]);
     assert_eq!(refused.status.code(), Some(2));
+}
+
+/// A flow's script error says which flow and transaction it came out of (`flowName`,
+/// `transactionId`, `transaction`): the id of that transaction's own sample, also when an
+/// earlier transaction has the same name, in a `vu.parallel` branch, from the inner one of
+/// nested transactions, and per flow when a validation runs two. An error raised after the
+/// last transaction names none.
+#[test]
+fn a_script_error_names_the_flow_and_transaction_it_came_from() {
+    let f = Fixture::new();
+    let base = &f.base;
+    f.write(
+        "flows/a.ts",
+        &format!("import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'A' }}, async (vu) => {{\n  const mode = vu.vars.mode;\n  await vu.transaction('Step', async () => {{ await vu.get('{base}/one'); }});\n  if (mode === 'same') await vu.transaction('Step', async () => {{ throw new Error('second step'); }});\n  if (mode === 'parallel') await vu.transaction('Par', async () => {{ await vu.parallel([() => vu.get('{base}/p'), async () => {{ throw new Error('in a branch'); }}]); }});\n  if (mode === 'nested') await vu.transaction('Outer', async () => {{ await vu.transaction('Inner', async () => {{ throw new Error('inner'); }}); }});\n  if (mode === 'after') throw new Error('after the last');\n}});\n"),
+    );
+    f.write(
+        "flows/b.ts",
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'B' }, async (vu) => {\n  await vu.transaction('Step', async () => { if (vu.vars.mode === 'two') throw new Error('b fails'); });\n});\n",
+    );
+    f.write(
+        "breaktest.config.ts",
+        "import { defineProject, env } from 'breaktest';\nimport a from './flows/a';\nimport b from './flows/b';\nexport default defineProject({ name: 'Where', profiles: { p: { default: true, variables: { mode: env('MODE', 'same') } } }, tests: { t: { duration: '1m', flows: [{ flow: a, loops: 1 }, { flow: b, loops: 1 }] } } });\n",
+    );
+    // mode → (flow, transaction name, which of the same-named failed ones, message part)
+    for (mode, flow, transaction, message) in [
+        ("same", "A", Some("Step"), "second step"),
+        ("parallel", "A", Some("Par"), "in a branch"),
+        ("nested", "A", Some("Inner"), "inner"),
+        ("after", "A", None, "after the last"),
+        ("two", "B", Some("Step"), "b fails"),
+    ] {
+        let out = f.bt(&[
+            "validate",
+            ".",
+            "--events",
+            "--param",
+            &format!("MODE={mode}"),
+        ]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let events: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .collect();
+        let diagnostics: Vec<&serde_json::Value> = events
+            .iter()
+            .filter(|e| e["type"] == "diagnostic")
+            .collect();
+        assert_eq!(diagnostics.len(), 1, "{mode}: {text}");
+        let d = diagnostics[0];
+        assert!(
+            d["message"].as_str().unwrap().contains(message),
+            "{mode}: {d}"
+        );
+        assert_eq!(d["flowName"], flow, "{mode}: {d}");
+        let failed: Vec<&serde_json::Value> = events
+            .iter()
+            .filter(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["ok"] == false)
+            .collect();
+        match transaction {
+            Some(name) => {
+                assert_eq!(d["transaction"], name, "{mode}: {d}");
+                let tx = events
+                    .iter()
+                    .find(|e| {
+                        e["type"] == "sample"
+                            && e["transactionId"] == d["transactionId"]
+                            && e["kind"] == "transaction"
+                    })
+                    .unwrap_or_else(|| panic!("{mode}: no sample of {d}: {text}"));
+                assert_eq!(tx["name"], name, "{mode}: {tx}");
+                assert_eq!(tx["ok"], false, "{mode}: {tx}");
+                assert_eq!(tx["flowName"], flow, "{mode}: {tx}");
+            }
+            None => {
+                assert!(d.get("transactionId").is_none(), "{mode}: {d}");
+                assert!(failed.is_empty(), "{mode}: {failed:?}");
+            }
+        }
+        if mode == "same" {
+            // The first `Step` passed; the error is of the second.
+            let steps: Vec<&serde_json::Value> = events
+                .iter()
+                .filter(|e| {
+                    e["kind"] == "transaction" && e["name"] == "Step" && e["flowName"] == "A"
+                })
+                .collect();
+            assert_eq!(steps.len(), 2, "{text}");
+            assert_eq!(steps[0]["ok"], true);
+            assert_eq!(steps[1]["transactionId"], d["transactionId"]);
+        }
+    }
 }

@@ -352,6 +352,7 @@ impl Arrivals {
         let detail = body.as_ref().map(|body| bt_sink::ErrorDetail {
             url: &self.url,
             protocol: "WebSocket",
+            screenshot: None,
             message: "",
             assertions: "",
             request_headers: "",

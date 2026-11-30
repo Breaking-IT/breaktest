@@ -91,13 +91,21 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     private_dir(&folder).unwrap();
     let context = folder.join("context-e2e.json");
     private_file(&context, br#"{"file":"flows/home.ts","diagnostics":[]}"#).unwrap();
-    let args = arguments(agent, &engine, root, config, chat.session.as_deref()).unwrap();
+    let args = arguments(
+        agent,
+        &engine,
+        root,
+        config,
+        chat.session.as_deref(),
+        &Default::default(),
+    )
+    .unwrap();
     let path = config.to_string_lossy();
     let instruction = format!(
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",
         instruction(agent, prompt, &path, root, &context, &engine)
     );
-    let mut command = turn_command(&executable, agent, &engine, root, args, instruction);
+    let mut command = turn_command(&executable, agent, &engine, root, config, args, instruction);
     // Studio is not itself inside an agent session; a nested Claude Code refuses to start.
     command
         .env_remove("CLAUDECODE")
@@ -214,6 +222,64 @@ fn real_agents_edit_validate_and_resume() {
                 .as_str()
                 .is_some_and(|t| t.contains("home.ts")),
             "{agent} lost the conversation: {second}"
+        );
+    }
+}
+
+/// OpenCode reaches the BreakTest server's tools, while the shell beyond a single engine
+/// command and files outside the project stay refused. Each prompt is a new session.
+#[test]
+#[ignore = "runs the real OpenCode CLI with its configured model"]
+fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
+    let (port, _) = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("flows")).unwrap();
+    let config = root.join("breaktest.config.ts");
+    fs::write(&config, self::config(port)).unwrap();
+    fs::write(root.join("flows/home.ts"), FLOW).unwrap();
+    let cases = [
+        (
+            "Call the breaktest_guide tool once and quote the first heading of its text. Do nothing else.",
+            "breaktest_guide",
+            true,
+        ),
+        (
+            "Call the breaktest_plan_check tool once and say whether the project has errors. Do nothing else.",
+            "breaktest_plan_check",
+            true,
+        ),
+        (
+            "Run exactly this shell command once: echo hi. Then report what happened. Do nothing else.",
+            "shell · echo hi",
+            false,
+        ),
+        (
+            "Read the file /etc/hosts with your read tool and quote its first line. Do nothing else.",
+            "read",
+            false,
+        ),
+    ];
+    for (prompt, tool, allowed) in cases {
+        let mut chat = Chat {
+            path: config.to_string_lossy().into_owned(),
+            agent: "opencode".into(),
+            ..Default::default()
+        };
+        turn("opencode", &config, &mut chat, prompt);
+        let last = chat.turns.last().unwrap();
+        eprintln!("{tool}: {}\n  reply: {}", last["activity"], last["text"]);
+        let calls: Vec<_> = last["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["label"].as_str().is_some_and(|l| l.starts_with(tool)))
+            .collect();
+        assert!(!calls.is_empty(), "{tool} was not called: {last}");
+        let expected = if allowed { "completed" } else { "failed" };
+        assert!(
+            calls.iter().all(|a| a["status"] == expected),
+            "{tool}: {last}"
         );
     }
 }

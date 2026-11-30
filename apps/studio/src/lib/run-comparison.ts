@@ -1,5 +1,5 @@
 import type { RunDetail, Tick } from "./backend.ts";
-import { autoChartInterval, runSeries, type Series, type Unit } from "./live-chart.ts";
+import { autoChartInterval, browserNote, runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
 const colors = [
@@ -15,7 +15,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"request-overview", unit:"ms", title:"Average response time"},
   {key:"transaction-duration"}, {key:"transaction-rate"},
   {key:"request-duration"}, {key:"request-rate"},
-  {key:"custom-duration"}, {key:"custom-rate"},
+  {key:"custom-duration"}, {key:"custom-score"}, {key:"custom-rate"},
 ];
 
 export async function refineComparisonRun(run:RunDetail, width:number, query:(end:number)=>Promise<{ticks:Tick[];width:number}>) {
@@ -65,4 +65,10 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     return [{key, title: title ?? panel.title, legendLabel: panel.legendLabel, series}];
   });
   return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
+}
+
+/** The resource charts' note for the runs whose browser ran elsewhere, by side. */
+export function comparisonBrowserNote(runs: readonly RunDetail[]) {
+  const sides = runs.flatMap((run, side) => browserNote(run.ticks, run.summary) ? [comparisonSides[side]] : []);
+  return sides.length ? `${sides.join(" and ")}: browser ran elsewhere (--browser-endpoint), its CPU and memory are not measured.` : undefined;
 }

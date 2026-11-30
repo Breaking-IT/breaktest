@@ -24,6 +24,7 @@ mod bindings;
 mod declarations;
 mod diagnostics;
 mod instrument;
+pub mod lines;
 mod modules;
 mod pack;
 mod recordings;
@@ -60,6 +61,12 @@ pub struct ModuleSource {
     pub source_map: String,
     pub calls: Vec<SourceCall>,
     pub assets: Vec<String>,
+    /// The module calls `page`, `browserContext`, `browser` or a cookie copy on a virtual user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
+    /// The local modules it imports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +75,9 @@ pub struct Project {
     pub entry: String,
     pub files: Vec<ModuleSource>,
     pub bundle: String,
+    /// Where each line of the bundle's modules is in their sources ([`lines`]): line numbers
+    /// count from the bundle's first line.
+    pub lines: String,
 }
 
 pub fn is_typescript(path: &Path) -> bool {
@@ -157,6 +167,7 @@ pub struct ModuleCache {
 struct CachedModule {
     module: ModuleSource,
     wrapper: String,
+    lines: Vec<u32>,
     imports: Vec<(String, String)>,
 }
 
@@ -207,10 +218,12 @@ pub fn prepare_cached(
     let mut builder = Builder {
         cache,
         root: root.clone(),
+        entry: entry.clone(),
         buffers,
         files: BTreeMap::new(),
         visiting: HashSet::new(),
         wrappers: BTreeMap::new(),
+        lines: BTreeMap::new(),
     };
     let id = builder.module(&entry).map_err(|e| vec![e])?;
     if let Some(cache) = builder.cache.as_deref_mut() {
@@ -220,7 +233,15 @@ pub fn prepare_cached(
         "const __btInputs = typeof __btProvidedInputs === 'undefined' ? Object.freeze({}) : __btProvidedInputs;\nconst __btModules = (() => {\nconst __cache=Object.create(null);\nconst __factories=Object.create(null);\n",
     );
     bundle.push_str(HOST);
+    let mut lines = Vec::new();
     for (name, code) in &builder.wrappers {
+        // The module's code starts after the factory's two lines.
+        let start = bundle.matches('\n').count() + 3;
+        lines.push((
+            name.clone(),
+            start,
+            builder.lines.remove(name).unwrap_or_default(),
+        ));
         bundle.push_str(&format!(
             "__factories[{}] = function(exports, require) {{\n'use strict';\n{}\n}};\n",
             q(name),
@@ -233,6 +254,7 @@ pub fn prepare_cached(
         entry: id,
         files: builder.files.into_values().collect(),
         bundle,
+        lines: lines::table(&lines),
     })
 }
 
@@ -246,7 +268,7 @@ const __host = Object.freeze({
  ScopeClosedError: globalThis.__btErrors?.ScopeClosedError ?? class ScopeClosedError extends Error {},
  BodyUnavailableError: globalThis.__btErrors?.BodyUnavailableError ?? class BodyUnavailableError extends Error {},
  ResponseExpiredError: globalThis.__btErrors?.ResponseExpiredError ?? class ResponseExpiredError extends Error {},
- flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
+ flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','browser','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); if(options.browser!==undefined && typeof options.browser!=='boolean') throw new Error('flow browser must be true or false'); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
  defineProject(project) { return project; },
  csv(path, options={}) { return Object.freeze({next(vu){ return vu.csv(path,options); }}); },
  env(name, fallback) { if(Object.prototype.hasOwnProperty.call(__btInputs,name)) return __btInputs[name]; if(fallback!==undefined) return fallback; throw new Error('Missing explicit configuration input: '+name); }
@@ -257,7 +279,7 @@ impl Project {
     /// Caller must execute this in a bounded isolated context. The final expression is JSON.
     pub fn evaluation_script(&self) -> String {
         format!(
-            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
+            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,browser:value.__options?.browser,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
             self.bundle,
             q(&self.entry),
             q(&self.entry)
@@ -268,6 +290,14 @@ impl Project {
             "const __btProvidedInputs = Object.freeze({});\n{}",
             serde_json::to_string(inputs).unwrap(),
             self.evaluation_script()
+        )
+    }
+    /// [`Self::evaluation_script_with_inputs`] that also gives every flow the project's modules
+    /// export, run by a test or not, as `<module>#<export>`: for checking and validating them.
+    pub fn evaluation_script_with_flows(&self, inputs: &BTreeMap<String, String>) -> String {
+        format!(
+            "const __btValidateFlows = true;\n{}",
+            self.evaluation_script_with_inputs(inputs)
         )
     }
     fn cached_bundle(&self, inputs: &Value) -> String {
@@ -379,10 +409,160 @@ impl Project {
         }
         out
     }
+    /// A warning for every request call without a `name` whose address makes a result of its
+    /// own each time: a template literal or concatenation with a value in its path or host (a
+    /// value only in the query, or a leading base such as `${BASE}/...`, does not count), or a
+    /// literal full URL with a recorded token or id in its path. A call whose options are not an
+    /// object written out at the call, or spread one, is left alone: it may carry a name.
+    pub fn unnamed_requests(&self) -> Vec<Diagnostic> {
+        struct Calls<'s> {
+            receivers: bindings::Bindings<'s>,
+            source: &'s str,
+            found: Vec<(u32, String)>,
+        }
+        /// The placeholder of a value in an address: the last name in its expression.
+        fn label(source: &str, expression: &oxc_ast::ast::Expression) -> String {
+            let span = expression.span();
+            let text = &source[span.start as usize..span.end as usize];
+            text.rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .find(|part| !part.is_empty())
+                .unwrap_or("value")
+                .to_owned()
+        }
+        /// An address as plan text, values as `${name}`; none when it is not written out.
+        fn address(source: &str, expression: &oxc_ast::ast::Expression) -> Option<String> {
+            use oxc_ast::ast::{BinaryOperator, Expression};
+            match expression.get_inner_expression() {
+                Expression::StringLiteral(value) => Some(
+                    value
+                        .value
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace("${", "$${"),
+                ),
+                Expression::TemplateLiteral(template) => {
+                    let mut out = String::new();
+                    for (i, quasi) in template.quasis.iter().enumerate() {
+                        out.push_str(&quasi.value.raw.as_str().replace("${", "$${"));
+                        if let Some(value) = template.expressions.get(i) {
+                            out.push_str(&format!("${{{}}}", label(source, value)));
+                        }
+                    }
+                    Some(out)
+                }
+                Expression::BinaryExpression(binary)
+                    if binary.operator == BinaryOperator::Addition =>
+                {
+                    let part = |e: &Expression| {
+                        address(source, e).or_else(|| Some(format!("${{{}}}", label(source, e))))
+                    };
+                    Some(part(&binary.left)? + &part(&binary.right)?)
+                }
+                _ => None,
+            }
+        }
+        impl<'a> Visit<'a> for Calls<'_> {
+            fn enter_node(&mut self, kind: AstKind<'a>) {
+                use oxc_ast::ast::{Expression, ObjectPropertyKind};
+                let AstKind::CallExpression(call) = kind else {
+                    return;
+                };
+                let Expression::StaticMemberExpression(member) = &call.callee else {
+                    return;
+                };
+                let method = member.property.name.as_str();
+                if !self.receivers.is_vu(&member.object) || !REQUEST_METHODS.contains(&method) {
+                    return;
+                }
+                let (at, options_at) = if method == "request" { (1, 2) } else { (0, 1) };
+                if let Some(options) = call.arguments.get(options_at) {
+                    let Some(Expression::ObjectExpression(options)) = options.as_expression()
+                    else {
+                        return;
+                    };
+                    let named = options.properties.iter().any(|property| match property {
+                        ObjectPropertyKind::SpreadProperty(_) => true,
+                        ObjectPropertyKind::ObjectProperty(property) => {
+                            property.computed || property.key.is_specific_static_name("name")
+                        }
+                    });
+                    if named {
+                        return;
+                    }
+                }
+                let Some(url) = call.arguments.get(at).and_then(|a| a.as_expression()) else {
+                    return;
+                };
+                let literal = matches!(url.get_inner_expression(), Expression::StringLiteral(_));
+                let Some(text) = address(self.source, url) else {
+                    return;
+                };
+                if literal && !text.contains("://") {
+                    return;
+                }
+                let path = text.split(['?', '#']).next().unwrap_or(&text);
+                if crate::request_name::request_name(path).varies {
+                    let suggested = crate::request_name::request_name(&text).name;
+                    self.found.push((call.span.start, suggested));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for module in &self.files {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &module.source, source_type(&module.path)).parse();
+            let semantic = SemanticBuilder::new().build(&parsed.program);
+            let mut calls = Calls {
+                receivers: bindings::Bindings::discover(
+                    &parsed.program,
+                    semantic.semantic.scoping(),
+                ),
+                source: &module.source,
+                found: vec![],
+            };
+            calls.visit_program(&parsed.program);
+            let starts = line_starts(&module.source);
+            for (start, suggested) in calls.found {
+                let (line, column) = line_column(&module.source, &starts, start as usize);
+                out.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: "request-name",
+                    message: format!(
+                        "this request has no `name` and its address changes from call to call, so every address is a result row of its own; name it, for example `name: {}`",
+                        crate::ts_syntax::quote(&suggested)
+                    ),
+                    file: self.root.join(&module.path),
+                    line,
+                    column,
+                    path: String::new(),
+                });
+            }
+        }
+        out
+    }
+    /// Whether a flow of `module` drives a browser, as far as its code shows: the module, or
+    /// one it imports, calls `page`, `browserContext`, `browser` or a cookie copy on a virtual user.
+    pub fn uses_browser(&self, module: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut next = vec![module];
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(file) = self.files.iter().find(|f| f.path == id) {
+                if file.browser {
+                    return true;
+                }
+                next.extend(file.imports.iter().map(String::as_str));
+            }
+        }
+        false
+    }
     pub fn static_loaded(&self) -> Loaded {
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));
         loaded.root = Some(self.root.clone());
         loaded.diagnostics.extend(self.duplicate_ids());
+        loaded.diagnostics.extend(self.unnamed_requests());
         loaded.files.extend(self.imported_files());
         loaded
     }

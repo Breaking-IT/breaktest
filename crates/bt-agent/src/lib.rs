@@ -1,5 +1,6 @@
 //! Bounded stdio MCP tools for a TypeScript project (`breaktest.config.ts` and its modules).
 //! Stdout is protocol only.
+mod report;
 mod results;
 pub mod typescript;
 use serde_json::{Value, json};
@@ -14,6 +15,11 @@ use std::{
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const MAX_EVENTS: usize = 50_000;
+/// What Studio does for the chat (its bridge's `action`), and how long it takes at most:
+/// `validate` answers once the run has started.
+const STUDIO_ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
+/// How long `studio_validate` with `wait` follows the run before it answers.
+const STUDIO_WAIT: Duration = Duration::from_secs(60);
 type Result<T> = std::result::Result<T, String>;
 
 pub struct Server {
@@ -25,6 +31,11 @@ pub struct Server {
     exe: PathBuf,
     allow_load: bool,
     run: Option<Run>,
+    /// The last validation started was Studio's (`studio_validate`): the reading tools read it
+    /// unless `source` says otherwise.
+    studio_last: bool,
+    /// How long an action may take, when not as long as Studio may take for its kind (tests).
+    studio_timeout: Option<Duration>,
 }
 struct Capture {
     events: Vec<Value>,
@@ -81,7 +92,7 @@ struct Run {
     events: Arc<Mutex<Capture>>,
     started: Instant,
     timeout: Duration,
-    exit: Option<String>,
+    exit: Option<report::Exit>,
     /// When Studio was last sent the run's events, and how many there were.
     forwarded: Option<(Instant, usize)>,
 }
@@ -135,6 +146,8 @@ impl Server {
             exe,
             allow_load,
             run: None,
+            studio_last: false,
+            studio_timeout: None,
         })
     }
     /// The server for the project Studio has open: it is opened at once, so `validate` works
@@ -198,6 +211,16 @@ impl Server {
         Ok(path)
     }
     fn bridge(&self, method: &str, params: Value) -> Result<Option<Value>> {
+        self.bridge_within(method, params, Duration::from_secs(8))
+    }
+    /// A request to Studio's bridge that may take `timeout` to be answered; none when Studio
+    /// has not published this project.
+    fn bridge_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Option<Value>> {
         let path = self.root.join(".bt/studio.json");
         if !path.exists() {
             return Ok(None);
@@ -216,9 +239,7 @@ impl Server {
             .filter(|p| *p > 0 && *p <= 65535)
             .ok_or("Invalid Studio port")?;
         let mut stream=std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().map_err(err)?,Duration::from_secs(2)).map_err(|e|format!("Studio bridge unavailable ({e}); close Studio or remove stale .bt/studio.json before editing files"))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(8)))
-            .map_err(err)?;
+        stream.set_read_timeout(Some(timeout)).map_err(err)?;
         stream
             .set_write_timeout(Some(Duration::from_secs(8)))
             .map_err(err)?;
@@ -232,15 +253,47 @@ impl Server {
         BufReader::new(stream)
             .take(MAX_MESSAGE + 1)
             .read_line(&mut line)
-            .map_err(err)?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                    format!("Studio did not answer within {} s", timeout.as_secs())
+                }
+                _ => err(e),
+            })?;
         if line.len() as u64 > MAX_MESSAGE {
             return Err("Studio response too large".into());
         }
         let reply: Value = serde_json::from_str(&line).map_err(err)?;
         if let Some(e) = reply.get("error") {
-            return Err(e.to_string());
+            return Err(e.as_str().map_or_else(|| e.to_string(), str::to_owned));
         }
         Ok(Some(reply["result"].clone()))
+    }
+    /// Asks Studio to do `kind` (the bridge's `action`) in the project this server has open,
+    /// waiting as long as Studio may take for it.
+    fn studio_action(&self, kind: &str, args: &Value) -> Result<Value> {
+        let plan = self.plan.as_ref().ok_or("Call plan_open first")?;
+        let seconds = STUDIO_ACTIONS
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .map_or(5, |(_, seconds)| *seconds);
+        let mut params = args.as_object().cloned().unwrap_or_default();
+        params.insert("path".into(), json!(plan));
+        params.insert("kind".into(), json!(kind));
+        let not_open = "Studio is not open on this project";
+        let timeout = self
+            .studio_timeout
+            .unwrap_or(Duration::from_secs(seconds + 5));
+        match self.bridge_within("action", Value::Object(params), timeout) {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Err(not_open.into()),
+            Err(e) if e.starts_with("Studio bridge unavailable") => {
+                Err(format!("{not_open}: its bridge does not answer"))
+            }
+            Err(e) if e == "Studio has another project open" => {
+                Err(format!("{e}, not this one: {not_open}"))
+            }
+            Err(e) => Err(e),
+        }
     }
     /// Studio's state, when it runs with this plan open.
     pub fn snapshot(&self) -> Result<Option<Value>> {
@@ -336,6 +389,7 @@ impl Server {
             "validate" | "run_start" => {
                 self.ensure_studio_idle()?;
                 let started = self.ts_start(args, name == "run_start")?;
+                self.studio_last = false;
                 if name == "validate" && args["wait"].as_bool() == Some(true) {
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
@@ -348,34 +402,40 @@ impl Server {
                 }
                 Ok(started)
             }
-            "guide" => {
-                Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())}))
+            "guide" => Ok(json!({"markdown":typescript::guide_topic(
+                &self.exe,
+                &self.config_word(),
+                args["topic"].as_str()
+            )?})),
+            "script_api" => typescript::script_api(args),
+            "run_status" => {
+                if self.source(args) == "studio"
+                    && (args["source"].is_string() || self.studio_run()?.is_some())
+                {
+                    return self.studio_report();
+                }
+                self.status()
             }
-            "script_api" => {
-                Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE}))
-            }
-            "run_status" => self.status(),
-            "run_events" => {
-                let run = self
-                    .run
-                    .as_ref()
-                    .ok_or("No validation yet: call validate first")?;
-                Ok(results::list(&run.refresh()?.events, args))
-            }
-            "run_event" => {
-                let run = self
-                    .run
-                    .as_ref()
-                    .ok_or("No validation yet: call validate first")?;
-                let capture = run.refresh()?;
+            "run_events" => self.with_events(args, |events| {
+                Ok(match args["transaction"].as_str() {
+                    Some(name) => report::waterfall(events, name),
+                    None => results::list(events, args),
+                })
+            }),
+            "run_log" => self.with_events(args, |events| Ok(report::log_page(events, args))),
+            "run_event" => self.with_events(args, |events| {
                 let index = args["index"].as_u64().unwrap_or(u64::MAX) as usize;
-                let has = capture
-                    .events
+                let has = events
                     .get(index)
                     .and_then(|e| e["rec"].as_str())
                     .map(|id| self.recording(id).is_ok());
-                results::one(&capture.events, args, has)
-            }
+                let mut out = results::one(events, args, has)?;
+                // A transaction's screenshot is a file, never bytes in the answer.
+                if let Some(shot) = out.get_mut("screenshot").and_then(Value::as_object_mut) {
+                    shot.remove("base64");
+                }
+                Ok(out)
+            }),
             "recorded_get" => {
                 let id = match (args["id"].as_str(), args["index"].as_u64()) {
                     (Some(id), _) => id.to_owned(),
@@ -441,7 +501,7 @@ impl Server {
                     let mut child = run.child.lock().map_err(err)?;
                     child.kill().map_err(err)?;
                     let status = child.wait().map_err(err)?;
-                    run.exit = Some(format!("cancelled: {status}"));
+                    run.exit = Some(report::Exit::failed(format!("cancelled: {status}")));
                     drop(child);
                     // The child's pipes are closed now; let the readers take the last output.
                     let deadline = Instant::now() + Duration::from_secs(1);
@@ -452,15 +512,30 @@ impl Server {
                 self.status()
             }
             "response_search" => {
-                let q = string(args, "query")?;
+                string(args, "query")?;
                 // Agents often read results by searching instead of polling run_status; refresh
                 // the run state so a finished validation also reaches Studio's Results panel.
-                self.status()?;
-                let run = self.run.as_ref().ok_or("No validation results yet")?;
-                let _ = q;
-                results::search(&run.refresh()?.events, args)
+                if self.source(args) == "agent" {
+                    self.status()?;
+                }
+                self.with_events(args, |events| results::search(events, args))
             }
             "correlation_suggest" => self.correlations(),
+            "studio_open" => self.studio_action("open", args),
+            "studio_save_http" => self.studio_action("save_http", args),
+            "studio_validate" => {
+                let mut params = args.clone();
+                let wait = params
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("wait"))
+                    == Some(json!(true));
+                let started = self.studio_action("validate", &params)?;
+                self.studio_last = true;
+                if !wait {
+                    return Ok(started);
+                }
+                self.studio_wait(&started["run"])
+            }
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
@@ -564,6 +639,110 @@ impl Server {
             json!({"rules":rules,"candidates":candidates,"truncated":false,"note":"Rule matches carry the extractor to add to the source request's `extract`; JSON candidates are suggestions only. Review token meaning and target fields before editing."}),
         )
     }
+    /// Whose validation a reading tool reads: `source` when given, else the agent's own run
+    /// of this session (unless a `studio_validate` came after it), else the one Studio shows.
+    fn source(&self, args: &Value) -> &'static str {
+        match args["source"].as_str() {
+            Some("studio") => "studio",
+            Some(_) => "agent",
+            None if self.run.is_some() && !self.studio_last => "agent",
+            None => "studio",
+        }
+    }
+    /// The validation Studio shows (the user's, or one the chat ran earlier), as events, its
+    /// state and its exit; none when Studio is not running or has none.
+    fn studio_run(&self) -> Result<Option<(Vec<Value>, &'static str, Option<report::Exit>)>> {
+        let Some(snapshot) = self.snapshot()? else {
+            return Ok(None);
+        };
+        let validation = &snapshot["validation"];
+        let empty = |k: &str| validation[k].as_array().is_none_or(|a| a.is_empty());
+        if empty("samples") && empty("logs") {
+            return Ok(None);
+        }
+        let state = if validation["running"] == true {
+            "running"
+        } else {
+            "finished"
+        };
+        let exit = validation["exitCode"].as_i64().map(report::Exit::code);
+        Ok(Some((report::studio_events(validation), state, exit)))
+    }
+    fn studio_report(&self) -> Result<Value> {
+        let (events, state, exit) = self.studio_run()?.ok_or(
+            "No validation to read: Studio shows none (or is not running) and none was run here; call validate",
+        )?;
+        let project = self.project_dir();
+        let mut out = report::report(
+            &events,
+            "studio",
+            state,
+            exit.as_ref(),
+            None,
+            &report::Context {
+                project: project.as_deref(),
+                screenshots: None,
+            },
+        );
+        out["note"] = "Studio's validation: its last 100 results and every failure, with image bytes left out.".into();
+        Ok(out)
+    }
+    /// Follows Studio's validation `run` in its snapshot until it has finished (or another
+    /// started), for at most [`STUDIO_WAIT`], then reports it as run_status does.
+    fn studio_wait(&self, run: &Value) -> Result<Value> {
+        let deadline = Instant::now() + STUDIO_WAIT;
+        loop {
+            let snapshot = self
+                .snapshot()?
+                .ok_or("Studio is not open on this project")?;
+            let validation = &snapshot["validation"];
+            if validation["run"] != *run
+                || validation["running"] != true
+                || Instant::now() >= deadline
+            {
+                let mut out = self.studio_report()?;
+                out["run"] = run.clone();
+                if out["state"] == "running" {
+                    out["note"] = json!(
+                        "Still running: poll run_status with source \"studio\" until it has finished."
+                    );
+                }
+                return Ok(out);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    /// Runs `f` on the events of the validation `args` names (see [`Server::source`]).
+    fn with_events<T>(&self, args: &Value, f: impl FnOnce(&[Value]) -> Result<T>) -> Result<T> {
+        if self.source(args) == "studio" {
+            let (events, ..) = self.studio_run()?.ok_or(
+                "No validation to read: Studio shows none (or is not running); call validate",
+            )?;
+            return f(&events);
+        }
+        let run = self.run.as_ref().ok_or(
+            "No validation yet: call validate first, or pass source: \"studio\" for the one Studio shows",
+        )?;
+        let capture = run.refresh()?;
+        f(&capture.events)
+    }
+    /// The project folder (or the folder of a single-file plan).
+    fn project_dir(&self) -> Option<PathBuf> {
+        self.project.clone().or_else(|| {
+            self.plan
+                .as_ref()
+                .and_then(|p| p.parent().map(Path::to_owned))
+        })
+    }
+    /// Where screenshots of failed transactions are written for the agent: `.bt/validation`
+    /// of the project, ignored by git, emptied when a validation starts.
+    /// None when `.bt` or `.bt/validation` leads out of the project (a symlink).
+    fn screenshot_dir(&self) -> Option<PathBuf> {
+        let project = self.project_dir()?.canonicalize().ok()?;
+        let dir = project.join(".bt").canonicalize().ok()?.join("validation");
+        let linked = fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink());
+        (dir.starts_with(&project) && !linked).then_some(dir)
+    }
     fn ensure_studio_idle(&self) -> Result<()> {
         if let Some(snapshot) = self.bridge("snapshot", json!({}))?
             && snapshot["validation"]["running"] == true
@@ -577,6 +756,16 @@ impl Server {
         Ok(())
     }
     fn spawn(&mut self, mut cmd: Command, timeout: u64) -> Result<Value> {
+        if let Some(project) = self.project_dir() {
+            let _ = fs::create_dir_all(project.join(".bt"));
+        }
+        if let Some(dir) = self.screenshot_dir() {
+            // The last validation's screenshots go; the folder is never committed.
+            let _ = fs::remove_dir_all(&dir);
+            if fs::create_dir_all(&dir).is_ok() {
+                let _ = fs::write(dir.join(".gitignore"), "*\n");
+            }
+        }
         let mut child = cmd.spawn().map_err(err)?;
         let events = Arc::new(Mutex::new(Capture {
             events: Vec::new(),
@@ -657,17 +846,19 @@ impl Server {
         Ok(json!({"started":true,"timeoutSeconds":timeout}))
     }
     fn status(&mut self) -> Result<Value> {
+        let project = self.project_dir();
+        let shots = self.screenshot_dir();
         let Some(run) = &mut self.run else {
             return Ok(json!({"state":"idle"}));
         };
         if run.exit.is_none() {
             if let Some(status) = run.child.lock().map_err(err)?.try_wait().map_err(err)? {
-                run.exit = Some(status.to_string())
+                run.exit = Some(report::Exit::of(status))
             } else if run.started.elapsed() >= run.timeout {
                 let mut child = run.child.lock().map_err(err)?;
                 let _ = child.kill();
                 let _ = child.wait();
-                run.exit = Some("timeout".into())
+                run.exit = Some(report::Exit::failed("timeout"))
             }
         }
         let capture = run.refresh()?;
@@ -678,13 +869,17 @@ impl Server {
         } else {
             "running"
         };
-        let mut result = results::digest(
+        let limits = (capture.truncated || capture.slimmed > 0 || capture.dropped > 0).then(|| json!({"truncated":capture.truncated,"detailDroppedFromPassedRequests":capture.slimmed,"eventsDropped":capture.dropped}));
+        let mut result = report::report(
             &capture.events,
+            "agent",
             state,
-            &run.exit,
-            capture.truncated,
-            capture.slimmed,
-            capture.dropped,
+            run.exit.as_ref(),
+            limits,
+            &report::Context {
+                project: project.as_deref(),
+                screenshots: shots.as_deref(),
+            },
         );
         // Studio's Results panel gets the events themselves, within what its bridge reads: at
         // most once a second while the run goes on, and whenever it has finished.
@@ -692,7 +887,7 @@ impl Server {
             || run.forwarded.is_none_or(|(at, count)| {
                 count != capture.events.len() && at.elapsed() >= Duration::from_secs(1)
             });
-        let studio = due.then(|| json!({"state":state,"exit":run.exit,"events":results::for_studio(&capture.events, &capture.sizes),"truncated":capture.truncated || capture.slimmed > 0}));
+        let studio = due.then(|| json!({"state":state,"exit":run.exit.as_ref().map(|e| e.text.as_str()),"events":results::for_studio(&capture.events, &capture.sizes),"truncated":capture.truncated || capture.slimmed > 0}));
         let count = capture.events.len();
         drop(capture);
         if due {
@@ -736,27 +931,33 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate",
-            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the failure digest directly for runs up to ten seconds. Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
+            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the run_status report directly for runs up to ten seconds (else poll run_status). Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
             json!({"wait":{"type":"boolean"},"flow":s,"parallel":{"type":"boolean"},"test":s,"profile":s,"params":{"type":"object","additionalProperties":{"type":"string"}},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
         tool(
             "run_status",
-            "Poll a validation: a short digest that always keeps the end of the run: state, exit, counts, firstFailure (error, status, url, rec, response body start), failures, summary, unfinishedRequest, log (engine/stderr messages), lastEvents. Events are referred to by `index`; read them with run_events / run_event. May contain credentials.",
-            json!({}),
+            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and a screenshot file path; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Events are referred to by `index` (run_event, run_events). May contain credentials.",
+            json!({"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
         tool(
             "run_events",
-            "List captured events of the last run, one short line each (index, name, ok, status, method, url, error, rec, source file and path, variables set). Filter with failedOnly, type (sample, transaction, request, stderr, …) or query (in name/url/error); page with from/limit; `next` is the index to continue from.",
-            json!({"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"failedOnly":{"type":"boolean"},"type":s,"query":s}),
+            "List captured events of the last run, one short line each (index, name, ok, status, method, url, error, rec, source file and path, variables set). Filter with failedOnly, type (sample, transaction, request, stderr, …) or query (in name/url/error); page with from/limit; `next` is the index to continue from. With `transaction` (a name): that transaction's requests as a waterfall, one text line each (index, start, duration, status, method, url, kind, error). `source` as for run_status.",
+            json!({"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"failedOnly":{"type":"boolean"},"type":s,"query":s,"transaction":s,"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
         tool(
             "run_event",
             "Read one event in full: request line and headers, request body, response headers and body (in windows: maxBodyBytes, bodyOffset; `nextOffset` continues), the user's variables after the request (changedOnly for those it set), and whether it has a recording. parts limits to request, response and/or variables. May contain credentials.",
-            json!({"index":{"type":"integer","minimum":0},"parts":{"type":"array","items":{"type":"string","enum":["request","response","variables"]}},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0},"changedOnly":{"type":"boolean"}}),
+            json!({"index":{"type":"integer","minimum":0},"parts":{"type":"array","items":{"type":"string","enum":["request","response","variables"]}},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0},"changedOnly":{"type":"boolean"},"source":{"type":"string","enum":["agent","studio"]}}),
             &["index"],
+        ),
+        tool(
+            "run_log",
+            "The engine log of a validation in full, paged (from, limit; `next` continues): one line per message (`level: message`, script errors with their `at file:line`). level: \"error\" for errors only, \"warn\" for warnings and errors. `source` as for run_status.",
+            json!({"level":{"type":"string","enum":["error","warn","info"]},"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500},"source":{"type":"string","enum":["agent","studio"]}}),
+            &[],
         ),
         tool(
             "recorded_compare",
@@ -772,8 +973,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "guide",
-            "The full TypeScript guide: project layout, the API how-to, the repair recipe and the declarations. Call it first.",
-            json!({}),
+            "The TypeScript guide, in parts. Without topic: how to work in this project (validate, read the result, rules) and the list of its sections, a few KB; call it first. topic: the sections the task needs, comma-separated (layout, requests, variables, control, profile, browser, repair, tools), or \"all\" for every section (about 13 KB). The API declarations are script_api's.",
+            json!({"topic":s}),
             &[],
         ),
         tool(
@@ -791,13 +992,42 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         tool(
             "response_search",
             "Find text in the last run, in run order: per event the fields (url, headers, bodies, variables, error) and a snippet around each hit. The first response hit is where a value appeared; later request hits are where it is sent back. May contain credentials.",
-            json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100},"source":{"type":"string","enum":["agent","studio"]}}),
             &["query"],
         ),
         tool(
+            "studio_open",
+            "Show the user something in Studio, as a click would: a flow (id from plan_outline), a test, a profile, a project file (at `line`), or a result of Studio's validation (`result`: its index as run_events lists it with source \"studio\"). Name one. An unknown name gets the list of what exists.",
+            json!({"flow":s,"test":s,"profile":s,"file":s,"line":{"type":"integer","minimum":1},"result":{"type":"integer","minimum":0}}),
+            &[],
+        ),
+        tool(
+            "studio_validate",
+            "Run a validation in Studio, as its Validate button does (saving unsaved text first): of `flow`, else all flows (in parallel with `parallel`); headed, thinkTime and viewport (WxH) apply to this run only. Unlike validate it keeps the browser flows' input data, so studio_save_http can save it. Returns once started ({started, run}); with wait=true follows it for up to 60 s and returns run_status's report. Read it with the run_* tools and source: \"studio\".",
+            json!({"flow":s,"parallel":{"type":"boolean"},"headed":{"type":"boolean"},"thinkTime":{"type":"boolean"},"viewport":s,"wait":{"type":"boolean"}}),
+            &[],
+        ),
+        tool(
+            "studio_save_http",
+            "Save a browser flow of the validation Studio shows (one run with studio_validate, or by the user) as a new HTTP flow of the project, as Studio's import wizard does with its defaults; `options` change them. preview=true changes nothing and returns the saveable flows, the analysis (hosts, inputs), the options and the correlation proposals (ids for options.correlation.skip/include). Without preview: the new flow's id, file, test and what was applied. `flow` is needed when several browser flows ran.",
+            json!({"flow":s,"preview":{"type":"boolean"},"flowId":s,"options":{"type":"object","properties":{
+                "hosts":{"type":"array","items":s},
+                "baseUrl":s,
+                "ignoreErrors":{"type":"boolean"},
+                "addIndex":{"type":"boolean"},
+                "idleSeconds":{"type":"integer","minimum":1,"maximum":3600},
+                "delay":{"type":"object","properties":{"mode":{"type":"string","enum":["asRecorded","fixed","random","gaussian","none"]},"percent":{"type":"integer","minimum":0,"maximum":1000},"ms":{"type":"integer","minimum":0},"minMs":{"type":"integer","minimum":0},"maxMs":{"type":"integer","minimum":0}},"required":["mode"],"additionalProperties":false},
+                "includeSecHeaders":{"type":"boolean"},
+                "separatePreflights":{"type":"boolean"},
+                "uploads":{"type":"string","enum":["saveFiles","referenceOnly","recordedBody"]},
+                "correlation":{"type":"object","properties":{"skip":{"type":"array","items":s},"include":{"type":"array","items":s},"generic":{"type":"boolean"},"noRules":{"type":"boolean"}},"additionalProperties":false}
+            },"additionalProperties":false}}),
+            &[],
+        ),
+        tool(
             "script_api",
-            "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts).",
-            json!({}),
+            "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file (\"breaktest\" about 40 KB, \"breaktest/native\" about 32 KB).",
+            json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/native"]}}),
             &[],
         ),
     ];

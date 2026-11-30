@@ -3,12 +3,16 @@
   // window of its own: a toolbar (start and stop, what a failure does, think time, how the
   // results are laid out) over the results. It only reads `state`; what the user does goes out
   // through `send`, so the same view works on the main window's state and on a copy of it.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import Dropdown from "./Dropdown.svelte";
   import Results from "./Results.svelte";
+  import ValidationSearch from "./ValidationSearch.svelte";
+  import type { SearchProgress, SearchQuery } from "./validation-search";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
-  import { readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
+  import { VIEWPORT_PRESETS, parseViewport, viewportText } from "./browser-settings";
+  import { exportBlocked, saveableFlows } from "./validation-export";
+  import { pauseControl, readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
     state: run,
@@ -18,7 +22,10 @@
     onRequestEdit,
     details,
     controls,
+    search,
   }: {
+    /** Searches the results where they are whole (validation-search.ts). */
+    search?: (query: SearchQuery, update: (progress: SearchProgress) => void) => () => void;
     /** A view of a copy with light rows: where the details of a result come from. */
     details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
     /** Changes a request of the plan from what a response shows (a check, an extractor). */
@@ -41,28 +48,92 @@
   export function pickedIndex(): number {
     return results?.pickedIndex() ?? -1;
   }
+  /** Selects the result at `index` of `samples`. */
+  export function pick(index: number) {
+    results?.pick(index);
+  }
+
+  // Find (⌘F) in the view searches its results; in a body the body's own search takes it.
+  let searching = $state(false);
+  let searchBar = $state<ValidationSearch>();
+  async function openSearch() {
+    if (!search) return;
+    searching = true;
+    await tick();
+    searchBar?.focus();
+  }
+  function findHere(node: HTMLElement) {
+    const open = () => void openSearch();
+    node.addEventListener("studio-find", open);
+    return { destroy() { node.removeEventListener("studio-find", open); } };
+  }
+  const label = (index: number) => { const item = run.samples[index]; return item && !("flow" in item) ? item.name : ""; };
 
   const setOptions = (change: Partial<ValidationOptions>) => send({ type: "options", options: { ...run.options, ...change } });
   function navigate(sample: Sample) {
     const index = run.samples.indexOf(sample);
     if (index >= 0) send({ type: "navigate", index });
   }
+  // The page size of the browser flows for this validation only (`--viewport`).
+  let customSize = $state(false);
+  let sizeProblem = $state("");
+  const sizeChoice = $derived(!run.options.viewport ? (customSize ? "custom" : "") : VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) && !customSize ? run.options.viewport : "custom");
+  function chooseSize(value: string) {
+    sizeProblem = "";
+    if (value === "custom") { customSize = true; return; }
+    customSize = false;
+    setOptions({ viewport: value });
+  }
+  function typedSize(text: string) {
+    if (!text.trim()) { sizeProblem = ""; setOptions({ viewport: "" }); return; }
+    const size = parseViewport(text);
+    sizeProblem = size ? "" : "Write WIDTHxHEIGHT in pixels, for example 1366x768.";
+    if (size) setOptions({ viewport: `${size.width}x${size.height}` });
+  }
+  const ranAt = $derived(parseViewport(run.viewport ?? ""));
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
   const status = $derived(statusText(run));
+  const pausing = $derived(pauseControl(run));
+  // Browser flows of the validation shown can be saved as HTTP flows once it has finished.
+  const saveable = $derived(saveableFlows(run.samples));
+  const saveBlocked = $derived(exportBlocked(run));
+  const saveTitle = $derived(run.running ? "Available when the validation has finished" : saveBlocked || "Turn the requests the browser sent into an HTTP flow of the project: the HAR import asks how");
+  // F8 pauses and resumes, as in a browser's developer tools.
+  function key(event: KeyboardEvent) {
+    if (event.key !== "F8" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !pausing || pausing.disabled) return;
+    event.preventDefault();
+    send(pausing.command);
+  }
 </script>
 
-<div class="validation">
+<svelte:window onkeydown={key} />
+
+<div class="validation" data-local-find use:findHere>
   <div class="toolbar" data-drag-handle>
     <Dropdown aria-label="Validation target" value={run.target} disabled={run.running} onchange={value=>send({type:"target",value})} options={[...run.flows,{value:"all-sequential",label:"All one-by-one"},{value:"all-parallel",label:"All in parallel"}]} />
     {#if run.running}
       <button class="run" onclick={() => send({ type: "stop" })} disabled={run.stopping} title="Stop the validation">■ {run.stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
+      {#if pausing}<button class="pause" class:on={run.paused} aria-pressed={run.paused} onclick={() => send(pausing.command)} disabled={pausing.disabled} title={run.paused ? "Go on from where the flow holds" : "Hold the flow at its next step (a transaction, a sleep or a browser call) so you can look or act in the browser window; what is under way completes. Paused time is not counted."}>{run.paused ? "▶ Resume" : "❚❚ Pause"} <kbd>F8</kbd></button>{/if}
     {:else}
       <button class="run primary" onclick={() => send({ type: "start" })} disabled={!!blocked} title={blocked || "Run the selected flows once"}>▶ Validate <kbd>{mod}↵</kbd></button>
     {/if}
     <Dropdown aria-label="When a request fails during validation" title="Choose whether a flow continues after a failed request" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "Continue on error" }, { value: "stop", label: "Stop flow on error" }]} />
     <label class="check" class:off={run.running} title="Wait for the pauses of the flows as a load run does: vu.sleep and the waits between vu.retry attempts (bt validate --think-time). Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
+    <label class="check" class:off={run.running} title="Browser flows open the browser's window, so you can follow them (bt validate --headed, needs full Chromium). Off, the browser runs headless. Flows that do not use a browser are not affected."><input type="checkbox" checked={run.options.headed} disabled={run.running} onchange={(event) => setOptions({ headed: event.currentTarget.checked })} /> Show browser</label>
+    <Dropdown aria-label="Page size of browser flows" title="Try the browser flows at another page size, for this validation only (bt validate --viewport). The project is not changed, and load runs keep their settings." value={sizeChoice} disabled={run.running} onchange={chooseSize}
+      options={[{ value: "", label: "Page size as configured" }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: run.options.viewport && !VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) ? `Custom: ${run.options.viewport.replace("x", " × ")}` : "Custom size…" }]} />
+    {#if sizeChoice === "custom"}<input class="size" aria-label="Page size, width x height" aria-invalid={!!sizeProblem} title={sizeProblem || "WIDTHxHEIGHT in pixels; empty for the flows' own size"} placeholder="1366x768" value={run.options.viewport} disabled={run.running} onchange={(e) => typedSize(e.currentTarget.value)} />{/if}
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
+    {#if ranAt && run.run > 0}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
+    {#if saveable.length}
+      {#if saveable.length > 1}
+        <Dropdown aria-label="Save as HTTP flow" title={saveTitle} value="" placeholder="Save as HTTP flow…" disabled={run.running || !!saveBlocked} onchange={(flow) => send({ type: "saveHttp", flow })}
+          options={saveable.map((flow) => ({ value: flow.id, label: `${flow.name} (${flow.requests} ${flow.requests === 1 ? "request" : "requests"})` }))} />
+      {:else}
+        <button onclick={() => send({ type: "saveHttp", flow: saveable[0].id })} disabled={run.running || !!saveBlocked} title={saveTitle}>Save as HTTP flow…</button>
+      {/if}
+    {/if}
     <span class="spacer"></span>
     <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
     <div class="layout" role="group" aria-label="Layout of the results">
@@ -71,8 +142,11 @@
     </div>
     {@render controls?.()}
   </div>
+  {#if searching && search}
+    <ValidationSearch bind:this={searchBar} source={search} again={run.running ? run.run : `${run.run}:${run.samples.length}`} {label} onOpen={(match, query) => results?.reveal(match.index, match.field, query)} onClose={() => (searching = false)} />
+  {/if}
   <div class="body">
-    <Results bind:this={results} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+    <Results bind:this={results} marks={run.marks} pageMetrics={run.metrics} consoleEntries={run.console ?? []} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>
 </div>
 
@@ -81,6 +155,8 @@
   .toolbar { flex-wrap: wrap; flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
   .toolbar button, .toolbar :global(.dropdown) { font-size: 12px; }
   .run { min-width: 96px; justify-content: center; }
+  .pause { justify-content: center; }
+  .pause.on { background: color-mix(in srgb, var(--warn) 28%, transparent); }
   .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--text); }
   .check.off { color: var(--dim); }
   .check input { accent-color: var(--accent); margin: 0; padding: 0; }
@@ -89,6 +165,9 @@
   .status .notice { color: var(--warn); }
   .stale { flex: none; white-space: nowrap; padding: 1px 7px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--warn) 28%, transparent); }
   .spacer { flex: 1; }
+  .size { width: 96px; font-family: var(--mono); font-size: 12px; }
+  .size[aria-invalid=true] { border-color: var(--bad); }
+  .viewport { flex: none; white-space: nowrap; padding: 1px 7px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent); }
   .layout { display: flex; }
   .layout button { padding: 4px 7px; border-radius: 0; }
   .layout button:first-child { border-radius: 6px 0 0 6px; }

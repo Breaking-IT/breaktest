@@ -15,7 +15,7 @@ pub const HARD_BYTES: usize = 96 * 1024 * 1024;
 /// What Studio's Results panel is sent at most (its bridge reads lines up to 8 MiB).
 pub const STUDIO_BYTES: usize = 6 * 1024 * 1024;
 
-const DETAIL: [&str; 7] = [
+const DETAIL: [&str; 8] = [
     "requestHeaders",
     "responseHeaders",
     "responseBody",
@@ -23,6 +23,8 @@ const DETAIL: [&str; 7] = [
     "requestBody",
     "requestBodyBase64",
     "variables",
+    // A browser transaction's page in a validation run.
+    "screenshot",
 ];
 
 fn cut(text: &str, max: usize) -> (&str, bool) {
@@ -193,141 +195,6 @@ fn window(text: &str, offset: usize, max: usize) -> Value {
         out["more"] = true.into();
         out["nextOffset"] = (start + part.len()).into();
     }
-    out
-}
-
-/// What run_status hands the agent: state, counts, the failures and what they say, the summary,
-/// a request that started but never finished, the process's own messages.
-pub fn digest(
-    events: &[Value],
-    state: &str,
-    exit: &Option<String>,
-    truncated: bool,
-    slimmed: usize,
-    dropped: usize,
-) -> Value {
-    let samples = events.iter().filter(|e| e["type"] == "sample");
-    let requests = samples.clone().filter(|e| is_request(e)).count();
-    let failed_requests = samples
-        .clone()
-        .filter(|e| is_request(e) && failed(e))
-        .count();
-    let transactions = samples
-        .clone()
-        .filter(|e| e["kind"] == "transaction")
-        .count();
-    let failed_transactions = samples
-        .filter(|e| e["kind"] == "transaction" && failed(e))
-        .count();
-    let failures: Vec<(usize, &Value)> = events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| failed(e))
-        .collect();
-    let mut out = json!({
-        "state":state,"exit":exit,
-        "counts":{"events":events.len(),"requests":requests,"requestsFailed":failed_requests,"transactions":transactions,"transactionsFailed":failed_transactions},
-    });
-    if truncated || slimmed > 0 || dropped > 0 {
-        out["captureLimits"] = json!({"truncated":truncated,"detailDroppedFromPassedRequests":slimmed,"eventsDropped":dropped});
-    }
-    // The first failed request, with enough to act on.
-    if let Some((index, first)) = failures
-        .iter()
-        .find(|(_, e)| is_request(e))
-        .or(failures.first())
-    {
-        let mut f = line(*index, first);
-        if let Some(body) = first["responseBody"].as_str() {
-            f["responseBodyStart"] = window(body, 0, 1500);
-        }
-        if let Some(h) = first["responseHeaders"].as_str() {
-            f["responseHeaders"] = short(h, 1500).into();
-        }
-        out["firstFailure"] = f;
-    }
-    if !failures.is_empty() {
-        out["failures"] = json!(
-            failures
-                .iter()
-                .take(15)
-                .map(|(i, e)| line(*i, e))
-                .collect::<Vec<_>>()
-        );
-        if failures.len() > 15 {
-            out["moreFailures"] = (failures.len() - 15).into();
-        }
-    }
-    if let Some(summary) = events.iter().rev().find(|e| e["type"] == "summary") {
-        let rows: Vec<Value> = summary["rows"].as_array().map(|rows| rows.iter().filter(|r| r["errors"].as_u64().unwrap_or(0) > 0).take(20).map(|r| json!({"kind":r["kind"],"name":r["name"],"count":r["count"],"errors":r["errors"],"reasons":r["reasons"]})).collect()).unwrap_or_default();
-        out["summary"] = json!({"requests":summary["requests"],"errors":summary["errors"],"seconds":summary["seconds"],"rowsWithErrors":rows});
-    }
-    // A request announced but never finished: what the run was doing when it ended.
-    let mut open: Vec<(usize, String)> = Vec::new();
-    for (i, e) in events.iter().enumerate() {
-        match e["type"].as_str() {
-            Some("requestStart") => open.push((i, e["name"].as_str().unwrap_or("").to_owned())),
-            Some("sample") if is_request(e) => {
-                if let Some(at) = open
-                    .iter()
-                    .rposition(|(_, n)| e["name"].as_str() == Some(n.as_str()))
-                {
-                    open.remove(at);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some((i, name)) = open.last()
-        && state != "running"
-    {
-        out["unfinishedRequest"] = json!({"index":i,"name":name,"note":"Started but no result was written: the run ended (exit, crash, timeout or stop) during this request. Check `log` and the exit code."});
-    }
-    let log: Vec<Value> = events
-        .iter()
-        .filter(|e| {
-            !matches!(
-                e["type"].as_str(),
-                Some("sample" | "tick" | "requestStart" | "summary")
-            )
-        })
-        .filter_map(|e| {
-            e["message"].as_str().map(|m| {
-                json!(format!(
-                    "{}: {}",
-                    e["type"].as_str().unwrap_or(""),
-                    short(m, 500)
-                ))
-            })
-        })
-        .collect();
-    if !log.is_empty() {
-        let skip = log.len().saturating_sub(30);
-        out["log"] = json!(log[skip..]);
-    }
-    let last: Vec<Value> = events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e["type"] != "tick")
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .take(3)
-        .rev()
-        .map(|(i, e)| line(i, e))
-        .collect();
-    out["lastEvents"] = json!(last);
-    out["next"] = json!(if state == "running" {
-        "Still running: poll run_status again (it stays short)."
-    } else if failures.is_empty()
-        && exit
-            .as_deref()
-            .is_some_and(|e| e.contains("exit status: 0"))
-    {
-        "Passed. run_events lists every request; run_event {index} reads one."
-    } else {
-        "run_event {index} reads a request in full (bodies in windows); recorded_compare {index} compares it with its recording; run_events {failedOnly:true} lists failures; response_search finds where a value first appeared."
-    });
     out
 }
 
@@ -944,4 +811,19 @@ pub fn stale_values(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slim_event_drops_a_browser_transactions_screenshot() {
+        let event = json!({"type": "sample", "kind": "transaction", "name": "Checkout", "ok": true,
+            "screenshot": {"mimeType": "image/jpeg", "width": 1280, "height": 720, "size": 3, "base64": "AAAA"}});
+        let slim = slim(&event);
+        assert!(slim.get("screenshot").is_none());
+        assert_eq!(slim["detailDropped"], true);
+        assert_eq!(slim["name"], "Checkout");
+    }
 }

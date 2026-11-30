@@ -39,11 +39,15 @@ pub struct Call<'a> {
     pub iteration: u64,
     /// Print `log.info` and `log.debug` too (validation runs).
     pub verbose: bool,
+    /// A validation's `inputs` event of a secret carries its value (`Program::secret_inputs`).
+    pub secret_inputs: bool,
     /// Print `log.info` even when not `verbose`.
     pub info_log: bool,
     /// The user's HTTP client, for `cookies`.
     pub client: Option<&'a Client>,
     pub state: Option<&'a UserState>,
+    /// The user's browser session, in a run with a browser flow.
+    pub browser: Option<&'a crate::browser::Session>,
 }
 
 /// What a user keeps for its scripts; allocated only when the plan has a script.
@@ -76,10 +80,19 @@ impl Default for UserState {
 pub enum Stop {
     Iteration,
     User,
+    /// A data file with `onEnd: "stopUser"` ran out: the user stops, and with it its slot.
+    DataEnd,
     Test,
 }
 
 const PRELUDE: &str = include_str!("script/prelude.js");
+/// What `vu.page()` and the other browser members do; with the client bundle, compiled only
+/// when the run has a browser flow.
+const BROWSER_GLUE: &str = include_str!("script/browser.js");
+/// How a page's DevTools `Network.*` events become request records; loaded before the glue.
+pub(crate) const BROWSER_CAPTURE: &str = include_str!("script/browser-capture.js");
+/// How a page's DevTools events become page metrics (FCP, LCP, CLS, …); loaded before the glue.
+pub(crate) const BROWSER_METRICS: &str = include_str!("script/browser-metrics.js");
 
 /// One worker thread's JavaScript engine.
 pub struct Engine {
@@ -91,6 +104,9 @@ pub struct Engine {
     prelude: usize,
     isolate: v8::OwnedIsolate,
     flow_poisoned: bool,
+    /// Where the lines of the flows' scripts are in the project's sources: the lines before
+    /// the bundle (with the engine's own wrapper line) and the table (`bt_plan`'s `lines`).
+    lines: Option<(usize, String)>,
 }
 
 /// The exception as text, with the line in the author's script. An error thrown inside a
@@ -237,6 +253,26 @@ impl Engine {
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);
             native!("__txWait", flow::tx_wait_callback);
+            if runtime.browser.is_some() {
+                native!("__browserConnect", flow::browser_connect_callback);
+                native!("__browserWait", flow::browser_wait_callback);
+                native!("__browserDeadline", flow::browser_deadline_callback);
+                native!("__browserSend", flow::browser_send_callback);
+                native!("__browserDrain", flow::browser_drain_callback);
+                native!("__browserClosed", flow::browser_closed_callback);
+                native!("__browserOptions", flow::browser_options_callback);
+                native!("__browserNow", flow::browser_now_callback);
+                native!("__browserReadFile", flow::browser_read_file_callback);
+                native!("__browserCapture", flow::browser_capture_callback);
+                native!("__browserSamples", flow::browser_samples_callback);
+                native!("__browserTxMark", flow::browser_tx_mark_callback);
+                native!("__browserShots", flow::browser_shots_callback);
+                native!("__browserTxEnd", flow::browser_tx_end_callback);
+                native!("__browserMark", flow::browser_mark_callback);
+                native!("__browserMetrics", flow::browser_metrics_callback);
+                native!("__browserConsole", flow::browser_console_callback);
+                native!("__browserSocket", flow::browser_socket_callback);
+            }
             let context = v8::Context::new(
                 scope,
                 v8::ContextOptions {
@@ -273,13 +309,32 @@ impl Engine {
                 );
             }
             let mut functions = Vec::with_capacity(sources.len());
-            let prelude = Source {
+            let mut builtins = vec![Source {
                 name: "built-in objects".into(),
                 code: PRELUDE.into(),
-            };
-            for (index, source) in std::iter::once(&prelude).chain(sources).enumerate() {
+            }];
+            if runtime.browser.is_some() {
+                builtins.push(Source {
+                    name: format!("Playwright {} client", crate::browser::PLAYWRIGHT),
+                    code: crate::browser::CLIENT.into(),
+                });
+                builtins.push(Source {
+                    name: "browser requests".into(),
+                    code: BROWSER_CAPTURE.into(),
+                });
+                builtins.push(Source {
+                    name: "page metrics".into(),
+                    code: BROWSER_METRICS.into(),
+                });
+                builtins.push(Source {
+                    name: "browser flows".into(),
+                    code: BROWSER_GLUE.into(),
+                });
+            }
+            let builtin_count = builtins.len();
+            for (index, source) in builtins.iter().chain(sources).enumerate() {
                 let wrapped = match index {
-                    0 => source.code.clone(),
+                    _ if index < builtin_count => source.code.clone(),
                     _ => format!(
                         "(function () {{ \"use strict\";\n{}\n;return main; }})()",
                         source.code
@@ -290,7 +345,7 @@ impl Engine {
                 let cache = cached
                     .and_then(|code| code.get(index))
                     .and_then(Option::as_deref);
-                let initializing_flow = index > 0;
+                let initializing_flow = index >= builtin_count;
                 let module_helpers = initializing_flow.then(|| {
                     (
                         flow::global_function(tc, "__flowModuleStart"),
@@ -327,7 +382,7 @@ impl Engine {
                         prelude_id = script.script_id() as usize;
                     }
                     let value = script.run(tc);
-                    if initializing_flow && value.is_some() {
+                    if index > 0 && value.is_some() {
                         tc.perform_microtask_checkpoint();
                     }
                     value
@@ -364,7 +419,7 @@ impl Engine {
                     );
                 }
                 match value {
-                    Some(value) if index > 0 => {
+                    Some(value) if initializing_flow => {
                         let function = v8::Local::<v8::Function>::try_from(value)
                             .map_err(|_| format!("{}: not a script", source.name))?;
                         functions.push(v8::Global::new(tc, function));
@@ -386,6 +441,10 @@ impl Engine {
             prelude: prelude_id,
             isolate,
             flow_poisoned: false,
+            lines: sources.iter().find_map(|s| {
+                bt_plan::typescript::lines::table_of(&s.code)
+                    .map(|(before, table)| (before + 1, table.to_owned()))
+            }),
         })
     }
 }

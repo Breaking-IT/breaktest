@@ -1,19 +1,43 @@
 //! The reporter thread: progress lines, the Studio's ticks and the user counts for the store.
 
+use super::browser_processes;
 use super::*;
 use bt_sink::Users;
 
 use std::collections::BTreeMap;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+/// The browsers of a run, as the resource samples see them.
+pub(super) enum Browsers {
+    /// No browser flow.
+    None,
+    /// `--browser-endpoint`: the browsers run elsewhere and are not measured.
+    External,
+    /// Started by bt: the launchers' process ids.
+    Managed(Vec<u32>),
+}
+
+impl Browsers {
+    /// What a tick says about the browsers' resources, when the run has browsers.
+    fn state(&self) -> Option<&'static str> {
+        match self {
+            Browsers::None => None,
+            Browsers::External => Some("external"),
+            Browsers::Managed(_) => Some("measured"),
+        }
+    }
+}
+
 struct ProcessSampler {
     system: System,
     pids: Vec<Pid>,
     previous: BTreeMap<Pid, (Instant, u64)>,
+    /// The browsers bt started: only then is the system's process table read.
+    browsers: Option<(browser_processes::Tree, browser_processes::System)>,
 }
 
 impl ProcessSampler {
-    fn new() -> Option<Self> {
+    fn new(browsers: &Browsers) -> Option<Self> {
         let mut pids = vec![Pid::from_u32(std::process::id())];
         if let Some(pid) = std::env::var("BT_CONTROLLER_PID")
             .ok()
@@ -25,6 +49,11 @@ impl ProcessSampler {
             system: System::new().ok()?,
             pids,
             previous: BTreeMap::new(),
+            browsers: match browsers {
+                Browsers::Managed(launchers) => browser_processes::system()
+                    .map(|table| (browser_processes::Tree::new(launchers.clone()), table)),
+                _ => None,
+            },
         };
         sampler.sample(|_, _, _| {});
         Some(sampler)
@@ -56,6 +85,15 @@ impl ProcessSampler {
                 }
             }
         }
+        if let Some((tree, table)) = &mut self.browsers
+            && let Some(sample) = tree.sample(table, now)
+        {
+            emit(browser_processes::MEMORY, sample.memory as f64, "bytes");
+            emit("browser_processes", sample.processes as f64, "count");
+            if let Some(cpu) = sample.cpu_percent {
+                emit("browser_cpu_percent", cpu, "%");
+            }
+        }
     }
 }
 
@@ -71,6 +109,7 @@ pub(super) struct Reporter {
     pub(super) range_details: bool,
     pub(super) precision: MetricsPrecision,
     pub(super) run_started: Instant,
+    pub(super) browsers: Browsers,
 }
 
 impl Reporter {
@@ -86,6 +125,7 @@ impl Reporter {
             range_details,
             precision,
             run_started,
+            browsers,
         } = self;
         std::thread::spawn(move || {
             let mut last = crate::metrics::RequestTotals::default();
@@ -130,8 +170,9 @@ impl Reporter {
             // The same accumulated histograms serve live percentiles and the final summary.
             let mut cumulative = SeriesEntries::new();
             let mut sampler = (users_to.is_some() || final_tick)
-                .then(ProcessSampler::new)
+                .then(|| ProcessSampler::new(&browsers))
                 .flatten();
+            let browser_state = browsers.state();
             let logical_cpus = std::thread::available_parallelism().ok().map(usize::from);
             let mut sample_resources = || {
                 let mut values = BTreeMap::new();
@@ -227,9 +268,7 @@ impl Reporter {
                         row
                     })
                     .collect();
-                println!(
-                    "{}",
-                    serde_json::json!({
+                let mut tick = serde_json::json!({
                         "type": "tick",
                         "metricsPrecision": precision,
                         "finished": finished,
@@ -245,8 +284,11 @@ impl Reporter {
                         "requests": progress.requests.load(Ordering::Relaxed),
                         "errors": progress.errors.load(Ordering::Relaxed),
                         "rows": rows,
-                    })
-                );
+                });
+                if let Some(state) = browser_state {
+                    tick["browserResources"] = state.into();
+                }
+                println!("{tick}");
             };
             let text_period = Duration::from_secs(5);
             let mut next_text = progress
@@ -358,5 +400,48 @@ impl Reporter {
             report_users(&progress);
             cumulative
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names one sample emits.
+    fn emitted(sampler: &mut ProcessSampler) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        sampler.sample(|name, _, _| names.push(name));
+        names
+    }
+
+    #[test]
+    fn only_browsers_bt_started_are_measured() {
+        // Without a browser, or with one elsewhere, no process table is read at all.
+        for browsers in [Browsers::None, Browsers::External] {
+            let mut sampler = ProcessSampler::new(&browsers).unwrap();
+            assert!(sampler.browsers.is_none());
+            std::thread::sleep(Duration::from_millis(20));
+            let names = emitted(&mut sampler);
+            assert!(names.contains(&"generator_cpu_percent"), "{names:?}");
+            assert!(
+                !names.iter().any(|n| n.starts_with("browser_")),
+                "{names:?}"
+            );
+        }
+        assert_eq!(Browsers::None.state(), None);
+        assert_eq!(Browsers::External.state(), Some("external"));
+        // A launcher (here: this test process) and its children are.
+        let mut sampler =
+            ProcessSampler::new(&Browsers::Managed(vec![std::process::id()])).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let names = emitted(&mut sampler);
+        for name in [
+            "browser_cpu_percent",
+            browser_processes::MEMORY,
+            "browser_processes",
+        ] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        assert_eq!(Browsers::Managed(Vec::new()).state(), Some("measured"));
     }
 }

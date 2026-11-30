@@ -211,7 +211,18 @@ fn record(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let origin = format!("the HAR recording {source}");
+            let marker = &har["log"]["_breaktest"];
+            let origin = if marker["source"] == "validation" {
+                format!(
+                    "a browser validation of flow {}",
+                    marker["flowName"]
+                        .as_str()
+                        .or(marker["flowId"].as_str())
+                        .unwrap_or("?")
+                )
+            } else {
+                format!("the HAR recording {source}")
+            };
             (har, converted, source, origin)
         }
         Source::Curl { text, dir, name } => (
@@ -483,8 +494,8 @@ mod tests {
     }
 
     #[test]
-    fn a_typescript_config_without_define_project_gets_the_flow_and_a_note() {
-        // Formerly refused; now the flow is added, and what cannot be changed safely is a note.
+    fn a_typescript_config_without_define_project_gets_the_flow() {
+        // The import is what makes it a flow of the project: no test is needed.
         let dir =
             std::env::temp_dir().join(format!("bt-import-har-ts-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -508,10 +519,8 @@ mod tests {
             imported
                 .notes
                 .iter()
-                .any(|n| n.contains("not `defineProject({...})`")
-                    && n.contains(
-                        "recorded: { duration: \"1m\", flows: [{ flow: recorded, loops: 1 }] }"
-                    )),
+                .any(|n| n.contains("added as flow `recorded`")
+                    && n.contains("add it to a test to run it under load")),
             "{:?}",
             imported.notes
         );
