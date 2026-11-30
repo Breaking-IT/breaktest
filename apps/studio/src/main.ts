@@ -22,7 +22,15 @@ function report(problem: unknown) {
   note(`error: ${text}`);
 }
 
-window.addEventListener("error", (event) => report(event.error ?? event.message));
+// The browser reports a ResizeObserver whose callback changed the layout again (Monaco's and the
+// panes' observers do, while resizing) as an error with no `error` object. It is a warning: the
+// remaining notifications arrive on the next frame, so nothing is lost and nothing stops.
+const resizeObserverLoop = /^ResizeObserver loop (completed with undelivered notifications|limit exceeded)/;
+
+window.addEventListener("error", (event) => {
+  if (!event.error && resizeObserverLoop.test(event.message)) return;
+  report(event.error ?? event.message);
+});
 window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
 let app: unknown;
