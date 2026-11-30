@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { getIn, isObject, plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
-import { HTTP_METHODS, RESERVED, camelCase, headerSet, spanOf, typescriptOutline } from "./typescript-plan.ts";
+import { HTTP_METHODS, RESERVED, camelCase, headerSet, nativeCall, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
 /** A step as the form inspector reads it. */
 export type FormModel = {
@@ -33,19 +33,14 @@ const STALE = "The file changed since this form opened. Reload before editing.";
 const source = (text: string) => ts.createSourceFile("flow.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const keyOf = (name: ts.PropertyName): string | null => ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : null;
 
-function callOf(node: ts.Node): ts.CallExpression | undefined {
-  if (ts.isCallExpression(node)) return node;
-  if (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node) || ts.isExpressionStatement(node)) return callOf(node.expression);
-  if (ts.isVariableStatement(node) && node.declarationList.declarations.length === 1) { const init = node.declarationList.declarations[0].initializer; return init ? callOf(init) : undefined; }
-  if (ts.isReturnStatement(node) && node.expression) return callOf(node.expression);
-}
 export function stepCall(root: ts.SourceFile, node: OutlineNode): { call: ts.CallExpression; method: string } | null {
   const { start, end } = spanOf(node);
   let found: ts.Node | undefined;
   const visit = (n: ts.Node) => { if (!found && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
   visit(root);
-  const call = found && callOf(found);
-  return call && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText(root) === "vu" ? { call, method: call.expression.name.text } : null;
+  // Through the code around the call (`const r = (await vu.get(…)).text()`): a form edits only its arguments.
+  const native = found && nativeCall(found, root);
+  return native ? { call: native.call, method: native.method } : null;
 }
 
 /** A form value is the text of a template literal as the user reads it: `${expression}` is code

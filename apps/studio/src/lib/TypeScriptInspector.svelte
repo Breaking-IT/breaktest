@@ -12,7 +12,7 @@
   import { udpFields, editUdpField, socketHeaders, editSocketHeaders, type UdpField, type Mode } from "./udp-form";
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
-  import { controlFields, editControlField } from "./typescript-plan";
+  import { controlFields, editControlField, wrapperCode } from "./typescript-plan";
   import { applyForm, inheritedHeaders, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
   import { fieldVariables, inputCompletions } from "./input-complete";
   import { getIn, type Json } from "./form-value";
@@ -132,6 +132,8 @@
     } catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
   const controls=$derived(current && node ? controlFields(text,node):[]);
+  /** The code a native call is written in (`const request = (await vu.udpReceive(…)).text();`): the forms leave it as it is. */
+  const wrapped = $derived.by(() => { try { return node && current && !node.disabled ? wrapperCode(text, node) : null; } catch { return null; } });
   const controllerTitles: Record<string,string> = {background:"Background task", retry:"Retry", repeat:"Loop", custom:"Custom sampler", if:"If condition", transaction:"Transaction"};
   const labels: Record<string,string> = {key:"Task key", ifRunning:"When already running", onIterationEnd:"At iteration end", onTestEnd:"At test end", onError:"On failure", times:"Additional attempts", wait:"Delay between attempts", backoff:"Backoff multiplier", report:"Attempts to record"};
   const choiceLabels: Record<string,string> = {skip:"Skip", restart:"Restart", wait:"Wait", stop:"Stop", cancel:"Cancel", keep:"Keep running", continue:"Continue", endIteration:"End iteration", endIterationNow:"End iteration immediately", all:"All attempts", last:"Final attempt"};
@@ -229,6 +231,10 @@
   function revealCode() { showCode = true; requestAnimationFrame(() => codeBox?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }
 </script>
 
+{#snippet wrapperNote()}
+  {#if wrapped}<p class="wrapped dim" title="The form changes only the call's options; the code around the call stays as written.">In code: <code>{wrapped}</code></p>{/if}
+{/snippet}
+
 {#snippet socketFields(items: UdpField[])}
   <div class="field-grid" class:rows={connectForm}>
     {#each items as field (field.key)}
@@ -254,6 +260,7 @@
   {:else if isSocket}
     <div class="controller pad" class:connection={connectForm} use:inputCompletions={variables}>
       <header><h3>{isStreamKind(node.kind) ? streamLabels[node.kind] : node.kind === "wsMatch" ? "WebSocket Match" : node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
+      {@render wrapperNote()}
       {#key key}
         {#if connectForm}
           <div class="socket-tabs" role="tablist" aria-label="Connection settings">
@@ -296,6 +303,7 @@
   {:else if controls.length}
     <div class="controller pad">
       <header><h3>{controllerTitles[node.kind] ?? node.label}</h3></header>
+      {@render wrapperNote()}
       {#each sections as section}
         <fieldset>
           {#if section.title}<legend>{section.title}</legend>{/if}
@@ -316,6 +324,7 @@
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
+    {#if wrapped}<div class="pad wrapped-pad">{@render wrapperNote()}</div>{/if}
     <div class="form"><Inspector {browserUse} computed={shown.model.computed} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
@@ -356,6 +365,9 @@
   .field-grid input, .field-grid :global(.dropdown) { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
   .field-grid .wide { grid-column: 1 / -1; }
   @container (max-width: 400px) { .field-grid { grid-template-columns: minmax(0, 1fr); } }
+  .wrapped { font-size: 12px; margin: -4px 0 14px; overflow-wrap: anywhere; }
+  .wrapped code { font-family: var(--mono); color: var(--text); }
+  .wrapped-pad { padding-bottom: 0; }
   .kind { text-transform: uppercase; font-size: 11px; color: var(--dim); }
   .title { font-weight: 600; overflow-wrap: anywhere; }
   .dim { color: var(--dim); }
