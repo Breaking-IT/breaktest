@@ -253,12 +253,14 @@ impl<'p> User<'p> {
         tokio::time::sleep(duration).await;
     }
 
-    pub(super) async fn next_websocket_match(
+    pub(super) async fn next_socket_match(
         &self,
         id: &str,
         generation: u64,
         handler: usize,
-    ) -> std::io::Result<Option<bytes::Bytes>> {
+        protocol: crate::script::MatchProtocol,
+    ) -> std::io::Result<Option<crate::script::NativeResponse>> {
+        use crate::script::{Extracted, MatchProtocol, NativeResponse};
         let Ok(branch) = BRANCH.try_with(Rc::clone) else {
             return Ok(None);
         };
@@ -268,8 +270,40 @@ impl<'p> User<'p> {
         if branch.stop.get() || self.run_stopped() {
             return Ok(None);
         }
+        let next = async {
+            let mut extracted = std::collections::HashMap::new();
+            let body = match protocol {
+                MatchProtocol::WebSocket => {
+                    self.websockets.next_match(id, generation, handler).await?
+                }
+                MatchProtocol::Udp => self.udp.next_match(id, generation, handler).await?,
+                MatchProtocol::Sse => {
+                    self.sse
+                        .next_match(id, generation, handler)
+                        .await?
+                        .map(|event| {
+                            extracted.insert("eventName".into(), Extracted::Text(event.name));
+                            extracted.insert("eventId".into(), Extracted::Text(event.id));
+                            bytes::Bytes::from(event.data)
+                        })
+                }
+            };
+            Ok(body.map(|body| NativeResponse {
+                request: None,
+                body_unavailable: None,
+                ok: true,
+                status: 200,
+                latency: 0.0,
+                duration: 0.0,
+                size: body.len() as u64,
+                headers: Default::default(),
+                body: Some(body),
+                read_once: false,
+                extracted,
+            }))
+        };
         tokio::select! {
-            message = self.websockets.next_match(id, generation, handler) => message,
+            message = next => message,
             _ = &mut interrupt => Ok(None),
             _ = async {
                 match self.run_stop {

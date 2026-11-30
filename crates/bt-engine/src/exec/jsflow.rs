@@ -691,7 +691,8 @@ impl<'p> User<'p> {
                             (resolver, Settle::Undefined, None)
                         }));
                     }
-                    Op::WebSocketMatch {
+                    Op::SocketMatch {
+                        protocol,
                         resolver,
                         socket_id,
                         generation,
@@ -701,34 +702,19 @@ impl<'p> User<'p> {
                         let ops = &ops;
                         waiting.push(Box::pin(async move {
                             let value = match self
-                                .next_websocket_match(&socket_id, generation, handler)
+                                .next_socket_match(&socket_id, generation, handler, protocol)
                                 .await
                             {
-                                Ok(Some(body)) => {
-                                    let response = NativeResponse {
-                                        request: None,
-                                        ok: true,
-                                        status: 200,
-                                        size: body.len() as u64,
-                                        latency: 0.0,
-                                        duration: 0.0,
-                                        headers: Default::default(),
-                                        body: Some(body),
-                                        body_unavailable: None,
-                                        read_once: false,
-                                        extracted: Default::default(),
-                                    };
-                                    engine
-                                        .borrow_mut()
-                                        .flow_response(
-                                            response,
-                                            None,
-                                            &self.script_call(),
-                                            ops,
-                                            &mut Vec::new(),
-                                        )
-                                        .unwrap_or_else(Settle::Reject)
-                                }
+                                Ok(Some(response)) => engine
+                                    .borrow_mut()
+                                    .flow_response(
+                                        response,
+                                        None,
+                                        &self.script_call(),
+                                        ops,
+                                        &mut Vec::new(),
+                                    )
+                                    .unwrap_or_else(Settle::Reject),
                                 Ok(None) => Settle::Undefined,
                                 Err(error) => Settle::Reject(error.to_string()),
                             };

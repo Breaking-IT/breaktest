@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { streamLabels } from "./stream-steps";
+  import { isMatchKind, matchKindFor, matchLabels, streamLabels } from "./stream-steps";
   // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
   // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
   // rows (outline-nav.ts), Delete removes the element under it.
@@ -73,7 +73,7 @@
   const removable = (node: OutlineNode | null) => !!node && (diskEntry(node) ? !!node.file && node.file !== manifestFile : node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length))));
   function add(kind: string) {
     if (menu) {
-      if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
+      if (menu.node && (isMatchKind(kind) || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
       onAdd(menu.node, kind, "inside");
     }
     menu = null;
@@ -440,10 +440,11 @@
     {#if markedNodes.length}<button class="danger" disabled={!current && !markedNodes.every(diskEntry)} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current && !diskEntry(menu.node)} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "folder" ? "Delete directory…" : menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
-    {#if menu.node?.kind === "wsConnect" && !menu.node.disabled}
-      <button disabled={!current} onclick={() => add("wsMatch")}>Add WebSocket Match</button>
+    {#if menu.node && !menu.node.disabled}
+      {@const kind = matchKindFor(menu.node.kind)}
+      {#if kind}<button disabled={!current} onclick={() => add(kind)}>Add {matchLabels[kind]}</button>{/if}
     {/if}
-    {#if menu.node?.kind === "wsMatch" && !menu.node.disabled}
+    {#if menu.node && isMatchKind(menu.node.kind) && !menu.node.disabled}
       <button disabled={!current} onclick={() => add("code")}>Add TypeScript code</button>
     {/if}
     {#if canInsert(menu.node)}

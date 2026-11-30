@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addTypeScriptStep, typescriptOutline } from "../src/lib/typescript-plan.ts";
+import { addTypeScriptStep, duplicateTypeScriptStep, moveTypeScriptStep, typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { editUdpField, udpFields, socketHeaders, editSocketHeaders, type Mode } from "../src/lib/udp-form.ts";
 
 const flow = (method: string, options: string) => `export default flow({}, async vu => {
@@ -22,7 +22,7 @@ test("the DNS sampler exposes all send settings and preserves computed fields wh
     payload: buildAQuery(domain, id),
   }`);
   const f = form(src);
-  assert.deepEqual(f.fields.map(f => f.key).sort(), ["bindAddress","bindPort","closeSocket","host","match","name","payload","port","response","socketId","timeout","waitForResponse"]);
+  assert.deepEqual(f.fields.map(f => f.key).sort(), ["bindAddress","bindPort","closeSocket","host","match","name","payload","port","report","response","socketId","timeout","waitForResponse"]);
   for (const key of ["host", "port", "payload"]) assert.equal(f.field(key).mode, "expression");
   const edited = f.set("port", "number", "5353");
   assert.equal(edited, src.replace("Number(vu.vars.dnsPort || 53)", "5353"));
@@ -40,7 +40,7 @@ test("the DNS sampler exposes all send settings and preserves computed fields wh
 
 test("receiver supports binary and text matching, timeout failure, and reset", () => {
   let src = flow("udpReceive", "{socketId: 'dns'}");
-  assert.deepEqual(form(src).fields.map(f=>f.key).sort(), ["closeSocket","failOnTimeout","match","name","response","socketId","timeout"]);
+  assert.deepEqual(form(src).fields.map(f=>f.key).sort(), ["closeSocket","failOnTimeout","match","name","report","response","socketId","timeout"]);
   for (const [mode, input, expected] of [
     ["hex", "00 fF", "00 ff"], ["text", 'line 1\n"line 2"', 'line 1\n"line 2"'], ["expression", "packet.subarray(0, 2)", "packet.subarray(0, 2)"],
   ] as const) {
@@ -48,6 +48,8 @@ test("receiver supports binary and text matching, timeout failure, and reset", (
     assert.equal(form(src).field("match").mode, mode);
     assert.equal(form(src).field("match").input, expected);
   }
+  src = form(src).set("report", "text", "never");
+  assert.equal(form(src).field("report").input, "never");
   src = form(src).set("response", "text", "discard");
   assert.equal(form(src).field("response").input, "discard");
   src = form(src).set("failOnTimeout", "boolean", "true");
@@ -141,22 +143,71 @@ test("WebSocket headers preserve computed values while editing, renaming, and re
   }
 });
 
-test("WebSocket Connect takes Match handlers with editable patterns and nested samplers", () => {
-  let text = flow("wsConnect", '{ socketId: "socket", url: "ws://localhost" /* keep */ }');
-  const connect = () => typescriptOutline(text).outline[0].children[0];
-  text = addTypeScriptStep(text, text, connect(), "wsMatch", "inside").text;
-  assert.match(text, /\/\* keep \*\//);
-  const handler = () => connect().children[0];
-  assert.equal(handler().kind, "wsMatch");
-  const match = udpFields(text, handler()).find(field => field.key === "match")!;
-  assert.equal(match.mode, "exact");
-  text = editUdpField(text, handler(), match, "regex", "^order/");
-  text = addTypeScriptStep(text, text, handler(), "wsSend", "inside").text;
-  assert.equal(handler().children[0].kind, "wsSend");
-  text = addTypeScriptStep(text, text, handler(), "code", "inside").text;
-  assert.equal(handler().children[1].kind, "code");
-  text = addTypeScriptStep(text, text, connect(), "wsMatch", "inside").text;
-  assert.equal(connect().children.length, 2);
-  assert.equal(udpFields(text, handler()).find(field => field.key === "match")?.input, "^order/");
-  assert.deepEqual(typescriptOutline(text).diagnostics, []);
+for (const [method, kind, options, mode, pattern] of [
+  ["wsConnect", "wsMatch", 'socketId: "socket", url: "ws://localhost"', "regex", "^order/"],
+  ["udpSend", "udpMatch", 'socketId: "socket", host: "localhost", port: 9000, payload: "ping"', "hex", "ff 00"],
+  ["sseConnect", "sseMatch", 'socketId: "socket", url: "http://localhost/events"', "eventId", "receipt"],
+] as const) {
+  test(`${method} takes ${kind} handlers with editable patterns and nested samplers`, () => {
+    let text = flow(method, `{ ${options} /* keep */ }`);
+    const connect = () => typescriptOutline(text).outline[0].children[0];
+    text = addTypeScriptStep(text, text, connect(), kind, "inside").text;
+    assert.ok(text.includes("/* keep */"));
+    const handler = () => connect().children[0];
+    assert.equal(handler().kind, kind);
+    const matchField = () => udpFields(text, handler()).find(field => field.key === "match")!;
+    assert.equal(matchField().mode, kind === "sseMatch" ? "eventName" : "exact");
+    text = editUdpField(text, handler(), matchField(), mode, pattern);
+    text = addTypeScriptStep(text, text, handler(), "wsSend", "inside").text;
+    assert.equal(handler().children[0].kind, "wsSend");
+    text = addTypeScriptStep(text, text, handler(), "code", "inside").text;
+    assert.equal(handler().children[1].kind, "code");
+    text = addTypeScriptStep(text, text, connect(), kind, "inside").text;
+    assert.equal(connect().children.length, 2);
+    assert.equal(matchField().input, pattern);
+    assert.equal(matchField().mode, mode);
+    text = duplicateTypeScriptStep(text, text, handler()).text;
+    const duplicate = connect().children[1];
+    assert.equal(duplicate.kind, kind);
+    assert.deepEqual(duplicate.children.map(step => step.kind), ["wsSend", "code"]);
+    assert.equal(udpFields(text, duplicate).find(field => field.key === "match")?.input, pattern);
+    assert.deepEqual(typescriptOutline(text).diagnostics, []);
+  });
+}
+
+test("a UDP Match needs a named socket", () => {
+  const anonymous = flow("udpSend", '{ host: "localhost", port: 9000, payload: "ping" }');
+  const target = typescriptOutline(anonymous).outline[0].children[0];
+  assert.throws(() => addTypeScriptStep(anonymous, anonymous, target, "udpMatch", "inside"), /socket ID/);
+});
+
+test("SSE Match preserves a compound event filter when editing a handler", () => {
+  const filter = '{eventName: "update", regex: "^order/"}';
+  const src = flow("sseConnect", `{socketId: "feed", url: addr, on: [{match: ${filter}, handle: receive}]}`);
+  const handler = typescriptOutline(src).outline[0].children[0].children[0];
+  const fields = udpFields(src, handler);
+  assert.equal(fields.find(field => field.key === "match")?.mode, "expression");
+  const text = editUdpField(src, handler, fields.find(field => field.key === "name")!, "text", "Orders");
+  assert.ok(text.includes(filter));
+  assert.ok(text.includes("handle: receive"));
+});
+
+test("UDP and SSE handlers can be reordered within their own protocol", () => {
+  const handlers = `on: [
+    { name: "First", match: "one", handle: async () => {} },
+    { name: "Second", match: "two", handle: async () => {} },
+  ]`;
+  const src = `export default flow({}, async vu => {
+    await vu.udpSend({ socketId: "udp", payload: "ping", ${handlers} });
+    await vu.sseConnect({ socketId: "sse", url: endpoint, ${handlers} });
+  });`;
+  const [udp, sse] = typescriptOutline(src).outline[0].children;
+  for (const [index, sampler] of [udp, sse].entries()) {
+    const [first, second] = sampler.children;
+    const moved = moveTypeScriptStep(src, src, second, first, "before");
+    const result = typescriptOutline(moved.text);
+    assert.deepEqual(result.diagnostics, []);
+    assert.deepEqual(result.outline[0].children[index].children.map(handler => handler.label), ["Second", "First"]);
+  }
+  assert.throws(() => moveTypeScriptStep(src, src, udp.children[0], sse.children[0], "before"), /same protocol/);
 });

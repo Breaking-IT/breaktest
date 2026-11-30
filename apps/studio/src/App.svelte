@@ -13,6 +13,7 @@
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newSingleFileProject } from "./lib/new-project";
   import { starterLeftovers } from "./lib/starter-leftovers";
+  import { isMatchKind, matchLabels } from "./lib/stream-steps";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
@@ -1954,9 +1955,9 @@
     return queued(async () => {
       try {
         await editIn(target.file ?? "", target);
-        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && kind !== "wsMatch" && !tsContainer(target) ? "after" : placement);
+        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && !isMatchKind(kind) && !tsContainer(target) ? "after" : placement);
         await showStep(added,target,added.kind);
-        message = `Added ${kind === "wsMatch" ? "WebSocket Match" : kind === "think" ? "pause" : kind}`;
+        message = `Added ${isMatchKind(kind) ? matchLabels[kind] : kind === "think" ? "pause" : kind}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }

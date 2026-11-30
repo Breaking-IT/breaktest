@@ -4,12 +4,14 @@ use crate::script::SocketOperation;
 use crate::script::{FlatHeaders, NativeResponse};
 use crate::udp::Transfer;
 use crate::websocket::Action;
+use bt_plan::model::ReportPolicy;
 use std::borrow::Cow;
 
 struct SocketSample<'a, 'p> {
     user: &'a User<'p>,
     name: &'a str,
     protocol: &'static str,
+    report: ReportPolicy,
     payload: Option<&'a [u8]>,
     url: Option<&'a str>,
     id: Option<&'a str>,
@@ -42,6 +44,11 @@ impl SocketSample<'_, '_> {
             }
             tx.sent.set(tx.sent.get() + sent);
             tx.received.set(tx.received.get() + received);
+        }
+        if self.report == ReportPolicy::Never
+            || (self.report == ReportPolicy::OnError && error.is_none())
+        {
+            return;
         }
         let mut recorder = self.user.recorder.borrow_mut();
         let inspect = self.user.verbose && recorder.json;
@@ -107,7 +114,9 @@ impl Drop for SocketSample<'_, '_> {
             return;
         }
         if self.user.ending.get() || self.user.run_stopped() {
-            self.user.recorder.borrow_mut().interrupted += 1;
+            if self.report != ReportPolicy::Never {
+                self.user.recorder.borrow_mut().interrupted += 1;
+            }
         } else {
             self.record(
                 self.started.elapsed(),
@@ -177,7 +186,11 @@ impl User<'_> {
                     },
                 ),
             };
-        if inspect {
+        let report = match op {
+            SocketOperation::Udp(u) => u.report,
+            _ => ReportPolicy::Always,
+        };
+        if inspect && report == ReportPolicy::Always {
             println!(
                 "{}",
                 serde_json::json!({"type": "requestStart", "name": name})
@@ -185,6 +198,7 @@ impl User<'_> {
         }
         let mut sample = SocketSample {
             user: self,
+            report,
             protocol,
             name,
             payload,

@@ -68,19 +68,26 @@ pub(in crate::script) fn ws_callback(
     }
 }
 
-pub(in crate::script) fn ws_match_callback(
+pub(in crate::script) fn socket_match_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
     let Some(ops) = ops(scope) else {
-        return host::throw(scope, "WebSocket Match requires an active flow");
+        return host::throw(scope, "Socket Match requires an active flow");
+    };
+    let protocol = match host::arg(scope, &args, 3).as_str() {
+        "WebSocket" => MatchProtocol::WebSocket,
+        "UDP" => MatchProtocol::Udp,
+        "SSE" => MatchProtocol::Sse,
+        _ => return host::throw_type(scope, "unknown socket match protocol"),
     };
     let socket_id = host::arg(scope, &args, 0);
     let generation = args.get(1).integer_value(scope).unwrap_or(0) as u64;
     let handler = args.get(2).uint32_value(scope).unwrap_or(u32::MAX) as usize;
     if let Some(resolver) = promise(scope, &mut rv, ops, -1, -1) {
-        ops.ops.borrow_mut().push(Op::WebSocketMatch {
+        ops.ops.borrow_mut().push(Op::SocketMatch {
+            protocol,
             resolver,
             socket_id,
             generation,
