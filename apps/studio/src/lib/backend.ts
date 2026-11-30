@@ -12,6 +12,7 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
+import { createIn, renameIn, renamedPath } from "./file-actions.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
@@ -324,6 +325,12 @@ export interface Backend {
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
   deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
+  /** Creates the empty file `name` in `folder` (relative to the project folder `root`, empty
+   * for the project folder) and answers its path relative to `root`. A taken name is refused. */
+  createFile(root: string, folder: string, name: string): Promise<string>;
+  /** Renames the file or folder `from` (relative to `root`) to `name` in its folder and answers
+   * the new path relative to `root`. A taken name, and `manifest` or a folder holding it, are refused. */
+  renameEntry(root: string, from: string, name: string, manifest: string): Promise<string>;
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
@@ -456,6 +463,17 @@ async function tauriBackend(): Promise<Transport> {
       await invoke("delete_file", { path, entry });
       revisions.delete(path);
       if (entry?.directory) for (const file of revisions.keys()) if (file.startsWith(path + "/")) revisions.delete(file);
+    },
+    createFile: (root, folder, name) => invoke("create_project_file", { root, folder, name }),
+    renameEntry: async (root, from, name, manifest) => {
+      const to = await invoke<string>("rename_project_entry", { root, from, name, manifest });
+      // A save to the new path still refuses to write over changes made on disk meanwhile.
+      const source = `${root}/${from}`, target = `${root}/${to}`;
+      for (const [file, text] of [...revisions]) {
+        const moved = renamedPath(file, source, target);
+        if (moved) { revisions.delete(file); revisions.set(moved, text); }
+      }
+      return to;
     },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
@@ -747,6 +765,8 @@ function previewBackend(): Transport {
         for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file);
       } else files.delete(path);
     },
+    createFile: async (root, folder, name) => createIn(files, root, folder, name),
+    renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false) => {
