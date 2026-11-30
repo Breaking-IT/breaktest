@@ -170,7 +170,7 @@ globalThis.__btCapture = (() => {
         RedirectContainsCredentials: "a redirect's URL contains credentials",
         InsecurePrivateNetwork: "a public page may not request a private network address over plain HTTP",
         UnexpectedPrivateNetworkAccess: "the request reached a private network address it did not expect",
-        LocalNetworkAccessPermissionDenied: "the page may not reach the local network",
+        LocalNetworkAccessPermissionDenied: "the page may not reach the local network; grant it with context permissions ['local-network-access']",
     };
     const BLOCKED = {
         csp: "the page's Content-Security-Policy", "mixed-content": "an http request from an https page",
