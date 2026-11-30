@@ -3533,7 +3533,15 @@ fn a_browser_validation_saved_as_an_http_flow_sends_what_the_browser_sent() {
 
     // The HTTP flow, which needs no test of its own, sends what the browser sent, the
     // secret included.
-    let output = validate(&plan, &["--flow", "flows/main-http.ts#mainHttp", "--secret", &binding]);
+    let output = validate(
+        &plan,
+        &[
+            "--flow",
+            "flows/main-http.ts#mainHttp",
+            "--secret",
+            &binding,
+        ],
+    );
     assert!(output.status.success(), "{}", describe(&output));
     let requests = site.take_requests();
     let login = requests
