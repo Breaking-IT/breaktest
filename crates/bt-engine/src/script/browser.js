@@ -436,6 +436,12 @@
         // In this order: no request is seen before the main frame is known.
         ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
         await cdp.send("Network.enable", {...buffers(flags), maxPostDataSize: 65536});
+        // A validation also keeps the bodies in the browser process. The renderer's copy holds
+        // only what the page read, and goes when the page navigates; Chromium falls back to its
+        // cache, which has nothing of a `no-store` response. So a response the page never read
+        // or that finished just before a navigation would show no body. A Chromium without the
+        // command shows what the renderer kept, as before.
+        if (flags & INSPECT) await cdp.send("Network.configureDurableMessages", buffers(flags)).catch(() => {});
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);

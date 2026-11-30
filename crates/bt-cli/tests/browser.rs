@@ -3933,3 +3933,74 @@ fn a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent() {
     sent.sort();
     assert_eq!(sent, ["sid=abc", "theme=dark"], "{flow}");
 }
+
+#[test]
+fn a_response_the_page_never_read_or_left_behind_keeps_its_body() {
+    if !browser_installed("a_response_the_page_never_read_or_left_behind_keeps_its_body") {
+        return;
+    }
+    let no_store = "no-cache, no-store, max-age=0, must-revalidate";
+    let site = HttpServer::start(move |request| {
+        let json = |s: &str| {
+            Response::ok(s.to_owned())
+                .header("Content-Type", "application/json")
+                .header("Cache-Control", no_store)
+        };
+        match request.target.as_str() {
+            // Neither response is read: the browser has no copy in its cache either.
+            "/unread" => html("<script>fetch('/schema');fetch('/plain')</script>"),
+            "/schema" => Response::ok(SCHEMA_BR)
+                .header("Content-Type", "application/json")
+                .header("Content-Encoding", "br")
+                .header("Cache-Control", no_store),
+            "/plain" => json("{\"plain\":1}"),
+            // A response the page navigates away right after.
+            "/leave" => {
+                html("<script>fetch('/last').then(() => location.href = '/landed')</script>")
+            }
+            "/last" => json("{\"last\":1}"),
+            _ => html("<p>landed</p>"),
+        }
+    });
+    let dir = TestDir::new("browser-unread-bodies");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Unread', async () => { await page.goto('/unread'); await page.waitForTimeout(1000); });
+  await vu.transaction('Leave', async () => { await page.goto('/leave'); await page.waitForURL('**/landed'); await page.waitForTimeout(500); });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let body = |name: &str| {
+        let sample = events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)));
+        assert!(
+            sample["responseBodyUnavailable"].is_null(),
+            "{name}: {sample:#}"
+        );
+        sample["responseBody"].clone()
+    };
+    // Brotli, decoded as the page would have.
+    assert_eq!(
+        body("GET /schema"),
+        "{\"schema\":\"default\",\"fields\":[\"a\",\"b\"]}"
+    );
+    assert_eq!(body("GET /plain"), "{\"plain\":1}");
+    assert_eq!(body("GET /last"), "{\"last\":1}");
+    assert!(
+        body("GET /leave")
+            .as_str()
+            .unwrap()
+            .contains("location.href")
+    );
+}
+
+/// `{"schema":"default","fields":["a","b"]}`, brotli-compressed.
+const SCHEMA_BR: &[u8] = &[
+    27, 38, 0, 248, 29, 9, 118, 236, 132, 27, 199, 224, 78, 45, 178, 181, 215, 183, 194, 196, 82,
+    135, 165, 11, 54, 224, 68, 36, 44, 217, 238, 7, 58, 216, 68, 24, 204, 19, 84, 234, 4, 235, 3,
+];

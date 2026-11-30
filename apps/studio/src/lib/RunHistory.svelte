@@ -59,6 +59,16 @@
     return entry?.plan === plan ? entry : null;
   }
 
+  // A click anywhere on a row acts as its name button (which opens the run, or picks it for a
+  // comparison), except on the row's own controls. A handler rather than a stretched ::after on
+  // the name: older WebKit (the macOS app's web view) does not make a positioned <tr> the
+  // containing block, so the last row's overlay covered the whole page.
+  function rowClick(event: MouseEvent) {
+    if ((event.target as Element).closest("button, input, a, label, select, textarea")) return;
+    if (window.getSelection()?.toString()) return;
+    (event.currentTarget as HTMLElement).querySelector<HTMLButtonElement>("button.name")?.click();
+  }
+
   function openRun(run: RunRecord) {
     window.history.pushState({ ...window.history.state, studioResult: { plan, id: run.id } }, "");
     selected = run;
@@ -241,7 +251,8 @@
         </p>
       {/if}
       {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th aria-label="Selection">{#if !comparing}<input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/>{/if}</th><th>Run</th><th>Status</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th>{#if !comparing}<th aria-label="Actions"></th>{/if}</tr></thead>
-        <tbody>{#each filtered as run (run.id)}<tr class:baseline={comparing && testA?.id === run.id}>
+        <tbody>{#each filtered as run (run.id)}<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the name button is the keyboard way) -->
+        <tr class:baseline={comparing && testA?.id === run.id} onclick={rowClick}>
           <td>{#if comparing}{#if testA?.id === run.id}<strong>A</strong>{/if}{:else}<input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/>{/if}</td>
           <th>{#if comparing}<button class="name pick" aria-label={`Select ${run.name} as Test ${testA ? "B" : "A"}`} disabled={!comparable(run) || run.id === testA?.id} onclick={()=>chooseForComparison(run)}>{run.name}</button>{:else}<button class="name" onclick={()=>openRun(run)}>{run.name}</button>{/if}{#if run.description}<small>{run.description}</small>{/if}</th>
           <td><ResultStatus scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} /></td>
@@ -276,11 +287,9 @@
   .scroll { overflow-x:auto } table { border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums }
   th,td { text-align:right;padding:10px;border-bottom:1px solid var(--line);white-space:nowrap }
   th:first-child {text-align:left} thead th,small {color:var(--dim)} small {display:block;white-space:normal;font-weight:normal}
-  .runs tbody tr {position:relative}
+  .runs tbody tr {cursor:pointer}
+  .runs tbody tr:has(.name:disabled) {cursor:default}
   .runs tbody tr:hover {background:var(--bg)}
-  .runs .name::after {content:"";position:absolute;inset:0;cursor:pointer}
-  .runs tbody td :global(button), .runs tbody input {position:relative;z-index:1}
   .runs th:nth-child(3),.runs td:nth-child(3) {text-align:center}
-  .pick::after {z-index:2}.pick:disabled::after {cursor:default}
   .name {border:none;color:var(--accent);background:none;padding:0}
 </style>
