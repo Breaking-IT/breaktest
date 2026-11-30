@@ -272,9 +272,9 @@ pub(in crate::script) fn browser_metrics_callback(
     ops.ops.borrow_mut().push(Op::BrowserMetrics { records });
 }
 
-/// `__browserSocket(index, json)`: a validation's WebSocket event of the page, `{ type:
-/// "webSocketFrame" | "webSocketClosed", requestId, epochMs, … }`, of transaction `index` (-1
-/// for none).
+/// `__browserSocket(index, json)`: a validation's WebSocket or event stream event of the page,
+/// `{ type: "webSocketFrame" | "webSocketClosed" | "serverSentEvent", requestId, epochMs, … }`,
+/// of transaction `index` (-1 for none).
 pub(in crate::script) fn browser_socket_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,

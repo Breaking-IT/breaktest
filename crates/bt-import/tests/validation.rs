@@ -1021,6 +1021,276 @@ export default defineProject({
     bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
+fn received(id: &str, start: f64, name: &str, event_id: &str, data: &str, more: Value) -> Value {
+    merged(
+        json!({"type": "serverSentEvent", "requestId": id, "eventName": name, "eventId": event_id, "data": data, "size": data.len(), "startMs": start, "flowId": "shop", "flowName": "Shop"}),
+        more,
+    )
+}
+
+/// A page with two event streams, an EventSource's and a fetch's, whose records ended at their
+/// response, and the events they received after, across two transactions.
+fn stream_events() -> Vec<Value> {
+    let t1 = inside("t1", "Open", 0.0);
+    let t2 = inside("t2", "Watch", 1000.0);
+    let stream = |kind: &str, id: &str| {
+        json!({
+            "resourceType": kind, "requestId": id,
+            "requestHeaders": "GET http://shop.test/events\nAccept: text/event-stream",
+            "responseHeaders": "HTTP/1.1 200 OK\nContent-Type: text/event-stream; charset=utf-8\nCache-Control: no-cache",
+            "responseBody": null,
+            "responseBodyUnavailable": "an event stream: its body is its server-sent events, shown as they arrived"})
+    };
+    vec![
+        json!({"type": "inputs", "source": "secret", "name": "password", "value": SECRET, "startMs": 1.0, "flowId": "shop", "flowName": "Shop"}),
+        request(
+            "GET",
+            "http://shop.test/",
+            0.0,
+            40.0,
+            merged(
+                t1.clone(),
+                json!({"resourceType": "document", "responseHeaders": "HTTP/1.1 200 OK\nContent-Type: text/html", "responseBody": "<html></html>"}),
+            ),
+        ),
+        request(
+            "GET",
+            "http://shop.test/events",
+            50.0,
+            55.0,
+            merged(t1.clone(), stream("eventsource", "p1:es")),
+        ),
+        request(
+            "POST",
+            "http://shop.test/feed",
+            60.0,
+            64.0,
+            merged(t1.clone(), stream("fetch", "p1:feed")),
+        ),
+        received(
+            "p1:es",
+            70.0,
+            "price",
+            "1",
+            "10",
+            json!({"transactionId": "t1"}),
+        ),
+        received(
+            "p1:feed",
+            80.0,
+            "message",
+            "",
+            &format!("token {SECRET}"),
+            json!({"transactionId": "t1"}),
+        ),
+        transaction("t1", "Open", 0.0, 200.0, None),
+        request(
+            "GET",
+            "http://shop.test/api/watch",
+            1000.0,
+            1020.0,
+            t2.clone(),
+        ),
+        received(
+            "p1:es",
+            1100.0,
+            "price",
+            "2",
+            "11 €\nsecond line",
+            json!({"transactionId": "t2", "truncated": true}),
+        ),
+        json!({"type": "serverSentEvent", "requestId": "p1:es", "dropped": true, "startMs": 1150.0, "transactionId": "t2", "flowId": "shop", "flowName": "Shop"}),
+        transaction("t2", "Watch", 1000.0, 300.0, None),
+    ]
+}
+
+#[test]
+fn event_streams_and_their_events_become_sse_steps() {
+    let root = validation::har(&stream_events(), None).unwrap();
+    assert!(!root.to_string().contains(SECRET), "{root:#}");
+    let entries = root["log"]["entries"].as_array().unwrap();
+    let entry = |path: &str| {
+        entries
+            .iter()
+            .find(|e| e["request"]["url"].as_str().unwrap().ends_with(path))
+            .unwrap()
+    };
+    let source = entry("/events");
+    assert_eq!(source["_resourceType"], "eventsource");
+    assert_eq!(
+        source["response"]["content"]["mimeType"],
+        "text/event-stream; charset=utf-8"
+    );
+    let events = source["_serverSentEvents"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| (
+                e["event"].as_str().unwrap(),
+                e["id"].as_str().unwrap(),
+                e["data"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("price", "1", "10"), ("price", "2", "11 €\nsecond line")]
+    );
+    // In epoch seconds, on the clock of the entries.
+    let started = |e: &Value| e["startedDateTime"].as_str().unwrap().to_owned();
+    assert!(started(source).ends_with(".050Z"), "{}", started(source));
+    let first = events[0]["time"].as_f64().unwrap();
+    assert!(
+        ((first - events[1]["time"].as_f64().unwrap()).abs() - 1.03).abs() < 1e-6,
+        "{events:#?}"
+    );
+    assert_eq!(source["_serverSentEventsTruncated"], true);
+    let feed = entry("/feed");
+    assert_eq!(feed["_resourceType"], "fetch");
+    assert_eq!(
+        feed["_serverSentEvents"][0]["data"],
+        format!("token {}raw__", token(&root))
+    );
+    assert!(feed.get("_serverSentEventsTruncated").is_none());
+    assert!(entry("/api/watch").get("_serverSentEvents").is_none());
+
+    // The import connects to each stream and waits for its events by name, each in the
+    // transaction it arrived in.
+    let converted = har::convert(&har::from_root(&root).unwrap(), &options());
+    let plan = converted.plan.to_string();
+    assert_eq!(plan.matches("vu.sseConnect(").count(), 2, "{plan}");
+    assert_eq!(plan.matches("vu.sseReceive(").count(), 3, "{plan}");
+    let steps = transactions(&converted.plan);
+    // The streams close after the last transaction.
+    let names: Vec<&str> = steps.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["Open", "Watch"]);
+    let (open, watch) = (steps[0].to_string(), steps[1].to_string());
+    assert_eq!(open.matches("vu.sseReceive(").count(), 2, "{open}");
+    assert!(
+        watch.contains("vu.sseReceive(") && !watch.contains("vu.sseConnect("),
+        "{watch}"
+    );
+    assert_eq!(plan.matches("vu.sseClose(").count(), 2, "{plan}");
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("incomplete recorded event trail")),
+        "{:?}",
+        converted.notes
+    );
+}
+
+/// A stream "Open" connects to, and the events it receives during "Wait", a transaction that
+/// sends no request of its own: one named after the secret, one the browser reported after
+/// "Wait" ended (no transaction), one past the transactions.
+fn waiting_stream_events() -> Vec<Value> {
+    let open = inside("t1", "Open", 0.0);
+    vec![
+        json!({"type": "inputs", "source": "secret", "name": "password", "value": SECRET, "startMs": 1.0, "flowId": "shop", "flowName": "Shop"}),
+        request(
+            "GET",
+            "http://shop.test/",
+            0.0,
+            40.0,
+            merged(open.clone(), json!({"resourceType": "document"})),
+        ),
+        request(
+            "GET",
+            "http://shop.test/events",
+            50.0,
+            55.0,
+            merged(
+                open,
+                json!({"resourceType": "eventsource", "requestId": "p1:es",
+                    "responseHeaders": "HTTP/1.1 200 OK\nContent-Type: text/event-stream", "responseBody": null}),
+            ),
+        ),
+        transaction("t1", "Open", 0.0, 100.0, None),
+        received(
+            "p1:es",
+            1100.0,
+            "ready",
+            "1",
+            "go",
+            json!({"transactionId": "t2"}),
+        ),
+        received(
+            "p1:es",
+            1200.0,
+            &format!("user-{SECRET}"),
+            "2",
+            "hello",
+            json!({"transactionId": "t2"}),
+        ),
+        received("p1:es", 1250.0, "tick", "2", "x", json!({})),
+        transaction("t2", "Wait", 1000.0, 300.0, None),
+        received("p1:es", 2000.0, "late", "3", "bye", json!({})),
+    ]
+}
+
+#[test]
+fn an_sse_event_is_waited_for_in_the_transaction_it_arrived_in() {
+    let root = validation::har(&waiting_stream_events(), None).unwrap();
+    let source = root["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["_resourceType"] == "eventsource")
+        .unwrap();
+    let markers: Vec<&Value> = source["_serverSentEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["_breaktest"])
+        .collect();
+    assert_eq!(
+        markers,
+        [
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            // Reported late, but it arrived while "Wait" ran.
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            &json!({"transactionId": "t2", "transactionName": "Wait", "outside": true}),
+        ]
+    );
+    // "Wait" sent no request: without the markers its events went to "Open", the transaction
+    // of the last request before them.
+    let converted = har::convert(&har::from_root(&root).unwrap(), &options());
+    let steps = transactions(&converted.plan);
+    let names: Vec<&str> = steps.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["Open", "Wait"], "{}", converted.plan);
+    let (open, wait) = (steps[0].to_string(), steps[1].to_string());
+    assert!(
+        open.contains("vu.sseConnect(") && !open.contains("vu.sseReceive("),
+        "{open}"
+    );
+    assert_eq!(wait.matches("vu.sseReceive(").count(), 4, "{wait}");
+}
+
+#[test]
+fn a_secret_in_an_sse_event_name_is_neither_in_the_har_nor_in_the_flow() {
+    let events = waiting_stream_events();
+    let root = validation::har(&events, None).unwrap();
+    assert!(!root.to_string().contains(SECRET), "{root:#}");
+    let names: Vec<String> = root["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|e| {
+            e["_serverSentEvents"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names[1], format!("user-{}raw__", token(&root)));
+    // The flow waits for it by the name the secret makes.
+    let (module, _) = import_module("sse-secret", &events);
+    assert!(
+        module.contains(r#"match: { "eventName": "user-" + vu.secret("password") }"#),
+        "{module}"
+    );
+}
+
 #[test]
 fn without_the_cookie_list_the_cookie_header_says_what_was_sent() {
     let events = vec![

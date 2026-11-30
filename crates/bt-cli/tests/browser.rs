@@ -3744,6 +3744,177 @@ fn echo_server() -> u16 {
     port
 }
 
+/// An event stream server on its own port, for any origin: a `big` event of two 40 000-byte
+/// data lines, two `price` events (`10`, then `11` 100 ms later), then only comments, until
+/// the client goes.
+fn event_stream_server() -> u16 {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n: hello\n\nevent: big\ndata: {}\ndata: {}\n\nid: 1\nevent: price\ndata: 10\n\n",
+                    "x".repeat(40_000),
+                    "y".repeat(40_000)
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let _ = write!(stream, "event: price\ndata: 11\n\n");
+                for _ in 0..300 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if writeln!(stream, ": still here").is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_validation_shows_a_pages_event_streams_and_saves_them_as_sse_steps() {
+    if !browser_installed("a_validation_shows_a_pages_event_streams_and_saves_them_as_sse_steps") {
+        return;
+    }
+    let port = event_stream_server();
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/" => html("<h1>Prices</h1>"),
+        _ => Response::ok("pong"),
+    });
+    let dir = TestDir::new("browser-event-stream");
+    // An EventSource and a fetch that reads the stream, both left open when the flow ends.
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            "const page = await vu.page();\n\
+             await vu.transaction('Open', () => page.goto('/'));\n\
+             await vu.transaction('Watch', async () => {{\n\
+               const got = await page.evaluate(() => {{\n\
+                 const base = 'http://127.0.0.1:{port}';\n\
+                 const es = new Promise((resolve, reject) => {{\n\
+                   const source = new EventSource(base + '/es'), got = [];\n\
+                   source.addEventListener('price', e => {{ got.push(e.data); if (got.length === 2) resolve(got.join()); }});\n\
+                   source.onerror = () => reject(new Error('EventSource failed'));\n\
+                 }});\n\
+                 const feed = fetch(base + '/feed', {{headers: {{Accept: 'text/event-stream'}}}}).then(async r => {{\n\
+                   const reader = r.body.getReader(), decoder = new TextDecoder();\n\
+                   let text = '';\n\
+                   while (!text.includes('data: 11')) {{ const {{value, done}} = await reader.read(); if (done) break; text += decoder.decode(value); }}\n\
+                   return text.includes('data: 11') ? 'read' : 'cut';\n\
+                 }});\n\
+                 return Promise.all([es, feed]).then(all => all.join(' '));\n\
+               }});\n\
+               if (got !== '10,11 read') throw new Error(got);\n\
+             }});"
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let find = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    let watch = find("Watch")["transactionId"].clone();
+    for (path, kind) in [("/es", "eventsource"), ("/feed", "fetch")] {
+        let stream = find(&format!("GET 127.0.0.1:{port}{path}"));
+        assert_eq!(stream["resourceType"], kind, "{stream:#}");
+        assert_eq!(stream["status"], 200);
+        assert_eq!(stream["ok"], true, "{stream:#}");
+        assert_eq!(stream["transactionId"], watch);
+        // Its record ends at its response: the stream stayed open until the page closed.
+        assert!(stream["ms"].as_f64().unwrap() < 1000.0, "{stream:#}");
+        assert!(
+            stream["responseHeaders"]
+                .as_str()
+                .unwrap()
+                .contains("text/event-stream"),
+            "{stream:#}"
+        );
+        let received: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "serverSentEvent" && e["requestId"] == stream["requestId"])
+            .collect();
+        let shown: Vec<(&str, &str, &str)> = received
+            .iter()
+            .map(|e| {
+                (
+                    e["eventName"].as_str().unwrap(),
+                    e["eventId"].as_str().unwrap(),
+                    e["data"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown[1..],
+            [("price", "1", "10"), ("price", "1", "11")],
+            "{kind}: {}",
+            describe(&output)
+        );
+        // The big event is cut at 64 KiB: by the engine (EventSource) or while its lines
+        // arrived (fetch), and marked so.
+        let big = received[0];
+        assert_eq!(big["eventName"], "big");
+        assert_eq!(big["truncated"], true, "{kind}");
+        assert_eq!(big["data"].as_str().unwrap().len(), 64 * 1024, "{kind}");
+        for event in received {
+            assert!(event["startMs"].as_f64().unwrap() >= stream["startMs"].as_f64().unwrap());
+        }
+    }
+    // Nothing of the streams failed when the page closed on them.
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["type"] == "sample" && e["ok"] == false),
+        "{}",
+        describe(&output)
+    );
+
+    // Saved as an HTTP flow: each stream is opened and its events are waited for.
+    let har = bt_import::validation::har(&events, None).unwrap();
+    let file = dir.join("validation.har");
+    std::fs::write(&file, serde_json::to_string(&har).unwrap()).unwrap();
+    let imported = bt()
+        .arg("import-har")
+        .arg(&file)
+        .arg("--into")
+        .arg(&plan)
+        .args(["--flow", "main-http"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{}", describe(&imported));
+    let flow = std::fs::read_to_string(dir.join("flows/main-http.ts")).unwrap();
+    assert_eq!(flow.matches("await vu.sseConnect(").count(), 2, "{flow}");
+    assert_eq!(flow.matches("await vu.sseReceive(").count(), 6, "{flow}");
+    assert!(
+        flow.find("vu.transaction(\"Watch\"").unwrap()
+            < flow
+                .find(&format!("url: \"http://127.0.0.1:{port}/es\""))
+                .unwrap(),
+        "{flow}"
+    );
+
+    // And it runs: the HTTP flow connects to both streams and gets their events.
+    let output = validate(&plan, &["--flow", "flows/main-http.ts#mainHttp"]);
+    assert!(output.status.success(), "{}\n{flow}", describe(&output));
+}
+
 #[test]
 fn a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent() {
     if !browser_installed("a_validation_shows_a_pages_websocket_and_the_cookies_each_request_sent")

@@ -10,7 +10,13 @@
 // engine records) and keeps what `details(record)` turns into headers and a request body for
 // inspection. Only requests that went over the network are pushed: http and https requests,
 // and the handshakes of WebSockets (`resourceType: "websocket"`, from `Network.webSocket*`,
-// ended by the handshake's response; their frames are `browser.js`'s). Never pushed: anything
+// ended by the handshake's response; their frames are `browser.js`'s). Event streams (a
+// response of type `text/event-stream`, to an EventSource or to a fetch or XHR that reads one)
+// stay open for as long as the page wants, so their record ends at their response too, as a
+// stream (`stream`): it is pushed with that response's status and headers, and the end of its
+// request, when the stream ends or the page closes, is neither a second record nor a failure.
+// `stream(page, requestId)` gives such a record while its request runs; its events are
+// `browser.js`'s (`eventStream` reads them from the body of a fetch). Never pushed: anything
 // else (`data:`, `blob:`), requests cancelled, aborted or blocked by DevTools
 // before a response, and responses Chromium served from its memory cache, disk cache or
 // prefetch cache or that a service worker answered, without sending the request itself. A
@@ -53,8 +59,10 @@ globalThis.__btCapture = (() => {
         extras: new Map(), waiting: new Map(),
         // CORS preflights, by the id of the request they were sent for.
         preflights: new Map(),
+        // Event streams whose record ended at their response, while their request runs.
+        streams: new Map(),
     });
-    const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); };
+    const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); p.streams.clear(); };
     const queue = (map, id) => { let q = map.get(id); if (!q) map.set(id, q = []); return q; };
     const URL_PARTS = /^(https?|wss?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
     // HTTP versions as protocol requests name them.
@@ -98,6 +106,14 @@ globalThis.__btCapture = (() => {
         for (const f of list) if (f.regex.test(url)) return f.pattern;
         return undefined;
     };
+    // A response whose body is an event stream.
+    const EVENT_STREAM = /^\s*text\/event-stream\s*(;|$)/i;
+    const eventStreaming = response => {
+        if (EVENT_STREAM.test(response.mimeType || "")) return true;
+        const headers = response.headers;
+        if (headers) for (const k in headers) if (k.toLowerCase() === "content-type") return EVENT_STREAM.test(String(headers[k]));
+        return false;
+    };
     const cacheOf = response => response.fromDiskCache ? "disk" : response.fromPrefetchCache ? "prefetch"
         : response.fromServiceWorker ? "serviceWorker" : undefined;
 
@@ -122,7 +138,7 @@ globalThis.__btCapture = (() => {
             name: request.method + " " + (origin === p.origin ? path : host + path),
             target: path + query, ts: e.timestamp, wall: e.wallTime, request, extra: undefined,
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
-            decoded: 0, sample: undefined, start: undefined,
+            decoded: 0, sample: undefined, start: undefined, stream: false,
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
             initiator: e.initiator, serves: undefined, cookies: undefined,
         };
@@ -302,6 +318,21 @@ globalThis.__btCapture = (() => {
         // Headers only: frames are no part of it.
         if (r.sample) r.sample.encodedBytes = 0;
     }
+    // The request of an event stream ends: its record ended at its response.
+    const streamEnds = (p, id, done) => {
+        const r = p.streams.get(id);
+        if (!r) return false;
+        p.streams.delete(id);
+        // Still waiting for its raw response headers: it ends without them.
+        const q = p.waiting.get(id), at = q ? q.findIndex(w => w.r === r) : -1;
+        if (at >= 0) {
+            const [w] = q.splice(at, 1);
+            r.awaiting = false;
+            finish(p, r, w.endTs, w.received, w.error, done);
+        }
+        forget(p, id);
+        return true;
+    };
     // The last hop of a request has ended: nothing more is matched to it.
     const forget = (p, id) => {
         if (p.requests.has(id) || (p.waiting.get(id) || []).length) return;
@@ -355,9 +386,17 @@ globalThis.__btCapture = (() => {
             const r = p.requests.get(e.requestId);
             if (r && r.type === "websocket") socketEnd(p, r, e.timestamp, "the WebSocket closed before its handshake was answered", done);
         },
-        "Network.responseReceived"(p, e) {
+        "Network.responseReceived"(p, e, done) {
             const r = p.requests.get(e.requestId);
-            if (r) respond(p, r, e.response, e.hasExtraInfo);
+            if (!r) return;
+            respond(p, r, e.response, e.hasExtraInfo);
+            // An event stream: its record ends at its response, as a WebSocket's handshake does.
+            // Only its headers are part of it.
+            if (e.response && eventStreaming(e.response) && e.timestamp > 0) {
+                r.stream = true;
+                p.streams.set(r.id, r);
+                end(p, r, e.timestamp, e.response.encodedDataLength, undefined, done);
+            }
         },
         "Network.responseReceivedExtraInfo"(p, e, done) {
             // The raw headers of the request's earliest response still without them: a hop
@@ -384,12 +423,15 @@ globalThis.__btCapture = (() => {
             if (r && e.dataLength > 0 && r.ignored === undefined) r.decoded += e.dataLength;
         },
         "Network.loadingFinished"(p, e, done) {
+            if (streamEnds(p, e.requestId, done)) return;
             const r = p.requests.get(e.requestId);
             if (!r) return;
             end(p, r, e.timestamp, e.encodedDataLength, undefined, done);
             forget(p, e.requestId);
         },
         "Network.loadingFailed"(p, e, done) {
+            // A stream that ended, was cut off or whose page closed: its record has been pushed.
+            if (streamEnds(p, e.requestId, done)) return;
             const r = p.requests.get(e.requestId);
             if (!r) return;
             // Cancelled, aborted or blocked by DevTools (`inspector`): no failure of the page. A
@@ -431,6 +473,63 @@ globalThis.__btCapture = (() => {
     function feed(p, method, params, done) {
         const handler = handlers[method];
         return handler && params ? handler(p, params, done) : undefined;
+    }
+
+    // A recorded event stream while its request runs.
+    const stream = (p, id) => p.streams.get(id);
+
+    // ---- the events of an event stream's body, as an EventSource reads them ----
+    // `eventStream()` keeps what a body read so far leaves open; `streamEvents(s, text)` takes
+    // the body's next piece of text, cut anywhere, and returns the events it completes: `{
+    // eventName, eventId, data }`, as Chromium reports an EventSource's
+    // (`Network.eventSourceMessageReceived`). An event's name is `message` without an `event`
+    // field; its id is the stream's last id; one without `data` is no event. An event keeps at
+    // most `limit` characters of its data as its lines arrive; one cut so is `truncated: true`.
+    const eventStream = (limit = Infinity) => ({line: "", cr: false, first: true, name: "", data: undefined, cut: false, id: "", limit});
+    const LINE_END = /[\r\n]/g;
+    function streamEvents(s, text) {
+        const out = [];
+        text = String(text);
+        if (s.first && text) { s.first = false; if (text[0] === "\uFEFF") text = text.slice(1); }
+        let i = 0;
+        // A CR that ended the piece before and the LF that starts this one are one line end.
+        if (s.cr && text[0] === "\n") i = 1;
+        if (text) s.cr = false;
+        for (;;) {
+            LINE_END.lastIndex = i;
+            const m = LINE_END.exec(text);
+            if (!m) { s.line += text.slice(i); break; }
+            const line = s.line + text.slice(i, m.index);
+            s.line = "";
+            i = m.index + 1;
+            if (m[0] === "\r") {
+                if (i === text.length) s.cr = true;
+                else if (text[i] === "\n") i++;
+            }
+            if (line === "") {
+                if (s.data !== undefined) {
+                    const event = {eventName: s.name || "message", eventId: s.id, data: s.data};
+                    if (s.cut) event.truncated = true;
+                    out.push(event);
+                }
+                s.data = undefined; s.name = ""; s.cut = false;
+                continue;
+            }
+            if (line[0] === ":") continue;
+            const colon = line.indexOf(":");
+            const field = colon < 0 ? line : line.slice(0, colon);
+            let value = colon < 0 ? "" : line.slice(colon + 1);
+            if (value[0] === " ") value = value.slice(1);
+            if (field === "event") s.name = value;
+            else if (field === "data") {
+                if (s.cut) continue;
+                const data = s.data === undefined ? value : s.data + "\n" + value;
+                s.cut = data.length > s.limit;
+                s.data = s.cut ? data.slice(0, s.limit) : data;
+            }
+            else if (field === "id" && !value.includes("\0")) s.id = value;
+        }
+        return out;
     }
 
     const lines = headers => {
@@ -501,5 +600,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, feed, details, links, matching, EVENTS});
+    return Object.freeze({page, clear, feed, details, links, matching, stream, eventStream, streamEvents, EVENTS});
 })();

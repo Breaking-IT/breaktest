@@ -11,6 +11,7 @@
 
 import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
 import { bridgeSample } from "./bridge-sample.ts";
+import { isStream } from "./result-timing.ts";
 
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -85,11 +86,11 @@ export type ValidationState = {
   console: BrowserConsoleEvent[];
   /** The page size the run shown was started with (`--viewport`); "" for the flows' own. */
   viewport: string;
-  /** What browser flows were given, where they paused and what their WebSockets carried
-   * (`inputs`, `pause` and `webSocket…` events), for "Save as HTTP flow". A `secret` event carries the real secret: this stays in the window
+  /** What browser flows were given, where they paused and what their WebSockets and event
+   * streams carried (`inputs`, `pause`, `webSocket…` and `serverSentEvent` events), for "Save as HTTP flow". A `secret` event carries the real secret: this stays in the window
    * that runs the validation. `lightState`, `lightAction` and `bridgeSamples` leave it out. */
   inputs: ConverterEvent[];
-  /** The WebSocket events among `inputs`, which have a budget of their own. */
+  /** The WebSocket and event stream events among `inputs`, which have a budget of their own. */
   frames: number;
   /** A converter event was not kept (a budget ran out): the validation cannot be saved as an
    * HTTP flow, as what was dropped may be a secret's value or part of the traffic. */
@@ -112,8 +113,8 @@ export const MAX_DIAGNOSTICS = 100;
 export const MAX_CONSOLE = 2000;
 /** A validation runs one iteration: this is far more inputs and pauses than a flow has. */
 export const MAX_INPUTS = 20000;
-/** WebSocket frames and closes kept, apart from the inputs: chatty sockets do not push a
- * secret out. */
+/** WebSocket frames and closes and server-sent events kept, apart from the inputs: chatty
+ * sockets and streams do not push a secret out. */
 export const MAX_FRAMES = 20000;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
@@ -196,7 +197,7 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
       if (state.inputs.length - state.frames < MAX_INPUTS) state.inputs.push(event);
       else state.inputsCut = true;
       break;
-    case "webSocketFrame": case "webSocketClosed":
+    case "webSocketFrame": case "webSocketClosed": case "serverSentEvent":
       if (state.frames < MAX_FRAMES) { state.inputs.push(event); state.frames++; }
       else state.inputsCut = true;
       break;
@@ -341,6 +342,7 @@ export function lightSample(sample: Sample): LightSample {
   // What the list marks on a row: a browser request's type, a transaction's screenshot (its
   // image comes with the details).
   if (sample.resourceType) row.resourceType = sample.resourceType;
+  if (isStream(sample)) row.stream = true;
   // The size column: bytes received, and the decoded body for its tooltip.
   row.received = sample.received;
   if (sample.screenshot) row.shot = true;
@@ -398,7 +400,7 @@ export function lightState(state: ValidationState): ValidationState {
 
 /** Whether the event is one kept for "Save as HTTP flow" only. */
 export function converterEvent(event: { type: string }): event is ConverterEvent {
-  return event.type === "inputs" || event.type === "pause" || event.type === "webSocketFrame" || event.type === "webSocketClosed";
+  return event.type === "inputs" || event.type === "pause" || event.type === "webSocketFrame" || event.type === "webSocketClosed" || event.type === "serverSentEvent";
 }
 
 /** An action as it crosses: plain data, its results as light rows. */

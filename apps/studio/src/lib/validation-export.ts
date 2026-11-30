@@ -30,12 +30,12 @@ export function saveableFlows(samples: ValidationItem[]): SaveableFlow[] {
  * sent it, into the HAR and the flow. */
 export function exportBlocked(run: { agent: boolean; inputsCut: boolean }): string {
   if (run.agent) return "A validation the chat ran comes without the flow's input data and secrets: validate here to save it as an HTTP flow";
-  if (run.inputsCut) return "This validation had more input data and WebSocket messages than are kept, so it cannot be saved as an HTTP flow";
+  if (run.inputsCut) return "This validation had more input data, WebSocket messages and server-sent events than are kept, so it cannot be saved as an HTTP flow";
   return "";
 }
 
 /** The events for one flow (`flowId`, "" for samples without one): its request and transaction
- * samples, then its kept inputs, pauses and WebSocket frames. What the window added to a sample for its own use
+ * samples, then its kept inputs, pauses, WebSocket frames and server-sent events. What the window added to a sample for its own use
  * (`responseDiff`) and its screenshot (the converter does not read it) are left out; the rest,
  * `requestId`, `redirectedFrom` and `initiator` included, goes as it came. */
 export function exportEvents(samples: ValidationItem[], inputs: ConverterEvent[], flowId: string): unknown[] {

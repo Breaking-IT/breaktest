@@ -138,6 +138,12 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     };
   };
 
+  // An event stream's record: its response's headers, no body (its events follow it).
+  const stream: Partial<Sample> = { responseHeaders: "HTTP/2 200\ncontent-type: text/event-stream\ncache-control: no-cache\n", responseBody: null, received: 160,
+    responseBodyUnavailable: "an event stream: its body is its server-sent events, shown as they arrived" };
+  const sse = (tx: { id: string }, requestId: string, eventName: string, eventId: string, data: string, at: number): EngineEvent =>
+    ({ type: "serverSentEvent", requestId, eventName, eventId, data, size: data.length, startMs: at, transactionId: tx.id, flowId, flowName });
+
   // A page load, with what it embeds, and two images that are still loading as it ends.
   const shop = { id: "b-shop", name: "Open shop", start: clock };
   const s = shop.start;
@@ -153,6 +159,12 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     metric(shop, "DOMContentLoaded", 84, s),
     metric(shop, "FCP", 62, s),
     request(shop, "GET", "/api/cart", "xhr", s + 86, 19),
+    // Two event streams, an EventSource's and a fetch's: each record ends at its response,
+    // and the events that come after are kept for "Save as HTTP flow".
+    request(shop, "GET", "/api/live/prices", "eventsource", s + 88, 7, { ...stream, requestId: "p1:prices" }),
+    request(shop, "GET", "/api/assistant/stream", "fetch", s + 89, 11, { ...stream, requestId: "p1:assistant" }),
+    sse(shop, "p1:prices", "price", "1", '{"sku":"tee-42","eur":19.5}', s + 102),
+    sse(shop, "p1:assistant", "message", "", '{"delta":"Hello"}', s + 104),
     metric(shop, "LCP", 96, s, { url: `${origin}/img/hero.jpg`, element: "img.hero" }),
     mark(shop, "load", s + 131),
     metric(shop, "Load", 131, s),

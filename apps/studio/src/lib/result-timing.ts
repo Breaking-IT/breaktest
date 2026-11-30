@@ -151,6 +151,16 @@ export function sizeTitle(received: number | undefined, decoded: number | null |
   return `Received ${received.toLocaleString()} B (headers and body as transferred)${body}`;
 }
 
+const EVENT_STREAM = /^content-type:[ \t]*text\/event-stream[ \t]*(;|$)/im;
+/** A browser request that opened a stream: a WebSocket's handshake, or an event stream (an
+ * EventSource's, or a fetch's whose response is `text/event-stream`). Its time ends at its
+ * response; what the stream carried came after it. A light row says so in `stream`. */
+export function isStream(sample: { resourceType?: string | null; responseHeaders?: string | null; stream?: boolean }): boolean {
+  if (sample.stream) return true;
+  if (sample.resourceType === 'websocket' || sample.resourceType === 'eventsource') return true;
+  return sample.resourceType != null && EVENT_STREAM.test(sample.responseHeaders ?? '');
+}
+
 /** A request's name in three parts, for a row that cuts it in the middle: its method, which
  * stays; the host and the start of the path, which give way first; and the last segment,
  * which stays readable as long as it can. A name that is no `METHOD path` is one part. */

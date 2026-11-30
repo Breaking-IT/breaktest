@@ -40,6 +40,12 @@
 //!   one with the `_breaktest` marker of the transaction it was sent in (by the same rules as a
 //!   request); the close is a sent close frame (opcode 8). `_webSocketMessagesTruncated` when a
 //!   message was cut or the capture stopped.
+//! - Event streams (an EventSource's, or a fetch's that reads `text/event-stream`): the stream's
+//!   entry has `_serverSentEvents`, the events it received (`time` in epoch seconds, `event`,
+//!   `id`, `data`), each with the `_breaktest` marker of the transaction it arrived in (by the
+//!   same rules as a request), and `_serverSentEventsTruncated` when an event was cut or the
+//!   capture stopped. The import connects to the stream and waits for each event by its name,
+//!   in the transaction it arrived in.
 //! - Cookies the page's script set: `_breaktest.setCookies: [{name, value, domain, path,
 //!   secure?}]` on the first request that sends a value no earlier response set with
 //!   `Set-Cookie` (for that cookie's domain and path); `HttpOnly` cookies are the server's. A
@@ -689,6 +695,18 @@ impl Secrets {
                 });
             }
         }
+        for received in entry
+            .get_mut("_serverSentEvents")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for field in ["event", "id", "data"] {
+                if let Some(value) = received.get_mut(field) {
+                    self.text(value);
+                }
+            }
+        }
         for cookie in entry
             .pointer_mut("/_breaktest/setCookies")
             .and_then(Value::as_array_mut)
@@ -1054,6 +1072,56 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         messages.push(message);
     }
 
+    // Server-sent events by stream, as the HAR import reads them.
+    let mut streams: HashMap<&str, (Vec<Value>, bool)> = HashMap::new();
+    for &event in &events {
+        if event["type"] != "serverSentEvent" {
+            continue;
+        }
+        let Some(id) = event["requestId"].as_str() else {
+            continue;
+        };
+        let (received, truncated) = streams.entry(id).or_default();
+        if event["dropped"] == true || event["truncated"] == true {
+            *truncated = true;
+        }
+        if event["dropped"] == true {
+            continue;
+        }
+        let at = start_of(event);
+        let mut message = json!({
+            "time": (offset + at) / 1000.0,
+            "event": event["eventName"].as_str().unwrap_or("message"),
+            "id": text(&event["eventId"]),
+            "data": text(&event["data"]),
+        });
+        // The transaction it arrived in: the import waits for it there, also where that
+        // transaction sent nothing else. Without one (the browser reported it after the
+        // transaction it arrived in ended), the transaction open at its time, the one that
+        // started last; outside every one, by the same rules as a request.
+        let id = event["transactionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                ordered
+                    .iter()
+                    .rev()
+                    .find(|(_, t)| t.start <= at && at <= t.end)
+                    .map(|(id, _)| id.as_str())
+            });
+        if let Some((id, name, outside, before)) = mark(id, at) {
+            let mut marker = json!({ "transactionId": id, "transactionName": name });
+            if outside {
+                marker["outside"] = json!(true);
+            }
+            if before {
+                marker["before"] = json!(true);
+            }
+            message["_breaktest"] = marker;
+        }
+        received.push(message);
+    }
+
     let mut inputs: Vec<Value> = secrets
         .iter()
         .map(|(name, _, token)| json!({ "source": "secret", "name": name, "token": token }))
@@ -1174,6 +1242,15 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
                 node["_webSocketMessages"] = json!(messages);
                 if *truncated {
                     node["_webSocketMessagesTruncated"] = json!(true);
+                }
+            }
+            if let Some((received, truncated)) =
+                event["requestId"].as_str().and_then(|id| streams.get(id))
+                && event["status"] == 200
+            {
+                node["_serverSentEvents"] = json!(received);
+                if *truncated {
+                    node["_serverSentEventsTruncated"] = json!(true);
                 }
             }
             if let Some(cookies) = set_cookies.get(&position).filter(|c| !c.is_empty()) {

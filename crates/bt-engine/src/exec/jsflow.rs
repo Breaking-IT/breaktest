@@ -1120,12 +1120,13 @@ impl<'p> User<'p> {
         recorder.show_event(serde_json::Value::Object(event));
     }
 
-    /// Shows a validation's WebSocket event (`script/browser.js`): `webSocketFrame` `{
-    /// requestId, direction, opcode, data, size, truncated?, … }` or `{ requestId, direction,
-    /// dropped: true, … }` past a socket's limit, and `webSocketClosed` `{ requestId, … }`, with
-    /// `startMs` on the clock of the samples' (the browser's wall clock). `data` is the text of
-    /// a text message, the base64 of a binary one, cut at [`FRAME_LIMIT`] bytes of the message;
-    /// `size` is the message's bytes.
+    /// Shows a validation's WebSocket or event stream event (`script/browser.js`):
+    /// `webSocketFrame` `{ requestId, direction, opcode, data, size, truncated?, … }` or `{
+    /// requestId, direction, dropped: true, … }` past a socket's limit, `webSocketClosed` `{
+    /// requestId, … }`, and `serverSentEvent` `{ requestId, eventName, eventId, data, size,
+    /// truncated?, … }` or `{ requestId, dropped: true, … }`, with `startMs` on the clock of the
+    /// samples' (the browser's wall clock). `data` is the text of a text message or event, the
+    /// base64 of a binary message, cut at [`FRAME_LIMIT`] bytes of it; `size` is its bytes.
     fn show_browser_socket(&self, record: &str, tx: Option<&Tx>) {
         let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
             return;

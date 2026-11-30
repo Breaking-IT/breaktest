@@ -103,6 +103,9 @@ export type Sample = {
   /** Validation runs, a browser request without a body to show: Chromium no longer had it,
    * or none went over the wire (a 304). */
   responseBodyUnavailable?: string | null;
+  /** A light row of a browser request that opened a stream (`isStream`): the row has no headers
+   * to tell. */
+  stream?: boolean;
   /** Validation runs, a transaction that used the browser: the page as it ended. Without
    * `base64` when the image is larger than 1 MiB. */
   screenshot?: Screenshot | null;
@@ -145,9 +148,10 @@ export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:numb
   | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent;
 /** The events a validation keeps for "Save as HTTP flow" and shows nowhere. */
 export type ConverterEvent = InputsEvent | PauseEvent | WebSocketEvent;
-/** A frame a page's WebSocket sent or received, or its close, for the converter; `requestId` is
- * the handshake's request. */
-export type WebSocketEvent = { type: "webSocketFrame" | "webSocketClosed"; requestId: string; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
+/** A frame a page's WebSocket sent or received, or its close, or an event a page's event stream
+ * received (`serverSentEvent`), for the converter; `requestId` is the handshake's or the
+ * stream's request. */
+export type WebSocketEvent = { type: "webSocketFrame" | "webSocketClosed" | "serverSentEvent"; requestId: string; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
 /** What a browser flow was given (`vu.variables`, a data file's row, `vu.secret()`): the converter
  * puts it back as input data. A `secret` event carries the real value: it stays in the window of
  * the run, never in the detached window, the chat bridge or a file. */

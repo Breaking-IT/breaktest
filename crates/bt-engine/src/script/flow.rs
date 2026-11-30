@@ -180,8 +180,8 @@ pub enum Op {
         index: i32,
         record: String,
     },
-    /// A validation's WebSocket frame or close (`script/browser.js`, as JSON) of what was open
-    /// in transaction `index` when it came, or of none (-1).
+    /// A validation's WebSocket frame or close, or server-sent event (`script/browser.js`, as
+    /// JSON), of what was open in transaction `index` when it came, or of none (-1).
     BrowserSocket {
         index: i32,
         record: String,
