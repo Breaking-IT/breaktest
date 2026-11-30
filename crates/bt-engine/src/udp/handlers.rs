@@ -50,7 +50,13 @@ struct Queue {
 struct Inbox {
     queue: RefCell<Queue>,
     ready: Notify,
+    /// Behave like a full socket buffer: drop the oldest datagram instead of
+    /// failing the next consumer, which may be waiting for an unrelated reply.
+    lossy: bool,
 }
+
+/// 64 full UDP datagrams fit below 4 MiB.
+const QUEUE_PACKETS: usize = 64;
 
 impl Inbox {
     fn push(&self, data: &Bytes) {
@@ -58,8 +64,10 @@ impl Inbox {
         if q.overflow || q.closed {
             return;
         }
-        // 64 full UDP datagrams fit below 4 MiB.
-        if q.packets.len() == 64 {
+        if q.packets.len() == QUEUE_PACKETS && self.lossy {
+            q.packets.pop_front();
+            q.packets.push_back(data.clone());
+        } else if q.packets.len() == QUEUE_PACKETS {
             q.packets.clear();
             q.overflow = true;
         } else {
@@ -122,10 +130,23 @@ impl Dispatch {
             .collect::<io::Result<_>>()?;
         Ok(Rc::new(Self {
             generation,
-            foreground: Inbox::default(),
+            foreground: Inbox {
+                lossy: true,
+                ..Inbox::default()
+            },
             waiting_for_reply: Cell::new(false),
             handlers,
         }))
+    }
+
+    /// The reader stopped on a socket error, or the socket was closed.
+    pub fn is_closed(&self) -> bool {
+        self.foreground.queue.borrow().closed
+    }
+
+    /// Forget datagrams that arrived before a request: they cannot answer it.
+    pub fn discard_pending(&self) {
+        self.foreground.queue.borrow_mut().packets.clear();
     }
 
     pub async fn next_match(&self, index: usize) -> io::Result<Option<Bytes>> {
@@ -175,6 +196,15 @@ impl Dispatch {
             inbox.close();
         }
     }
+
+    /// The reader hit a socket error: report it to every consumer once, then close.
+    fn stop(&self, error: io::Error) {
+        for (_, inbox) in &self.handlers {
+            inbox.fail(io::Error::new(error.kind(), error.to_string()));
+        }
+        self.foreground.fail(error);
+        self.close();
+    }
 }
 
 pub(super) struct Listening {
@@ -209,6 +239,13 @@ impl Listening {
         self.reader.take();
     }
 
+    /// Stop the reader as a receive error would.
+    #[cfg(test)]
+    pub fn fail_reader(&mut self, error: io::Error) {
+        self.pause();
+        self.dispatch.stop(error);
+    }
+
     pub fn reconnect(&mut self, connection: &Rc<Connected>) {
         let conn = connection.clone();
         let dispatch = self.dispatch.clone();
@@ -222,14 +259,7 @@ impl Listening {
                             dispatch.foreground.fail(e);
                         }
                     }
-                    Err(e) => {
-                        for (_, inbox) in &dispatch.handlers {
-                            inbox.fail(io::Error::new(e.kind(), e.to_string()));
-                        }
-                        dispatch.foreground.fail(e);
-                        dispatch.close();
-                        return;
-                    }
+                    Err(e) => return dispatch.stop(e),
                 }
             }
         });

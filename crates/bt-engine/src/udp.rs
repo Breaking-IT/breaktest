@@ -343,6 +343,14 @@ impl Connected {
         dispatch: Option<&Dispatch>,
     ) -> io::Result<Option<Datagram>> {
         let result = async {
+            // Handlers keep the socket read, so earlier datagrams wait in the queue.
+            // None of them can be the reply to the payload about to be sent.
+            if let Some(dispatch) = dispatch
+                && op.payload.is_some()
+                && op.wait_for_response != Some(false)
+            {
+                dispatch.discard_pending();
+            }
             if let Some(payload) = &op.payload {
                 transfer.sent += timeout_at(end, self.send(payload))
                     .await
@@ -641,6 +649,18 @@ impl Sockets {
             rebinding_fixed_port: false,
             previous: None,
         };
+        // A reader that stopped on a socket error leaves a closed dispatch behind. Drop it,
+        // so later operations see socket errors one at a time, as without handlers, and a
+        // new `on` can register again.
+        if lease
+            .slot
+            .listening
+            .borrow()
+            .as_ref()
+            .is_some_and(|l| l.dispatch.is_closed())
+        {
+            lease.slot.listening.borrow_mut().take();
+        }
         // One deadline for the whole operation: waiting for the socket, opening it and
         // the response. A busy socket cannot hold an operation beyond its own timeout.
         let end = Instant::now()
@@ -857,6 +877,112 @@ mod tests {
             assert!(waiting.await.unwrap().is_none());
             let _released = UdpSocket::bind(client).await.expect("reader retained the closed port");
         }).await;
+    }
+
+    #[tokio::test]
+    async fn a_reader_error_reaches_handlers_once_and_the_socket_recovers() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = server.local_addr().unwrap().port();
+                let sockets = Sockets::default();
+                let open = |generation| {
+                    operation(
+                        serde_json::json!({"socketId":"s", "host":"127.0.0.1", "port":port,
+                            "waitForResponse":false, "generation":generation,
+                            "handlers":[{"contains":"push"}]}),
+                        Some("open"),
+                    )
+                };
+                sockets
+                    .exchange(&open(1), &mut Transfer::default(), false)
+                    .await
+                    .unwrap();
+                let mut buf = [0; 16];
+                let (_, client) = server.recv_from(&mut buf).await.unwrap();
+                sockets.0.borrow()["s"]
+                    .listening
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .fail_reader(io::Error::other("injected socket error"));
+                let error = sockets.next_match("s", 1, 0).await.unwrap_err();
+                assert_eq!(error.to_string(), "injected socket error");
+                // Without the dead reader, a receive reads the socket directly again.
+                server.send_to(b"reply", client).await.unwrap();
+                let receive = operation(serde_json::json!({"socketId":"s", "timeout":"2s"}), None);
+                let reply = sockets
+                    .exchange(&receive, &mut Transfer::default(), false)
+                    .await;
+                assert_eq!(reply.unwrap().unwrap().body.unwrap(), "reply");
+                assert!(sockets.next_match("s", 1, 0).await.unwrap().is_none());
+                // And a new `on` registers fresh handlers.
+                sockets
+                    .exchange(&open(2), &mut Transfer::default(), false)
+                    .await
+                    .unwrap();
+                server.recv_from(&mut buf).await.unwrap();
+                server.send_to(b"push", client).await.unwrap();
+                let pushed =
+                    tokio::time::timeout(Duration::from_secs(2), sockets.next_match("s", 2, 0))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(pushed, "push");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_reply_wait_skips_datagrams_queued_while_handlers_ran() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = server.local_addr().unwrap().port();
+                let sockets = Sockets::default();
+                let subscribe = operation(
+                    serde_json::json!({"socketId":"s", "host":"127.0.0.1", "port":port,
+                        "waitForResponse":false, "generation":1, "handlers":[{"exact":"last"}]}),
+                    Some("subscribe"),
+                );
+                sockets
+                    .exchange(&subscribe, &mut Transfer::default(), false)
+                    .await
+                    .unwrap();
+                let mut buf = [0; 16];
+                let (_, client) = server.recv_from(&mut buf).await.unwrap();
+                // More pushes than the foreground queue holds, none read by the flow.
+                for n in 0..100 {
+                    server
+                        .send_to(format!("push:{n}").as_bytes(), client)
+                        .await
+                        .unwrap();
+                }
+                server.send_to(b"last", client).await.unwrap();
+                // The reader dispatches in order: once "last" is handled, all pushes are queued.
+                let last =
+                    tokio::time::timeout(Duration::from_secs(2), sockets.next_match("s", 1, 0))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(last, "last");
+                let ask = operation(
+                    serde_json::json!({"socketId":"s", "timeout":"2s"}),
+                    Some("ping"),
+                );
+                let answer = async {
+                    let n = server.recv(&mut buf).await.unwrap();
+                    assert_eq!(&buf[..n], b"ping");
+                    server.send_to(b"pong", client).await.unwrap();
+                };
+                let mut transfer = Transfer::default();
+                let (reply, ()) =
+                    tokio::join!(sockets.exchange(&ask, &mut transfer, false), answer);
+                assert_eq!(reply.unwrap().unwrap().body.unwrap(), "pong");
+            })
+            .await;
     }
 
     #[tokio::test]
