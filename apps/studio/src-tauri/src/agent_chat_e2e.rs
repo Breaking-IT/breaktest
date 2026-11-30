@@ -116,9 +116,7 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     chat.turns.push(
         json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"text":"","activity":[],"error":null,"status":"running"}),
     );
-    chat.blocks.clear();
-    chat.order.clear();
-    chat.streaming_id.clear();
+    chat.begin_turn();
     let mut child = command.spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();

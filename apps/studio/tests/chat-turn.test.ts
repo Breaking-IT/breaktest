@@ -1,0 +1,85 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {formatClock, formatDuration, turnLayout, turnTime} from '../src/lib/chat-turn.ts';
+import type {ChatActivity, ChatTurn} from '../src/lib/agent-chat.ts';
+
+const tool = (step: number|undefined, id: string, status = 'completed'): ChatActivity => ({id, label: id, status, ...(step === undefined ? {} : {step})});
+const turn = (fields: Partial<ChatTurn>): ChatTurn => ({id: 't', prompt: 'p', text: '', status: 'completed', error: null, activity: [], ...fields});
+const shape = (layout: ReturnType<typeof turnLayout>) => layout.steps.map(s => s.kind === 'message' ? s.text : s.items.map(i => i.id).join('+'));
+
+test('the clock of a running turn counts minutes and seconds, then hours', () => {
+  assert.equal(formatClock(0), '0:00');
+  assert.equal(formatClock(999), '0:00');
+  assert.equal(formatClock(42_000), '0:42');
+  assert.equal(formatClock(72_500), '1:12');
+  assert.equal(formatClock(3_723_000), '1:02:03');
+  assert.equal(formatClock(-5_000), '0:00');
+});
+
+test('a finished turn says how long it took in the largest two units', () => {
+  assert.equal(formatDuration(200), '<1s');
+  assert.equal(formatDuration(8_000), '8s');
+  assert.equal(formatDuration(60_000), '1m');
+  assert.equal(formatDuration(72_000), '1m 12s');
+  assert.equal(formatDuration(3_600_000), '1h');
+  assert.equal(formatDuration(3_780_000), '1h 3m');
+});
+
+test('the header is live while the turn runs and the total once it ends', () => {
+  assert.equal(turnTime(turn({status: 'running', startedAt: 1_000}), 43_000), 'Working · 0:42');
+  assert.equal(turnTime(turn({status: 'running'}), 43_000), 'Working…');
+  assert.equal(turnTime(turn({status: 'completed', startedAt: 1_000, endedAt: 73_000}), 999_999), 'Worked for 1m 12s');
+  assert.equal(turnTime(turn({status: 'stopped', startedAt: 1_000, endedAt: 6_000}), 0), 'Stopped after 5s');
+  assert.equal(turnTime(turn({status: 'failed', startedAt: 1_000, endedAt: 3_000}), 0), 'Failed after 2s');
+  // Saved before times were recorded, or interrupted when Studio quit.
+  assert.equal(turnTime(turn({status: 'completed'}), 0), '');
+  assert.equal(turnTime(turn({status: 'stopped', startedAt: 1_000}), 0), '');
+});
+
+test('interim messages sit between the tool calls they came between, and the last is the reply', () => {
+  const layout = turnLayout(turn({
+    parts: [{step: 1, text: "I'll inspect"}, {step: 4, text: 'Now checking'}, {step: 7, text: 'Done.'}],
+    activity: [tool(2, 'a'), tool(3, 'b'), tool(5, 'c'), tool(6, 'd', 'failed')],
+  }));
+  assert.deepEqual(shape(layout), ["I'll inspect", 'a+b', 'Now checking', 'c+d']);
+  assert.equal(layout.reply, 'Done.');
+});
+
+test('a finished turn whose last message came before more tool calls still ends with that message', () => {
+  const layout = turnLayout(turn({parts: [{step: 1, text: 'Plan'}, {step: 2, text: 'Summary'}], activity: [tool(3, 'a')]}));
+  assert.deepEqual(shape(layout), ['Plan', 'a']);
+  assert.equal(layout.reply, 'Summary');
+});
+
+test('while running, a message followed by tool calls is a step, not the reply', () => {
+  const running = turn({status: 'running', parts: [{step: 1, text: "I'll inspect"}], activity: [tool(2, 'a', 'running')]});
+  assert.deepEqual(shape(turnLayout(running)), ["I'll inspect", 'a']);
+  assert.equal(turnLayout(running).reply, '');
+  const latest = turn({status: 'running', parts: [{step: 1, text: "I'll inspect"}, {step: 3, text: 'Writing'}], activity: [tool(2, 'a')]});
+  assert.deepEqual(shape(turnLayout(latest)), ["I'll inspect", 'a']);
+  assert.equal(turnLayout(latest).reply, 'Writing');
+});
+
+test('blank blocks are left out', () => {
+  const layout = turnLayout(turn({parts: [{step: 1, text: '  '}, {step: 3, text: 'Done'}], activity: [tool(2, 'a')]}));
+  assert.deepEqual(shape(layout), ['a']);
+  assert.equal(layout.reply, 'Done');
+});
+
+test('a saved turn without steps, or one streamed as one block, shows its tool calls and then its text', () => {
+  const saved = turnLayout(turn({text: 'Old reply', activity: [tool(undefined, 'a'), tool(undefined, 'b')]}));
+  assert.deepEqual(shape(saved), ['a+b']);
+  assert.equal(saved.reply, 'Old reply');
+  // Antigravity appends every delta to one block that began before its tool calls.
+  const single = turnLayout(turn({parts: [{step: 1, text: 'Looked and fixed it'}], activity: [tool(2, 'a'), tool(3, 'b')]}));
+  assert.deepEqual(shape(single), ['a+b']);
+  assert.equal(single.reply, 'Looked and fixed it');
+  // A note Studio adds before the agent starts has no step and comes first.
+  const note = turnLayout(turn({parts: [{step: 1, text: 'Hi'}, {step: 3, text: 'Bye'}], activity: [tool(undefined, 'new-session'), tool(2, 'a')]}));
+  assert.deepEqual(shape(note), ['new-session', 'Hi', 'a']);
+});
+
+test('a turn with only text has no steps', () => {
+  assert.deepEqual(turnLayout(turn({parts: [{step: 1, text: 'Hello'}]})), {steps: [], reply: 'Hello'});
+  assert.deepEqual(turnLayout(turn({status: 'running'})), {steps: [], reply: ''});
+});
