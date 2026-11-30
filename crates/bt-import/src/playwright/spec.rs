@@ -45,6 +45,10 @@ pub struct Flow {
     pub name: String,
     /// False for a test Playwright skips (`test.skip`, `test.fixme`): converted, in no test.
     pub run: bool,
+    /// Focused with `test.only` or inside `test.describe.only`: when any test is, Playwright
+    /// runs only those, and so do the converted tests.
+    #[serde(skip)]
+    pub focused: bool,
 }
 
 pub(super) struct Output {
@@ -92,11 +96,13 @@ enum Item<'a> {
         title: Title,
         func: Func<'a>,
         run: bool,
+        only: bool,
     },
     Describe {
         title: Option<Title>,
         items: Vec<Item<'a>>,
         run: bool,
+        only: bool,
     },
     Hook {
         kind: HookKind,
@@ -581,6 +587,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                         title: title.unwrap(),
                         func: function.unwrap(),
                         run,
+                        only: path == ["only"],
                     });
                 }
                 ["describe", "configure"] | ["setTimeout"] | ["slow"] => {
@@ -612,6 +619,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                         title,
                         items: inner,
                         run,
+                        only: modifiers.contains(&"only"),
                     });
                 }
                 [hook @ ("beforeEach" | "afterEach" | "beforeAll" | "afterAll")]
@@ -1242,10 +1250,24 @@ impl<'s, 'a> Cx<'s, 'a> {
                 _ => {}
             }
         }
+        // Focus as Playwright has it: where items of a block are `.only`, only those are focused;
+        // otherwise each item is as focused as the block.
+        let focusing = items.iter().any(|i| {
+            matches!(
+                i,
+                Item::Test { only: true, .. } | Item::Describe { only: true, .. }
+            )
+        });
         for item in items {
             match item {
-                Item::Describe { title, items, run } => {
+                Item::Describe {
+                    title,
+                    items,
+                    run,
+                    only,
+                } => {
                     let mut inner = scope.clone();
+                    inner.focused = if focusing { *only } else { scope.focused };
                     if let Some(title) = title {
                         inner.titles.push(title.text.clone());
                         inner.literal_titles.push(title.literal.clone());
@@ -1256,8 +1278,13 @@ impl<'s, 'a> Cx<'s, 'a> {
                     inner.after_each = scope.after_each.clone();
                     self.walk(items, &inner, out, taken, names, base_url)?;
                 }
-                Item::Test { title, func, run } => {
-                    let flow = self.flow(
+                Item::Test {
+                    title,
+                    func,
+                    run,
+                    only,
+                } => {
+                    let mut flow = self.flow(
                         &scope,
                         title,
                         *func,
@@ -1266,6 +1293,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                         names,
                         base_url,
                     )?;
+                    flow.0.focused = if focusing { *only } else { scope.focused };
                     out.push(flow);
                 }
                 _ => {}
@@ -1378,7 +1406,15 @@ impl<'s, 'a> Cx<'s, 'a> {
             options.join("\n"),
             body
         );
-        Ok((Flow { export, name, run }, source))
+        Ok((
+            Flow {
+                export,
+                name,
+                run,
+                focused: false,
+            },
+            source,
+        ))
     }
 
     /// The fixtures a test or hook takes, declared from the user once each.
@@ -1685,6 +1721,8 @@ struct Scope<'a> {
     after_all: Vec<Func<'a>>,
     settings: Settings,
     run: bool,
+    /// Inside a focused (`.only`) block.
+    focused: bool,
 }
 
 impl Scope<'_> {

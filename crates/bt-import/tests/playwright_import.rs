@@ -230,3 +230,182 @@ fn an_existing_folder_is_not_replaced() {
     assert!(config.is_file() && dir.join("new/flows/shop.spec.ts").is_file());
     assert_eq!(project.flows.len(), 3);
 }
+
+const SPEC: &str = "import { test, expect } from '@playwright/test';\nimport { home } from '../shared-pages/home';\ntest('opens', async ({ page }) => {\n  await home(page);\n  await expect(page).toHaveTitle(/Shop/);\n});\n";
+
+/// A configuration whose `testDir` is outside its folder, given relatively or absolutely: the
+/// specs and the modules they import are converted into `flows/` and the originals stay as they
+/// were.
+#[test]
+fn a_shared_test_directory_is_converted_inside_the_project_and_left_alone() {
+    for absolute in [false, true] {
+        let dir = bt_test_support::TestDir::new("playwright-shared");
+        let repo = dir.join("repo");
+        for folder in ["pw", "shared-tests", "shared-pages"] {
+            std::fs::create_dir_all(repo.join(folder)).unwrap();
+        }
+        let test_dir = if absolute {
+            repo.join("shared-tests").display().to_string()
+        } else {
+            "../shared-tests".into()
+        };
+        std::fs::write(
+            repo.join("pw/playwright.config.ts"),
+            format!("export default {{ testDir: {test_dir:?} }};\n"),
+        )
+        .unwrap();
+        std::fs::write(repo.join("shared-tests/a.spec.ts"), SPEC).unwrap();
+        let page = "import type { Page } from '@playwright/test';\nexport async function home(page: Page) { await page.goto('/'); }\n";
+        std::fs::write(repo.join("shared-pages/home.ts"), page).unwrap();
+        let (_, project) = playwright::import(&repo.join("pw"), &dir.join("out")).unwrap();
+        let files: Vec<String> = project
+            .files
+            .iter()
+            .map(|(p, _)| p.display().to_string())
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "breaktest.config.ts",
+                "flows/shared-tests/a.spec.ts",
+                "flows/shared-pages/home.ts"
+            ],
+            "absolute: {absolute}"
+        );
+        assert!(dir.join("out/flows/shared-tests/a.spec.ts").is_file());
+        assert!(dir.join("out/flows/shared-pages/home.ts").is_file());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("shared-tests/a.spec.ts")).unwrap(),
+            SPEC
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("shared-pages/home.ts")).unwrap(),
+            page
+        );
+        check(&project);
+    }
+}
+
+/// Two sources that would be one file of the project: nothing is written.
+#[test]
+fn sources_that_convert_to_the_same_file_are_refused_before_writing() {
+    let dir = bt_test_support::TestDir::new("playwright-collision");
+    let tests = dir.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    let body = "import { test } from '@playwright/test';\ntest('t', async ({ page }) => { await page.goto('/'); });\n";
+    std::fs::write(tests.join("a.spec.js"), body).unwrap();
+    std::fs::write(tests.join("a.spec.ts"), body.replace("'t'", "'u'")).unwrap();
+    let error = playwright::import(&tests, &dir.join("out")).unwrap_err();
+    assert!(error.contains("flows/a.spec.ts"), "{error}");
+    assert!(!dir.join("out").exists());
+}
+
+/// A project with a test directory of its own finds its tests there, with its own matcher.
+#[test]
+fn each_project_finds_its_tests_in_its_own_directory() {
+    let dir = bt_test_support::TestDir::new("playwright-projects");
+    let root = dir.join("pw");
+    for folder in ["tests", "mobile"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(
+        root.join("playwright.config.ts"),
+        "export default {\n  testDir: './tests',\n  projects: [\n    { name: 'desktop' },\n    { name: 'mobile', testDir: './mobile', testMatch: '**/*.mobile.ts', use: { isMobile: true } },\n  ],\n};\n",
+    )
+    .unwrap();
+    let spec = |title: &str| {
+        format!(
+            "import {{ test }} from '@playwright/test';\ntest('{title}', async ({{ page }}) => {{ await page.goto('/'); }});\n"
+        )
+    };
+    std::fs::write(root.join("tests/home.spec.ts"), spec("home")).unwrap();
+    std::fs::write(root.join("mobile/menu.mobile.ts"), spec("menu")).unwrap();
+    // Not a mobile test by the project's matcher.
+    std::fs::write(root.join("mobile/other.spec.ts"), spec("other")).unwrap();
+    let project = playwright::convert_path(&root).unwrap();
+    let config = module(&project, "breaktest.config.ts");
+    let test = |name: &str| {
+        let start = config
+            .find(&format!("    {name}: {{\n      duration"))
+            .unwrap_or_else(|| panic!("no test {name}\n{config}"));
+        let end = config[start..].find("\n    },").unwrap() + start;
+        config[start..end].to_owned()
+    };
+    assert!(
+        test("desktop").contains("{ flow: home,") && !test("desktop").contains("menu"),
+        "{config}"
+    );
+    assert!(
+        test("mobile").contains("{ flow: menu,") && !test("mobile").contains("home"),
+        "{config}"
+    );
+    assert!(!config.contains("other"), "{config}");
+    check(&project);
+}
+
+/// `test.only` and `test.describe.only`: as in Playwright, only the focused tests run, and the
+/// report says so.
+#[test]
+fn focused_tests_alone_run() {
+    let dir = bt_test_support::TestDir::new("playwright-only");
+    std::fs::write(
+        dir.join("focus.spec.ts"),
+        "import { test } from '@playwright/test';\n\
+         test('plain', async ({ page }) => { await page.goto('/a'); });\n\
+         test.only('chosen', async ({ page }) => { await page.goto('/b'); });\n\
+         test.describe.only('Group', () => {\n\
+           test('first', async ({ page }) => { await page.goto('/c'); });\n\
+           test('second', async ({ page }) => { await page.goto('/d'); });\n\
+         });\n\
+         test.describe('Other', () => {\n\
+           test('third', async ({ page }) => { await page.goto('/e'); });\n\
+         });\n\
+         test.describe.only('Narrowed', () => {\n\
+           test('left out', async ({ page }) => { await page.goto('/f'); });\n\
+           test.only('kept', async ({ page }) => { await page.goto('/g'); });\n\
+         });\n",
+    )
+    .unwrap();
+    let project = playwright::convert_path(&dir.join("focus.spec.ts")).unwrap();
+    let runs: Vec<(&str, bool)> = project
+        .flows
+        .iter()
+        .map(|f| (f.flow.name.as_str(), f.flow.run))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("plain", false),
+            ("chosen", true),
+            ("Group › first", true),
+            ("Group › second", true),
+            ("Other › third", false),
+            ("Narrowed › left out", false),
+            ("Narrowed › kept", true),
+        ]
+    );
+    assert!(
+        project
+            .notes()
+            .iter()
+            .any(|n| n.starts_with("warning: test.only") && n.contains("3 other test(s)")),
+        "{:?}",
+        project.notes()
+    );
+    let config = module(&project, "breaktest.config.ts");
+    assert!(
+        !config.contains("{ flow: plain,") && config.contains("{ flow: chosen,"),
+        "{config}"
+    );
+    check(&project);
+    // A pasted script keeps its focus too.
+    let pasted = playwright::convert_script(
+        "import { test } from '@playwright/test';\ntest('a', async ({ page }) => {});\ntest.only('b', async ({ page }) => {});\n",
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        pasted.flows.iter().map(|f| f.run).collect::<Vec<_>>(),
+        [false, true]
+    );
+}

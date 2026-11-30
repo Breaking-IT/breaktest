@@ -33,6 +33,11 @@ const __btExpect = (() => {
         if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
         if (isRegExp(a) || isRegExp(b)) return isRegExp(a) && isRegExp(b) && String(a) === String(b);
         if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+        // An error's name and message are not enumerable: compare them as Jest does.
+        if (a instanceof Error || b instanceof Error) {
+            if (!(a instanceof Error && b instanceof Error) || a.name !== b.name || a.message !== b.message) return false;
+            if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+        }
         if (Array.isArray(a) !== Array.isArray(b)) return false;
         if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
         if (seen.some(([x, y]) => x === a && y === b)) return true;
@@ -283,6 +288,8 @@ const __btExpect = (() => {
                 if (typeof expected === "string") return message.includes(expected);
                 if (isRegExp(expected)) return expected.test(message);
                 if (typeof expected === "function") return thrown instanceof expected;
+                // An error object: the thrown error's message is its message, as in Playwright.
+                if (expected instanceof Error) return message === expected.message;
                 return equals(thrown, expected, false);
             }, () => (expected === undefined ? "to throw" : `to throw ${show(expected)}`), () => "");
         }

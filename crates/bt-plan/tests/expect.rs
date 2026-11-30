@@ -111,6 +111,15 @@ await expect(Promise.reject(new Error('no'))).rejects.toThrow('no');
 assert.throws(() => expect({ ok: false, status: 503 }).toBeOK(), /Received: 503/);
 assert.throws(() => expect('a', 'the label').toBe('b'), (e) => e.message.startsWith('the label\n\nexpect(received).toBe() failed') && e.message.includes('Expected: "b"') && e.message.includes('Received: "a"'));
 assert.throws(() => expect(1).not.toBe(1), /Expected: not 1/);
+// Errors: their messages count, though they are not enumerable.
+expect(() => { throw new Error('actual'); }).toThrow(new Error('actual'));
+assert.throws(() => expect(() => { throw new Error('actual'); }).toThrow(new Error('expected')), /toThrow/);
+await assert.rejects(expect(Promise.reject(new Error('actual'))).rejects.toThrow(new Error('expected')), /toThrow/);
+expect(new Error('same')).toEqual(new Error('same'));
+assert.throws(() => expect(new Error('actual')).toEqual(new Error('expected')), /toEqual/);
+assert.throws(() => expect({ e: new Error('actual') }).toEqual({ e: new Error('expected') }), /toEqual/);
+assert.throws(() => expect(new TypeError('same')).toStrictEqual(new Error('same')), /toStrictEqual/);
+assert.throws(() => expect(new Error('x')).toEqual({ message: 'x' }), /toEqual/);
 // A soft assertion fails like any other.
 assert.throws(() => expect.soft(1).toBe(2), /toBe/);
 assert.throws(() => expect.poll(() => 1), /not available in bt/);

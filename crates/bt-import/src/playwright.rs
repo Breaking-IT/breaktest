@@ -22,6 +22,30 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+/// As Playwright: when any test is focused (`test.only`, `test.describe.only`), only the focused
+/// ones run; the others stay flows that no test runs. Says so in the report.
+fn keep_focus<'f>(flows: impl IntoIterator<Item = &'f mut Flow>, report: &mut Vec<Finding>) {
+    let flows: Vec<&mut Flow> = flows.into_iter().collect();
+    if !flows.iter().any(|f| f.focused) {
+        return;
+    }
+    let mut left = 0;
+    for flow in flows {
+        if !flow.focused && flow.run {
+            flow.run = false;
+            left += 1;
+        }
+    }
+    report.push(Finding {
+        level: Level::Warning,
+        file: None,
+        line: None,
+        message: format!(
+            "test.only / test.describe.only: as in Playwright, only the focused tests run; {left} other test(s) are flows that no test runs (remove .only from the script to run them all)"
+        ),
+    });
+}
+
 /// One entry of the import report.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Finding {
@@ -85,10 +109,13 @@ pub fn convert_script(source: &str, taken: &BTreeSet<String>) -> Result<Module, 
             "The script has no Playwright test (test('name', async ({ page }) => { ... }))".into(),
         ]);
     }
+    let mut flows = output.flows;
+    let mut report = output.findings;
+    keep_focus(flows.iter_mut(), &mut report);
     Ok(Module {
         source: output.source,
-        flows: output.flows,
-        report: output.findings,
+        flows,
+        report,
     })
 }
 
@@ -174,7 +201,8 @@ fn locate(input: &Path) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>), S
     Ok((parent, None, Some(input)))
 }
 
-/// The spec files under `dir` that a matcher takes.
+/// The spec files under `dir` that a matcher takes, matched by their path inside `root` (the
+/// test directory the matchers are written for).
 fn discover(root: &Path, dir: &Path, matchers: &[regex::Regex], out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -232,14 +260,58 @@ fn resolve(dir: &Path, spec: &str) -> Option<PathBuf> {
         .and_then(|p| p.canonicalize().ok())
 }
 
-/// Where a converted file goes in the project: `flows/` with its path, as TypeScript.
-fn module_path(root: &Path, file: &Path) -> PathBuf {
-    let relative = file.strip_prefix(root).unwrap_or(file);
+/// Where a converted file goes in the project: `flows/` with its path inside `base`, as
+/// TypeScript. `base` holds every converted file, so the path is plain names (no `..`, not
+/// absolute) and stays inside the project.
+fn module_path(base: &Path, file: &Path) -> Result<PathBuf, String> {
+    let relative = file
+        .strip_prefix(base)
+        .map_err(|_| format!("{}: outside {}", file.display(), base.display()))?;
+    safe_relative(relative)?;
     let mut out = Path::new("flows").join(relative);
     if !matches!(out.extension().and_then(|e| e.to_str()), Some("ts")) {
         out.set_extension("ts");
     }
-    out
+    Ok(out)
+}
+
+/// A path that stays inside the folder it is joined to: names only.
+fn safe_relative(path: &Path) -> Result<(), String> {
+    let plain = path.components().count() > 0
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if plain {
+        Ok(())
+    } else {
+        Err(format!("{}: not a path inside the project", path.display()))
+    }
+}
+
+/// The deepest folder that holds all of `paths` (absolute, canonical).
+fn common_folder<'p>(paths: impl IntoIterator<Item = &'p Path>) -> Option<PathBuf> {
+    let mut common: Option<PathBuf> = None;
+    for path in paths {
+        common = Some(match common {
+            None => path.to_owned(),
+            Some(c) => c
+                .components()
+                .zip(path.components())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.as_os_str())
+                .collect(),
+        });
+    }
+    common
+}
+
+/// A test directory of the configuration, relative to its folder, as the file system has it.
+fn test_folder(root: &Path, dir: Option<&String>) -> PathBuf {
+    let joined = match dir {
+        Some(dir) => root.join(dir),
+        None => root.to_owned(),
+    };
+    joined.canonicalize().unwrap_or(joined)
 }
 
 /// Convert Playwright tests: a spec file, a folder of them, or a `playwright.config.ts`.
@@ -255,22 +327,39 @@ pub fn convert_path(input: &Path) -> Result<Project, String> {
         }
         None => config::Config::default(),
     };
-    let test_dir = match &config.test_dir {
-        Some(dir) => root.join(dir),
-        None => root.clone(),
-    };
-    let mut matchers = config
+    let test_dir = test_folder(&root, config.test_dir.as_ref());
+    let matchers = config
         .test_match
         .clone()
         .unwrap_or_else(config::default_match);
-    for project in &config.projects {
-        matchers.extend(project.test_match.iter().flatten().cloned());
+    // Each project finds its tests in its own directory with its own matcher, as Playwright
+    // does; without projects, the configuration's.
+    let mut scans = vec![(test_dir.clone(), matchers.clone())];
+    if !config.projects.is_empty() {
+        scans = config
+            .projects
+            .iter()
+            .map(|p| {
+                let dir = match &p.test_dir {
+                    Some(_) => test_folder(&root, p.test_dir.as_ref()),
+                    None => test_dir.clone(),
+                };
+                (
+                    dir,
+                    p.test_match.clone().unwrap_or_else(|| matchers.clone()),
+                )
+            })
+            .collect();
     }
     let specs = match given {
         Some(spec) => vec![spec],
         None => {
             let mut specs = Vec::new();
-            discover(&root, &test_dir, &matchers, &mut specs);
+            for (dir, matchers) in &scans {
+                discover(dir, dir, matchers, &mut specs);
+            }
+            specs.sort();
+            specs.dedup();
             specs
         }
     };
@@ -280,6 +369,13 @@ pub fn convert_path(input: &Path) -> Result<Project, String> {
             test_dir.display()
         ));
     }
+    // The converted files keep their places relative to each other inside `flows/`: relative to
+    // the folder that holds the configuration and every test directory (a shared one outside the
+    // configuration's folder too). Modules the specs import from outside it are TODOs.
+    let base = common_folder(
+        std::iter::once(root.as_path()).chain(specs.iter().filter_map(|s| s.parent())),
+    )
+    .unwrap_or_else(|| root.clone());
     let base_url = config.settings.base_url.clone();
     let mut taken = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -293,8 +389,8 @@ pub fn convert_path(input: &Path) -> Result<Project, String> {
         }
         let source = read(&file)?;
         let dir = file.parent().unwrap_or(&root).to_owned();
-        let name = slash(file.strip_prefix(&root).unwrap_or(&file));
-        let inside = |spec: &str| resolve(&dir, spec).is_some_and(|p| p.starts_with(&root));
+        let name = slash(file.strip_prefix(&base).unwrap_or(&file));
+        let inside = |spec: &str| resolve(&dir, spec).is_some_and(|p| p.starts_with(&base));
         let output = spec::convert(spec::Input {
             source: &source,
             file: Some(&name),
@@ -307,12 +403,19 @@ pub fn convert_path(input: &Path) -> Result<Project, String> {
         .map_err(|errors| format!("{name}: {}", errors.join("\n")))?;
         for import in &output.imports {
             if let Some(path) = resolve(&dir, import)
-                && path.starts_with(&root)
+                && path.starts_with(&base)
             {
                 queue.push_back(path);
             }
         }
-        let module = module_path(&root, &file);
+        let module = module_path(&base, &file)?;
+        // `a.spec.js` and `a.spec.ts` would both be `a.spec.ts`.
+        if files.iter().any(|(m, _): &(PathBuf, String)| *m == module) {
+            return Err(format!(
+                "{name}: converts to {}, as another file of the tests does; rename one of them",
+                slash(&module)
+            ));
+        }
         report.extend(output.findings);
         for flow in output.flows {
             flows.push((
@@ -325,6 +428,7 @@ pub fn convert_path(input: &Path) -> Result<Project, String> {
         }
         files.push((module, output.source));
     }
+    keep_focus(flows.iter_mut().map(|(_, f)| &mut f.flow), &mut report);
     // A spec on its own is named after itself, a folder after the folder.
     let project_name = match (&config_path, specs.as_slice()) {
         (None, [spec]) => spec.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -387,10 +491,10 @@ fn manifest(
         .flat_map(|p| p.dependencies.iter().map(String::as_str))
         .collect();
     let project_flows = |project: &config::Project| -> Vec<&ProjectFlow> {
-        let dir = project
-            .test_dir
-            .as_ref()
-            .map_or(test_dir.to_owned(), |d| root.join(d));
+        let dir = match &project.test_dir {
+            Some(_) => test_folder(root, project.test_dir.as_ref()),
+            None => test_dir.to_owned(),
+        };
         let matchers = project.test_match.as_deref().unwrap_or(&default);
         flows
             .iter()
@@ -527,6 +631,14 @@ pub fn import(input: &Path, out: &Path) -> Result<(PathBuf, Project), String> {
         return Err(format!("{}: exists; give a new folder", out.display()));
     }
     let project = convert_path(input)?;
+    // Every file goes inside `out`, each to a place of its own: checked before any is written.
+    let mut places = HashSet::new();
+    for (relative, _) in &project.files {
+        safe_relative(relative)?;
+        if !places.insert(relative) {
+            return Err(format!("{}: two files convert to it", relative.display()));
+        }
+    }
     for (relative, source) in &project.files {
         let path = out.join(relative);
         if let Some(parent) = path.parent() {
