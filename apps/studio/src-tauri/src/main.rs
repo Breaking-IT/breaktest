@@ -22,6 +22,7 @@ mod har_project;
 mod k6;
 mod menu;
 mod playwright;
+mod project_files;
 mod record;
 mod recorded;
 mod recorder_settings;
@@ -1085,6 +1086,8 @@ fn main() {
             enable_editor_support,
             add_project_entry,
             delete_file,
+            project_files::create_project_file,
+            project_files::rename_project_entry,
             save_plan,
             initial_path,
             initial_editor,
