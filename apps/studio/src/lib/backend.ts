@@ -18,7 +18,7 @@ import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json"
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them; absent without any or without the engine. */ browser?: BrowserUse };
 /** `bt browser install`'s progress: each line it writes, then how it ended. */
