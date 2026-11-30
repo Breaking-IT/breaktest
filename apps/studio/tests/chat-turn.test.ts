@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {formatClock, formatDuration, turnLayout, turnTime} from '../src/lib/chat-turn.ts';
+import {formatClock, formatDuration, toolFold, toolMark, turnLayout, turnTime} from '../src/lib/chat-turn.ts';
 import type {ChatActivity, ChatTurn} from '../src/lib/agent-chat.ts';
 
 const tool = (step: number|undefined, id: string, status = 'completed'): ChatActivity => ({id, label: id, status, ...(step === undefined ? {} : {step})});
@@ -82,4 +82,46 @@ test('a saved turn without steps, or one streamed as one block, shows its tool c
 test('a turn with only text has no steps', () => {
   assert.deepEqual(turnLayout(turn({parts: [{step: 1, text: 'Hello'}]})), {steps: [], reply: 'Hello'});
   assert.deepEqual(turnLayout(turn({status: 'running'})), {steps: [], reply: ''});
+});
+
+const ids = (list: ChatActivity[]) => list.map(i => i.id);
+
+test('the group the agent works in shows the call running now, with the earlier ones folded above', () => {
+  const fold = toolFold([tool(1, 'a'), tool(2, 'b', 'failed'), tool(3, 'c'), tool(4, 'd', 'running')], true);
+  assert.equal(fold.latest?.id, 'd');
+  assert.deepEqual(ids(fold.earlier), ['a', 'b', 'c']);
+  assert.equal(fold.summary, '3 earlier tool calls');
+  assert.equal(fold.failed, 1);
+  // A new call replaces the previous one in that spot.
+  const next = toolFold([tool(1, 'a'), tool(2, 'b', 'failed'), tool(3, 'c'), tool(4, 'd'), tool(5, 'e', 'running')], true);
+  assert.equal(next.latest?.id, 'e');
+  assert.deepEqual(ids(next.earlier), ['a', 'b', 'c', 'd']);
+});
+
+test('between calls, or with calls that ended out of order, the current group shows its last or running call', () => {
+  assert.equal(toolFold([tool(1, 'a'), tool(2, 'b')], true).latest?.id, 'b');
+  const parallel = toolFold([tool(1, 'a', 'running'), tool(2, 'b')], true);
+  assert.equal(parallel.latest?.id, 'a');
+  assert.deepEqual(ids(parallel.earlier), ['b']);
+  const one = toolFold([tool(1, 'a', 'running')], true);
+  assert.deepEqual([one.latest?.id, one.earlier, one.summary], ['a', [], '']);
+  assert.equal(toolFold([tool(1, 'a'), tool(2, 'b', 'running')], true).summary, '1 earlier tool call');
+});
+
+test('a finished group is one folded line, or its only call', () => {
+  const done = toolFold([tool(1, 'a'), tool(2, 'b', 'failed'), tool(3, 'c')], false);
+  assert.equal(done.latest, null);
+  assert.deepEqual(ids(done.earlier), ['a', 'b', 'c']);
+  assert.equal(done.summary, '3 tool calls');
+  assert.equal(done.failed, 1);
+  const single = toolFold([tool(1, 'a', 'failed')], false);
+  assert.deepEqual([single.latest?.id, single.earlier, single.summary], ['a', [], '']);
+});
+
+test('a call shows running only while its turn runs', () => {
+  assert.equal(toolMark({status: 'running'}, true), 'running');
+  assert.equal(toolMark({status: 'running'}, false), 'stopped');
+  assert.equal(toolMark({status: 'stopped'}, false), 'stopped');
+  assert.equal(toolMark({status: 'completed'}, true), 'done');
+  assert.equal(toolMark({status: 'failed'}, false), 'failed');
 });

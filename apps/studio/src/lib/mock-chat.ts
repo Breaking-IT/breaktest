@@ -26,15 +26,25 @@ export function playChatDemo(path: string, agent: string, show: (state: ChatStat
   };
   finished.text = finished.parts!.map((p) => p.text).join("\n\n");
   const running: ChatTurn = { id: "demo-2", prompt: "Add a check that the cart badge shows 0 on the homepage.", status: "running", error: null, model: "gpt-preview", effort: "low", startedAt: now - 41_000, text: "", parts: [], activity: [] };
-  // Each beat adds to the running turn; the last one ends it.
+  // Each beat adds to the running turn; the last one ends it. A call ends when the next begins.
+  const call = (step: number, id: string, label: string, previous: "completed" | "failed" = "completed") => (t: ChatTurn) => {
+    for (const a of t.activity) if (a.status === "running") a.status = previous;
+    t.activity.push(tool(step, id, label, "running"));
+  };
+  const say = (step: number, text: string) => (t: ChatTurn) => {
+    for (const a of t.activity) if (a.status === "running") a.status = "completed";
+    t.parts!.push({ step, text });
+  };
   const beats: ((t: ChatTurn) => void)[] = [
-    (t) => t.parts!.push({ step: 1, text: "I'll look at how the homepage transaction is checked now." }),
-    (t) => t.activity.push(tool(2, "f", "breaktest · outline", "running")),
-    (t) => { t.activity[0].status = "completed"; t.activity.push(tool(3, "g", "shell · grep -n cart flows/browse-header.ts", "running")); },
-    (t) => { t.activity[1].status = "completed"; t.parts!.push({ step: 4, text: "Now adding a text check on `.cart-badge` after the homepage loads." }); },
-    (t) => t.activity.push(tool(5, "h", "edit · flows/browse-header.ts", "running")),
-    (t) => { t.activity[2].status = "completed"; t.activity.push(tool(6, "i", "breaktest · validate", "running")); },
-    (t) => { t.activity[3].status = "completed"; t.parts!.push({ step: 7, text: "Added the check: the homepage transaction now fails unless the cart badge reads **0**. Validation passed." }); },
+    say(1, "I'll look at how the homepage transaction is checked now."),
+    call(2, "f", "breaktest · outline"),
+    call(3, "g", "shell · grep -n cart flows/browse-header.ts"),
+    call(4, "h", "shell · /opt/bt check breaktest.config.ts && sed -n '1,200p' flows/browse-header.ts | grep -n -E 'cart|badge|header|homepage' && cat breaktest.config.ts tests/smoke.ts flows/checkout.ts | head -400 && echo done"),
+    call(5, "j", "shell · rg --line-number 'cart-badge' flows", "failed"),
+    say(6, "Now adding a text check on `.cart-badge` after the homepage loads."),
+    call(7, "k", "edit · flows/browse-header.ts"),
+    call(8, "i", "breaktest · validate"),
+    say(9, "Added the check: the homepage transaction now fails unless the cart badge reads **0**. Validation passed."),
     (t) => { t.status = "completed"; t.endedAt = Date.now(); t.files = ["flows/browse-header.ts"]; },
   ];
   const state = (): ChatState => ({ path, agent, session: "demo", running: running.status === "running", turns: [finished, { ...running, parts: [...running.parts!], activity: running.activity.map((a) => ({ ...a })) }], undoable: ["demo-1", ...(running.status === "running" ? [] : ["demo-2"])] });
@@ -45,7 +55,7 @@ export function playChatDemo(path: string, agent: string, show: (state: ChatStat
     beats[beat++](running);
     running.text = running.parts!.map((p) => p.text).join("\n\n");
     show(state());
-    setTimeout(next, 4000);
+    setTimeout(next, 3000);
   };
   setTimeout(next, 2000);
 }

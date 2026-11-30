@@ -56,3 +56,28 @@ export function turnTime(turn: Pick<ChatTurn, "status" | "startedAt" | "endedAt"
   const took = formatDuration(turn.endedAt - turn.startedAt);
   return turn.status === "completed" ? `Worked for ${took}` : turn.status === "stopped" ? `Stopped after ${took}` : `Failed after ${took}`;
 }
+
+export type ToolMark = "running" | "done" | "failed" | "stopped";
+/** What a tool call's mark says: running only while its turn still runs; a call the turn left
+ * running (stopped, failed, or interrupted when Studio quit) shows as stopped. */
+export function toolMark(item: Pick<ChatActivity, "status">, turnRunning: boolean): ToolMark {
+  if (item.status === "failed") return "failed";
+  if (item.status === "completed") return "done";
+  return item.status === "running" && turnRunning ? "running" : "stopped";
+}
+export const MARK_SIGN: Record<ToolMark, string> = { running: "◌", done: "✓", failed: "✗", stopped: "–" };
+
+/** How a group of tool calls folds, so a busy turn is not a wall of commands. The group the
+ * agent is working in shows its latest call (the one running now, else the last) with the calls
+ * before it folded above; a finished group is one folded line, or its call when it has one. */
+export type ToolFold = { latest: ChatActivity | null; earlier: ChatActivity[]; summary: string; failed: number };
+export function toolFold(items: ChatActivity[], current: boolean): ToolFold {
+  const calls = (n: number, earlier = "") => `${n} ${earlier}tool ${n === 1 ? "call" : "calls"}`;
+  const failed = (list: ChatActivity[]) => list.filter((i) => i.status === "failed").length;
+  if (current || items.length === 1) {
+    const latest = (current ? items.filter((i) => i.status === "running").at(-1) : undefined) ?? items.at(-1) ?? null;
+    const earlier = items.filter((i) => i !== latest);
+    return { latest, earlier, summary: earlier.length ? calls(earlier.length, "earlier ") : "", failed: failed(earlier) };
+  }
+  return { latest: null, earlier: items, summary: calls(items.length), failed: failed(items) };
+}
