@@ -964,11 +964,30 @@ fn an_event_stream_is_a_record_at_its_response_and_its_end_is_none() {
             // without a colon, an id with NUL, a retry; an event without data is none, and so
             // is one the stream never ended.
             out.edges = read(["\uFEFFdata: a\r", "\n\r\nid: 7\rdata\r\r", "event: only\n\n: note\nretry: 5\nid: x\0y\nevent: e\ndata:b\ndata:  c\n\n", "data: tail"]);
+            // An event keeps at most `limit` characters of its data while its lines arrive.
+            const capped = __btCapture.eventStream(10);
+            out.capped = __btCapture.streamEvents(capped, "data: 12345\ndata: 67890\ndata: abc\n\ndata: next\n\n");
+            for (let i = 0; i < 10000; i++) __btCapture.streamEvents(capped, "data: a long line of one endless event\n");
+            out.held = capped.data.length;
+            out.cappedEnd = __btCapture.streamEvents(capped, "\n");
             return JSON.stringify(out);
         }})()"#
     );
     let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
     let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    assert_eq!(
+        out["capped"],
+        serde_json::json!([
+            {"eventName": "message", "eventId": "", "data": "12345\n6789", "truncated": true},
+            {"eventName": "message", "eventId": "", "data": "next"},
+        ])
+    );
+    // 10 000 lines of an event that never ends hold no more than the limit.
+    assert_eq!(out["held"], 10);
+    assert_eq!(
+        out["cappedEnd"],
+        serde_json::json!([{"eventName": "message", "eventId": "", "data": "a long lin", "truncated": true}])
+    );
     for sequence in ["close", "leave"] {
         let all = &out[sequence];
         let records = all["records"].as_array().unwrap();

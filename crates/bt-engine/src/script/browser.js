@@ -414,7 +414,7 @@
         ps.streams.set(id, st);
         if (r.type === "eventsource") return;
         // Bytes up to the last line end, as text; the rest waits for the next piece.
-        st.body = capture.eventStream();
+        st.body = capture.eventStream(STREAM_EVENT);
         st.bytes = "";
         st.pending = [];
         ps.cdp.send("Network.streamResourceContent", {requestId: id}).then(
@@ -431,8 +431,9 @@
                 streamEvent(s, ps, st, {dropped: true}, undefined);
             });
     };
-    // The longest line of a fetch stream's body that is read.
-    const STREAM_LINE = 1 << 20;
+    // The longest line of a fetch stream's body that is read, and the most of an event's data
+    // kept while it arrives: the engine shows at most 64 KiB of it.
+    const STREAM_LINE = 1 << 20, STREAM_EVENT = 64 << 10;
     // A piece of a fetch stream's body, base64 as DevTools gives it. A line end is never part
     // of a UTF-8 sequence: the bytes up to the last one are whole text.
     const read = (s, ps, st, data, timestamp) => {
@@ -457,8 +458,11 @@
             socketEvent(s, {type: "serverSentEvent", requestId: st.key, dropped: true, epochMs});
             return;
         }
-        socketEvent(s, {type: "serverSentEvent", requestId: st.key, eventName: String(event.eventName || "message"),
-            eventId: String(event.eventId == null ? "" : event.eventId), data: String(event.data == null ? "" : event.data), epochMs});
+        const record = {type: "serverSentEvent", requestId: st.key, eventName: String(event.eventName || "message"),
+            eventId: String(event.eventId == null ? "" : event.eventId), data: String(event.data == null ? "" : event.data), epochMs};
+        // Cut while it arrived: the engine marks one it cuts itself.
+        if (event.truncated) record.truncated = true;
+        socketEvent(s, record);
     };
     const onStream = (s, ps, method, e) => {
         const st = ps.streams.get(e.requestId);

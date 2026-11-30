@@ -3681,8 +3681,9 @@ fn echo_server() -> u16 {
     port
 }
 
-/// An event stream server on its own port, for any origin: two `price` events (`10`, then
-/// `11` 100 ms later), then only comments, until the client goes.
+/// An event stream server on its own port, for any origin: a `big` event of two 40 000-byte
+/// data lines, two `price` events (`10`, then `11` 100 ms later), then only comments, until
+/// the client goes.
 fn event_stream_server() -> u16 {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3701,7 +3702,9 @@ fn event_stream_server() -> u16 {
                 }
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n: hello\n\nid: 1\nevent: price\ndata: 10\n\n"
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n: hello\n\nevent: big\ndata: {}\ndata: {}\n\nid: 1\nevent: price\ndata: 10\n\n",
+                    "x".repeat(40_000),
+                    "y".repeat(40_000)
                 );
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 let _ = write!(stream, "event: price\ndata: 11\n\n");
@@ -3796,11 +3799,17 @@ fn a_validation_shows_a_pages_event_streams_and_saves_them_as_sse_steps() {
             })
             .collect();
         assert_eq!(
-            shown,
+            shown[1..],
             [("price", "1", "10"), ("price", "1", "11")],
             "{kind}: {}",
             describe(&output)
         );
+        // The big event is cut at 64 KiB: by the engine (EventSource) or while its lines
+        // arrived (fetch), and marked so.
+        let big = received[0];
+        assert_eq!(big["eventName"], "big");
+        assert_eq!(big["truncated"], true, "{kind}");
+        assert_eq!(big["data"].as_str().unwrap().len(), 64 * 1024, "{kind}");
         for event in received {
             assert!(event["startMs"].as_f64().unwrap() >= stream["startMs"].as_f64().unwrap());
         }
@@ -3829,7 +3838,7 @@ fn a_validation_shows_a_pages_event_streams_and_saves_them_as_sse_steps() {
     assert!(imported.status.success(), "{}", describe(&imported));
     let flow = std::fs::read_to_string(dir.join("flows/main-http.ts")).unwrap();
     assert_eq!(flow.matches("await vu.sseConnect(").count(), 2, "{flow}");
-    assert_eq!(flow.matches("await vu.sseReceive(").count(), 4, "{flow}");
+    assert_eq!(flow.matches("await vu.sseReceive(").count(), 6, "{flow}");
     assert!(
         flow.find("vu.transaction(\"Watch\"").unwrap()
             < flow

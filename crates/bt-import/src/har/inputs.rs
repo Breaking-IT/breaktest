@@ -58,7 +58,8 @@ fn holds(text: &str, value: &str) -> bool {
 
 /// What a request sends, as the importer writes it, with base64 header values decoded
 /// (`Basic` credentials and the like) and the messages a socket sent, binary ones as bytes. An
-/// `exact` value (a secret's token) counts wherever it is.
+/// `exact` value (a secret's token) counts wherever it is, also in the names of the events an
+/// event stream's flow waits for.
 fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
     let found = |text: &str| {
         if exact {
@@ -91,6 +92,14 @@ fn sends(exchange: &Exchange, entry: &Entry, value: &str, exact: bool) -> bool {
                     String::from_utf8(bytes).is_ok_and(|text| found(&text))
                 }
             })
+        // An event stream's event names: the flow waits for each by its name. A secret's token
+        // there is read with `vu.secret`.
+        || exact
+            && entry
+                .sse
+                .iter()
+                .flat_map(|events| events.iter())
+                .any(|e| found(e["event"].as_str().unwrap_or("")))
 }
 
 /// The `csv` step of a data-file read, or why there is none.

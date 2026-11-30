@@ -1178,6 +1178,119 @@ fn event_streams_and_their_events_become_sse_steps() {
     );
 }
 
+/// A stream "Open" connects to, and the events it receives during "Wait", a transaction that
+/// sends no request of its own: one named after the secret, one the browser reported after
+/// "Wait" ended (no transaction), one past the transactions.
+fn waiting_stream_events() -> Vec<Value> {
+    let open = inside("t1", "Open", 0.0);
+    vec![
+        json!({"type": "inputs", "source": "secret", "name": "password", "value": SECRET, "startMs": 1.0, "flowId": "shop", "flowName": "Shop"}),
+        request(
+            "GET",
+            "http://shop.test/",
+            0.0,
+            40.0,
+            merged(open.clone(), json!({"resourceType": "document"})),
+        ),
+        request(
+            "GET",
+            "http://shop.test/events",
+            50.0,
+            55.0,
+            merged(
+                open,
+                json!({"resourceType": "eventsource", "requestId": "p1:es",
+                    "responseHeaders": "HTTP/1.1 200 OK\nContent-Type: text/event-stream", "responseBody": null}),
+            ),
+        ),
+        transaction("t1", "Open", 0.0, 100.0, None),
+        received(
+            "p1:es",
+            1100.0,
+            "ready",
+            "1",
+            "go",
+            json!({"transactionId": "t2"}),
+        ),
+        received(
+            "p1:es",
+            1200.0,
+            &format!("user-{SECRET}"),
+            "2",
+            "hello",
+            json!({"transactionId": "t2"}),
+        ),
+        received("p1:es", 1250.0, "tick", "2", "x", json!({})),
+        transaction("t2", "Wait", 1000.0, 300.0, None),
+        received("p1:es", 2000.0, "late", "3", "bye", json!({})),
+    ]
+}
+
+#[test]
+fn an_sse_event_is_waited_for_in_the_transaction_it_arrived_in() {
+    let root = validation::har(&waiting_stream_events(), None).unwrap();
+    let source = root["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["_resourceType"] == "eventsource")
+        .unwrap();
+    let markers: Vec<&Value> = source["_serverSentEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["_breaktest"])
+        .collect();
+    assert_eq!(
+        markers,
+        [
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            // Reported late, but it arrived while "Wait" ran.
+            &json!({"transactionId": "t2", "transactionName": "Wait"}),
+            &json!({"transactionId": "t2", "transactionName": "Wait", "outside": true}),
+        ]
+    );
+    // "Wait" sent no request: without the markers its events went to "Open", the transaction
+    // of the last request before them.
+    let converted = har::convert(&har::from_root(&root).unwrap(), &options());
+    let steps = transactions(&converted.plan);
+    let names: Vec<&str> = steps.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["Open", "Wait"], "{}", converted.plan);
+    let (open, wait) = (steps[0].to_string(), steps[1].to_string());
+    assert!(
+        open.contains("vu.sseConnect(") && !open.contains("vu.sseReceive("),
+        "{open}"
+    );
+    assert_eq!(wait.matches("vu.sseReceive(").count(), 4, "{wait}");
+}
+
+#[test]
+fn a_secret_in_an_sse_event_name_is_neither_in_the_har_nor_in_the_flow() {
+    let events = waiting_stream_events();
+    let root = validation::har(&events, None).unwrap();
+    assert!(!root.to_string().contains(SECRET), "{root:#}");
+    let names: Vec<String> = root["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|e| {
+            e["_serverSentEvents"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names[1], format!("user-{}raw__", token(&root)));
+    // The flow waits for it by the name the secret makes.
+    let (module, _) = import_module("sse-secret", &events);
+    assert!(
+        module.contains(r#"match: { "eventName": "user-" + vu.secret("password") }"#),
+        "{module}"
+    );
+}
+
 #[test]
 fn without_the_cookie_list_the_cookie_header_says_what_was_sent() {
     let events = vec![

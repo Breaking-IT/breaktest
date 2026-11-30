@@ -483,8 +483,9 @@ globalThis.__btCapture = (() => {
     // the body's next piece of text, cut anywhere, and returns the events it completes: `{
     // eventName, eventId, data }`, as Chromium reports an EventSource's
     // (`Network.eventSourceMessageReceived`). An event's name is `message` without an `event`
-    // field; its id is the stream's last id; one without `data` is no event.
-    const eventStream = () => ({line: "", cr: false, first: true, name: "", data: undefined, id: ""});
+    // field; its id is the stream's last id; one without `data` is no event. An event keeps at
+    // most `limit` characters of its data as its lines arrive; one cut so is `truncated: true`.
+    const eventStream = (limit = Infinity) => ({line: "", cr: false, first: true, name: "", data: undefined, cut: false, id: "", limit});
     const LINE_END = /[\r\n]/g;
     function streamEvents(s, text) {
         const out = [];
@@ -506,8 +507,12 @@ globalThis.__btCapture = (() => {
                 else if (text[i] === "\n") i++;
             }
             if (line === "") {
-                if (s.data !== undefined) out.push({eventName: s.name || "message", eventId: s.id, data: s.data});
-                s.data = undefined; s.name = "";
+                if (s.data !== undefined) {
+                    const event = {eventName: s.name || "message", eventId: s.id, data: s.data};
+                    if (s.cut) event.truncated = true;
+                    out.push(event);
+                }
+                s.data = undefined; s.name = ""; s.cut = false;
                 continue;
             }
             if (line[0] === ":") continue;
@@ -516,7 +521,12 @@ globalThis.__btCapture = (() => {
             let value = colon < 0 ? "" : line.slice(colon + 1);
             if (value[0] === " ") value = value.slice(1);
             if (field === "event") s.name = value;
-            else if (field === "data") s.data = s.data === undefined ? value : s.data + "\n" + value;
+            else if (field === "data") {
+                if (s.cut) continue;
+                const data = s.data === undefined ? value : s.data + "\n" + value;
+                s.cut = data.length > s.limit;
+                s.data = s.cut ? data.slice(0, s.limit) : data;
+            }
             else if (field === "id" && !value.includes("\0")) s.id = value;
         }
         return out;

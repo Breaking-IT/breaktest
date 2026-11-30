@@ -42,8 +42,10 @@
 //!   message was cut or the capture stopped.
 //! - Event streams (an EventSource's, or a fetch's that reads `text/event-stream`): the stream's
 //!   entry has `_serverSentEvents`, the events it received (`time` in epoch seconds, `event`,
-//!   `id`, `data`), and `_serverSentEventsTruncated` when an event was cut or the capture
-//!   stopped. The import connects to the stream and waits for each event by its name.
+//!   `id`, `data`), each with the `_breaktest` marker of the transaction it arrived in (by the
+//!   same rules as a request), and `_serverSentEventsTruncated` when an event was cut or the
+//!   capture stopped. The import connects to the stream and waits for each event by its name,
+//!   in the transaction it arrived in.
 //! - Cookies the page's script set: `_breaktest.setCookies: [{name, value, domain, path,
 //!   secure?}]` on the first request that sends a value no earlier response set with
 //!   `Set-Cookie` (for that cookie's domain and path); `HttpOnly` cookies are the server's. A
@@ -699,7 +701,7 @@ impl Secrets {
             .into_iter()
             .flatten()
         {
-            for field in ["id", "data"] {
+            for field in ["event", "id", "data"] {
                 if let Some(value) = received.get_mut(field) {
                     self.text(value);
                 }
@@ -1086,12 +1088,38 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
         if event["dropped"] == true {
             continue;
         }
-        received.push(json!({
-            "time": (offset + start_of(event)) / 1000.0,
+        let at = start_of(event);
+        let mut message = json!({
+            "time": (offset + at) / 1000.0,
             "event": event["eventName"].as_str().unwrap_or("message"),
             "id": text(&event["eventId"]),
             "data": text(&event["data"]),
-        }));
+        });
+        // The transaction it arrived in: the import waits for it there, also where that
+        // transaction sent nothing else. Without one (the browser reported it after the
+        // transaction it arrived in ended), the transaction open at its time, the one that
+        // started last; outside every one, by the same rules as a request.
+        let id = event["transactionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                ordered
+                    .iter()
+                    .rev()
+                    .find(|(_, t)| t.start <= at && at <= t.end)
+                    .map(|(id, _)| id.as_str())
+            });
+        if let Some((id, name, outside, before)) = mark(id, at) {
+            let mut marker = json!({ "transactionId": id, "transactionName": name });
+            if outside {
+                marker["outside"] = json!(true);
+            }
+            if before {
+                marker["before"] = json!(true);
+            }
+            message["_breaktest"] = marker;
+        }
+        received.push(message);
     }
 
     let mut inputs: Vec<Value> = secrets
