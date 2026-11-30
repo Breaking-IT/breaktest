@@ -1,5 +1,5 @@
 import { HTTP_METHODS } from "./http-methods.ts";
-import { isStreamKind, streamLabels } from "./stream-steps.ts";
+import { isMatchKind, isStreamKind, matchKindFor, matchLabels, streamLabels, type MatchKind } from "./stream-steps.ts";
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
 import { tsContainer } from "./outline-rules.ts";
@@ -328,22 +328,23 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       if (after) result.children.push(make(after, "code", "After response", [], "after"));
       return result;
     }
-    if (isStreamKind(method)) {
+    if (isStreamKind(method) || method === "udpSend" || method === "udpReceive") {
       const opts = call.arguments[0];
-      const result = make(node, method, name(value(opts, "name")) || streamLabels[method]);
-      const sampleName = value(opts, "name");
-      result.sampleName = sampleName ? ts.isStringLiteralLike(sampleName) ? sampleName.text : null : streamLabels[method].replace("WebSocket ", "WS ");
+      const label = isStreamKind(method) ? streamLabels[method] : method === "udpSend" ? "UDP Send" : "UDP Receive";
+      const result = make(node, method, name(value(opts, "name")) || label);
+      if (isStreamKind(method)) {
+        const sampleName = value(opts, "name");
+        result.sampleName = sampleName ? ts.isStringLiteralLike(sampleName) ? sampleName.text : null : label.replace("WebSocket ", "WS ");
+      }
       if (method === "wsConnect" || method === "sseConnect") result.rec = name(value(opts, "id")) || undefined;
-      const handlers = method === "wsConnect" ? value(opts, "on") : undefined;
-      if (handlers && ts.isArrayLiteralExpression(handlers)) {
+      const kind = matchKindFor(method);
+      const handlers = value(opts, "on");
+      if (kind && handlers && ts.isArrayLiteralExpression(handlers)) {
         result.children = handlers.elements.map(handler => ts.isObjectLiteralExpression(handler)
-          ? make(handler, "wsMatch", name(value(handler, "name")) || "WebSocket Match", body(callback(value(handler, "handle"))))
-          : make(handler, "code", "Computed WebSocket Match"));
+          ? make(handler, kind, name(value(handler, "name")) || matchLabels[kind], body(callback(value(handler, "handle"))))
+          : make(handler, "code", `Computed ${matchLabels[kind]}`));
       }
       return result;
-    }
-    if (method === "udpSend" || method === "udpReceive") {
-      return make(node, method, name(value(call.arguments[0], "name")) || (method === "udpSend" ? "UDP Send" : "UDP Receive"));
     }
     if (method === "sample") return make(node, "custom", name(call.arguments[0]) || "Custom sampler");
     if (method === "transaction") {
@@ -493,7 +494,7 @@ function controllerBody(syntax: ts.Node, kind: string): Slot | null {
   const block = (found: ts.Node | undefined): Slot | null => found && ts.isBlock(found) ? { parent: found, list: found.statements, index: found.statements.length, array: false } : null;
   const fn = (found: ts.Node | undefined): Slot | null => found && (ts.isArrowFunction(found) || ts.isFunctionExpression(found) || ts.isFunctionDeclaration(found)) ? block(found.body) : null;
   // The `if` takes steps in its then-block; an `else if` (the Else group) has no block of its own.
-  if (kind === "wsMatch") return block(callback(value(syntax, "handle")));
+  if (isMatchKind(kind)) return block(callback(value(syntax, "handle")));
   if (ts.isIfStatement(syntax)) return kind === "group" ? null : block(syntax.thenStatement);
   const call = callOf(ts.isExportAssignment(syntax) ? syntax.expression : syntax);
   let slot = block(syntax) ?? fn(syntax);
@@ -571,8 +572,8 @@ export function nodeFrom(outline: OutlineNode[], file: string, at: number, kind:
 export function moveTypeScriptStep(current: string, expected: string, source: OutlineNode, target: OutlineNode, placement: "before" | "after" | "inside"): { text: string; at: number } {
   if (current !== expected) throw new Error(STALE);
   if(source.disabled==="child" || target.disabled==="child" || (target.disabled && placement==="inside"))throw new Error("Enable the enclosing step first.");
-  if (source.kind === "wsMatch" ? target.kind !== "wsMatch" || placement === "inside" : target.kind === "wsMatch" && placement !== "inside")
-    throw new Error("WebSocket Match belongs directly under WebSocket Connect.");
+  if (isMatchKind(source.kind) ? target.kind !== source.kind || placement === "inside" : isMatchKind(target.kind) && placement !== "inside")
+    throw new Error("Move a match handler next to another handler of the same protocol.");
   const root = parse(current, "flow.ts"), from = slotOf(root, source);
   const to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
   const item = from.list[from.index], same = from.list === to.list;
@@ -773,7 +774,7 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
 export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside", requestCalls?: string[]): { text: string; at: number; cursor: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
-  if (kind === "wsMatch" && placement === "inside") return addWebSocketMatch(current, target);
+  if (isMatchKind(kind) && placement === "inside") return addMatch(current, target, kind);
   if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
   if (target.path[0] !== "@ts") throw new Error("Select a TypeScript item.");
   const root = parse(current, "flow.ts");
@@ -809,23 +810,30 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const cursor = start + (bodyLine < 0 ? snippet.length : formatted.slice(0, bodyLine + 1).join("\n").length);
   return { text, at: start, cursor, kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
 }
-function addWebSocketMatch(text: string, target: OutlineNode) {
+function addMatch(text: string, target: OutlineNode, kind: MatchKind) {
   const { root, syntax } = selected(text, target);
   const call = vuCall(syntax, root);
   const options = call?.arguments[0];
-  if (target.kind !== "wsConnect" || !options || !ts.isObjectLiteralExpression(options))
-    throw new Error("Add Match to a WebSocket Connect with an options object.");
+  if (matchKindFor(target.kind) !== kind || !options || !ts.isObjectLiteralExpression(options))
+    throw new Error(`Select a matching sampler with an options object to add a ${matchLabels[kind]}.`);
+  if (kind === "udpMatch") {
+    const id = value(options, "socketId");
+    if ((!property(options, "socketId") && !options.properties.some(ts.isSpreadAssignment))
+        || (id && ts.isStringLiteralLike(id) && !id.text.trim()))
+      throw new Error("Set a socket ID on UDP Send before adding a UDP Match.");
+  }
   const entry = [...options.properties].reverse().find(option =>
     ts.isSpreadAssignment(option) || (option.name && (ts.isComputedPropertyName(option.name) || name(option.name) === "on")));
   const handlers = entry && ts.isPropertyAssignment(entry) ? entry.initializer : undefined;
   if (entry && (!handlers || !ts.isArrayLiteralExpression(handlers) || !entry.name || name(entry.name) !== "on"))
-    throw new Error("Edit the computed WebSocket handlers in TypeScript.");
+    throw new Error("Edit the computed match handlers in TypeScript.");
   const array = handlers && ts.isArrayLiteralExpression(handlers) ? handlers : undefined;
   const unit = " ".repeat(indentWidth(text));
   const close = lineIndent(text, options.getStart(root));
   const listIndent = close + unit;
   const indent = listIndent + unit;
-  const handler = `{ match: { exact: "message" }, handle: async (vu, message) => {
+  const pattern = kind === "sseMatch" ? '{ eventName: "message" }' : '{ exact: "message" }';
+  const handler = `{ match: ${pattern}, handle: async (vu, message) => {
 ${indent}${unit}
 ${indent}} }`;
   const end = (array ?? options).end - 1;
@@ -843,10 +851,10 @@ ${close}`;
   const withComma = separator && last ? text.slice(0, last.end) + separator + text.slice(last.end) : text;
   const insertAt = end + separator.length;
   const next = withComma.slice(0, insertAt) + tail + withComma.slice(insertAt);
-  if (invalid(next)) throw new Error("The WebSocket Match would produce invalid TypeScript.");
+  if (invalid(next)) throw new Error(`The ${matchLabels[kind]} would produce invalid TypeScript.`);
   const at = insertAt + tail.indexOf(handler);
   const cursor = at + handler.indexOf("\n") + 1 + indent.length + unit.length;
-  return { text: next, at, cursor, kind: "wsMatch" };
+  return { text: next, at, cursor, kind };
 }
 /** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
 function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {

@@ -437,7 +437,7 @@ export default flow({ name: "After" }, async (vu) => {
 
 ### UDP Send and UDP Receive
 
-Both samplers record request samples under the current transaction. Add them from **Samplers** in Studio or call them directly in a flow.
+Both samplers record request samples under the current transaction by default. Set `report: "never"` to execute without recording a request sample, or `report: "onError"` to record failures only. Add them from **Samplers** in Studio or call them directly in a flow.
 
 ```ts
 await vu.udpSend({
@@ -451,6 +451,21 @@ const update = await vu.udpReceive({
 });
 const packet = update.takeBytes();
 ```
+
+To react to each matching datagram, right-click **UDP Send** in Studio and choose **Add UDP Match**. Register the handlers on a named socket when sending the subscription. Each handler receives matching packets in arrival order, including packets also matched by a foreground receive. Waiting for the next callback has no deadline and records no sample.
+
+```ts
+await vu.udpSend({
+  socketId: "feed", host: "127.0.0.1", port: 9000, payload: "subscribe",
+  waitForResponse: false, report: "never",
+  on: [{
+    match: { regex: "^update:" },
+    handle: (vu, packet) => { vu.vars.lastUpdate = packet.text(); },
+  }],
+});
+```
+
+A string matches a UTF-8 byte sequence, a `Uint8Array` matches a byte sequence, `{ exact }` matches the entire datagram, and `{ regex }` matches UTF-8 text. An open socket keeps its original handlers when reused. Closing the socket stops delivery. Each socket accepts up to 16 handlers, each with room for 64 datagrams. A handler queue that overflows is cleared and reports an error to its handler. Explicit receives on the socket keep the 64 most recent datagrams, like a socket buffer, and a send that waits for a reply skips datagrams that arrived before it. If reading the socket fails, each handler receives the error once and stops. Later operations report socket errors individually, and a new `on` registers handlers again.
 
 - **Sending** accepts a hostname or IP and port. A hostname with several addresses starts at the first. While that address refuses datagrams and has never answered, the next operation with exclusive use of the socket tries the next address. This includes a send-only operation on an idle socket. A send that retries on the new address counts the bytes written to both addresses. If switching addresses fails, an ephemeral-port socket keeps its original endpoint. A fixed-port socket must release its port before rebinding. If that rebind fails or is cancelled, supply the host and port again on the next send to reopen the ID. Datagrams sent before the move are lost, so prefer an IP address when only one address family is served. Strings encode as UTF-8. An `ArrayBuffer`, typed array, or `DataView` supplies the exact bytes of the buffer or view. Hex byte literals work directly, as in the matcher above.
 - **Sockets** belong to one VU across setup, iterations and teardown. Later sends can reuse just the ID. Repeating endpoint or bind settings checks them against the open socket. Each socket serves one receive at a time. A send with `waitForResponse: false` can write to an already-open socket while a receiver waits. Unnamed sends use a fresh socket. Set `bindAddress` to a local IP and optionally `bindPort` to choose the source port. The default bind uses a wildcard address and an ephemeral port. A VU can have up to 64 named sockets open or opening at once. Closing a socket, or cancelling or failing an open, releases its slot.
@@ -501,27 +516,29 @@ const socketId = "orders";
 const key = vu.id + "-" + vu.iteration;
 await vu.sseConnect({
   socketId, url: "https://shop.example.test/events",
-  listeners: { challenges: { eventName: "challenge" } },
+  on: [{
+    match: { eventName: "challenge" },
+    handle: async (vu, challenge) => {
+      await vu.post("https://shop.example.test/answer", { body: challenge.text() });
+    },
+  }],
 });
 try {
-  const handler = await vu.background({ key: "answer", onIterationEnd: "wait" }, async bg => {
-    const challenge = await bg.sseReceive({ socketId, listener: "challenges", timeout: "5s" });
-    if (challenge.ok) await bg.post("https://shop.example.test/answer", { body: challenge.text() });
-  });
   await vu.post("https://shop.example.test/orders", { body: key });
   const receipt = await vu.sseReceive({ socketId, match: { eventName: "receipt", exact: key } });
   if (receipt.ok) vu.vars.lastReceiptId = receipt.extracted.eventId ?? "";
-  await handler.join();
 } finally {
   await vu.sseClose({ socketId });
 }
 ```
 
+Right-click **SSE Connect** and choose **Add SSE Match** to add a handler in Studio. Each handler receives its own copy of matching events, including the event name and ID in `message.extracted`. It can run samplers or TypeScript without starting a timed receive. Set `countIncoming: false` on the connection to suppress the separate arrival metrics.
+
 - **Connections.** Socket IDs belong to a VU and can span iterations. Connect defaults to GET and accepts a method, headers, and a text or binary request body. HTTP/1.1 and negotiated TLS HTTP/2 streams share the VU’s cookie jar with HTTP requests. Use the final stream URL. A redirect is returned as a failed connect with its status and headers.
 - **Matching.** A string searches for a substring of the assembled UTF-8 data. An object can combine `eventName`, `eventId`, `exact`, `contains` and a Rust `regex`. The first matching event completes the receive. Earlier unrelated events remain available. Each named listener has its own queue starting at connect. Heartbeat comments never satisfy a wait. Use `.text()` or `.json()` to read event data. The default type is `message`, and the last event ID carries over until the server changes or clears it.
 - **Metrics.** Connect measures time to headers. Receive measures time spent waiting, including an immediate hit in the queue. Additionally, each arriving event records a zero-duration custom sample named `<connect name> / <event type>`, outside request counts and response times. The first 32 event types for a connect sampler name get their own name, shared across VUs and reconnects in the run. Later types are recorded as `<connect name> / other`. Set `incomingSampleName` to group arrivals or `countIncoming: false` to keep only the explicit sampler metrics.
 - **Timeouts and disconnects.** Connect and receive default to 10 seconds. A required wait times out with status 408. Set `failOnTimeout: false` for a successful empty 204 on timeout. After the peer disconnects, complete queued events remain available and a wait with no matching event fails immediately. Reconnect explicitly with `sseConnect` and a `Last-Event-ID` header to resume from an ID. The server’s `retry:` field does not schedule a connection. Reopening an ID replaces the old stream by default. Use `existingSessionAction: "reuse"` to keep a live stream or `"fail"` to reject a duplicate.
-- **Limits.** Each VU supports 64 named streams, with up to 16 named listeners per stream. Each queue retains up to 4,096 events or 8 MiB of event data and metadata. Overflow empties the queue and fails the next receive on it. Events that arrive before that receive are not kept, so a queue the flow never reads holds no memory. The parser’s default size limit is 1 MiB per event, configurable via `maxEventBytes`. Identity, gzip and deflate encodings support incremental delivery.
+- **Limits.** Each VU supports 64 named streams, with up to 16 named listeners and 16 match handlers per stream. Each queue retains up to 4,096 events or 8 MiB of event data and metadata. Overflow empties the queue and fails the next receive on it. Events that arrive before that receive are not kept, so a queue the flow never reads holds no memory. The parser’s default size limit is 1 MiB per event, configurable via `maxEventBytes`. Identity, gzip and deflate encodings support incremental delivery.
 - **Recording.** The proxy streams the response to the browser and records complete events as they arrive. Studio shows arrival offsets, event types, IDs and data previews under the recorded connection. Generated flows wait for the captured event types in sequence. Add ID or data matchers where several events of the same type have different meanings. The recording marks a trail incomplete if it exceeds 4,096 events or 8 MiB, or if decoding fails.
 
 ### Custom sampler

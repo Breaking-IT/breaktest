@@ -8,7 +8,7 @@
     "dialog:default",
     "allow-bridge-publish", "allow-bridge-action-done",
     "allow-agent-list", "allow-agent-send", "allow-agent-chat-state", "allow-agent-new-chat", "allow-agent-stop", "allow-agent-undo", "allow-chat-models",
-    "allow-configuration-check", "allow-browser-pattern-check", "allow-browser-status", "allow-browser-install", "allow-browser-install-cancel", "allow-read-file", "allow-create-project", "allow-list-files", "allow-enable-editor-support", "allow-add-project-entry", "allow-delete-file", "allow-save-plan", "allow-initial-path", "allow-initial-editor",
+    "allow-configuration-check", "allow-browser-pattern-check", "allow-browser-status", "allow-browser-install", "allow-browser-install-cancel", "allow-read-file", "allow-create-project", "allow-list-files", "allow-enable-editor-support", "allow-add-project-entry", "allow-delete-file", "allow-create-project-file", "allow-rename-project-entry", "allow-save-plan", "allow-initial-path", "allow-initial-editor",
     "allow-start", "allow-stop", "allow-validation-pause", "allow-validation-har", "allow-validation-har-discard","allow-result-history", "allow-result-library", "allow-transfer-result", "allow-edit-result", "allow-scatter", "allow-error-range", "allow-open-recorder-store", "allow-note",
     "allow-har-analyze", "allow-har-import", "allow-curl-import", "allow-curl-requests", "allow-har-correlations",
     "allow-recorder-settings-load", "allow-recorder-settings-save", "allow-record-prepare-certificate", "allow-record-start", "allow-record-open-certificate", "allow-record-mark", "allow-record-status", "allow-record-stop", "allow-record-cancel",

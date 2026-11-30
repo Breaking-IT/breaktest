@@ -6,7 +6,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
   import Dropdown from "./Dropdown.svelte";
-  import { groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark } from "./result-timing";
+  import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
@@ -231,8 +231,8 @@
             {@const [method, head, tail] = splitName(item.name)}
             {@const browser = item.resourceType != null}
             {@const stream = browser && isStream(item)}
-            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${stream ? " · A stream: its time ends at its response, and what it carried came after" : ""}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>
-              <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
+            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""} · ${item.status ? `HTTP ${item.status} · ` : ""}${item.aborted ? "Aborted after its response · " : ""}${ms(item.ms)}${stream ? " · A stream: its time ends at its response, and what it carried came after" : ""}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>
+              <span class="mark" class:bad={!item.ok} class:aborted={item.ok && item.aborted} title={item.ok && item.aborted ? ABORTED_TEXT : undefined}>{!item.ok ? "✕" : item.aborted ? "⊘" : "✓"}</span>
               <span class="name" class:bad={!item.ok}>{#if stream}<span class="stream" role="img" aria-label="A stream">⇢</span>{/if}{#if method}<span class="method">{method}</span>{/if}<span class="head">{head}</span>{#if tail}<span class="tail">{tail}</span>{/if}</span>
               <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} marks={lines} /></span>
               <span class="size dim" title={sizeTitle(item.received, item.responseStats?.decodedBytes)}>{sizeText(item.received)}</span>
@@ -280,6 +280,7 @@
   .sample.picked { background: var(--select); }
   .mark { color: var(--ok); width: 12px; flex: none; }
   .mark.live { color: var(--dim); }
+  .mark.aborted { color: var(--warn); }
   .bad { color: var(--bad); }
   .name { flex: 1; min-width: 0; display: flex; align-items: baseline; text-align: left; overflow: hidden; white-space: nowrap; }
   .method { flex: none; white-space: pre; }

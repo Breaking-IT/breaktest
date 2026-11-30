@@ -4,7 +4,7 @@
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
-  import { isStreamKind, streamLabels } from "./stream-steps";
+  import { isMatchKind, isStreamKind, matchLabels, streamLabels } from "./stream-steps";
   import RecordedStreamTrail from "./RecordedStreamTrail.svelte";
   import type { Recorded } from "./recorded";
   import HeaderTable from "./HeaderTable.svelte";
@@ -68,7 +68,7 @@
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
-  const isSocket = $derived(!!node && (isStreamKind(node.kind) || node.kind === "wsMatch" || node.kind === "udpSend" || node.kind === "udpReceive"));
+  const isSocket = $derived(!!node && (isStreamKind(node.kind) || isMatchKind(node.kind) || node.kind === "udpSend" || node.kind === "udpReceive"));
   const connectForm = $derived(node?.kind === "wsConnect" || node?.kind === "sseConnect");
   const recordingId = $derived(connectForm ? (node as TypeScriptNode).rec : undefined);
   let trail = $state<Recorded | null>(null);
@@ -259,7 +259,7 @@
     <p class="dim pad">This step is disabled. Enable it in the explorer to edit it.</p>
   {:else if isSocket}
     <div class="controller pad" class:connection={connectForm} use:inputCompletions={variables}>
-      <header><h3>{isStreamKind(node.kind) ? streamLabels[node.kind] : node.kind === "wsMatch" ? "WebSocket Match" : node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
+      <header><h3>{isStreamKind(node.kind) ? streamLabels[node.kind] : isMatchKind(node.kind) ? matchLabels[node.kind] : node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
       {@render wrapperNote()}
       {#key key}
         {#if connectForm}

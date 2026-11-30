@@ -345,6 +345,7 @@ export function lightSample(sample: Sample): LightSample {
   if (isStream(sample)) row.stream = true;
   // The size column: bytes received, and the decoded body for its tooltip.
   row.received = sample.received;
+  if (sample.aborted) row.aborted = true;
   if (sample.screenshot) row.shot = true;
   // Counts per pattern of what was blocked or ignored: small, and the heading shows them.
   if (sample.filtered?.length) row.filtered = sample.filtered;

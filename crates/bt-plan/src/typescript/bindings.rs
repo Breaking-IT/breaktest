@@ -181,7 +181,10 @@ impl<'a> Visit<'a> for Bindings<'_> {
                     }
                 } else if let Expression::StaticMemberExpression(member) = &call.callee {
                     if self.is_vu(&member.object)
-                        && member.property.name == "wsConnect"
+                        && matches!(
+                            member.property.name.as_str(),
+                            "wsConnect" | "sseConnect" | "udpSend"
+                        )
                         && let Some(Argument::ObjectExpression(options)) = call.arguments.first()
                     {
                         for property in &options.properties {

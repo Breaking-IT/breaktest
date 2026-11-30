@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { streamLabels } from "./stream-steps";
+  import { isMatchKind, matchKindFor, matchLabels, streamLabels } from "./stream-steps";
   // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
   // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
   // rows (outline-nav.ts), Delete removes the element under it.
@@ -12,7 +12,7 @@
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
 
 
-  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
@@ -70,10 +70,12 @@
     });
   }
   const diskEntry = (node: OutlineNode | null | undefined) => node?.path[0] === "@file";
+  /** A file or folder of the Files section, other than the project's configuration. */
+  const renamable = (node: OutlineNode | null) => diskEntry(node) && !!node!.file && node!.file !== manifestFile;
   const removable = (node: OutlineNode | null) => !!node && (diskEntry(node) ? !!node.file && node.file !== manifestFile : node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length))));
   function add(kind: string) {
     if (menu) {
-      if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
+      if (menu.node && (isMatchKind(kind) || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
       onAdd(menu.node, kind, "inside");
     }
     menu = null;
@@ -430,7 +432,9 @@
     {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
     {/if}
+    {#if onNewFile && folderTarget!==null}<button onclick={()=>{onNewFile?.(folderTarget!);menu=null}}>New file…</button>{/if}
     {#if onFolder && folderTarget!==null}<button onclick={()=>{onFolder?.(folderTarget!);menu=null}}>New directory…</button>{/if}
+    {#if onRename && !markedNodes.length && renamable(menu.node)}<button onclick={()=>{if(menu?.node)onRename?.(menu.node);menu=null;}}>Rename…</button>{/if}
     {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
     {#if menu.node?.kind === "profile"}<button disabled={!current} onclick={()=>{if(menu?.node)onCsv(menu.node);menu=null;}}>Add CSV file…</button>{/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
@@ -440,10 +444,11 @@
     {#if markedNodes.length}<button class="danger" disabled={!current && !markedNodes.every(diskEntry)} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current && !diskEntry(menu.node)} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "folder" ? "Delete directory…" : menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
-    {#if menu.node?.kind === "wsConnect" && !menu.node.disabled}
-      <button disabled={!current} onclick={() => add("wsMatch")}>Add WebSocket Match</button>
+    {#if menu.node && !menu.node.disabled}
+      {@const kind = matchKindFor(menu.node.kind)}
+      {#if kind}<button disabled={!current} onclick={() => add(kind)}>Add {matchLabels[kind]}</button>{/if}
     {/if}
-    {#if menu.node?.kind === "wsMatch" && !menu.node.disabled}
+    {#if menu.node && isMatchKind(menu.node.kind) && !menu.node.disabled}
       <button disabled={!current} onclick={() => add("code")}>Add TypeScript code</button>
     {/if}
     {#if canInsert(menu.node)}

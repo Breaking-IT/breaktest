@@ -19,7 +19,7 @@
     <Dropdown class="format" aria-label={field.label + " format"} value={mode} onchange={value => choose(value as Mode)}
       options={[{value:"text", label:field.matchFormats ? "Contains text" : "Text"},
         ...(field.matchFormats ? [{value:"exact", label:"Exact text"}, {value:"regex", label:"Regular expression"}] : []),
-        {value:"hex", label:"Hex bytes"}, {value:"expression", label:"TypeScript"}]} />
+        ...(field.matchFormats === "event" ? [{value:"eventName", label:"Event name"}, {value:"eventId", label:"Event ID"}] : [{value:"hex", label:"Hex bytes"}]), {value:"expression", label:"TypeScript"}]} />
   {:else if field.type !== "code"}
     <button type="button" class="fx" class:active={mode === "expression"} aria-pressed={mode === "expression"} aria-label={'TypeScript expression for ' + field.label}
       title="Use a TypeScript expression" onclick={() => choose(mode === "expression" ? literal : "expression")}>ƒx</button>
@@ -42,6 +42,10 @@
       <Dropdown id="udp-existingSessionAction" aria-label={field.label} value={input} onchange={value => change(mode, value)}
         options={[{value:"", label:field.inherited ? hint : "Default (Reconnect)"}, {value:"reconnect", label:"Reconnect"},
           {value:"reuse", label:"Reuse open socket"}, {value:"fail", label:"Fail if in use"}]} />
+    {:else if field.key === "report" && mode !== "expression"}
+      <Dropdown id="udp-report" aria-label={field.label} value={input} onchange={value => change(mode, value)}
+        options={[{value:"", label:field.inherited ? hint : "Default (Always)"}, {value:"always", label:"Always"},
+          {value:"onError", label:"On error"}, {value:"never", label:"Never"}]} />
     {:else if field.key === "response" && mode !== "expression"}
       <Dropdown id="udp-response" aria-label={field.label} value={input} onchange={value => change(mode, value)}
         options={[{value:"", label:field.inherited ? hint : "Default (Keep)"}, {value:"keep", label:"Keep"}, {value:"discard", label:"Discard after matching"}]} />
