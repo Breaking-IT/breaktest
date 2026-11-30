@@ -64,7 +64,15 @@ impl CheckServer {
     pub fn run(self) -> ExitCode {
         match bt_check::serve(std::io::stdin().lock(), std::io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => super::failed(error),
+            // Studio went away (quit or closed the window) while a check ran: its end of the
+            // pipe is closed, and so most likely is standard error, where `eprintln!` would
+            // panic. Nobody waits for a reply: end quietly.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(error) => {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "{error}");
+                ExitCode::FAILURE
+            }
         }
     }
 }

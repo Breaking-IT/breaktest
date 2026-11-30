@@ -2,7 +2,7 @@
 // screenshots across the windows, and pausing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupMarks, marksByTransaction, splitName, typeBadge, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
+import { groupMarks, marksByTransaction, sizeText, sizeTitle, splitName, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { applyAction, DetailsCache, emptyValidation, heldText, isLight, lightSample, lightState, pauseControl, statusText, type ValidationItem } from '../src/lib/validation-state.ts';
 import { MOCK_SCREENSHOT, streamValidation, validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
@@ -120,6 +120,27 @@ test('a light row drops the screenshot’s image and says it has one; the detail
   assert.equal(lightSample(image).resourceType, 'image');
 });
 
+test('the detached window gets each row with its size, and draws the size column as the panel does', () => {
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: browser(5) });
+  const full = state.samples.find((s): s is Sample => 'kind' in s && s.kind === 'request' && !!s.responseStats)!;
+  full.received = 1024;
+  full.responseStats!.decodedBytes = 4096;
+  // The rows the detached window's list is drawn from: the light snapshot.
+  const copy = emptyValidation();
+  applyAction(copy, { type: 'replace', samples: lightState(state).samples, logs: [], summary: null, running: false, phase: '', exitCode: 0 });
+  const row = copy.samples.find((s): s is Sample => 'name' in s && s.name === full.name && 'kind' in s && s.kind === 'request')!;
+  assert.ok(isLight(row));
+  assert.equal(row.received, 1024);
+  assert.equal(sizeText(row.received), '1.0 kB');
+  assert.equal(sizeTitle(row.received, row.responseStats?.decodedBytes), sizeTitle(full.received, full.responseStats?.decodedBytes));
+  assert.equal(sizeTitle(row.received, row.responseStats?.decodedBytes), `Received ${(1024).toLocaleString()} B (headers and body as transferred) · body ${(4096).toLocaleString()} B decoded`);
+  // A row without a size (an older window's copy) is drawn, not thrown on.
+  assert.equal(sizeTitle(undefined, undefined), 'Size not known');
+  assert.equal(sizeText(undefined as unknown as number), '—');
+});
+
 test('the screenshot of each transaction is kept once: as it came, not copied', () => {
   const events = browser(5);
   const state = emptyValidation();
@@ -203,13 +224,13 @@ test('a group of 300 browser requests is built in a few milliseconds per batch',
   assert.ok(ms < 500, `${ms} ms for ${list.length} results`);
 });
 
-test('long request names give way at the start of their path, and types get short badges', () => {
+test('long request names give way at the start of their path, and sizes read as in a network panel', () => {
   assert.deepEqual(splitName('GET cdn.example.net/img/products/1004/thumbnail-400x400.jpg'), ['GET ', 'cdn.example.net/img/products/1004/', 'thumbnail-400x400.jpg']);
   assert.deepEqual(splitName('GET /'), ['GET ', '/', '']);
   assert.deepEqual(splitName('Login'), ['', 'Login', '']);
   assert.deepEqual(splitName('Open the shop/home'), ['', 'Open the shop/', 'home'], 'no method: no method part');
   assert.deepEqual(splitName('GET /a/' + 'x'.repeat(60)), ['GET ', '/a/' + 'x'.repeat(60), ''], 'a tail too long to keep whole is not split');
-  assert.deepEqual(['document', 'stylesheet', 'script', 'image', 'font', 'xhr', 'fetch', 'texttrack'].map(typeBadge), ['doc', 'css', 'js', 'img', 'font', 'xhr', 'fetch', 'textt']);
+  assert.deepEqual([0, 524, 999, 1000, 12_345, 99_949, 123_456, 1_250_000, 250_000_000, NaN].map(sizeText), ['0 B', '524 B', '999 B', '1.0 kB', '12.3 kB', '99.9 kB', '123 kB', '1.3 MB', '250 MB', '—']);
 });
 
 test('page metrics are values of their transaction, CLS a score, and no rows of the list', async () => {
