@@ -134,6 +134,9 @@ export function groupMarks(group: WaterfallGroup, byTransaction: Map<string, Mar
   }).sort((a, b) => a.ms - b.ms);
 }
 
+/** What an aborted browser request's mark and status say. */
+export const ABORTED_TEXT = "Aborted: the page cancelled this request after its response arrived (or navigated away), so its body may be incomplete. Not a failure";
+
 /** A byte count for the list's size column, as browsers' network panels write it: bytes up to
  * 999, then kB and MB (powers of 1000) with one decimal below 100. */
 export function sizeText(bytes: number): string {

@@ -22,7 +22,9 @@
 // prefetch cache or that a service worker answered, without sending the request itself. A
 // failed request's `error` says why (`failure`): a CORS refusal, a policy that blocked it, no
 // connection; one whose response arrived and was refused keeps that response's status and
-// headers.
+// headers. One the page cancelled after its response (aborted, or left behind by a
+// navigation) is pushed with that response and the body bytes that came, marked `aborted`:
+// no failure, but its body may be incomplete.
 //
 // A page can have a filter, the flow's `block` and `ignore` patterns compiled by the engine
 // (bt-plan's url_pattern.rs) as `{pattern, regex}` lists. A request whose URL an `ignore`
@@ -163,7 +165,7 @@ globalThis.__btCapture = (() => {
             name: request.method + " " + (origin === p.origin ? path : host + path),
             target: path + query, ts: e.timestamp, wall: e.wallTime, request, extra: undefined,
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
-            decoded: 0, sample: undefined, start: undefined, stream: false,
+            decoded: 0, wire: 0, aborted: false, sample: undefined, start: undefined, stream: false,
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
             initiator: e.initiator, serves: undefined, cookies: undefined,
         };
@@ -324,6 +326,7 @@ globalThis.__btCapture = (() => {
             received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
+            aborted: r.aborted || undefined,
             error: error || (status >= 400 ? "status " + status : undefined),
         };
         done.push(r);
@@ -445,7 +448,11 @@ globalThis.__btCapture = (() => {
         },
         "Network.dataReceived"(p, e) {
             const r = p.requests.get(e.requestId);
-            if (r && e.dataLength > 0 && r.ignored === undefined) r.decoded += e.dataLength;
+            if (!r || r.ignored !== undefined) return;
+            if (e.dataLength > 0) r.decoded += e.dataLength;
+            // The body's bytes on the wire as they came, for a request cut off after its
+            // response (Chromium's own total comes only with `loadingFinished`).
+            if (e.encodedDataLength > 0) r.wire += e.encodedDataLength;
         },
         "Network.loadingFinished"(p, e, done) {
             if (streamEnds(p, e.requestId, done)) return;
@@ -488,8 +495,12 @@ globalThis.__btCapture = (() => {
                     finish(p, r, e.timestamp, 0, failure(p, r, e), done);
                 }
             } else {
-                // Cut off after its response: recorded with that response, ending here.
-                finish(p, r, e.timestamp, r.response.encodedDataLength, cancelled ? undefined : failure(p, r, e), done);
+                // Cut off after its response: recorded with that response and the body that
+                // came, ending here. Cancelled (the page aborted it, or navigated away) is no
+                // failure, but the record says so (`aborted`): its body may be incomplete.
+                r.aborted = cancelled;
+                const atResponse = r.response.encodedDataLength > 0 ? r.response.encodedDataLength : 0;
+                finish(p, r, e.timestamp, atResponse + r.wire, cancelled ? undefined : failure(p, r, e), done);
             }
             forget(p, e.requestId);
         },

@@ -24,7 +24,7 @@
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
   import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
-  import { MARKS, phases } from "./result-timing";
+  import { ABORTED_TEXT, MARKS, phases } from "./result-timing";
   // The waterfall line of each timed page metric, for the inspector's legend.
   const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
   import { isScore, PAGE_METRICS, pageMetricOf, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
@@ -570,7 +570,7 @@
                   </tbody></table>
                   <p class="timing-note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
                 {/if}
-                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
+                {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.aborted}<tr title={ABORTED_TEXT}><th scope="row">Status</th><td class="aborted">Aborted after its response · its body may be incomplete</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -901,4 +901,5 @@
     .split { flex-direction:column; }
     .split > .split-divider { width:auto; height:6px; cursor:row-resize; }
   }
+  .response-stats td.aborted { color: var(--warn); }
 </style>

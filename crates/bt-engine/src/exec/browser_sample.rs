@@ -44,6 +44,9 @@ pub(super) struct BrowserRequest {
     pub encoded_bytes: Option<f64>,
     pub decoded_bytes: f64,
     pub compression: Option<String>,
+    /// The page cancelled it after its response arrived (aborted, or left behind by a
+    /// navigation): no failure, but its body may be incomplete.
+    pub aborted: bool,
     pub error: Option<String>,
     /// The transaction index in this flow scope, or -1.
     #[serde(default = "none")]
@@ -432,6 +435,9 @@ impl User<'_> {
         let mut shown = serde_json::Map::new();
         shown.insert("method".into(), request.method.as_str().into());
         shown.insert("resourceType".into(), request.resource_type.as_str().into());
+        if request.aborted {
+            shown.insert("aborted".into(), true.into());
+        }
         if let Some(id) = &request.request_id {
             shown.insert("requestId".into(), id.as_str().into());
         }

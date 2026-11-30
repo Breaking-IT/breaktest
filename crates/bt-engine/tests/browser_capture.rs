@@ -1131,3 +1131,67 @@ fn the_body_size_on_the_wire_is_never_a_guess_under_interception() {
     assert_eq!(size(&open, "unsized"), 9);
     assert_eq!(size(&open, "one"), 3941 - 623);
 }
+
+/// A fetch the page aborts after its response arrived, as Chromium 145 reports it over HTTP/2:
+/// 24 bytes counted at the response (its headers), 3009 with the body chunk that came, then
+/// `loadingFailed` with `net::ERR_ABORTED`. It is recorded with all it received, marked
+/// `aborted` and not failed. A connection that breaks off after the response is a failure, and
+/// counts what came too.
+#[test]
+fn a_request_aborted_after_its_response_is_marked_and_counts_its_body() {
+    let events = r#"[
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "a", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.0, "wallTime": 1000.0, "request": {"url": "https://api.test/slow", "method": "POST", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "a", "type": "Fetch",
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "application/json"}, "protocol": "h2", "encodedDataLength": 24}}},
+        {"method": "Network.dataReceived", "params": {"requestId": "a", "dataLength": 3000, "encodedDataLength": 3009}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "a", "timestamp": 1.1, "type": "Fetch", "errorText": "net::ERR_ABORTED", "canceled": true}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "b", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.0, "wallTime": 1000.0, "request": {"url": "https://api.test/reset", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "b", "type": "Fetch",
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "application/json"}, "protocol": "h2", "encodedDataLength": 24}}},
+        {"method": "Network.dataReceived", "params": {"requestId": "b", "dataLength": 1000, "encodedDataLength": 1009}},
+        {"method": "Network.loadingFailed", "params": {"requestId": "b", "timestamp": 1.1, "type": "Fetch", "errorText": "net::ERR_CONNECTION_RESET", "canceled": false}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "c", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.0, "wallTime": 1000.0, "request": {"url": "https://api.test/done", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "c", "type": "Fetch",
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "application/json"}, "protocol": "h2", "encodedDataLength": 24}}},
+        {"method": "Network.dataReceived", "params": {"requestId": "c", "dataLength": 1000, "encodedDataLength": 1009}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "c", "timestamp": 1.1, "encodedDataLength": 1033}}
+    ]"#;
+    let out = filtered("", Some(events), &[], &[]);
+    let records = out["records"].as_array().unwrap();
+    let find = |name: &str| {
+        records
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {out:#}"))
+    };
+    let aborted = find("POST api.test/slow");
+    assert_eq!(aborted["aborted"], true, "{aborted:#}");
+    assert!(
+        aborted["error"].is_null(),
+        "an abort is no failure: {aborted:#}"
+    );
+    assert_eq!(aborted["status"], 200);
+    assert_eq!(aborted["received"], 24 + 3009);
+    assert_eq!(aborted["encodedBytes"], 3009);
+    assert_eq!(aborted["decodedBytes"], 3000);
+    let reset = find("GET api.test/reset");
+    assert!(reset["aborted"].is_null(), "{reset:#}");
+    assert!(
+        reset["error"]
+            .as_str()
+            .unwrap()
+            .contains("ERR_CONNECTION_RESET"),
+        "{reset:#}"
+    );
+    assert_eq!(reset["received"], 24 + 1009);
+    let done = find("GET api.test/done");
+    assert!(
+        done["aborted"].is_null() && done["error"].is_null(),
+        "{done:#}"
+    );
+    assert_eq!(done["received"], 1033);
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
+}
