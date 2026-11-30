@@ -3,9 +3,9 @@
 #
 #   tools/installer/linux/test-install.sh [--lint] [--keep] <package> <image>
 #
-#   tools/installer/linux/test-install.sh target/installer/linux/breaktest_0.0.3_arm64.deb debian:trixie
-#   tools/installer/linux/test-install.sh target/installer/linux/breaktest-0.0.3-1.aarch64.rpm fedora:43
-#   tools/installer/linux/test-install.sh target/installer/linux/breaktest-0.0.3-1-x86_64.pkg.tar.zst archlinux:latest
+#   tools/installer/linux/test-install.sh target/installer/linux/breaktest_0.0.6_arm64.deb debian:trixie
+#   tools/installer/linux/test-install.sh target/installer/linux/breaktest-0.0.6-1.aarch64.rpm fedora:43
+#   tools/installer/linux/test-install.sh target/installer/linux/breaktest-0.0.6-1-x86_64.pkg.tar.zst archlinux:latest
 #
 # The image's own package tool installs the file (apt, dnf or pacman), so its dependencies come
 # from the distribution's standard repositories. Then, with no Node on the system:
