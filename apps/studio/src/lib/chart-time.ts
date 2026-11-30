@@ -9,9 +9,23 @@ export function liveTickEnd(seconds:number) {
   const stepsPerSecond = seconds < 1 ? 10 : 1;
   return Math.ceil(seconds * stepsPerSecond) / stepsPerSecond;
 }
-export function timeAxis(range:TimeRange, startMs:number, absolute:boolean) {
+/** Estimated width of a tick label in the charts' 11px monospace font. */
+export const tickLabelWidth=(label:string)=>[...label].length*7;
+const tickGap=12;
+/** Time-axis ticks for `range`. With `width`, the plot's width in pixels, the step widens
+ *  until neighbouring labels have room, so narrow charts show fewer ticks rather than
+ *  overlapping ones. */
+export function timeAxis(range:TimeRange, startMs:number, absolute:boolean, width=Infinity) {
   const [from,to]=range, span=to-from;
-  const step=span<4 ? Math.max(.001,niceStep(span/6)) : timeStep(span);
+  let step=span<4 ? Math.max(.001,niceStep(span/6)) : timeStep(span);
+  for(;;){
+    const ticks=timeTicks(range,step,startMs,absolute);
+    const widest=Math.max(0,...ticks.map(t=>tickLabelWidth(t.label)));
+    if(ticks.length<=1 || !(span>0) || step*width/span>=widest+tickGap) return ticks;
+    step=step<1 ? niceStep(step*1.001) : timeStep(step*6.001);
+  }
+}
+function timeTicks([from,to]:TimeRange, step:number, startMs:number, absolute:boolean) {
   const offset=absolute ? startMs/1000 : 0;
   const first=Math.ceil((offset+from)/step-1e-8);
   const ticks=[];

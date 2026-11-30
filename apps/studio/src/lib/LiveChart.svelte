@@ -98,7 +98,6 @@
   const measuredRange=$derived<TimeRange>(zoom ?? [0,measuredEnd]);
   // Only label positions move per frame. Choose labels on a coarser clock.
   const tickEnd = $derived(liveSeconds === undefined || zoom ? measuredEnd : liveTickEnd(range[1]));
-  const ticks=$derived(timeAxis(zoom ?? [0,tickEnd],startMs,absolute));
   const units = $derived([...new Set(series.map(s => s.unit))]);
   const showMin = $derived(units.includes("ms"));
   const showMax = $derived(units.some(unit => unit !== "errors"));
@@ -135,6 +134,9 @@
     ...(showMax ? ["max" as const] : []), ...(showTotal ? ["total" as const] : []),
   ]);
   const statNames = {min:"Min", mean:"Avg", max:"Max", total:"Total"};
+  // A narrow legend drops the unit from its headers (the axis shows it) to leave room for names.
+  const compactLegend = $derived(width < 360);
+  const statHeader = (stat:keyof typeof statNames) => statNames[stat]+(stat !== "total" && units.length===1 ? " ("+unitLabel(units[0])+")" : "");
   type SortKey = "name" | keyof typeof statNames;
   let sort = $state<{key:SortKey; side:number; ascending:boolean}>({key:"name", side:0, ascending:true});
   function sortBy(key:SortKey, side:number) {
@@ -188,6 +190,8 @@
   const left = $derived(axes[0]?.scale.current.gutter ?? labelInset);
   const right = $derived(width - (axes[1]?.scale.current.gutter ?? labelInset));
   const measuredWidth = $derived(Math.max(1,width - (axes[0]?.gutter ?? labelInset) - (axes[1]?.gutter ?? labelInset)));
+  // Fewer time labels in a narrow plot, so neighbours never overlap.
+  const ticks=$derived(timeAxis(zoom ?? [0,tickEnd],startMs,absolute,measuredWidth));
   const x = (t:number) => left + (right-left)*(t-range[0])/(range[1]-range[0]);
   const measuredX = (t:number) => measuredWidth*(t-measuredRange[0])/(measuredRange[1]-measuredRange[0]);
   const historyScale = $derived((right-left)/measuredWidth*(measuredRange[1]-measuredRange[0])/(range[1]-range[0]));
@@ -299,10 +303,10 @@
   <rect x={boxX} y={baseline-12} width={boxWidth} height="17" rx="3"/>
   <text x={boxX+boxWidth/2} y={baseline} text-anchor="middle">{label}</text>
 {/snippet}
-{#snippet sortHeader(key:SortKey, label:string, side = 0, sideLabel = "")}
+{#snippet sortHeader(key:SortKey, label:string, side = 0, sideLabel = "", short = label)}
   {@const active = sort.key === key && sort.side === side}
   <th scope="col" aria-sort={active ? sort.ascending ? "ascending" : "descending" : undefined}>
-    <button class="sort-header" onclick={()=>sortBy(key,side)}>{label}{#if active}<span aria-hidden="true">{sort.ascending ? " ↑" : " ↓"}</span>{/if}{#if sideLabel}<br/>{sideLabel}{/if}</button>
+    <button class="sort-header" title={compactLegend && short !== label ? label : undefined} aria-label={compactLegend && short !== label ? label+(sideLabel ? " "+sideLabel : "") : undefined} onclick={()=>sortBy(key,side)}>{compactLegend ? short : label}{#if active}<span aria-hidden="true">{sort.ascending ? " ↑" : " ↓"}</span>{/if}{#if sideLabel}<br/>{sideLabel}{/if}</button>
   </th>
 {/snippet}
 {#snippet chart()}
@@ -405,7 +409,7 @@
     </aside>{/if}</div>
     {#if pairs.size}
     <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}
-      {#each stats as stat}{#each ["A","B"] as label,side}{@render sortHeader(stat,statNames[stat]+" ("+unitLabel(units[0])+")",side,label)}{/each}{/each}
+      {#each stats as stat}{#each ["A","B"] as label,side}{@render sortHeader(stat,statNames[stat]+" ("+unitLabel(units[0])+")",side,label,statNames[stat])}{/each}{/each}
     </tr></thead><tbody>
       {#each sortedPairs as [name,pair] (name)}
         <tr class:muted={!visible(name)}><td><button class="series" aria-pressed={visible(name)}
@@ -417,7 +421,7 @@
       {/each}
     </tbody></table></div>
     {:else}
-    <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}{#each stats as stat}{@render sortHeader(stat,statNames[stat]+(stat !== "total" && units.length===1 ? " ("+unitLabel(units[0])+")" : ""))}{/each}</tr></thead><tbody>
+    <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}{#each stats as stat}{@render sortHeader(stat,statHeader(stat),0,"",statNames[stat])}{/each}</tr></thead><tbody>
       {#each sortedRows as row (row.name)}
         <!-- svelte-ignore a11y_click_events_have_key_events (the series button handles keyboard activation) -->
         <tr ondblclick={()=>choose(null)} class:muted={!visible(group(row))} onclick={e=>select(row.name,e.shiftKey)}>
@@ -444,18 +448,25 @@
   .crosshair line{stroke:var(--accent);stroke-dasharray:4 3}
   .crosshair rect{fill:var(--panel)}
   .crosshair text{fill:var(--text)}
-  .plot{position:relative;aspect-ratio:580/184;min-height:126px}
+  /* The plot keeps a 580:184 shape from its width (the padding) and is at least 126px tall. No
+     aspect-ratio here: with one, the min-height becomes a 397px minimum width through the ratio,
+     and in narrow grid cells the chart then runs into the next panel. */
+  .plot{position:relative;min-height:126px}
+  .plot::before{content:"";display:block;padding-top:calc(184 / 580 * 100%)}
+  .plot>svg{position:absolute;top:0;left:0}
   .empty-plot{padding:8px 0 2px;font-size:12px}
   .note{margin:4px 0 0;font-size:11px}
   figure:has(.empty-plot){align-self:start}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
   figcaption{display:flex;justify-content:space-between;align-items:center}
-  figcaption{gap:6px}figcaption>span{margin-right:auto}.zoom-all{margin-right:5px}
+  /* Controls wrap under the title rather than out of a narrow panel. */
+  figcaption{gap:6px;flex-wrap:wrap}figcaption>span{flex:1 1 8ch;min-width:0;overflow-wrap:anywhere}.zoom-all{margin-right:5px}
   .expand{padding:2px 6px;background:transparent;color:var(--dim)}
   dialog{width:min(92vw,1600px);max-height:92vh;padding:0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px}
   dialog::backdrop{background:#0008}
-  dialog .plot{aspect-ratio:auto;height:min(65vh, 550px)}
+  dialog .plot{height:min(65vh, 550px)}
+  dialog .plot::before{content:none}
   dialog .legend{max-height:24vh}
   .sort-header{width:100%;padding:0;min-height:0;border:0;background:transparent;color:inherit;font:inherit;text-align:inherit;cursor:pointer}
   tr.muted{opacity:.5}
@@ -463,7 +474,7 @@
 
   figure{margin:0;min-width:0;border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--bg)}
   figcaption{font-weight:600;font-size:12px}svg{touch-action:none;user-select:none;width:100%;height:100%;display:block}svg text{fill:var(--dim);font:11px var(--mono)}line{stroke:var(--line);vector-effect:non-scaling-stroke}
-  .legend{max-height:150px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim);position:sticky;top:0;z-index:1;background:var(--raised)}td:not(:first-child){font-family:var(--mono)}td:not(:first-child),th:not(:first-child){width:1%;min-width:5ch;white-space:nowrap}td:first-child,th:first-child{text-align:left;width:100%;max-width:0}
-  .metric-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.series small{flex:none}
+  .legend{max-height:150px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim);position:sticky;top:0;z-index:1;background:var(--raised)}td:not(:first-child){font-family:var(--mono)}td:not(:first-child),th:not(:first-child){width:1%;min-width:5ch;white-space:nowrap}td:first-child,th:first-child{text-align:left;width:100%;max-width:0;min-width:6ch}td:first-child{overflow:hidden}th:first-child .sort-header{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .metric-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.series small{flex:0 100 auto;min-width:0;overflow:hidden;white-space:nowrap}
   .series{max-width:100%;min-height:0;padding:0;line-height:1.2;font:inherit;background:transparent;border:0;color:inherit;display:flex;align-items:center;gap:5px}.series[aria-pressed="true"]{color:var(--accent)}i{width:12px;flex:none;border-top:3px solid var(--series-color)}i.dashed{border-top-style:dashed}
 </style>
