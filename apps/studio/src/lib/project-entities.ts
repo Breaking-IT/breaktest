@@ -553,7 +553,7 @@ export function moveFunctionFile(sources:Sources, file:string, node:OutlineNode,
   const dest = sources[functionsFile];
   if (dest && parseSource(dest,functionsFile).statements.some(s=>ts.isFunctionDeclaration(s) && s.name?.text===syntax.name!.text))
     throw new Error(syntax.name.text+" already exists in "+functionsFile);
-  const service=createTsService({libs:{},breaktest:"export interface VU {}",native:"",playwright:""});
+  const service=createTsService({libs:{},breaktest:"export interface VU {}",native:"",playwright:"",expect:""});
   try {
     for(const [path,code] of Object.entries(sources)) if(path!==configName) service.setFile(virtualName(path || configName),code);
     const edits=service.moveFunction(virtualName(file || configName),syntax.getStart(),syntax.end,virtualName(functionsFile));

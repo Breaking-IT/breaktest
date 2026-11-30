@@ -5,5 +5,5 @@
   "license": "SEE LICENSE IN LICENSE",
   "description": "Type declarations for the BreakTest embedded runtime",
   "types": "index.d.ts",
-  "files": ["index.d.ts", "native.d.ts", "playwright.d.ts", "LICENSE"]
+  "files": ["index.d.ts", "native.d.ts", "playwright.d.ts", "expect.d.ts", "LICENSE"]
 }

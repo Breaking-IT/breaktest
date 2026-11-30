@@ -17,7 +17,7 @@ export default defineProject({
 
 // ==> flows/api-login.spec.ts
 // Converted from a Playwright test by `bt import-playwright`. Places to review are marked "(bt import)".
-import { flow, env } from "breaktest";
+import { flow, expect, env } from "breaktest";
 
 export const accountAfterAnAPILogin = flow({
   name: "account after an API login",
@@ -27,10 +27,10 @@ export const accountAfterAnAPILogin = flow({
     json: { user: 'alice@example.test', password: 'not-a-real-secret' },
   });
   await vu.cookiesToBrowser();
-  if (!login.ok) throw new Error("expect(login.ok()).toBeTruthy() failed");
+  expect(login.ok).toBeTruthy();
   const health = await vu.get('https://shop.example.test/api/health', { query: { verbose: 'true' } });
-  if (!health.ok) throw new Error("expect(health).toBeOK() failed");
-  if (health.status !== 200) throw new Error("expect(health.status()).toBe(200) failed");
+  await expect(health).toBeOK();
+  expect(health.status).toBe(200);
   await page.goto(env("BASE_URL", 'https://shop.example.test/account'));
-  await page.getByRole('heading', { name: 'Your account' }).waitFor();
+  await expect(page.getByRole('heading', { name: 'Your account' })).toBeVisible();
 });

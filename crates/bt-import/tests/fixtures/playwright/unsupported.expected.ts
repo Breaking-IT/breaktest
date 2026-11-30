@@ -17,7 +17,7 @@ export default defineProject({
 
 // ==> flows/unsupported.spec.ts
 // Converted from a Playwright test by `bt import-playwright`. Places to review are marked "(bt import)".
-import { flow } from "breaktest";
+import { flow, expect } from "breaktest";
 
 // TODO(bt import): @faker-js/faker is an npm or Node module, which bt does not load: replace what it gives
 // import { faker } from '@faker-js/faker';
@@ -39,9 +39,9 @@ export const snapshotsAndPolls = flow({
   await page.goto('https://shop.example.test/');
   // TODO(bt import): toHaveScreenshot compares with a stored snapshot, which bt does not do
   // await expect(page).toHaveScreenshot();
-  // TODO(bt import): expect.poll has no counterpart: poll in a loop with page.waitForTimeout() between tries, then throw new Error(...)
+  // TODO(bt import): expect.poll is not in bt: poll in a loop with page.waitForTimeout() between tries, then expect the value
   // await expect.poll(async () => (await page.title()).length).toBeGreaterThan(3);
-  if (await page.title() !== 'Shop') throw new Error("expect.soft(await page.title()).toBe('Shop') failed");
+  expect.soft(await page.title()).toBe('Shop');
   // TODO(bt import): screenshot() with a path writes no file in bt: use the bytes it returns (a validation has a screenshot of each failure)
   // await page.screenshot({ path: 'home.png' });
   testInfo.annotations.push({ type: 'note', description: helper(faker.name) });

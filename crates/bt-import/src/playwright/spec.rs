@@ -4,7 +4,7 @@
 //! Source to source: the file's own code, values and comments stay where they are; `test(...)`
 //! becomes `export const <name> = flow(...)` with its fixtures from the user (`await vu.page()`),
 //! `test.describe` blocks are flattened into the flows' names, hooks are written into the flows
-//! they run for, `test.step` is `vu.transaction`, `expect` a Playwright wait or a thrown error,
+//! they run for, `test.step` is `vu.transaction`, `expect` stays (bt has Playwright's),
 //! and requests of Playwright's API client are bt's own (recorded) requests. What cannot be
 //! said for certain is left as a `TODO(bt import)` comment and reported.
 use super::config::{self, Settings};
@@ -125,8 +125,8 @@ pub(super) struct Cx<'s, 'a> {
     taken: Vec<Span>,
     /// Statements outside the tests, in source order: (span, inside a describe).
     others: Vec<(Span, bool)>,
-    /// Expect calls a statement conversion took.
-    pub expect_calls: HashSet<Span>,
+    /// How the module imports `expect` from "breaktest" (`expect`, `expect as e`).
+    expect_names: Vec<String>,
     /// Type names imported from Playwright, for `Playwright.<name>`.
     types: BTreeSet<String>,
     imports: Vec<String>,
@@ -173,7 +173,7 @@ pub(super) fn convert(input: Input) -> Result<Output, Vec<String>> {
         vu_spans: vec![],
         taken: vec![],
         others: vec![],
-        expect_calls: HashSet::new(),
+        expect_names: Vec::new(),
         types: BTreeSet::new(),
         imports: vec![],
         step_helper: false,
@@ -301,6 +301,18 @@ impl<'s, 'a> Cx<'s, 'a> {
         self.test.contains(&root).then_some(names)
     }
 
+    /// `expect` (or `expect as <local>`) for the import from "breaktest".
+    fn expect_import(&mut self, local: &str) {
+        let name = if local == "expect" {
+            "expect".to_owned()
+        } else {
+            format!("expect as {local}")
+        };
+        if !self.expect_names.contains(&name) {
+            self.expect_names.push(name);
+        }
+    }
+
     pub fn is_expect(&self, expr: &Expression) -> bool {
         self.symbol(expr).is_some_and(|s| self.expect.contains(&s))
     }
@@ -360,6 +372,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                             }
                             "expect" if !type_only => {
                                 self.expect.extend(symbol);
+                                self.expect_import(&local);
                                 dropped_test = true;
                             }
                             _ if playwright && is_type_name(&imported) => {
@@ -478,7 +491,12 @@ impl<'s, 'a> Cx<'s, 'a> {
                             .and_then(|b| b.symbol_id.get());
                         match key.as_deref() {
                             Some("test") => self.test.extend(symbol),
-                            Some("expect") => self.expect.extend(symbol),
+                            Some("expect") => {
+                                self.expect.extend(symbol);
+                                if let Some(b) = p.value.get_binding_identifier() {
+                                    self.expect_import(b.name.as_str());
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1007,19 +1025,18 @@ impl<'s, 'a> Cx<'s, 'a> {
             let Expression::CallExpression(call) = expression else {
                 continue;
             };
-            if let Some(result) = expect::statement(self, statement.span, call) {
-                match result {
-                    Ok(text) => self.replace_statement(statement.span, text),
-                    Err(reason) => {
-                        self.report(
-                            Level::Warning,
-                            statement.span,
-                            format!("{reason}: left as a TODO"),
-                        );
-                        self.todo_statement(statement.span, &reason);
-                    }
-                }
+            let mut soft = false;
+            if let Some(reason) = expect::unsupported(self, call, &mut soft) {
+                self.report(
+                    Level::Warning,
+                    statement.span,
+                    format!("{reason}: left as a TODO"),
+                );
+                self.todo_statement(statement.span, &reason);
                 continue;
+            }
+            if soft {
+                self.report(Level::Warning, statement.span, "expect.soft fails like any assertion in bt: a failure ends the flow's iteration (onError decides) where Playwright went on");
             }
             if let Some(path) = self.test_path(&call.callee) {
                 self.test_call(statement.span, call, &path);
@@ -1142,7 +1159,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
     }
 
-    /// Playwright's `test` and `expect` where no conversion took them.
+    /// Playwright's `test` where no conversion took it (`expect` is bt's own, and stays).
     fn left_over(&mut self) {
         let sem = self.sem;
         let mut statements = Vec::new();
@@ -1153,13 +1170,9 @@ impl<'s, 'a> Cx<'s, 'a> {
             let Some(symbol) = self.reference(id) else {
                 continue;
             };
-            let what = if self.test.contains(&symbol) {
-                "test"
-            } else if self.expect.contains(&symbol) {
-                "expect"
-            } else {
+            if !self.test.contains(&symbol) {
                 continue;
-            };
+            }
             let pos = id.span.start as usize;
             let covered = |e: &Edit| e.start <= pos && pos < e.end;
             if self.edits.iter().any(covered)
@@ -1171,21 +1184,17 @@ impl<'s, 'a> Cx<'s, 'a> {
                 continue;
             }
             if let Some(statement) = self.statement_of(node.id()) {
-                statements.push((statement, what));
+                statements.push(statement);
             }
         }
-        statements.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
+        statements.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
         let mut last_end = 0;
-        for (statement, what) in statements {
+        for statement in statements {
             if statement.start < last_end {
                 continue;
             }
             last_end = statement.end;
-            let reason = if what == "test" {
-                "Playwright's test is used here in a way the conversion does not know (tests made in a loop, test.info(), ...): rewrite it as flows"
-            } else {
-                "an expect that is not a statement of its own: rewrite it as a Playwright wait or `if (!ok) throw new Error(...)`"
-            };
+            let reason = "Playwright's test is used here in a way the conversion does not know (tests made in a loop, test.info(), ...): rewrite it as flows";
             self.report(
                 Level::Warning,
                 statement,
@@ -1546,10 +1555,11 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             cursor = end;
         }
-        let mut imports = vec!["flow"];
-        if flows.is_empty() {
-            imports.clear();
+        let mut imports: Vec<&str> = Vec::new();
+        if !flows.is_empty() {
+            imports.push("flow");
         }
+        imports.extend(self.expect_names.iter().map(String::as_str));
         let all = format!(
             "{kept}{}{}",
             hoisted.join("\n"),
@@ -1572,6 +1582,14 @@ impl<'s, 'a> Cx<'s, 'a> {
                 Some((local, target)) => out.push_str(&format!("type {local} = {target};\n")),
                 None => out.push_str(&format!("type {t} = Playwright.{t};\n")),
             }
+        }
+        if !self.expect_names.is_empty() {
+            self.findings.push(Finding {
+                level: Level::Info,
+                file: self.file.clone(),
+                line: None,
+                message: "expect is bt's (import { expect } from \"breaktest\"): Playwright's assertions, which the browser retries until they hold, as in Playwright".into(),
+            });
         }
         if !self.types.is_empty() {
             self.findings.push(Finding {

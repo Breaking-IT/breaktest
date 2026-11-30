@@ -176,7 +176,7 @@ mod tests {
         assert!(
             code.contains("const page = await vu.page();")
                 && code.contains("await vu.transaction('Cart'")
-                && code.contains("filter({ hasText: /^\\s*1\\s*$/ }).waitFor()"),
+                && code.contains("await expect(page.locator('#cart-count')).toHaveText('1');"),
             "{code}"
         );
         assert!(

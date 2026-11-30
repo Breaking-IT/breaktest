@@ -1,5 +1,6 @@
 /// <reference path="./native.d.ts" />
 /// <reference path="./playwright.d.ts" />
+/// <reference path="./expect.d.ts" />
 /** Write a message to the engine log from a flow. */
 declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
 declare const log: typeof logs;

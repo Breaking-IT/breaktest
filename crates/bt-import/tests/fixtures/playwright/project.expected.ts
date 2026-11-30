@@ -53,7 +53,7 @@ export default defineProject({
 
 // ==> flows/tests/auth.setup.ts
 // Converted from a Playwright test by `bt import-playwright`. Places to review are marked "(bt import)".
-import { flow } from "breaktest";
+import { flow, expect } from "breaktest";
 
 export const authenticate = flow({
   name: "authenticate",
@@ -63,14 +63,14 @@ export const authenticate = flow({
   await page.getByLabel('Email').fill('alice@example.test');
   await page.getByLabel('Password').fill('not-a-real-secret');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.waitForURL('/account');
+  await expect(page).toHaveURL('/account');
   // TODO(bt import): storageState() with a path writes no file in bt: each user signs in in its own flow (or over HTTP with vu.post and vu.cookiesToBrowser())
   // await page.context().storageState({ path: 'playwright/.auth/user.json' });
 });
 
 // ==> flows/tests/orders.spec.ts
 // Converted from a Playwright test by `bt import-playwright`. Places to review are marked "(bt import)".
-import { flow, env } from "breaktest";
+import { flow, expect, env } from "breaktest";
 
 import { LoginPage } from '../pages/login-page';
 
@@ -83,8 +83,7 @@ export const list = flow({
     await login.login('alice@example.test', 'not-a-real-secret');
   }
   await page.goto('/orders');
-  await page.locator('.order').nth(2).waitFor({ state: "attached" });
-  if ((await page.locator('.order').count()) !== 3) throw new Error("expect(page.locator('.order')).toHaveCount(3) failed");
+  await expect(page.locator('.order')).toHaveCount(3);
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
@@ -98,12 +97,13 @@ export const detail = flow({
     await login.login('alice@example.test', 'not-a-real-secret');
   }
   await page.goto(`${baseURL}/orders/1`);
-  await page.getByTestId('status').filter({ hasText: /^\s*Shipped\s*$/ }).waitFor();
+  await expect(page.getByTestId('status')).toHaveText('Shipped');
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
 // ==> flows/pages/login-page.ts
 // Converted from a Playwright module by `bt import-playwright`. Places to review are marked "(bt import)".
+import { expect } from "breaktest";
 import type { Playwright } from "breaktest";
 type Locator = Playwright.Locator;
 type Page = Playwright.Page;
@@ -124,6 +124,6 @@ export class LoginPage {
     await this.email.fill(user);
     await this.password.fill(password);
     await this.page.getByRole('button', { name: 'Sign in' }).click();
-    await this.page.getByRole('heading', { name: 'Your account' }).waitFor();
+    await expect(this.page.getByRole('heading', { name: 'Your account' })).toBeVisible();
   }
 }

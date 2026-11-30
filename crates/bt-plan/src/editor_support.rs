@@ -51,6 +51,11 @@ pub fn enable(dir: &Path) -> Result<String, Error> {
             "playwright.d.ts",
             include_str!("../../../packages/breaktest/playwright.d.ts"),
         ),
+        // Playwright's `expect`, which `breaktest.d.ts` references too.
+        (
+            "expect.d.ts",
+            include_str!("../../../packages/breaktest/expect.d.ts"),
+        ),
         ("vars.d.ts", vars.as_str()),
         ("tsconfig.json", CONFIG),
     ] {

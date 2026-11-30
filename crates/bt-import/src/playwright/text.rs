@@ -155,38 +155,6 @@ pub(super) fn tidy(text: &str) -> String {
     out
 }
 
-/// A JavaScript regular expression literal that matches `text` literally: whitespace runs
-/// match any whitespace, as Playwright's text matching normalises it.
-pub(super) fn regex_literal(text: &str, whole: bool, ignore_case: bool) -> String {
-    let mut body = String::new();
-    let mut space = false;
-    for c in text.trim().chars() {
-        if c.is_whitespace() {
-            if !space {
-                body.push_str("\\s+");
-            }
-            space = true;
-            continue;
-        }
-        space = false;
-        if "\\^$.|?*+()[]{}/".contains(c) {
-            body.push('\\');
-        }
-        match c {
-            '\n' => body.push_str("\\n"),
-            '\r' => body.push_str("\\r"),
-            '\t' => body.push_str("\\t"),
-            c => body.push(c),
-        }
-    }
-    let body = if whole {
-        format!("^\\s*{body}\\s*$")
-    } else {
-        body
-    };
-    format!("/{body}/{}", if ignore_case { "i" } else { "" })
-}
-
 /// A duration as bt writes it, from Playwright's milliseconds.
 pub(super) fn duration(ms: f64) -> String {
     if ms >= 1000.0 && (ms / 1000.0).fract() == 0.0 {
@@ -199,15 +167,6 @@ pub(super) fn duration(ms: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn regex_literals_escape_and_normalise_whitespace() {
-        assert_eq!(
-            regex_literal("Total: $4.20", true, false),
-            r"/^\s*Total:\s+\$4\.20\s*$/"
-        );
-        assert_eq!(regex_literal("a/b", false, true), r"/a\/b/i");
-    }
 
     #[test]
     fn reindent_keeps_template_lines() {

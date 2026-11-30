@@ -232,6 +232,7 @@ pub fn prepare_cached(
     let mut bundle = String::from(
         "const __btInputs = typeof __btProvidedInputs === 'undefined' ? Object.freeze({}) : __btProvidedInputs;\nconst __btModules = (() => {\nconst __cache=Object.create(null);\nconst __factories=Object.create(null);\n",
     );
+    bundle.push_str(EXPECT);
     bundle.push_str(HOST);
     let mut lines = Vec::new();
     for (name, code) in &builder.wrappers {
@@ -258,6 +259,9 @@ pub fn prepare_cached(
     })
 }
 
+/// Playwright's `expect`, which the `breaktest` module exports.
+const EXPECT: &str = include_str!("typescript/expect.js");
+
 const HOST: &str = r#"
 let __btSiteCount = 0;
 const __btSite = (source, discard, mode, changing) => ({id: ++__btSiteCount, source, discard, mode, changing});
@@ -271,6 +275,7 @@ const __host = Object.freeze({
  flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','browser','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); if(options.browser!==undefined && typeof options.browser!=='boolean') throw new Error('flow browser must be true or false'); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
  defineProject(project) { return project; },
  csv(path, options={}) { return Object.freeze({next(vu){ return vu.csv(path,options); }}); },
+ expect: __btExpect,
  env(name, fallback) { if(Object.prototype.hasOwnProperty.call(__btInputs,name)) return __btInputs[name]; if(fallback!==undefined) return fallback; throw new Error('Missing explicit configuration input: '+name); }
 });
 "#;

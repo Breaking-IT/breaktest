@@ -102,17 +102,14 @@ fn a_shop_spec_with_describe_hooks_steps_and_expects() {
         "export const checkout = flow({",
         "name: \"Shop › checkout\",",
         "const page = await vu.page();",
-        // beforeEach first, test.step as a transaction.
-        "await page.goto(`${BASE_URL}/`);\n  await page.waitForFunction(() => /Shop/.test(document.title));",
+        "import { flow, expect } from \"breaktest\";",
+        // beforeEach first, test.step as a transaction, expect as it was.
+        "await page.goto(`${BASE_URL}/`);\n  await expect(page).toHaveTitle(/Shop/);",
         "await vu.transaction('Login', async () => {",
-        "await page.waitForURL(/\\/account/);",
-        "await page.getByRole('heading', { name: 'Your account' }).waitFor();",
-        "await page.locator('#cart-count').filter({ hasText: /^\\s*1\\s*$/ }).waitFor();",
-        "filter({ hasText: /\\$42\\.00/ }).waitFor({ timeout: 10000 });",
-        "await page.locator('.spinner').waitFor({ state: \"hidden\" });",
-        "if (!/ORD-\\d+/.test(await page.getByTestId('order-id').inputValue())) throw new Error(",
-        "await page.locator('.order-line').nth(1).waitFor({ state: \"attached\" });",
-        "if (!title.includes('Order')) throw new Error(",
+        "await expect(page.locator('#cart-count')).toHaveText('1');",
+        "await expect(page.getByTestId('total')).toContainText('$42.00', { timeout: 10000 });",
+        "await expect(page.locator('.spinner')).not.toBeVisible();",
+        "expect(title).toContain('Order');",
         "timeout: \"15s\",",
         "locale: 'nl-NL',",
     ] {
@@ -142,12 +139,12 @@ fn an_api_login_is_a_bt_request_and_a_cookie_copy() {
     let flows = module(&project, "api-login.spec.ts");
     for part in [
         "const login = await vu.post('https://shop.example.test/api/login', {\n    json: { user: 'alice@example.test', password: 'not-a-real-secret' },\n  });\n  await vu.cookiesToBrowser();",
-        "if (!login.ok) throw new Error(",
+        "expect(login.ok).toBeTruthy();",
         "await vu.get('https://shop.example.test/api/health', { query: { verbose: 'true' } });",
-        "if (!health.ok) throw new Error(",
-        "if (health.status !== 200) throw new Error(",
+        "await expect(health).toBeOK();",
+        "expect(health.status).toBe(200);",
         "await page.goto(env(\"BASE_URL\", 'https://shop.example.test/account'));",
-        "import { flow, env } from \"breaktest\";",
+        "import { flow, expect, env } from \"breaktest\";",
     ] {
         assert!(flows.contains(part), "{part}\n{flows}");
     }
@@ -173,8 +170,9 @@ fn a_project_with_page_objects_projects_and_a_setup() {
     let page = module(&project, "flows/pages/login-page.ts");
     assert!(
         page.contains("type Page = Playwright.Page;")
+            && page.contains("import { expect } from \"breaktest\";")
             && page.contains(
-                "await this.page.getByRole('heading', { name: 'Your account' }).waitFor();"
+                "await expect(this.page.getByRole('heading', { name: 'Your account' })).toBeVisible();"
             ),
         "{page}"
     );
@@ -215,7 +213,7 @@ fn a_pasted_script_is_one_module() {
     assert!(
         module
             .source
-            .contains("await page.getByText('Welcome').waitFor();"),
+            .contains("await expect(page.getByText('Welcome')).toBeVisible();"),
         "{}",
         module.source
     );

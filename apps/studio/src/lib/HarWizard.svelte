@@ -525,7 +525,7 @@
         <div class="file"><button onclick={choosePlaywright} disabled={busy || !k6Project}>Choose Playwright test…</button>{#if playwrightPath}<span class="mono">{playwrightPath}</span>{/if}</div>
         <p class="dim small">Or paste the test:</p>
         <textarea class="mono curl" rows="10" spellcheck="false" disabled={busy || !k6Project} placeholder={"import { test, expect } from '@playwright/test';\n\ntest('checkout', async ({ page }) => {\n  await page.goto('https://shop.example.com/');\n  await expect(page.getByText('Welcome')).toBeVisible();\n});"} bind:value={playwrightText}></textarea>
-        <p class="dim small">Steps become transactions and expects Playwright waits or checks. What cannot be converted is marked <span class="mono">TODO(bt import)</span> in the flow. For a whole Playwright folder with its configuration and page objects, use <span class="mono">bt import-playwright</span>.</p>
+        <p class="dim small">Steps become transactions; <span class="mono">expect</span> stays as written (bt has Playwright's). What cannot be converted is marked <span class="mono">TODO(bt import)</span> in the flow. For a whole Playwright folder with its configuration and page objects, use <span class="mono">bt import-playwright</span>.</p>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "neoload"}
