@@ -6,7 +6,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
   import Dropdown from "./Dropdown.svelte";
-  import { groupMarks, marksByTransaction, phases, sizeText, splitName, WaterfallBuilder, type Mark } from "./result-timing";
+  import { groupMarks, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
@@ -234,7 +234,7 @@
               <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
               <span class="name" class:bad={!item.ok}>{#if method}<span class="method">{method}</span>{/if}<span class="head">{head}</span>{#if tail}<span class="tail">{tail}</span>{/if}</span>
               <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} marks={lines} /></span>
-              <span class="size dim" title={`Received ${item.received.toLocaleString()} B (headers and body as transferred)${item.responseStats?.decodedBytes != null ? ` · body ${item.responseStats.decodedBytes.toLocaleString()} B decoded` : ""}`}>{sizeText(item.received)}</span>
+              <span class="size dim" title={sizeTitle(item.received, item.responseStats?.decodedBytes)}>{sizeText(item.received)}</span>
               {#if hasDiff}<span class="diff" title={item.responseDiff == null ? "No comparable recorded response" : "Changed response lines"}>{item.responseDiff == null ? "—" : item.responseDiff > 0 && item.responseDiff < 0.1 ? "<0.1%" : item.responseDiff.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%"}</span>{/if}
             </button>
           {/each}

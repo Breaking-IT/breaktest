@@ -143,6 +143,14 @@ export function sizeText(bytes: number): string {
   return `${value < 100 ? value.toFixed(1) : Math.round(value)} ${unit}`;
 }
 
+/** The size column's tooltip: what was received, and the body decoded when known. A row
+ * without its size (one of a detached window from before sizes travelled) says so. */
+export function sizeTitle(received: number | undefined, decoded: number | null | undefined): string {
+  if (received == null) return 'Size not known';
+  const body = decoded != null ? ` · body ${decoded.toLocaleString()} B decoded` : '';
+  return `Received ${received.toLocaleString()} B (headers and body as transferred)${body}`;
+}
+
 /** A request's name in three parts, for a row that cuts it in the middle: its method, which
  * stays; the host and the start of the path, which give way first; and the last segment,
  * which stays readable as long as it can. A name that is no `METHOD path` is one part. */

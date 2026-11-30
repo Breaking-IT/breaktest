@@ -341,6 +341,8 @@ export function lightSample(sample: Sample): LightSample {
   // What the list marks on a row: a browser request's type, a transaction's screenshot (its
   // image comes with the details).
   if (sample.resourceType) row.resourceType = sample.resourceType;
+  // The size column: bytes received, and the decoded body for its tooltip.
+  row.received = sample.received;
   if (sample.screenshot) row.shot = true;
   // Counts per pattern of what was blocked or ignored: small, and the heading shows them.
   if (sample.filtered?.length) row.filtered = sample.filtered;
@@ -352,6 +354,7 @@ export function lightSample(sample: Sample): LightSample {
     for (const key of TIMING) { const value = stats[key]; if (value) timing[key] = round(value); }
     // Without its own number the wait is worked out from the time to the first byte.
     if (stats.waitMs == null && stats.ttfbMs) timing.ttfbMs = round(stats.ttfbMs);
+    if (stats.decodedBytes != null) timing.decodedBytes = stats.decodedBytes;
     row.responseStats = timing;
   }
   return row as unknown as LightSample;
