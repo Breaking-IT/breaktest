@@ -13,6 +13,10 @@ pub struct Agent {
     commands: Vec<String>,
     #[serde(default)]
     pub translation: bool,
+    /// The CLI reads further user messages while a turn runs (Claude Code's stream-json input),
+    /// so the chat can send into the running turn instead of queueing the next one.
+    #[serde(default, rename = "followUp")]
+    pub follow_up: bool,
 }
 
 pub static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {

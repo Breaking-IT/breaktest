@@ -5,7 +5,7 @@ import type {ChatActivity, ChatTurn} from '../src/lib/agent-chat.ts';
 
 const tool = (step: number|undefined, id: string, status = 'completed'): ChatActivity => ({id, label: id, status, ...(step === undefined ? {} : {step})});
 const turn = (fields: Partial<ChatTurn>): ChatTurn => ({id: 't', prompt: 'p', text: '', status: 'completed', error: null, activity: [], ...fields});
-const shape = (layout: ReturnType<typeof turnLayout>) => layout.steps.map(s => s.kind === 'message' ? s.text : s.items.map(i => i.id).join('+'));
+const shape = (layout: ReturnType<typeof turnLayout>) => layout.steps.map(s => s.kind !== 'tools' ? s.text : s.items.map(i => i.id).join('+'));
 
 test('the clock of a running turn counts minutes and seconds, then hours', () => {
   assert.equal(formatClock(0), '0:00');
@@ -80,8 +80,8 @@ test('a saved turn without steps, or one streamed as one block, shows its tool c
 });
 
 test('a turn with only text has no steps', () => {
-  assert.deepEqual(turnLayout(turn({parts: [{step: 1, text: 'Hello'}]})), {steps: [], reply: 'Hello'});
-  assert.deepEqual(turnLayout(turn({status: 'running'})), {steps: [], reply: ''});
+  assert.deepEqual(turnLayout(turn({parts: [{step: 1, text: 'Hello'}]})), {steps: [], reply: 'Hello', sent: []});
+  assert.deepEqual(turnLayout(turn({status: 'running'})), {steps: [], reply: '', sent: []});
 });
 
 const ids = (list: ChatActivity[]) => list.map(i => i.id);
@@ -124,4 +124,24 @@ test('a call shows running only while its turn runs', () => {
   assert.equal(toolMark({status: 'stopped'}, false), 'stopped');
   assert.equal(toolMark({status: 'completed'}, true), 'done');
   assert.equal(toolMark({status: 'failed'}, false), 'failed');
+});
+
+test('a message sent into the turn shows where the agent read it, and the reply answers it', () => {
+  const read = turnLayout(turn({
+    parts: [{step: 1, text: 'Looking'}, {step: 4, text: 'Done, cart too'}],
+    activity: [tool(2, 'a')],
+    followUps: [{text: 'Also the cart', step: 3}],
+  }));
+  assert.deepEqual(shape(read), ['Looking', 'a', 'Also the cart']);
+  assert.equal(read.steps[2].kind, 'asked');
+  assert.equal(read.reply, 'Done, cart too');
+  assert.deepEqual(read.sent, []);
+  // Read, but not answered yet: the earlier message is no reply to it.
+  const waiting = turnLayout(turn({status: 'running', parts: [{step: 1, text: 'A story'}], followUps: [{text: 'PINEAPPLE', step: 2}]}));
+  assert.deepEqual(shape(waiting), ['A story', 'PINEAPPLE']);
+  assert.equal(waiting.reply, '');
+  // Sent but not read: it waits below the steps.
+  const sent = turnLayout(turn({status: 'running', parts: [{step: 1, text: 'Looking'}], followUps: [{text: 'Also the cart'}]}));
+  assert.deepEqual(sent.sent, ['Also the cart']);
+  assert.equal(sent.reply, 'Looking');
 });

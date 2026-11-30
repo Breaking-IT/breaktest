@@ -5,19 +5,25 @@ import type { ChatActivity, ChatTurn } from "./agent-chat";
 
 export type TurnStep =
   | { kind: "message"; step: number; text: string }
+  | { kind: "asked"; step: number; text: string }
   | { kind: "tools"; step: number; items: ChatActivity[] };
-export type TurnLayout = { steps: TurnStep[]; reply: string };
+/** `sent`: messages sent into the turn that the agent has not read (yet). */
+export type TurnLayout = { steps: TurnStep[]; reply: string; sent: string[] };
 
 /** The steps of `turn` and its reply. The reply is the last message once the turn is over, and
- * while it runs the last message when no tool call began after it. A turn saved before steps
- * were numbered, or from a CLI that streams one block, shows its tool calls, then its text. */
-export function turnLayout(turn: Pick<ChatTurn, "parts" | "text" | "activity" | "status">): TurnLayout {
+ * while it runs the last message when no tool call began after it; either way it answers every
+ * message the user sent into the turn that the agent read. A turn saved before steps were
+ * numbered, or from a CLI that streams one block, shows its tool calls, then its text. */
+export function turnLayout(turn: Pick<ChatTurn, "parts" | "text" | "activity" | "status" | "followUps">): TurnLayout {
   const parts = (turn.parts ?? (turn.text ? [{ step: Infinity, text: turn.text }] : [])).filter((p) => p.text.trim());
+  const asked = (turn.followUps ?? []).filter((m) => m.step !== undefined) as { step: number; text: string }[];
   const last = parts.at(-1);
   const lastTool = Math.max(0, ...turn.activity.map((a) => a.step ?? 0));
-  const reply = last && (turn.status !== "running" || last.step > lastTool) ? last : null;
+  const lastAsked = Math.max(0, ...asked.map((m) => m.step));
+  const reply = last && (turn.status !== "running" || last.step > lastTool) && last.step > lastAsked ? last : null;
   const items: TurnStep[] = [
     ...parts.filter((p) => p !== reply).map((p): TurnStep => ({ kind: "message", step: p.step, text: p.text })),
+    ...asked.map((m): TurnStep => ({ kind: "asked", step: m.step, text: m.text })),
     ...turn.activity.map((a): TurnStep => ({ kind: "tools", step: a.step ?? 0, items: [a] })),
   ].sort((a, b) => a.step - b.step);
   const steps: TurnStep[] = [];
@@ -26,7 +32,8 @@ export function turnLayout(turn: Pick<ChatTurn, "parts" | "text" | "activity" | 
     if (item.kind === "tools" && previous?.kind === "tools") previous.items.push(...item.items);
     else steps.push(item);
   }
-  return { steps, reply: reply?.text ?? "" };
+  const sent = (turn.followUps ?? []).filter((m) => m.step === undefined).map((m) => m.text);
+  return { steps, reply: reply?.text ?? "", sent };
 }
 
 /** A running clock: 0:07, 1:12, 1:02:03. */

@@ -1,6 +1,6 @@
 [
   {"id":"codex","label":"Codex","commands":["codex"],"translation":true},
-  {"id":"claude","label":"Claude Code","commands":["claude"],"translation":true},
+  {"id":"claude","label":"Claude Code","commands":["claude"],"translation":true,"followUp":true},
   {"id":"pi","label":"Pi","commands":["pi"],"translation":true,"access":"Pi cannot confine its file tools to the project folder, and Studio gives it no shell, so it cannot check or validate."},
   {"id":"opencode","label":"OpenCode","commands":["opencode"]},
   {"id":"cursor","label":"Cursor CLI","commands":["cursor-agent","agent"],"access":"Cursor gets no BreakTest tools and runs commands in its sandbox, so validation reaches the target only if its domain is allowed in ~/.cursor/sandbox.json; Cursor's own settings decide what it may read outside the project."},
