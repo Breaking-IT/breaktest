@@ -203,9 +203,39 @@ declare module "breaktest" {
         /** Parse a document. Throws when it is not well-formed. */
         parse(source: string): XmlNode;
     }
+    /** The request's sample, as `after` sees it: it can fail the sample and set the times and
+     *  status it is recorded with (as JMeter's `SampleResult.setElapsed`, `setLatency` and
+     *  `setResponseCode` do). Every method is valid only while after() runs; later calls throw.
+     *
+     *  What is set is what is recorded: the request's sample, the validation event, the results
+     *  store and the thresholds all use it. The validation event's `responseStats.measured`
+     *  keeps the measured values that were replaced.
+     *  - The checks of `check` and the default status check run before after(), on the measured
+     *    values: setting a status does not pass or fail the sample. Call fail() for that.
+     *  - `response.duration`, `latency` and `status` read the measured values while after()
+     *    runs, and the values set once it has returned.
+     *  - A transaction with `timing: "sumSamples"` adds up the times set. Any other transaction
+     *    measures its own wall-clock time, which the times set do not change.
+     *  - Times are milliseconds and may have a fraction. They are stored at the run's precision,
+     *    as a measured time is: whole milliseconds by default (half a millisecond rounds up),
+     *    or microseconds with `metricsPrecision: "microseconds"`.
+     *  @example after(response, sample) {
+     *      // The server's own timing, without the queue in front of it.
+     *      sample.setDuration(Number(response.header("x-processing-ms")));
+     *  }
+     */
     export interface SampleContext {
-        /** Add a failure; never clear an existing one. Valid only during after(). */
+        /** Add a failure; never clear an existing one. */
         fail(message: string): void;
+        /** Record the sample with this response time, in milliseconds (0 or more), in place of
+         *  the measured one. A latency longer than it is lowered to it. */
+        setDuration(ms: number): void;
+        /** Record the sample with this latency (time to first byte), in milliseconds (0 or
+         *  more), in place of the measured one. It never exceeds the sample's response time. */
+        setLatency(ms: number): void;
+        /** Record the sample with this status code (100–599) in place of the received one. The
+         *  sample's verdict does not change. */
+        setStatus(code: number): void;
     }
     export interface Response<E extends Extraction = {}> {
         /** HTTP status code or UDP sampler status. */
@@ -274,7 +304,9 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
+        /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this
+         *  response, and sample.setDuration, setLatency or setStatus to record it with other
+         *  values (see `SampleContext`). */
         after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }
     /** Match a complete incoming message by its text or binary content. */

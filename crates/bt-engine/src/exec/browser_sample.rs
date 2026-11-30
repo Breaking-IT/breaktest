@@ -303,6 +303,7 @@ impl User<'_> {
             encoded_bytes: request.encoded_bytes.max(0.0) as u64,
             decoded_bytes: Some(request.decoded_bytes.max(0.0) as u64),
             compression: request.compression.clone(),
+            measured: None,
         };
         let (body, sent_body) = if inspect {
             self.browser_bodies(request)

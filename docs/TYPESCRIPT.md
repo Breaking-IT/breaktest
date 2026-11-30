@@ -419,6 +419,21 @@ checks. It reads the response and `vu.vars` and can call `sample.fail("reason")`
 this request. It must not send requests, sleep or return a promise; keep code that needs those in
 the flow.
 
+`sample.setDuration(ms)`, `sample.setLatency(ms)` and `sample.setStatus(code)` record the request
+with other values than were measured, as JMeter's `SampleResult.setElapsed`, `setLatency` and
+`setResponseCode` do. The sample, its validation event, the results store and the thresholds all
+use them; a `sumSamples` transaction adds up the time set, a wall-clock transaction is unchanged.
+Checks ran before `after`, so a status set there does not pass or fail the request.
+
+```ts
+await vu.get("/api/report", {
+  after(response, sample) {
+    // Record the server's processing time, without the queue in front of it.
+    sample.setDuration(Number(response.header("x-processing-ms")));
+  },
+});
+```
+
 ```ts
 // flows/after.ts
 import { flow } from "breaktest";

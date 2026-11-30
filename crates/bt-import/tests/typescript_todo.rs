@@ -236,6 +236,7 @@ fn every_fixture_imports_into_a_project_without_errors() {
         "throughput.jmx",
         "workloads.jmx",
         "untranslated.jmx",
+        "sample_timing.jmx",
     ] {
         let (_dir, out, source, imported) = import(name);
         assert_eq!(errors(&out), Vec::<String>::new(), "{name}\n{source}");
@@ -354,5 +355,61 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
     assert!(
         source.contains("// TODO(bt import): translate `${nope(1)}`"),
         "the place that uses it says so: {source}"
+    );
+}
+
+/// A post-processor that only sets its sample's response time, latency and status code becomes
+/// the request's `after` with `sample.setDuration`, `setLatency` and `setStatus`; one that does
+/// more is left to translate by hand, and the report says which setters to use.
+#[test]
+fn a_post_processor_that_sets_the_sample_timing_becomes_after_setters() {
+    let (_dir, out, source, imported) = import("sample_timing.jmx");
+    assert_eq!(errors(&out), Vec::<String>::new(), "{source}");
+
+    let report = source.find("await vu.get(\"/report\"").unwrap();
+    let export = source.find("await vu.get(\"/export\"").unwrap();
+    let translated = &source[report..export];
+    for line in [
+        "// The JSR223PostProcessor \"Server timing\" (groovy), translated by the import.",
+        "let server = Number(vars.get(\"serverMs\"));",
+        "sample.setDuration(server);",
+        "sample.setLatency(Math.min(received.latency, server));",
+        "sample.setStatus(203);",
+    ] {
+        assert!(translated.contains(line), "{line}\n{translated}");
+    }
+    assert!(
+        translated.contains("after(received, sample) {"),
+        "{translated}"
+    );
+    assert!(
+        !source.contains("\"Server timing\" (groovy, "),
+        "no TODO: {source}"
+    );
+
+    // The other one: the usual TODO, and the original kept.
+    assert!(source.contains("// TODO(bt import): translate the JSR223 post-processor \"Queue time\" (groovy, 3 lines) from scripts/queue_time-"), "{source}");
+    assert_eq!(imported.report.scripts.len(), 1);
+    let queue = imported
+        .report
+        .review
+        .iter()
+        .find(|note| note.path.ends_with("Queue time"))
+        .unwrap();
+    assert!(
+        queue
+            .reason
+            .contains("`sample.setDuration`, `setLatency` and `setStatus` do in `after`"),
+        "{}",
+        queue.reason
+    );
+    assert!(
+        !imported
+            .report
+            .review
+            .iter()
+            .any(|note| note.path.ends_with("Server timing")),
+        "{:?}",
+        imported.report.review
     );
 }

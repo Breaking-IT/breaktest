@@ -59,6 +59,27 @@ fn store_vars(scope: &mut v8::PinScope, ops: &FlowOps) {
         vars.set(scope, name.into(), value);
     }
 }
+/// What `__flowAfter` returned: the values `after` set on the sample (the prelude checked
+/// them), or undefined.
+fn sample_override(
+    scope: &mut v8::PinScope,
+    set: v8::Local<v8::Value>,
+) -> crate::http::SampleOverride {
+    let Ok(set) = v8::Local::<v8::Object>::try_from(set) else {
+        return Default::default();
+    };
+    let number = |name: &str| {
+        let key = v8::String::new(scope, name).unwrap();
+        set.get(scope, key.into())
+            .filter(|v| v.is_number())
+            .and_then(|v| v.number_value(scope))
+    };
+    crate::http::SampleOverride {
+        duration_ms: number("duration"),
+        latency_ms: number("latency"),
+        status: number("status").map(|s| s as u16),
+    }
+}
 impl Engine {
     fn flow_enter<T>(
         &mut self,
@@ -164,6 +185,7 @@ impl Engine {
         call: &Call<'_>,
         ops: &FlowOps,
         failures: &mut Vec<String>,
+        overrides: &mut crate::http::SampleOverride,
     ) -> Result<Settle, String> {
         static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let bytes = native.retained_size();
@@ -228,7 +250,10 @@ impl Engine {
             );
             tc.set_promise_hooks(None, None, None, None);
             let scheduled = match called {
-                Some(_) => this.host.after_scheduled.get(),
+                Some(set) => {
+                    *overrides = sample_override(tc, set);
+                    this.host.after_scheduled.get()
+                }
                 None => {
                     failures.push(exception_text(tc, 1, Some(this.prelude)));
                     true
@@ -251,6 +276,19 @@ impl Engine {
         }
         if let Some(response) = payload.borrow_mut().as_mut() {
             response.ok = failures.is_empty();
+            // From here on the response reads as it is recorded.
+            if let Some(ms) = overrides.duration_ms {
+                response.duration = ms;
+            }
+            if let Some(ms) = overrides.latency_ms {
+                response.latency = ms;
+            }
+            if overrides.duration_ms.is_some() || overrides.latency_ms.is_some() {
+                response.latency = response.latency.min(response.duration);
+            }
+            if let Some(status) = overrides.status {
+                response.status = status;
+            }
         }
         result
     }

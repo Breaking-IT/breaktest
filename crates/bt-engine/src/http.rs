@@ -146,6 +146,73 @@ pub struct ResponseStats {
     pub encoded_bytes: u64,
     pub decoded_bytes: Option<u64>,
     pub compression: Option<String>,
+    /// What was measured where `after` set the sample's times or status itself
+    /// (`sample.setDuration` and the like): the values it replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Measured>,
+}
+
+/// The measured values a sample's `after` replaced; only those it set.
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Measured {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+/// What a request's `after` set on its sample, in place of what was measured:
+/// `sample.setDuration`, `sample.setLatency` and `sample.setStatus`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SampleOverride {
+    pub duration_ms: Option<f64>,
+    pub latency_ms: Option<f64>,
+    pub status: Option<u16>,
+}
+
+impl SampleOverride {
+    pub fn is_empty(&self) -> bool {
+        self.duration_ms.is_none() && self.latency_ms.is_none() && self.status.is_none()
+    }
+
+    /// Records `response` with these values. The latency never exceeds the response time: a
+    /// duration set below the latency lowers the latency to it. The phases (DNS, connect,
+    /// TLS) stay as measured; wait and receive follow the new times.
+    pub fn apply(&self, response: &mut Response) {
+        if self.is_empty() {
+            return;
+        }
+        let duration = |ms: f64| Duration::from_secs_f64(ms / 1000.0);
+        let mut measured = Measured::default();
+        if let Some(ms) = self.duration_ms {
+            measured.total_ms = Some(response.elapsed.as_secs_f64() * 1000.0);
+            response.elapsed = duration(ms);
+        }
+        if let Some(ms) = self.latency_ms {
+            measured.ttfb_ms = Some(response.latency.as_secs_f64() * 1000.0);
+            response.latency = duration(ms);
+        }
+        if response.latency > response.elapsed {
+            measured
+                .ttfb_ms
+                .get_or_insert(response.latency.as_secs_f64() * 1000.0);
+            response.latency = response.elapsed;
+        }
+        if let Some(status) = self.status {
+            measured.status = Some(response.status);
+            response.status = status;
+        }
+        if let Some(stats) = &mut response.stats {
+            stats.total_ms = response.elapsed.as_secs_f64() * 1000.0;
+            stats.ttfb_ms = response.latency.as_secs_f64() * 1000.0;
+            stats.finish_wait();
+            stats.receive_ms = (stats.total_ms - stats.ttfb_ms).max(0.0);
+            stats.measured = Some(measured);
+        }
+    }
 }
 
 impl ResponseStats {

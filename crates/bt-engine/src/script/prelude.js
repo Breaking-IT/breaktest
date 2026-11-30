@@ -778,14 +778,31 @@ globalThis.__flowResponse = (id,vu) => freeze(responseHandle(Object.create(FlowR
 globalThis.__flowAfter = (callback, response, failures, vu) => {
     const previous = flowContextGet();
     flowContextSet({vu,root:vu.__scope,hook:true});
-    let active = true;
-    const sample = freeze({fail(message) {
-        if (!active) throw __flowError("ScopeClosedError: sample is finalized");
-        if (failures.length < 64) failures.push(text(message).slice(0,4096));
-    }});
+    let active = true, set;
+    const open = () => { if (!active) throw __flowError("ScopeClosedError: sample is finalized"); };
+    // Milliseconds: finite, 0 or more, and small enough to be a Rust Duration.
+    const ms = (value, what) => {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER)
+            throw new TypeError(`${what} takes a number of milliseconds, 0 or more; got ${text(value)}`);
+        return value;
+    };
+    const sample = freeze({
+        fail(message) {
+            open();
+            if (failures.length < 64) failures.push(text(message).slice(0,4096));
+        },
+        setDuration(value) { open(); (set ||= {}).duration = ms(value, "setDuration"); },
+        setLatency(value) { open(); (set ||= {}).latency = ms(value, "setLatency"); },
+        setStatus(value) {
+            open();
+            if (!Number.isInteger(value) || value < 100 || value > 599) throw new TypeError(`setStatus takes a status code from 100 to 599; got ${text(value)}`);
+            (set ||= {}).status = value;
+        },
+    });
     try {
         const result = callback(response, sample);
         if (result && typeof result.then === "function") throw new Error("after returned a promise/thenable");
     } catch(e) { failures.push("after-script error: " + text(e)); }
     finally { active = false; flowContextSet(previous); }
+    return set;
 };

@@ -726,6 +726,7 @@ impl<'p> User<'p> {
                                             &self.script_call(),
                                             ops,
                                             &mut Vec::new(),
+                                            &mut Default::default(),
                                         )
                                         .unwrap_or_else(Settle::Reject)
                                 }
@@ -785,6 +786,7 @@ impl<'p> User<'p> {
                                     &self.script_call(),
                                     ops,
                                     &mut Vec::new(),
+                                    &mut Default::default(),
                                 )
                                 .unwrap_or_else(Settle::Reject);
                             (resolver, value, None)
@@ -863,15 +865,16 @@ impl<'p> User<'p> {
                                 else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
                                 if discard {
                                     sample_failed = !problems.is_empty();
-                                    return None;
+                                    return Default::default();
                                 }
                                 let extracted=values.into_iter().collect();
 
                                 let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body_unavailable.is_none()).then(||response.body.clone()),body_unavailable:response.body_unavailable.clone(),extracted};
                                 let after = after.as_ref().filter(|_| !prepared.is_preflight);
-                                match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
+                                let mut set=crate::http::SampleOverride::default();
+                                match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems,&mut set){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
-                                after.map(|_|hook_started.elapsed())
+                                crate::exec::request::Hooked{after:after.map(|_|hook_started.elapsed()),set}
                             };
                             {
                                 let mut vars=self.vars.borrow_mut();
