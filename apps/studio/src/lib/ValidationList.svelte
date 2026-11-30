@@ -6,7 +6,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
   import Dropdown from "./Dropdown.svelte";
-  import { groupMarks, isStream, marksByTransaction, phases, splitName, typeBadge, WaterfallBuilder, type Mark } from "./result-timing";
+  import { groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
@@ -231,10 +231,11 @@
             {@const [method, head, tail] = splitName(item.name)}
             {@const browser = item.resourceType != null}
             {@const stream = browser && isStream(item)}
-            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""}$ · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${stream ? " · A stream: its time ends at its response, and what it carried came after" : ""}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>
+            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${stream ? " · A stream: its time ends at its response, and what it carried came after" : ""}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>
               <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
-              <span class="name" class:bad={!item.ok}>{#if browser}<span class="type">{typeBadge(item.resourceType ?? "")}</span>{/if}{#if stream}<span class="stream" role="img" aria-label="A stream">⇢</span>{/if}{#if method}<span class="method">{method}</span>{/if}<span class="head">{head}</span>{#if tail}<span class="tail">{tail}</span>{/if}</span>
+              <span class="name" class:bad={!item.ok}>{#if stream}<span class="stream" role="img" aria-label="A stream">⇢</span>{/if}{#if method}<span class="method">{method}</span>{/if}<span class="head">{head}</span>{#if tail}<span class="tail">{tail}</span>{/if}</span>
               <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} marks={lines} /></span>
+              <span class="size dim" title={sizeTitle(item.received, item.responseStats?.decodedBytes)}>{sizeText(item.received)}</span>
               {#if hasDiff}<span class="diff" title={item.responseDiff == null ? "No comparable recorded response" : "Changed response lines"}>{item.responseDiff == null ? "—" : item.responseDiff > 0 && item.responseDiff < 0.1 ? "<0.1%" : item.responseDiff.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%"}</span>{/if}
             </button>
           {/each}
@@ -270,9 +271,10 @@
   .group-name strong { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .summary { flex: 0 1 auto; min-width: 0; margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .waterfall-cell { min-width: 0; }
-  .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%); gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
-  .sample.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 48px; }
-  .diff, .diff-heading { text-align: right; font-variant-numeric: tabular-nums; }
+  .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%) 52px; gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
+  .sample.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 52px 48px; }
+  .diff, .diff-heading, .size { text-align: right; font-variant-numeric: tabular-nums; }
+  .size { font-size: 11px; white-space: nowrap; }
   .diff-heading { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 0 12px 2px; color: var(--dim); font-size: 11px; }
   .sample:hover { background: var(--raised); border-color: transparent; }
   .sample.picked { background: var(--select); }
@@ -283,7 +285,6 @@
   .method { flex: none; white-space: pre; }
   .head { flex: 0 1 auto; min-width: 1.5ch; overflow: hidden; text-overflow: ellipsis; }
   .tail { flex: 0 0 auto; max-width: 75%; overflow: hidden; text-overflow: ellipsis; }
-  .type { flex: none; min-width: 3.2em; margin-right: 5px; padding: 1px 3px; border-radius: 3px; background: var(--raised); color: var(--dim); font: 500 9px/1.3 var(--mono); text-align: center; text-transform: lowercase; }
   .shot { flex: none; color: var(--dim); font-size: 11px; }
   .stream { flex: none; margin-right: 4px; color: var(--dim); font-size: 11px; }
   .logged { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }

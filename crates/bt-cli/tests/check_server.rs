@@ -202,3 +202,30 @@ fn a_check_says_which_flows_and_tests_drive_a_browser() {
         serde_json::from_str(&server.ask(&plan, &[], false)).unwrap();
     assert!(reply.browser.is_none());
 }
+
+/// Studio quits or closes its window while a check runs: every pipe it held closes before the
+/// reply is written. The server ends quietly instead of panicking on its standard error.
+#[test]
+fn the_server_ends_quietly_when_studio_goes_away_mid_check() {
+    let dir = TestDir::new("cli-check-server-gone");
+    let (plan, _) = project(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("check-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = Request {
+        plan: plan.clone(),
+        buffers: Default::default(),
+        tests: false,
+    };
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    drop(child.stdout.take());
+    drop(child.stderr.take());
+    drop(input);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+}

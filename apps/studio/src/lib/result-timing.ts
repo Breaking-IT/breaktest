@@ -134,10 +134,21 @@ export function groupMarks(group: WaterfallGroup, byTransaction: Map<string, Mar
   }).sort((a, b) => a.ms - b.ms);
 }
 
-/** Short names of Chromium's resource types, for the list's badge. */
-const TYPES: Record<string, string> = { document: 'doc', stylesheet: 'css', script: 'js', image: 'img', font: 'font', xhr: 'xhr', fetch: 'fetch', media: 'media', websocket: 'ws', manifest: 'mfst', eventsource: 'sse', ping: 'ping', preflight: 'pre', other: 'other' };
-export function typeBadge(type: string): string {
-  return TYPES[type] ?? type.slice(0, 5);
+/** A byte count for the list's size column, as browsers' network panels write it: bytes up to
+ * 999, then kB and MB (powers of 1000) with one decimal below 100. */
+export function sizeText(bytes: number): string {
+  if (!(bytes >= 0)) return '—';
+  if (bytes < 1000) return `${Math.round(bytes)} B`;
+  const [value, unit] = bytes < 1e6 ? [bytes / 1e3, 'kB'] : [bytes / 1e6, 'MB'];
+  return `${value < 100 ? value.toFixed(1) : Math.round(value)} ${unit}`;
+}
+
+/** The size column's tooltip: what was received, and the body decoded when known. A row
+ * without its size (one of a detached window from before sizes travelled) says so. */
+export function sizeTitle(received: number | undefined, decoded: number | null | undefined): string {
+  if (received == null) return 'Size not known';
+  const body = decoded != null ? ` · body ${decoded.toLocaleString()} B decoded` : '';
+  return `Received ${received.toLocaleString()} B (headers and body as transferred)${body}`;
 }
 
 const EVENT_STREAM = /^content-type:[ \t]*text\/event-stream[ \t]*(;|$)/im;
