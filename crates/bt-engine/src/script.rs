@@ -223,6 +223,7 @@ impl Engine {
             native!("__vu", host::vu_callback);
             native!("__shared", host::shared_callback);
             native!("__cookie", host::cookie_callback);
+            native!("__auth", host::auth_callback);
             native!("__random", web::random_callback);
             native!("__digest", web::digest_callback);
             native!("__hmac", web::hmac_callback);

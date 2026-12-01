@@ -299,6 +299,46 @@ pub(super) fn shared_callback(
     }
 }
 
+/// `vu.auth`: 0 registers credentials (url, username, password, mechanism, domain?), 1
+/// forgets those of a URL prefix and says whether there were any, 2 forgets them all.
+pub(super) fn auth_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let host = host(scope);
+    let Some(client) = call(&host).client else {
+        return throw(scope, "`vu.auth` is not available here");
+    };
+    match op(scope, &args) {
+        0 => {
+            let mechanism = match arg(scope, &args, 4).as_str() {
+                "" | "basic" => bt_plan::model::AuthMechanism::Basic,
+                "digest" => bt_plan::model::AuthMechanism::Digest,
+                "ntlm" => bt_plan::model::AuthMechanism::Ntlm,
+                other => {
+                    return throw(
+                        scope,
+                        &format!("`{other}` is not an auth mechanism: give basic, digest or ntlm"),
+                    );
+                }
+            };
+            client.register_auth(crate::settings::Credentials {
+                prefix: arg(scope, &args, 1),
+                username: arg(scope, &args, 2),
+                password: arg(scope, &args, 3),
+                mechanism,
+                domain: optional_arg(scope, &args, 5),
+            });
+        }
+        1 => {
+            let prefix = arg(scope, &args, 1);
+            rv.set_bool(client.remove_auth(&prefix));
+        }
+        _ => client.clear_auth(),
+    }
+}
+
 pub(super) fn cookie_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,

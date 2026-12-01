@@ -627,6 +627,7 @@ type-check). `atob`, `btoa`, `crypto`, `URL`, `URLSearchParams`, `TextEncoder`, 
   or `"bytes"`.
 - `format(date, pattern)` and `parseDate(text, pattern)`: Java pattern letters (`yyyy-MM-dd HH:mm`).
 - `cookies` (also `vu.cookies`): `get(name, url?)`, `set({ name, value, domain, path?, secure? })`, `delete({ name, domain, path? })` (the cookie with that name, domain and path, host-only or not), `clear()`.
+- `vu.auth`: credentials this user's requests carry, by URL prefix, as JMeter's HTTP Authorization Manager keeps them per thread: `add({ url, username, password, domain?, mechanism? })` (`basic` by default, `digest`, or `ntlm`, which needs the prefix's origin and HTTP/1.1; adding a `url` again replaces it), `remove(url)`, `clear()`. Register once, for example at the start of the flow with values from `vu.vars` or a CSV row; every later request of the user whose URL starts with `url` authenticates with them. A request's own `auth` option comes first, the profile's `http.auth` last. Values are taken when registered.
 - `files`: `read(path)`, `lines(path)`, `append(path, text)`, relative to the project.
 - `xml.parse(text)`: nodes with `find(xpath)`, `first(xpath)`, `attr(name)`, `text`, `xml`.
 - `shared`: `get`, `set`, `remove` text values across all users.

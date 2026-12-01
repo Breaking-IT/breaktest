@@ -838,6 +838,30 @@ mod tests {
             assert!(output.contains(expected), "{expected} in {output}");
         }
     }
+    /// Credentials registered for the user (JMeter's Authorization Manager) are one
+    /// `vu.auth.add` each, with each user's values, where the step stands.
+    #[test]
+    fn registered_credentials_are_one_call_each() {
+        let source = json!({"version": 3, "name": "Auth", "flows": {"login": {"steps": [
+            {"auth": [{
+                "url": "https://${fedHost}/adfs/ls/", "username": "${user}", "password": "${password}",
+                "domain": "CORP", "mechanism": "ntlm",
+            }]},
+            {"request": {"url": "https://${fedHost}/adfs/ls/wia"}},
+        ]}}});
+        let output = emit(&source).unwrap();
+        let expected = r#"
+    vu.auth.add({
+        url: `https://${vu.vars.fedHost}/adfs/ls/`,
+        username: vu.vars.user,
+        password: vu.vars.password,
+        domain: "CORP",
+        mechanism: "ntlm",
+    });
+    await vu.get(`https://${vu.vars.fedHost}/adfs/ls/wia`);
+"#;
+        assert!(output.contains(expected), "{output}");
+    }
     /// A request's own connection settings (a scoped DNS Cache Manager, a sampler's proxy,
     /// source address and content encoding) are options of the TypeScript request.
     #[test]

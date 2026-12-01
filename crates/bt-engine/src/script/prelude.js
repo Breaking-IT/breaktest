@@ -62,6 +62,21 @@ globalThis.cookies = freeze({
     clear: () => { __cookie(2); },
 });
 
+// `vu.auth`: credentials this user's requests carry when their URL starts with `url`, as
+// JMeter's HTTP Authorization Manager keeps them per thread. A request's own `auth` comes
+// first, the profile's last. Adding a URL again replaces its credentials.
+const auth = freeze({
+    add: (rule) => {
+        if (rule === null || typeof rule !== "object") throw new TypeError("vu.auth.add takes { url, username, password, domain?, mechanism? }");
+        for (const key of ["url", "username", "password"]) {
+            if (rule[key] === undefined || rule[key] === null) throw new TypeError(`vu.auth.add: \`${key}\` is ${rule[key]}`);
+        }
+        __auth(0, text(rule.url), text(rule.username), text(rule.password), text(rule.mechanism ?? "basic"), optional(rule.domain));
+    },
+    remove: (url) => __auth(1, text(url)),
+    clear: () => { __auth(2); },
+});
+
 // Dates in Java's pattern letters (yyyy-MM-dd HH:mm:ss.SSS), in the machine's time zone.
 const millis = (date) => (date === undefined ? Date.now() : date instanceof Date ? date.getTime() : Number(date));
 globalThis.format = (date, pattern) => __date(0, millis(date), text(pattern));
@@ -664,6 +679,7 @@ const FlowVu = freeze({
     cookiesToBrowser() { return browserFlows ? browserFlows.cookiesToBrowser(this) : notBrowser("cookiesToBrowser"); },
     cookiesFromBrowser() { return browserFlows ? browserFlows.cookiesFromBrowser(this) : notBrowser("cookiesFromBrowser"); },
     cookies,
+    auth,
     log,
 });
 const csvGuard = (path, row) => new Proxy(row, {

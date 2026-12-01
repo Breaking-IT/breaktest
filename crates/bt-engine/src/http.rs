@@ -316,6 +316,8 @@ pub struct Client {
     pub(crate) settings: Arc<HttpSettings>,
     /// Digest challenges this user has seen, by server.
     challenges: RefCell<HashMap<String, Challenge>>,
+    /// Credentials the user registered (`vu.auth.add`), in order, one per URL prefix.
+    auth: RefCell<Vec<Credentials>>,
     /// Keep the request and response heads of every exchange (validation runs).
     pub capture: std::cell::Cell<bool>,
 }
@@ -573,8 +575,44 @@ impl Client {
             connect_timeout,
             settings,
             challenges: RefCell::new(HashMap::new()),
+            auth: RefCell::new(Vec::new()),
             capture: std::cell::Cell::new(false),
         }
+    }
+
+    /// Registers credentials for this user's requests whose URL starts with their prefix;
+    /// credentials registered for the same prefix before are replaced.
+    pub(crate) fn register_auth(&self, credentials: Credentials) {
+        let mut registered = self.auth.borrow_mut();
+        match registered
+            .iter_mut()
+            .find(|known| known.prefix == credentials.prefix)
+        {
+            Some(known) => *known = credentials,
+            None => registered.push(credentials),
+        }
+    }
+
+    /// Forgets the credentials registered for `prefix`; false when there were none.
+    pub(crate) fn remove_auth(&self, prefix: &str) -> bool {
+        let mut registered = self.auth.borrow_mut();
+        let before = registered.len();
+        registered.retain(|known| known.prefix != prefix);
+        registered.len() != before
+    }
+
+    /// Forgets every registered credential.
+    pub(crate) fn clear_auth(&self) {
+        self.auth.borrow_mut().clear();
+    }
+
+    /// The first registered credentials that go with a request to `url`.
+    pub(crate) fn registered_auth(&self, url: &url::Url) -> Option<Credentials> {
+        self.auth
+            .borrow()
+            .iter()
+            .find(|known| known.apply_to(url))
+            .cloned()
     }
 
     /// Become a new user: no connections, no cookies.
@@ -584,6 +622,7 @@ impl Client {
         self.dedicated.borrow_mut().clear();
         self.cookies.borrow_mut().clear();
         self.challenges.borrow_mut().clear();
+        self.auth.borrow_mut().clear();
     }
 }
 

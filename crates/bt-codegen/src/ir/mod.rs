@@ -15,7 +15,7 @@ pub use check::{Problem, check};
 
 use bt_plan::duration::Dur;
 use bt_plan::model::{
-    BackgroundEnd, BackgroundError, BackgroundFinal, Csv, IfRunning, LoadTest, Map, OnError,
+    Auth, BackgroundEnd, BackgroundError, BackgroundFinal, Csv, IfRunning, LoadTest, Map, OnError,
     Overrides, Profile, Range, RateScope, Request, Scalar, ScriptRef, Think,
 };
 use serde::{Deserialize, Serialize};
@@ -142,6 +142,8 @@ pub enum Step {
     Random(RandomVariable),
     /// Set variables.
     Set(Map<String>),
+    /// Register credentials for the user's later requests under their URLs (`vu.auth.add`).
+    Auth(Vec<Auth>),
     /// Run a script.
     Script(ScriptRef),
     RecordSample(RecordedSample),
@@ -209,6 +211,7 @@ step_kinds! {
     "random" => Random,
     "csv" => Csv,
     "set" => Set,
+    "auth" => Auth,
     "call" => Call,
     "group" => Group,
     "once" => Once,
@@ -673,6 +676,7 @@ mod tests {
             "wsSend",
             "wsReceive",
             "wsClose",
+            "auth",
         ] {
             assert!(
                 STEP_KINDS.contains(&kind),
@@ -680,7 +684,7 @@ mod tests {
             );
             assert!(message.contains(&format!("`{kind}`")), "{message}");
         }
-        assert_eq!(STEP_KINDS.len(), 32);
+        assert_eq!(STEP_KINDS.len(), 33);
     }
 
     #[test]

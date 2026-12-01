@@ -336,7 +336,7 @@
   {:else}
     <div class="pad">
       <header><span class="kind">{node.kind}</span><span class="title">{node.label}</span><span class="dim">line {node.line}</span></header>
-      <p class="dim">{node.kind === "code" ? "This is code: Studio shows it and leaves what it does to you." : "This step is written with computed values, so it is edited as code."} Only this part of the file changes; comments and layout around it stay.</p>
+      <p class="dim">{node.kind === "code" ? "This is code: Studio shows it and leaves what it does to you." : node.kind === "auth" ? "The user's credentials for requests whose URL starts with `url` (JMeter's HTTP Authorization Manager): edited as code." : "This step is written with computed values, so it is edited as code."} Only this part of the file changes; comments and layout around it stay.</p>
       <LocalFind editable label="code block"><textarea aria-label="Code" bind:value={code} spellcheck="false" rows={Math.min(30, Math.max(6, code.split("\n").length + 1))}></textarea></LocalFind>
       <button onclick={applyCode} disabled={!changed}>Apply code</button>
       {#if error}<p class="warning" role="alert">{error}</p>{/if}

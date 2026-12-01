@@ -563,10 +563,13 @@ fn transport_managers_and_reporting_keep_their_scope() {
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "transport");
     let plan = imported.plan.clone();
-    let a = &plan["flows"]["users"]["steps"][0]["request"];
+    // The Authorization Manager is registered once where its scope starts, for the user.
+    let registered = &plan["flows"]["users"]["steps"][0]["auth"];
+    assert_eq!(registered[0]["mechanism"], "digest", "{plan:#}");
+    let a = &plan["flows"]["users"]["steps"][1]["request"];
     let b = &plan["flows"]["other"]["steps"][0]["request"];
+    assert!(a["auth"].is_null());
     assert_eq!(a["hosts"]["app.test"], "127.0.0.1");
-    assert_eq!(a["auth"][0]["mechanism"], "digest");
     assert!(a["cache"].is_null() && a["cacheExpires"].is_null());
     assert_eq!(a["proxy"]["url"], "http://127.0.0.1:8080");
     assert_eq!(a["sourceAddress"], "127.0.0.1");
@@ -580,7 +583,7 @@ fn transport_managers_and_reporting_keep_their_scope() {
         "hosts: { \"app.test\": \"127.0.0.1\" }",
         "proxy: { url: \"http://127.0.0.1:8080\" }",
         "sourceAddress: \"127.0.0.1\"",
-        "mechanism: \"digest\"",
+        "vu.auth.add({ url: \"http://app.test\", username: \"demo\", password: \"example-only\", mechanism: \"digest\" });",
     ] {
         assert!(typescript.contains(expected), "{expected} in {typescript}");
     }
@@ -590,6 +593,11 @@ fn transport_managers_and_reporting_keep_their_scope() {
     );
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());
+    assert_eq!(
+        typescript.matches("vu.auth.add(").count(),
+        1,
+        "{typescript}"
+    );
     common::imported(&imported.plan);
     for class in ["DNSCacheManager", "AuthManager"] {
         assert_eq!(imported.report.elements[class].converted, 1);
@@ -600,7 +608,7 @@ fn transport_managers_and_reporting_keep_their_scope() {
     );
     let source = bt_import::jmx::read_bytes(with_domain.as_bytes()).unwrap();
     let ntlm = bt_import::convert(&source, None, "ntlm");
-    let rule = &ntlm.plan["flows"]["users"]["steps"][0]["request"]["auth"][0];
+    let rule = &ntlm.plan["flows"]["users"]["steps"][0]["auth"][0];
     assert_eq!(rule["mechanism"], "ntlm");
     assert_eq!(rule["domain"], "DEMO");
     // The HTTP Cache Manager is dropped with a note: requests are sent as written.

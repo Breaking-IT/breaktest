@@ -434,6 +434,8 @@ impl<'a> Converter<'a> {
         self.at_group_top = false;
         let throttles = std::mem::take(&mut scope.throttles);
         let mut steps = std::mem::take(&mut scope.data_steps);
+        // Credentials are registered with the values they read, so after the rows are read.
+        steps.sort_by_key(|step| step.get("auth").is_some());
         steps.extend(throttles.into_iter().map(throttle_step));
         for child in children {
             let kind = kind(&child.class);

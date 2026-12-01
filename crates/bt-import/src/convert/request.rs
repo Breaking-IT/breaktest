@@ -713,7 +713,12 @@ impl Converter<'_> {
                         notes.push("authorization domain/realm restrictions need review".into());
                     }
                 }
-                scope.request_settings.insert("auth".into(), json!(auth));
+                // JMeter's manager is a registry of each thread: the user registers the
+                // credentials once where the scope starts, and its requests under their URLs
+                // carry them (`vu.auth.add`).
+                if !auth.is_empty() {
+                    scope.data_steps.push(json!({ "auth": auth }));
+                }
                 if element.flag("AuthManager.clearEachIteration", false) {
                     notes.push(
                         "clearing cached Digest challenges each iteration needs review".into(),
