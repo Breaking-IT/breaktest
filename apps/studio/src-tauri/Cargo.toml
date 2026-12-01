@@ -28,6 +28,11 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# File › Open Project…: macOS's open panel picks a folder or a packed project in one. The dialog
+# plugin builds on rfd too (its features come from there) but has no such mode.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+rfd = { version = "0.17", default-features = false }
+
 [dev-dependencies]
 # The tests of the k6 import resolve a configuration themselves; Studio asks the engine.
 bt-check.workspace = true

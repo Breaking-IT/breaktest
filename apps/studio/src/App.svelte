@@ -2013,8 +2013,9 @@
     } catch (error) { message = String(error); }
   }
 
+  /** File › Open Project…: a project folder, or a packed project (.btz) to unpack and open. */
   async function openFolder() {
-    const picked = await api?.pickFolder(defaultDirectory());
+    const picked = await api?.pickProject(defaultDirectory());
     if (picked) await openPath(picked);
   }
 
@@ -2718,7 +2719,7 @@
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "studio-settings", title: "Studio settings…", run: openSettings },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
-    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.config.ts", run: openFolder },
+    { id: "open-folder", title: "Open project…", hint: "a folder with breaktest.config.ts, or a packed project (.btz)", run: openFolder },
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
