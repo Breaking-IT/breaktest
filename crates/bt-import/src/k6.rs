@@ -76,6 +76,10 @@ struct Scan<'s> {
     errors: Vec<String>,
     imports: Vec<(usize, usize)>,
     module_bindings: HashSet<String>,
+    /// The `k6/metrics` classes the script imports.
+    metric_classes: Vec<(String, browser::Metric)>,
+    /// Module-level bindings of a custom metric (`const t = new Trend(...)`).
+    metric_holders: HashSet<String>,
 }
 impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
@@ -221,6 +225,8 @@ fn convert_script(
         errors: vec![],
         imports: vec![],
         module_bindings: HashSet::new(),
+        metric_classes: vec![],
+        metric_holders: HashSet::new(),
     };
     for statement in &program.body {
         match statement {
@@ -251,7 +257,27 @@ fn convert_script(
                         scan.errors.push("Only group, sleep and check imports are recognized from k6; other APIs require manual conversion".into());
                     }
                 }
-                if !["k6", "k6/http"].contains(&module) {
+                if module == "k6/metrics" {
+                    let names = written.split('{').nth(1).and_then(|s| s.split('}').next());
+                    for name in names
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        match browser::Metric::of(name) {
+                            Some(metric) => scan.metric_classes.push((name.into(), metric)),
+                            None => scan.errors.push(format!("{name} from k6/metrics is not recognized; only Trend, Counter, Rate and Gauge are")),
+                        }
+                    }
+                    if names.is_none() {
+                        scan.errors.push(
+                            "Import k6/metrics classes by name: import { Trend } from 'k6/metrics'"
+                                .into(),
+                        );
+                    }
+                }
+                if !["k6", "k6/http", "k6/metrics"].contains(&module) {
                     scan.errors.push(format!(
                         "Unsupported k6 import {module}; convert it manually"
                     ));
@@ -317,6 +343,16 @@ fn convert_script(
             }
             Statement::VariableDeclaration(declaration) => {
                 for d in &declaration.declarations {
+                    if let Some(oxc_ast::ast::Expression::NewExpression(new)) = &d.init
+                        && let oxc_ast::ast::Expression::Identifier(class) = &new.callee
+                        && scan
+                            .metric_classes
+                            .iter()
+                            .any(|(name, _)| class.name == name.as_str())
+                        && let Some(id) = d.id.get_binding_identifier()
+                    {
+                        scan.metric_holders.insert(id.name.to_string());
+                    }
                     if d.init.as_ref().is_some_and(|value| {
                         matches!(
                             value,
@@ -355,9 +391,15 @@ fn convert_script(
         scan.errors.push("Missing default flow function".into());
     }
     scan.visit_program(program);
+    // `trend.add(value, tags)` records a sample of the user: `trend.add(vu, value, tags)`.
+    let holders = scan.metric_holders.clone();
+    let metric_add = |name: &str| {
+        name.strip_suffix(".add")
+            .is_some_and(|holder| holders.contains(holder))
+    };
     for (_, _, callee, _, _) in &scan.calls {
         let root = callee.split(['.', '[']).next().unwrap_or(callee);
-        if scan.module_bindings.contains(root) && callee != root {
+        if scan.module_bindings.contains(root) && callee != root && !metric_add(callee) {
             scan.errors.push(format!(
                 "Method access on module state {root} requires manual mutation review"
             ));
@@ -375,7 +417,9 @@ fn convert_script(
         })
         .collect();
     let mut asynchronous: HashSet<usize> = HashSet::new();
-    let io = |name: &str| name.starts_with("http.") || matches!(name, "sleep" | "group");
+    let io = |name: &str| {
+        name.starts_with("http.") || matches!(name, "sleep" | "group") || metric_add(name)
+    };
     for (_, _, callee, _, owner) in &scan.calls {
         if io(callee) {
             if let Some(owner) = owner {
@@ -429,7 +473,17 @@ fn convert_script(
             continue;
         }
         let callee_end = *start + callee.len();
-        if let Some(method) = callee.strip_prefix("http.") {
+        if metric_add(callee) {
+            scan.edits.push((
+                callee_end + 1,
+                callee_end + 1,
+                if args.is_empty() {
+                    "vu".into()
+                } else {
+                    "vu, ".into()
+                },
+            ));
+        } else if let Some(method) = callee.strip_prefix("http.") {
             let method = if method == "del" { "delete" } else { method };
             if method == "batch" {
                 scan.edits
@@ -520,8 +574,19 @@ fn convert_script(
     }
     out.push_str(&source[cursor..]);
     let out = requests::lower(&out).map_err(|e| vec![e])?;
-    let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
+    let mut prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n".to_owned();
+    if !scan.metric_classes.is_empty() {
+        // Before the script's code, which makes its metrics as the module loads.
+        prefix.insert_str(
+            prefix.find("const __env").unwrap_or(0),
+            "import type { VU } from 'breaktest';\n",
+        );
+        prefix.push_str(&browser::metric_classes(&scan.metric_classes));
+    }
     let mut notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    if !scan.metric_classes.is_empty() {
+        notes.push("k6/metrics custom metrics are classes of the same name that record bt custom samples (vu.sample): a Trend's add() is a sample with the value as its time in milliseconds, named after it with k6's tags as its sub-metrics are (`name{tag:value}`); Counter, Rate and Gauge are approximated the same way (see their REVIEW(bt import) comments)".into());
+    }
     if scan.calls.iter().any(|(_, _, name, _, _)| name == "check") {
         notes.push("Converted k6 checks are native BreakTest request assertions. A failed assertion counts as a failed request in BreakTest reports.".into());
     }

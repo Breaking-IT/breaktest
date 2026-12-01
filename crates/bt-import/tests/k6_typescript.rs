@@ -164,3 +164,53 @@ fn a_request_whose_url_changes_gets_a_readable_name() {
         "{code}"
     );
 }
+
+#[test]
+fn custom_metrics_record_samples_of_the_user() {
+    let source = "import http from 'k6/http';\nimport { Trend, Counter } from 'k6/metrics';\nconst listTime = new Trend('list_time', true);\nconst calls = new Counter('calls');\nfunction record(started) { listTime.add(Date.now() - started, { name: 'list' }); }\nexport const options = { vus: 1, iterations: 2 };\nexport default function () {\n  const started = Date.now();\n  http.get('https://api.example.test/items');\n  record(started);\n  calls.add(1);\n}\n";
+    let converted = k6::convert(source).unwrap();
+    let out = &converted.source;
+    assert!(
+        out.contains("class Trend {") && out.contains("class Counter {"),
+        "{out}"
+    );
+    assert!(
+        out.contains("import type { VU } from 'breaktest';"),
+        "{out}"
+    );
+    assert!(out.contains("async function record(vu, started) { listTime.add(vu, Date.now() - started, { name: 'list' }); }"), "{out}");
+    assert!(out.contains("await record(vu, started);"), "{out}");
+    assert!(out.contains("calls.add(vu, 1);"), "{out}");
+    assert!(converted.notes.iter().any(|n| n.contains("k6/metrics")));
+    // The classes come before the script's code, which makes the metrics as the module loads.
+    let dir = bt_test_support::TestDir::new("k6-metrics");
+    let path = dir.join("flow.ts");
+    std::fs::write(&path, out).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let script = format!(
+        "process.stdout.write(eval({}));",
+        serde_json::to_string(&project.evaluation_script()).unwrap()
+    );
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !project
+            .resolve(&String::from_utf8(output.stdout).unwrap())
+            .unwrap()
+            .has_errors()
+    );
+    assert!(
+        k6::convert("import { Summary } from 'k6/metrics'; export default function(){}")
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("Summary from k6/metrics"))
+    );
+}

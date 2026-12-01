@@ -494,3 +494,132 @@ fn a_collection_used_outside_the_hand_over_is_left_with_todos() {
         converted.notes
     );
 }
+
+#[test]
+fn custom_metrics_timed_by_helpers_are_samples_of_the_user() {
+    let converted = golden("timers");
+    let out = &converted.source;
+    has(out, "class Trend {");
+    has(out, "export const pages = new Trend('pages', true);");
+    has(
+        out,
+        "export function endTransaction(vu: VU<K6State>, name: any) {",
+    );
+    has(out, "pages.add(vu, elapsed, { page: name });");
+    has(out, "await endTransaction(vu, '01_Home');");
+    // The start times are the user's own, as each k6 VU has its own copy of the module.
+    has(out, "type K6State = { startTimes: any };");
+    has(out, "state: (): K6State => ({ startTimes: {} }),");
+    has(out, "vu.state.startTimes[name] = Date.now();");
+    assert!(!out.contains("const startTimes"), "{out}");
+    assert!(!out.contains("from 'k6/metrics'"), "{out}");
+}
+
+#[test]
+fn http_and_browser_flows_with_every_metric_kind_and_init_data() {
+    let converted = golden("mixed");
+    let out = &converted.source;
+    for class in ["Trend", "Counter", "Rate", "Gauge"] {
+        has(out, &format!("class {class} {{"));
+    }
+    has(out, "apiTime.add(vu, response.duration);");
+    has(out, "errors.add(vu, response.status !== 200);");
+    has(out, "orders.add(vu, 1, { channel: 'api' });");
+    has(out, "steps.search.add(vu, Date.now() - started);");
+    has(out, "steps['basket'].add(vu, items * 10);");
+    has(
+        out,
+        "// REVIEW(bt import): approximated: bt has no k6 Counter;",
+    );
+    // Used at load, SharedArray gets a stand-in so that the configuration evaluates.
+    has(
+        out,
+        "const SharedArray: any = k6Missing(\"SharedArray\", \"k6/data\");",
+    );
+    // Every scenario runs a function of its own: there is no default function to convert.
+    has(out, "export const api = flow({");
+    has(out, "export const ui = flow({");
+    has(out, "const page = await vu.page();");
+    has(out, "page.waitForNavigation(),");
+}
+
+#[test]
+fn metric_classes_keep_their_local_name_and_reach_nested_helpers() {
+    let source = "import { browser } from 'k6/browser';\nimport { Trend as Timing } from 'k6/metrics';\nconst timing = new Timing('step');\nfunction measure(name, started) { const record = () => timing.add(Date.now() - started, { step: name }); record(); }\nexport default async function () {\n  const page = await browser.newPage();\n  const started = Date.now();\n  await page.goto('https://shop.example.test/');\n  measure('home', started);\n}\n";
+    let converted = k6::convert(source).unwrap();
+    check(&converted.source);
+    let out = &converted.source;
+    has(out, "class Timing {");
+    has(out, "function measure(vu: VU, name: any, started: any)");
+    has(out, "timing.add(vu, Date.now() - started, { step: name })");
+    has(out, "measure(vu, 'home', started);");
+}
+
+#[test]
+fn a_metric_passed_on_as_a_value_is_a_todo() {
+    let source = "import { browser } from 'k6/browser';\nimport { Trend } from 'k6/metrics';\nconst t = new Trend('t');\nfunction record(metric, value) { metric.add(value); }\nexport default async function () {\n  const page = await browser.newPage();\n  record(t, 1);\n}\n";
+    let converted = k6::convert(source).unwrap();
+    check(&converted.source);
+    let notes = report(&converted);
+    has(&notes, "a custom metric is used other than by add()");
+    has(
+        &converted.source,
+        "// TODO(bt import): a custom metric's add() takes the user first in bt",
+    );
+}
+
+#[test]
+fn imports_bt_lacks_get_a_stand_in_only_when_used_at_load() {
+    let source = "import { browser } from 'k6/browser';\nimport exec from 'k6/execution';\nimport { SharedArray } from 'k6/data';\nconst rows = new SharedArray('rows', () => []);\nexport default async function () {\n  const page = await browser.newPage();\n  console.log(exec.vu.idInTest, rows.length);\n}\n";
+    let converted = k6::convert(source).unwrap();
+    // The configuration evaluates although `new SharedArray(...)` runs as the module loads.
+    check(&converted.source);
+    let out = &converted.source;
+    has(
+        out,
+        "const SharedArray: any = k6Missing(\"SharedArray\", \"k6/data\");",
+    );
+    // `exec` is only used in the flow: it stays a TODO import, as before.
+    assert!(!out.contains("k6Missing(\"exec\""), "{out}");
+    has(
+        out,
+        "// TODO(bt import): exec from k6/execution has no bt equivalent",
+    );
+}
+
+#[test]
+fn module_state_stays_shared_when_it_is_not_only_the_users() {
+    // Exported, or not declared empty: the warning stays, with a TODO at the declaration.
+    let source = "import { browser } from 'k6/browser';\nexport const seen = {};\nconst counts = { home: 0 };\nexport default async function () {\n  const page = await browser.newPage();\n  seen[__VU] = true;\n  counts.home = counts.home + 1;\n}\n";
+    let converted = k6::convert(source).unwrap();
+    check(&converted.source);
+    let out = &converted.source;
+    assert!(
+        !out.contains("vu.state.") && !out.contains("K6State"),
+        "{out}"
+    );
+    has(
+        out,
+        "// TODO(bt import): bt's users of one worker share `seen`",
+    );
+    has(
+        out,
+        "// TODO(bt import): bt's users of one worker share `counts`",
+    );
+}
+
+#[test]
+fn module_state_a_helper_uses_at_load_stays_shared() {
+    let source = "import { browser } from 'k6/browser';\nconst marks = {};\nfunction mark(name) { marks[name] = Date.now(); }\nmark('loaded');\nexport default async function () {\n  const page = await browser.newPage();\n  mark('started');\n}\n";
+    let converted = k6::convert(source).unwrap();
+    check(&converted.source);
+    assert!(
+        !converted.source.contains("vu.state."),
+        "{}",
+        converted.source
+    );
+    has(
+        &converted.source,
+        "// TODO(bt import): bt's users of one worker share `marks`",
+    );
+}
