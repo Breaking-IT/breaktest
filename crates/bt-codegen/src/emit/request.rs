@@ -88,7 +88,6 @@ impl Emitter<'_> {
                 }
             }
             let left_out = [
-                ("auth", optional(&r.auth)?),
                 (
                     "hosts",
                     (!r.hosts.is_empty())
@@ -101,12 +100,7 @@ impl Emitter<'_> {
             ];
             for (key, value) in left_out {
                 if let Some(value) = value {
-                    let shown = if key == "auth" {
-                        String::new()
-                    } else {
-                        format!(" `{value}`")
-                    };
-                    prelude.push(Pre::Note(self.flag(Status::LeftOut, &format!("request option {key}"), &format!("the request option `{key}`{shown}: a TypeScript request does not take it; set it on the profile"), None)));
+                    prelude.push(Pre::Note(self.flag(Status::LeftOut, &format!("request option {key}"), &format!("the request option `{key}` `{value}`: a TypeScript request does not take it; set it on the profile"), None)));
                 }
             }
             Ok(())
@@ -189,7 +183,6 @@ fn passed_through(r: &Request) -> Result<Map<String, Value>, String> {
     for key in [
         "before",
         "after",
-        "auth",
         "hosts",
         "proxy",
         "sourceAddress",

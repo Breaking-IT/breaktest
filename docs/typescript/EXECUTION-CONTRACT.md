@@ -325,9 +325,12 @@ strings, in `vu.vars[name]` and in `response.extracted[name]`:
   no `default`) also fails its request then; `vu.vars[name]` is `[]` either way. Unlike a
   one-value extractor, an all-match name is always replaced, so an earlier, longer list never
   survives a request that found nothing.
-- no numbered JMeter names: `name_1 … name_N`, `name_matchNr` are not written in a TypeScript flow,
-  also not with `compat: "jmeterNames"` (which has no effect there). `.length` is the count and
-  `name[i]` is a match. No `name_rand` either: the JMeter fork's Regular Expression Extractor
+- no numbered JMeter names unless asked for: `.length` is the count and `name[i]` is a match.
+  With `compat: "jmeterNames"` (which the JMeter import writes) `vu.vars` also gets JMeter's
+  `name_1 … name_N` and `name_matchNr` as text, and for a regex each match's groups as
+  `name_N_g0 … name_N_gK`, because an imported script reads them; `response.extracted` keeps only
+  the array. On a one-value regex extractor `compat` writes the groups of the match taken as
+  `name_g0 … name_gK` and their count as `name_g`. No `name_rand` either: the JMeter fork's Regular Expression Extractor
   writes it with Match No. -1 (one match, picked once at extraction time, removed first on every
   run); a flow picks from the array itself, or uses a second extractor with `which: "random"`.
 

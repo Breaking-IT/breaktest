@@ -2076,7 +2076,7 @@
               "type": "null"
             }
           ],
-          "description": "`jmeterNames`: with `which: all`, also write `name_1` … `name_<n>` and `name_matchNr`."
+          "description": "`jmeterNames`: also write JMeter's names. With `which: all`: `name_1` … `name_<n>`,\n`name_matchNr`, and for a regex `name_<n>_g<k>`; otherwise, for a regex, the groups of\nthe match taken as `name_g<k>` and their count as `name_g`."
         }
       },
       "description": "Where a value comes from. Give one of `regex`, `jsonpath`, `header`, `css`, `xpath`,\n`boundary`; or only `from`, to take that whole text. Extractors of a request run in the\norder written, so a later one can read what an earlier one set."
@@ -2159,7 +2159,7 @@
         {
           "type": "string",
           "const": "jmeterNames",
-          "description": "With `which: all`, also write JMeter's `name_1`, `name_2`, … and `name_matchNr`."
+          "description": "Also write JMeter's names: with `which: all` `name_1`, `name_2`, … and `name_matchNr`\n(and a regex's groups as `name_1_g1`, …); otherwise a regex's groups of the match\ntaken as `name_g0`, `name_g1`, … and their count as `name_g`."
         }
       ],
       "description": "Variable names written besides the extractor's own."

@@ -96,6 +96,29 @@ impl Pattern {
         }
     }
 
+    /// Every group of every match, the whole match first: what JMeter keeps as `name_N_gK`.
+    /// A group that took no part in the match is empty.
+    pub fn groups_of_each(&self, text: &str, out: &mut Vec<Vec<String>>) {
+        let groups = |get: &dyn Fn(usize) -> Option<String>| -> Vec<String> {
+            (0..self.captures_len())
+                .map(|n| get(n).unwrap_or_default())
+                .collect()
+        };
+        match self {
+            Pattern::Plain(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .map(|c| groups(&|n| c.get(n).map(|m| m.as_str().to_owned()))),
+            ),
+            Pattern::Fancy(regex) => out.extend(
+                regex
+                    .captures_iter(text)
+                    .map_while(Result::ok)
+                    .map(|c| groups(&|n| c.get(n).map(|m| m.as_str().to_owned()))),
+            ),
+        }
+    }
+
     /// Every match written through a JMeter template (see [`parse_template`]). A group that
     /// took no part in the match adds nothing.
     pub fn template_of_each(&self, text: &str, parts: &[TemplatePart], out: &mut Vec<String>) {

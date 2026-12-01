@@ -506,7 +506,7 @@ declare module "breaktest/native" {
         "required"?: boolean | null;
         /** Value when nothing matches; may be empty. */
         "default"?: string | null;
-        /** `jmeterNames`: with `which: all`, also write `name_1` … `name_<n>` and `name_matchNr`. */
+        /** `jmeterNames`: also write JMeter's names. With `which: all`: `name_1` … `name_<n>`, `name_matchNr`, and for a regex `name_<n>_g<k>`; otherwise, for a regex, the groups of the match taken as `name_g<k>` and their count as `name_g`. */
         "compat"?: (Compat) | (null)
     };
     export type Input = (InputName) | (VariableInput);

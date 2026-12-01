@@ -55,6 +55,14 @@ impl<'p> User<'p> {
                 Which::Nth(n) => n,
                 Which::All | Which::Random => usize::MAX,
             };
+            // A regex's groups of every match, for JMeter's `_N_gK` names.
+            let mut groups = Vec::new();
+            if extractor.jmeter_names
+                && let Source::Regex(rx, _) | Source::RegexTemplate(rx, _) = &extractor.source
+                && let Ok(pattern) = self.pattern(rx)
+            {
+                pattern.groups_of_each(&text, &mut groups);
+            }
             match &extractor.source {
                 Source::Regex(rx, group) => match self.pattern(rx) {
                     Ok(pattern) => {
@@ -146,19 +154,41 @@ impl<'p> User<'p> {
                 }
                 Source::Whole => found.push(text.into_owned()),
             }
-            let chosen = match extractor.which {
+            // The match taken, by its place among the matches.
+            let index = match extractor.which {
                 _ if found.is_empty() => None,
-                Which::First => found.into_iter().next(),
-                Which::Random => {
-                    let index = self.rng.borrow_mut().usize(0..found.len());
-                    found.into_iter().nth(index)
+                Which::First => Some(0),
+                Which::Random => Some(self.rng.borrow_mut().usize(0..found.len())),
+                Which::Nth(n) => Some(n - 1),
+                Which::All => None,
+            };
+            if extractor.jmeter_names {
+                let mut numbered = Vec::new();
+                if matches!(extractor.which, Which::All) {
+                    // JMeter's names: each match (`_N`), its groups (`_N_gK`) and the count.
+                    numbered.push(("_matchNr".to_owned(), found.len().to_string()));
+                    for (i, value) in found.iter().enumerate() {
+                        numbered.push((format!("_{}", i + 1), value.clone()));
+                        for (k, group) in groups.get(i).into_iter().flatten().enumerate() {
+                            numbered.push((format!("_{}_g{k}", i + 1), group.clone()));
+                        }
+                    }
+                } else if let Some(taken) = index.and_then(|i| groups.get(i)) {
+                    // One match: its groups (`_gK`) and how many there are (`_g`).
+                    numbered.push(("_g".to_owned(), (taken.len() - 1).to_string()));
+                    for (k, group) in taken.iter().enumerate() {
+                        numbered.push((format!("_g{k}"), group.clone()));
+                    }
                 }
-                Which::Nth(n) => found.into_iter().nth(n - 1),
-                Which::All => {
+                self.numbered.borrow_mut().insert(extractor.slot, numbered);
+            }
+            let chosen = match extractor.which {
+                Which::All if !found.is_empty() => {
                     let joined = found.join("\n");
                     self.lists.borrow_mut().insert(extractor.slot, found);
                     Some(joined)
                 }
+                _ => index.and_then(|i| found.into_iter().nth(i)),
             };
             if chosen.is_none() && matches!(extractor.which, Which::All) {
                 self.lists.borrow_mut().remove(&extractor.slot);

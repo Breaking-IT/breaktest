@@ -128,6 +128,8 @@ struct Emitter<'a> {
     csv: RefCell<BTreeMap<String, String>>,
     /// The helper that fails for what could not be translated, once declared.
     untranslated: RefCell<Option<String>>,
+    /// The helper functions declared so far, by what they do: their names in the module.
+    helpers: RefCell<BTreeMap<&'static str, String>>,
     /// Comments about an expression of the step being written; they go above it.
     pending: RefCell<Vec<String>>,
     /// Numbers places that keep something of their own in `vu.state`.
@@ -587,6 +589,7 @@ fn parts(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Parts, 
         declarations: RefCell::default(),
         csv: RefCell::default(),
         untranslated: RefCell::default(),
+        helpers: RefCell::default(),
         pending: RefCell::default(),
         sites: Cell::new(0),
         loops: Cell::new(0),
@@ -812,6 +815,57 @@ mod tests {
     /// A plan given as data, as the importers give it, emitted.
     fn emit(plan: &Value) -> Result<String, String> {
         Ok(super::emit(&ir::decode(plan)?)?)
+    }
+    /// A request's own credentials (a scoped JMeter Authorization Manager) stay on the
+    /// request, with each user's values: a TypeScript request takes `auth`.
+    #[test]
+    fn request_credentials_stay_on_the_request() {
+        let source = json!({"version": 3, "name": "Auth", "flows": {"login": {"steps": [
+            {"request": {"url": "https://${fedHost}/adfs/ls/wia", "auth": [{
+                "url": "https://${fedHost}/adfs/ls/", "username": "${user}", "password": "${password}",
+                "domain": "CORP", "mechanism": "ntlm",
+            }]}},
+        ]}}});
+        let output = emit(&source).unwrap();
+        assert!(!output.contains("bt import"), "{output}");
+        for expected in [
+            "url: `https://${vu.vars.fedHost}/adfs/ls/`",
+            "username: vu.vars.user",
+            "password: vu.vars.password",
+            "domain: \"CORP\"",
+            "mechanism: \"ntlm\"",
+        ] {
+            assert!(output.contains(expected), "{expected} in {output}");
+        }
+    }
+    /// JMeter's encoding functions are TypeScript: form encoding and HTML unescaping through
+    /// helpers declared once, `__V` as a variable read by name.
+    #[test]
+    fn encoding_functions_and_variable_reads_by_name_are_typescript() {
+        let source = json!({"version": 3, "name": "Encode", "flows": {"post": {"steps": [
+            {"request": {"method": "POST", "path": "/trust", "body": "wresult=${urlEncode(${unescapeHtml(${wresult})})}&a=${urlEncode(${a})}&b=${urlDecode(${b})}"}},
+            {"request": {"path": "/file/${var(fileIds_${n}, fileIds_${n})}"}},
+        ]}}});
+        let output = emit(&source).unwrap();
+        assert!(!output.contains("untranslated"), "{output}");
+        assert!(
+            output.contains("wresult=${formEncode(unescapeHtml(vu.vars.wresult))}&a=${formEncode(vu.vars.a)}&b=${decodeURIComponent(String(vu.vars.b).replace(/\\+/g, \" \"))}"),
+            "{output}"
+        );
+        assert!(
+            output.contains("String(vu.vars[`fileIds_${vu.vars.n}`] ?? `fileIds_${vu.vars.n}`)"),
+            "{output}"
+        );
+        assert_eq!(
+            output.matches("function formEncode(").count(),
+            1,
+            "{output}"
+        );
+        assert_eq!(
+            output.matches("function unescapeHtml(").count(),
+            1,
+            "{output}"
+        );
     }
     #[test]
     fn emits_recording_ids_parallel_and_native_checks() {

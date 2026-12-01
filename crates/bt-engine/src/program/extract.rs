@@ -14,6 +14,8 @@ pub struct Extractor {
     pub required: bool,
     /// What the extractor does, for the message when it finds nothing.
     pub what: String,
+    /// `compat: jmeterNames`: JMeter's numbered names are written too.
+    pub jmeter_names: bool,
 }
 
 /// The text an extractor reads or an assertion tests.
@@ -142,6 +144,7 @@ pub fn flow_extractor(
         Some(m::Scalar::Number(n)) => Which::Nth(n.as_u64().unwrap_or(1).max(1) as usize),
         _ => Which::First,
     };
+    let jmeter_names = e.compat == Some(m::Compat::JmeterNames);
     Ok(Extractor {
         from,
         slot: slot_of(name.to_owned()),
@@ -149,8 +152,9 @@ pub fn flow_extractor(
         which,
         default: e.default.as_ref().map(|v| Tpl::literal(v)),
         required: e.required.unwrap_or(e.default.is_none()),
-        // A TypeScript flow gets every match of `which: "all"` as an array; `compat` (JMeter's
-        // numbered names) changes nothing there.
+        // A TypeScript flow gets every match of `which: "all"` as an array; with `compat`,
+        // also JMeter's numbered and group names, which imported scripts read.
         what: format!("extractor {name}"),
+        jmeter_names,
     })
 }

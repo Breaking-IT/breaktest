@@ -846,6 +846,18 @@ impl<'p> User<'p> {
                                         Some((n.clone(),value))
                                     }).collect()
                                 };
+                                // JMeter's numbered names of `compat: jmeterNames` extractors: `vu.vars` only.
+                                if !prepared.is_preflight && !shape.extracted.is_empty() {
+                                    let mut numbered=self.numbered.borrow_mut();
+                                    if !numbered.is_empty() {
+                                        let mut vars=ops.vars.borrow_mut();
+                                        for (n,s,_) in shape.extracted.iter() {
+                                            for (suffix,value) in numbered.remove(s).into_iter().flatten() {
+                                                vars.push((format!("{n}{suffix}"),Extracted::Text(value)));
+                                            }
+                                        }
+                                    }
+                                }
                                 // Without a handle the values go to `vu.vars` only: moved, not copied.
                                 if discard {ops.vars.borrow_mut().extend(std::mem::take(&mut values));}
                                 else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
@@ -867,7 +879,8 @@ impl<'p> User<'p> {
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
-                            let request=self.request_with_hook(&shape.request,&flow.base,tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
+                            let base=flow.base_tpl.as_ref().map(|base|self.render(base));
+                            let request=self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {

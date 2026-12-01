@@ -161,6 +161,17 @@ impl Emitter<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 format!("String.fromCharCode({})", codes.join(", "))
             }
+            ("urlEncode", 1) => format!("{}({})", self.helper("formEncode"), argument(0)?),
+            ("urlDecode", 1) => format!(
+                "decodeURIComponent(String({}).replace(/\\+/g, \" \"))",
+                argument(0)?
+            ),
+            ("unescapeHtml", 1) => format!("{}({})", self.helper("unescapeHtml"), argument(0)?),
+            // JMeter's __V: the variable named by the text, or the name when there is none.
+            ("var", 2) if arguments[0] == arguments[1] => {
+                let name = argument(0)?;
+                format!("String(vu.vars[{name}] ?? {name})")
+            }
             ("lower", 1) => format!("String({}).toLowerCase()", argument(0)?),
             ("upper", 1) => format!("String({}).toUpperCase()", argument(0)?),
             ("base64", 1) => format!("btoa({})", argument(0)?),
@@ -174,6 +185,25 @@ impl Emitter<'_> {
             ),
             _ => return None,
         })
+    }
+    /// The name of a helper function of the module, declared the first time it is used.
+    fn helper(&self, what: &'static str) -> String {
+        if let Some(function) = self.helpers.borrow().get(what) {
+            return function.clone();
+        }
+        let function = self.symbol(what, what);
+        let code = match what {
+            "formEncode" => format!(
+                "// JMeter's __urlencode, and an HTTP argument JMeter encodes: form encoding, `+` for a space.\nfunction {function}(text: string): string {{\n{INDENT}return new URLSearchParams([[\"\", String(text)]]).toString().slice(1);\n}}\n"
+            ),
+            "unescapeHtml" => format!(
+                "// JMeter's __unescapeHtml: character references (`&#60;`, `&#x3c;`) and the common named ones\n// (`&amp; &lt; &gt; &quot; &apos; &nbsp;`) as the characters they stand for; other names stay as written.\nfunction {function}(text: string): string {{\n{INDENT}const named: Record<string, string> = {{ amp: \"&\", lt: \"<\", gt: \">\", quot: \"\\\"\", apos: \"'\", nbsp: \"\\u00a0\" }};\n{INDENT}return String(text).replace(/&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (whole: string, name: string) =>\n{INDENT}{INDENT}name[0] !== \"#\" ? named[name] ?? whole\n{INDENT}{INDENT}: String.fromCodePoint(name[1] === \"x\" || name[1] === \"X\" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)));\n}}\n"
+            ),
+            _ => unreachable!("no helper {what}"),
+        };
+        self.declarations.borrow_mut().push(code);
+        self.helpers.borrow_mut().insert(what, function.clone());
+        function
     }
     /// A call to the helper that fails with `what`: the run says what is left to translate.
     fn untranslated(&self, what: &str) -> String {

@@ -1,7 +1,7 @@
 //! Prepared call sites: what a worker keeps per call site, so JavaScript sends only the
 //! options that change and a call reuses the request prepared for it.
 
-use super::shape::{flow_url, scalar};
+use super::shape::{flow_target, flow_url, scalar};
 use super::*;
 
 impl<'p> User<'p> {
@@ -228,8 +228,12 @@ impl<'p> User<'p> {
         };
         // The address is the kept one unless the path or the query can differ.
         if !same_path || kept.keys.iter().any(|key| key == "query") {
-            let url = flow_url(flow, path, query)?;
-            set_literal(&mut shape.request.url, url.as_str());
+            if flow.base_tpl.is_none() {
+                let url = flow_url(flow, path, query)?;
+                set_literal(&mut shape.request.url, url.as_str());
+            } else {
+                shape.request.url = flow_target(flow, path, query)?;
+            }
         }
         if kept.keys.iter().any(|key| key == "name") || !same_path {
             set_literal(&mut shape.request.name, name);

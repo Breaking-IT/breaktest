@@ -244,8 +244,8 @@ fn regex_templates_join_groups() {
     passed(&summary, "Use template");
 }
 
-/// `which: all` with a template gives an array of the templates; `compat: jmeterNames` (the
-/// numbered names `name_1`, `name_matchNr`) is gone, the array's length and items replace them.
+/// `which: all` with a template gives an array of the templates (see `typescript_flow.rs` for
+/// `compat: jmeterNames`, which adds JMeter's numbered names beside it).
 #[test]
 fn limited_regex_selection_preserves_fallbacks_and_fancy_templates() {
     let summary = run(r#"

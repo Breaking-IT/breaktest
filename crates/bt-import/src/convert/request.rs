@@ -156,13 +156,42 @@ fn table(arguments: &[Argument]) -> Option<Map<String, Value>> {
     Some(out)
 }
 
+/// An argument JMeter encodes: its text encoded now, and each `${…}` in it encoded when it
+/// is filled in, as JMeter encodes the value it sends (`${__urlencode(…)}`).
+fn encode_argument(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let mut depth = 0usize;
+        let end = rest[start..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(start + i + 1);
+                    }
+                }
+                _ => {}
+            }
+            None
+        });
+        let Some(end) = end else { break };
+        out.push_str(&form_encode(&rest[..start]));
+        out.push_str(&format!("${{__urlencode({})}}", &rest[start..end]));
+        rest = &rest[end..];
+    }
+    out.push_str(&form_encode(rest));
+    out
+}
+
 /// The arguments as they go on the wire: `a=b&c=d`.
 fn pairs(arguments: &[Argument]) -> String {
     arguments
         .iter()
         .map(|a| {
             let (name, value) = if a.encode {
-                (form_encode(&a.name), form_encode(&a.value))
+                (encode_argument(&a.name), encode_argument(&a.value))
             } else {
                 (a.name.clone(), a.value.clone())
             };
