@@ -285,3 +285,70 @@ fn pack_without_data_reads_the_csv_from_beside_the_archive() {
             .is_some()
     );
 }
+
+#[test]
+fn unpack_gives_back_the_project_that_was_packed() {
+    let dir = TestDir::new("cli-unpack");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("data")).unwrap();
+    std::fs::create_dir_all(project.join("flows")).unwrap();
+    std::fs::write(project.join("data/users.csv"), "name\nann\n").unwrap();
+    let flow = "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => {\n  const row = vu.csv('data/users.csv');\n  await vu.get(`/${row.name}`, { name: 'Home' });\n});\n";
+    std::fs::write(project.join("flows/main.ts"), flow).unwrap();
+    let config = "import { defineProject } from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({\n  name: 'Shop',\n  profiles: { local: { http: { baseUrl: 'http://127.0.0.1:9' } } },\n  tests: { smoke: { duration: '1m', profile: 'local', flows: [{ flow: main, loops: 1 }] } },\n});\n";
+    std::fs::write(project.join("breaktest.config.ts"), config).unwrap();
+    let stderr =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let archive = dir.join("shop.btz");
+    let packed = bt(&[
+        "pack".as_ref(),
+        project.as_os_str(),
+        "--no-data".as_ref(),
+        "-o".as_ref(),
+        archive.as_os_str(),
+    ]);
+    assert!(packed.status.success(), "{}", stderr(&packed));
+    let unpacked = bt(&[
+        "--format".as_ref(),
+        "json".as_ref(),
+        "unpack".as_ref(),
+        archive.as_os_str(),
+    ]);
+    assert!(unpacked.status.success(), "{}", stderr(&unpacked));
+    let report: serde_json::Value = serde_json::from_slice(&unpacked.stdout).unwrap();
+    let folder = dir.join("shop");
+    assert_eq!(
+        report["files"],
+        serde_json::json!(["breaktest.config.ts", "flows/main.ts"])
+    );
+    assert_eq!(report["missing"], serde_json::json!(["data/users.csv"]));
+    assert_eq!(
+        std::fs::read_to_string(folder.join("breaktest.config.ts")).unwrap(),
+        config
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("flows/main.ts")).unwrap(),
+        flow
+    );
+    assert!(!folder.join("flows/main.ts.map").exists());
+    assert!(!folder.join("breaktest.project.json").exists());
+    assert!(folder.join("tsconfig.json").is_file());
+    // Unpacking again needs --replace; the left-out data is copied from beside the archive.
+    let again = bt(&["unpack".as_ref(), archive.as_os_str()]);
+    assert!(
+        !again.status.success() && stderr(&again).contains("not empty"),
+        "{}",
+        stderr(&again)
+    );
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/users.csv"), "name\nbob\n").unwrap();
+    let replaced = bt(&["unpack".as_ref(), archive.as_os_str(), "--replace".as_ref()]);
+    assert!(replaced.status.success(), "{}", stderr(&replaced));
+    assert!(stderr(&replaced).contains("copied from beside it: data/users.csv"));
+    assert_eq!(
+        std::fs::read_to_string(folder.join("data/users.csv")).unwrap(),
+        "name\nbob\n"
+    );
+    let checked = bt(&["check".as_ref(), folder.as_os_str()]);
+    assert!(checked.status.success(), "{}", stderr(&checked));
+}

@@ -9,6 +9,7 @@
 //! one, see [`har_project`]. Nothing is dropped silently: what is not converted is listed in a
 //! note or in the JMX [`Report`].
 
+pub mod btz;
 pub mod convert;
 pub mod correlate;
 pub mod curl;

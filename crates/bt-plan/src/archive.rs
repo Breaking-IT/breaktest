@@ -95,6 +95,12 @@ impl Archive {
                 continue;
             }
             let name = entry.name().to_owned();
+            if entry.is_symlink() {
+                return Err(format!(
+                    "archive entry `{name}` is a link; an archive holds files only"
+                )
+                .into());
+            }
             if !safe_name(&name) {
                 return Err(format!("archive entry `{name}` is not a plain relative path").into());
             }

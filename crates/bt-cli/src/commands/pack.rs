@@ -99,3 +99,61 @@ impl Pack {
         }
     }
 }
+
+#[derive(clap::Args)]
+pub struct Unpack {
+    /// The packed project (.btz).
+    archive: PathBuf,
+    /// The project folder to write. Default: a folder named after the archive, next to it
+    /// (`shop.btz` → `shop/`).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Unpack into a folder that is not empty: the archive's files replace the files of the
+    /// same name; the folder's other files stay.
+    #[arg(long)]
+    replace: bool,
+}
+
+impl Unpack {
+    pub fn run(self, format: Format) -> ExitCode {
+        let folder = self
+            .output
+            .unwrap_or_else(|| bt_plan::unpack::default_folder(&self.archive));
+        match bt_plan::unpack::unpack(&self.archive, &folder, self.replace) {
+            Ok(unpacked) => {
+                // An editor sees the `breaktest` declarations, as in a project made by `bt init`.
+                let editor = bt_plan::editor_support::enable_for_plan(&unpacked.config);
+                match format {
+                    Format::Json => {
+                        println!("{}", serde_json::to_string_pretty(&unpacked).expect("json"))
+                    }
+                    Format::Text => {
+                        println!("{}", unpacked.config.display());
+                        eprintln!(
+                            "{} file(s) unpacked into {}",
+                            unpacked.files.len(),
+                            unpacked.folder.display()
+                        );
+                        if !unpacked.copied.is_empty() {
+                            eprintln!(
+                                "data the archive left out, copied from beside it: {}",
+                                unpacked.copied.join(", ")
+                            );
+                        }
+                        if !unpacked.missing.is_empty() {
+                            eprintln!(
+                                "data the archive left out; copy into the project folder before it runs: {}",
+                                unpacked.missing.join(", ")
+                            );
+                        }
+                    }
+                }
+                if let Err(error) = editor {
+                    eprintln!("warning: editor support: {error}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => super::failed(format!("error: {error}")),
+        }
+    }
+}
