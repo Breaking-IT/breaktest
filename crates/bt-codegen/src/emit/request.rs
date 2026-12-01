@@ -1,7 +1,7 @@
 //! Requests: the call, its options, and the scripts and comments that stand around it.
 use super::code::{Code, INDENT, line};
 use super::steps::describe;
-use super::text::{data_of, optional};
+use super::text::data_of;
 use super::{Emitter, Status, VARS, runs_with_vars, vars_block};
 use crate::ir::Step;
 use bt_plan::model::{Body, Request, ScriptRef, StructuredBody};
@@ -58,55 +58,35 @@ impl Emitter<'_> {
         let mut prelude = Vec::new();
         let mut after_code = String::new();
         self.path.borrow_mut().push(label);
-        let hooks = (|| -> Result<(), String> {
-            for hook in &r.before {
-                let script = &hook.script;
-                prelude.push(match script.inline.as_deref() {
-                    Some(code) if code.contains("request") => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request and changed it; a TypeScript request is written with what it sends", Some(code))),
-                    Some(code) if runs_with_vars(code) => Pre::Script(code.to_owned()),
-                    Some(code) => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request; it is not valid TypeScript", Some(code))),
-                    None => {
-                        let (element, what) = self.script(script);
-                        Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; it ran before this request in JMeter"), None))
-                    }
-                });
-            }
-            for hook in &r.after {
-                let script = &hook.script;
-                match script.inline.as_deref() {
-                    Some(code) if regex::Regex::new(r"response\s*\.\s*ok\s*=\s*true").unwrap().is_match(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request and could make a failed request pass; `sample.fail` in `after` only adds failures", Some(code)))),
-                    Some(code) if bt_plan::typescript::parses(code, false) => {
-                        after_code.push_str(code);
-                        after_code.push('\n');
-                    }
-                    Some(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request; it is not valid TypeScript", Some(code)))),
-                    None => {
-                        let (element, what) = self.script(script);
-                        let when = if element.ends_with("Assertion") { "it checked this request's response in JMeter: fail it with `sample.fail` in `after`" } else { "it ran after this request in JMeter: write it in `after(response, sample) { … }`" };
-                        prelude.push(Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; {when}"), None)));
-                    }
+        for hook in &r.before {
+            let script = &hook.script;
+            prelude.push(match script.inline.as_deref() {
+                Some(code) if code.contains("request") => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request and changed it; a TypeScript request is written with what it sends", Some(code))),
+                Some(code) if runs_with_vars(code) => Pre::Script(code.to_owned()),
+                Some(code) => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request; it is not valid TypeScript", Some(code))),
+                None => {
+                    let (element, what) = self.script(script);
+                    Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; it ran before this request in JMeter"), None))
+                }
+            });
+        }
+        for hook in &r.after {
+            let script = &hook.script;
+            match script.inline.as_deref() {
+                Some(code) if regex::Regex::new(r"response\s*\.\s*ok\s*=\s*true").unwrap().is_match(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request and could make a failed request pass; `sample.fail` in `after` only adds failures", Some(code)))),
+                Some(code) if bt_plan::typescript::parses(code, false) => {
+                    after_code.push_str(code);
+                    after_code.push('\n');
+                }
+                Some(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request; it is not valid TypeScript", Some(code)))),
+                None => {
+                    let (element, what) = self.script(script);
+                    let when = if element.ends_with("Assertion") { "it checked this request's response in JMeter: fail it with `sample.fail` in `after`" } else { "it ran after this request in JMeter: write it in `after(response, sample) { … }`" };
+                    prelude.push(Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; {when}"), None)));
                 }
             }
-            let left_out = [
-                (
-                    "hosts",
-                    (!r.hosts.is_empty())
-                        .then(|| data_of(&r.hosts))
-                        .transpose()?,
-                ),
-                ("proxy", optional(&r.proxy)?),
-                ("sourceAddress", optional(&r.source_address)?),
-                ("encoding", optional(&r.encoding)?),
-            ];
-            for (key, value) in left_out {
-                if let Some(value) = value {
-                    prelude.push(Pre::Note(self.flag(Status::LeftOut, &format!("request option {key}"), &format!("the request option `{key}` `{value}`: a TypeScript request does not take it; set it on the profile"), None)));
-                }
-            }
-            Ok(())
-        })();
+        }
         self.path.borrow_mut().pop();
-        hooks?;
         let method = r.method.clone().unwrap_or_else(|| "GET".into());
         let url = r
             .url
@@ -180,14 +160,7 @@ fn passed_through(r: &Request) -> Result<Map<String, Value>, String> {
     let Value::Object(mut map) = data_of(r)? else {
         return Err("Invalid request".into());
     };
-    for key in [
-        "before",
-        "after",
-        "hosts",
-        "proxy",
-        "sourceAddress",
-        "encoding",
-    ] {
+    for key in ["before", "after"] {
         map.remove(key);
     }
     map.remove("method");

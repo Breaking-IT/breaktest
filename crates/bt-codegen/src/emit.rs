@@ -838,6 +838,30 @@ mod tests {
             assert!(output.contains(expected), "{expected} in {output}");
         }
     }
+    /// A request's own connection settings (a scoped DNS Cache Manager, a sampler's proxy,
+    /// source address and content encoding) are options of the TypeScript request.
+    #[test]
+    fn request_connection_settings_are_request_options() {
+        let source = json!({"version": 3, "name": "Route", "flows": {"route": {"steps": [
+            {"request": {"method": "POST", "path": "/form", "body": {"form": {"q": "é"}},
+                "hosts": {"app.test": "${ip}"},
+                "proxy": {"url": "http://${proxyHost}:8080", "username": "${proxyUser}", "password": "${proxyPassword}"},
+                "sourceAddress": "10.0.0.2",
+                "encoding": "ISO-8859-1"}},
+        ]}}});
+        let output = emit(&source).unwrap();
+        assert!(!output.contains("bt import"), "{output}");
+        for expected in [
+            "hosts: { \"app.test\": vu.vars.ip }",
+            "url: `http://${vu.vars.proxyHost}:8080`",
+            "username: vu.vars.proxyUser",
+            "password: vu.vars.proxyPassword",
+            "sourceAddress: \"10.0.0.2\"",
+            "encoding: \"ISO-8859-1\"",
+        ] {
+            assert!(output.contains(expected), "{expected} in {output}");
+        }
+    }
     /// JMeter's encoding functions are TypeScript: form encoding and HTML unescaping through
     /// helpers declared once, `__V` as a variable read by name.
     #[test]

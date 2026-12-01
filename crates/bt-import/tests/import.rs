@@ -573,7 +573,21 @@ fn transport_managers_and_reporting_keep_their_scope() {
     assert_eq!(a["headers"]["Connection"], "close");
     assert!(a.get("keepAlive").is_none());
     assert!(a.get("response").is_none());
-    assert!(!common::typescript(&plan).contains("keepOnError"));
+    let typescript = common::typescript(&plan);
+    assert!(!typescript.contains("keepOnError"));
+    // The scoped transport settings are options of the request in TypeScript too.
+    for expected in [
+        "hosts: { \"app.test\": \"127.0.0.1\" }",
+        "proxy: { url: \"http://127.0.0.1:8080\" }",
+        "sourceAddress: \"127.0.0.1\"",
+        "mechanism: \"digest\"",
+    ] {
+        assert!(typescript.contains(expected), "{expected} in {typescript}");
+    }
+    assert!(
+        !typescript.contains("left out: the request option"),
+        "{typescript}"
+    );
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());
     common::imported(&imported.plan);
