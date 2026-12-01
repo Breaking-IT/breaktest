@@ -595,18 +595,46 @@ fn forms(value: &str, variable: &str, context: Context) -> Vec<(String, String)>
     out
 }
 
-fn sends(exchange: &Exchange, value: &str) -> bool {
-    exchange.request.iter().any(|(context, text)| {
-        forms(value, "v", *context)
-            .iter()
-            .any(|(literal, _)| text.contains(literal.as_str()))
-    })
+/// The literal forms of a value a request part can carry, built once per value: the forms of
+/// a decoded part, and those of any other, which add the form-encoded spelling.
+struct Literals {
+    decoded: Vec<String>,
+    encoded: Vec<String>,
+}
+
+impl Literals {
+    fn new(value: &str) -> Literals {
+        let literals = |context| {
+            forms(value, "v", context)
+                .into_iter()
+                .map(|(literal, _)| literal)
+                .collect()
+        };
+        Literals {
+            decoded: literals(Context::Decoded),
+            encoded: literals(Context::Raw),
+        }
+    }
+
+    fn sent_by(&self, exchange: &Exchange) -> bool {
+        exchange.request.iter().any(|(context, text)| {
+            let literals = if *context == Context::Decoded {
+                &self.decoded
+            } else {
+                &self.encoded
+            };
+            literals
+                .iter()
+                .any(|literal| text.contains(literal.as_str()))
+        })
+    }
 }
 
 /// Indexes after `source` whose request sends `value`.
 fn uses(exchanges: &[Exchange], source: usize, value: &str) -> Vec<usize> {
+    let literals = Literals::new(value);
     (source + 1..exchanges.len())
-        .filter(|&i| sends(&exchanges[i], value))
+        .filter(|&i| literals.sent_by(&exchanges[i]))
         .collect()
 }
 
@@ -839,8 +867,9 @@ impl TokenIndex {
     /// Exchanges that send `value`: by lookup for a single token, by search otherwise.
     fn senders(&self, exchanges: &[Exchange], value: &str) -> Vec<usize> {
         if value.contains(DELIMITERS) {
+            let literals = Literals::new(value);
             return (0..exchanges.len())
-                .filter(|&i| sends(&exchanges[i], value))
+                .filter(|&i| literals.sent_by(&exchanges[i]))
                 .collect();
         }
         self.tokens.get(value).cloned().unwrap_or_default()
