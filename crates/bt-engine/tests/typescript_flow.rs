@@ -1492,6 +1492,35 @@ fn discarded_parallel_results_preserve_extraction_and_after_hooks() {
     assert_eq!(paths(&f).len(), 2);
 }
 
+#[test]
+fn generated_parallel_requests_discard_only_the_unobserved_invocation() {
+    let (f, code) = ts_flow_code(
+        "stop",
+        r#"
+        const options = {name: "asset", extract: {id: {jsonpath: "$.order.id"}}};
+        await vu.parallel(Array.from({length: 2}, () => () => vu.get('/json', options)), {concurrency: 1});
+        if (vu.vars.id !== "42") throw Error("discarded extraction");
+
+        // A custom producer can keep the same callback for a later ordinary invocation.
+        let saved;
+        const producer = {map(make) { saved = make(); return [saved]; }};
+        await vu.parallel(producer.map(() => () => vu.get('/json')));
+        if ((await saved()).json().order.id !== 42) throw Error("escaped callback lost body");
+        const values = await vu.parallel([1, 2].map(() => () => vu.get('/json')));
+        if (values.some(r => r.json().order.id !== 42)) throw Error("observed batch lost body");
+        let body;
+        await vu.parallel([1].map(() => () => vu.get('/json', {after(r) {body = r.text();}})));
+        if (!body.includes("order")) throw Error("after hook lost body");
+    "#,
+    );
+    assert!(
+        code.contains("__btParallelBranch") && code.contains("__btDiscardBranches"),
+        "{code}"
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 7);
+}
+
 /// Requests written directly in the array run under the block's concurrency: two at a time,
 /// in two rounds, results in the order written. The loader wrote them as callbacks.
 #[test]
