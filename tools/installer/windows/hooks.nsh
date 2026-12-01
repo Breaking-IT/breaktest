@@ -80,7 +80,7 @@ Function BtWelcomeShow
     ; SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
     System::Call "user32::SetWindowPos(p $R1, p 0, i 0, i 0, i $R4, i $R5, i 0x16)"
   bt_text_done:
-  ${NSD_CreateCheckbox} 120u 170u 195u 10u "Browser support (headless, downloaded now, about 190 MB)"
+  ${NSD_CreateCheckbox} 120u 170u 195u 10u "Browser support (headless Chromium, about 190 MB)"
   Pop $BtSupportBox
   ${NSD_CreateCheckbox} 132u 181u 183u 10u "Full Chromium (visible browser, about 330 MB more)"
   Pop $BtFullBox

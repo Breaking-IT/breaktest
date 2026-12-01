@@ -153,6 +153,7 @@ pub fn offer_node(command: &mut Command) {
 pub fn command(executable: &Path) -> Command {
     let mut command = Command::new(executable);
     command.env("PATH", &*AGENT_PATH);
+    crate::engine::without_console(&mut command);
     command
 }
 

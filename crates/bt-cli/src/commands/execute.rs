@@ -587,9 +587,29 @@ fn execute(
     };
     // The engine starts or checks the browser servers before any user starts; what a
     // browser flow is missing is reported here already, before a run is stored for it.
+    // The flow asked for, as the program names it: Studio names a flow of a file outside the
+    // configuration by its source (`flows/x.ts#default`). Mapped before anything looks it up,
+    // so the browser check below sees the flow the run gets.
+    let flow = flow.map(|id| {
+        if program.flows.contains_key(&id) {
+            id
+        } else {
+            loaded.flow_sources.get(&id).cloned().unwrap_or(id)
+        }
+    });
+    // As the engine reads them: a blank `BT_BROWSER_ENDPOINT` (or `,`) names no server, and
+    // must not keep the installed browser from being used.
+    let browser_endpoints: Vec<String> = target
+        .browser_endpoints
+        .iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+        .map(str::to_owned)
+        .collect();
     let mut browser_launch = None;
     if let Some(id) = browser_flow(&program, target.test.as_deref(), flow.as_deref()) {
-        if target.browser_endpoints.is_empty() {
+        if browser_endpoints.is_empty() {
             match super::browser::launch(target.headed, target.users_per_browser) {
                 Ok(launch) => browser_launch = Some(launch),
                 Err(message) => {
@@ -744,7 +764,7 @@ fn execute(
         .run_details(studio_run_details);
     options.test = target.test;
     options.workers = workers;
-    options.browser_endpoints = target.browser_endpoints;
+    options.browser_endpoints = browser_endpoints;
     options.browser_launch = browser_launch;
     options.viewport = target.viewport;
     options.pause = pause;
@@ -754,13 +774,6 @@ fn execute(
     if let Some(path) = target.csv {
         options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
     }
-    let flow = flow.map(|id| {
-        if program.flows.contains_key(&id) {
-            id
-        } else {
-            loaded.flow_sources.get(&id).cloned().unwrap_or(id)
-        }
-    });
     let outcome = bt_engine::run_controlled(
         program,
         &options,

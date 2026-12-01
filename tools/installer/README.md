@@ -372,7 +372,7 @@ the hooks file would come before the Welcome page), so the choice is two checkbo
 the **Welcome page** through its `MUI_PAGE_CUSTOMFUNCTION_SHOW` and `_LEAVE` (Tauri sets only
 `_PRE` there), at x 120u and y 170u to 191u of the page's 193u, below MUI2's text (its label,
 found by its text, is cut from 130u to 120u tall to make room):
-**Browser support (headless, downloaded now, about 190 MB)**, on, and **Full Chromium (visible
+**Browser support (headless Chromium, about 190 MB)**, on, and **Full Chromium (visible
 browser, about 330 MB more)**, off and enabled only while the first is on. The Welcome text is
 replaced by one that says where the browsers go.
 

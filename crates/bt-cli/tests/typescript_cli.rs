@@ -1254,23 +1254,50 @@ fn browser_flows_need_a_browser_before_anything_runs() {
         &["validate", ".", "--test", "smoke"],
         &["validate", "."],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
-            .args(args)
-            .current_dir(&f.dir)
-            .env_remove("BT_BROWSER_ENDPOINT")
-            // No browser installed there.
-            .env("BT_BROWSER_DIR", f.dir.join("no-browser"))
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{args:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("drives a browser, and the browser is not installed")
-                && stderr.contains("run `bt browser install`")
-                && stderr.contains("Or pass --browser-endpoint"),
-            "{args:?}: {stderr}"
-        );
+        // A blank BT_BROWSER_ENDPOINT names no server: the installed browser is looked for.
+        for endpoint in [None, Some(""), Some(" , ")] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
+            command
+                .args(args)
+                .current_dir(&f.dir)
+                // No browser installed there.
+                .env("BT_BROWSER_DIR", f.dir.join("no-browser"));
+            match endpoint {
+                Some(value) => command.env("BT_BROWSER_ENDPOINT", value),
+                None => command.env_remove("BT_BROWSER_ENDPOINT"),
+            };
+            let output = command.output().unwrap();
+            assert!(!output.status.success(), "{args:?} {endpoint:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("drives a browser, and the browser is not installed")
+                    && stderr.contains("run `bt browser install`")
+                    && stderr.contains("Or pass --browser-endpoint"),
+                "{args:?} {endpoint:?}: {stderr}"
+            );
+        }
     }
+    // A browser flow file the configuration does not import, validated as Studio does: by
+    // the file, with the flow named by its source. The browser is looked for all the same.
+    f.write("flows/copied.ts", "import {flow} from 'breaktest'; export default flow({name:'Copied'}, async vu => { const page = await vu.page(); await page.goto('/'); });");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args([
+            "validate",
+            "flows/copied.ts",
+            "--flow",
+            "flows/copied.ts#default",
+        ])
+        .current_dir(&f.dir)
+        .env_remove("BT_BROWSER_ENDPOINT")
+        .env("BT_BROWSER_DIR", f.dir.join("no-browser"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("drives a browser, and the browser is not installed"),
+        "{stderr}"
+    );
     assert!(!f.dir.join("results").exists(), "a run was stored");
     let refused = f.bt(&["validate", ".", "--browser-endpoint", "ws://127.0.0.1:9/"]);
     assert!(String::from_utf8_lossy(&refused.stderr).contains("browser server ws://127.0.0.1:9/"));
