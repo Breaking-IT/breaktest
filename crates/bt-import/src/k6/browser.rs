@@ -75,6 +75,29 @@ enum Name {
     Expect,
     RandomInt,
     RandomItem,
+    /// A custom metric class of `k6/metrics`.
+    Metric(Metric),
+}
+
+/// The custom metrics of `k6/metrics`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub(super) enum Metric {
+    Trend,
+    Counter,
+    Rate,
+    Gauge,
+}
+
+impl Metric {
+    pub(super) fn of(name: &str) -> Option<Self> {
+        match name {
+            "Trend" => Some(Self::Trend),
+            "Counter" => Some(Self::Counter),
+            "Rate" => Some(Self::Rate),
+            "Gauge" => Some(Self::Gauge),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -184,6 +207,22 @@ struct Cx<'s, 'a> {
     cuts: Vec<(usize, usize)>,
     /// A parameter typed as bt's response.
     typed_response: bool,
+    /// The `k6/metrics` classes the script imports, by their local name: each becomes a class
+    /// of the same name that records bt custom samples.
+    metric_classes: Vec<(String, Metric)>,
+    /// The bindings that hold custom metrics (`const t = new Trend(...)`, or an object of them):
+    /// their `add()` takes the user.
+    metric_holders: HashSet<SymbolId>,
+    /// Imports bt does not have, used where the module loads: a stand-in each (local name,
+    /// module), so that the project's configuration evaluates.
+    stand_ins: Vec<(String, String)>,
+    /// Module-level collections that are per user (`vu.state`): their binding, and the name and
+    /// type of their field in the flows' state, with its first value.
+    per_user: Vec<(SymbolId, String, &'static str, String)>,
+    /// How a helper that takes the user types it: `VU`, or `VU<K6State>` with per-user state.
+    vu_type: &'static str,
+    /// Imports bt does not have: their local binding, its place, name and module.
+    unknown_imports: Vec<(SymbolId, Span, String, String)>,
 }
 
 const STATEMENT_ORDER: u8 = 0;
@@ -251,13 +290,22 @@ pub(super) fn convert(
         maybe_responses: HashSet::new(),
         cuts: vec![],
         typed_response: false,
+        metric_classes: vec![],
+        metric_holders: HashSet::new(),
+        stand_ins: vec![],
+        unknown_imports: vec![],
+        per_user: vec![],
+        vu_type: "VU",
     };
     let options = cx.top_level(program, export, module_name)?;
     cx.browser_objects();
+    cx.metrics();
+    cx.stand_ins();
     cx.responses();
     cx.calls();
     cx.environment();
     cx.handover();
+    cx.per_user_state(program);
     cx.propagate();
     cx.annotate();
     cx.module_state(program);
@@ -584,10 +632,8 @@ impl<'s, 'a> Cx<'s, 'a> {
                 _ => {}
             }
         }
-        let Some((main_node, main_stmt, main_span, main_body, main_params)) = main else {
-            return Err(vec!["Missing default flow function".into()]);
-        };
-        if main_params.end > main_params.start + 2
+        if let Some((main_node, _, _, _, main_params)) = main
+            && main_params.end > main_params.start + 2
             && !self
                 .text(main_params)
                 .trim_start_matches('(')
@@ -611,8 +657,15 @@ impl<'s, 'a> Cx<'s, 'a> {
         };
         let mut read = reader.read(options.as_ref().map(|(l, s)| (l, *s)));
         self.findings.append(&mut reader.findings);
-        // The flows: the default function and each scenario's exec.
-        let mut execs: Vec<String> = vec!["default".into()];
+        // The flows: the default function, unless every scenario runs a function of its own,
+        // and each scenario's exec.
+        let mut execs: Vec<String> = Vec::new();
+        if main.is_some()
+            || read.workloads.is_empty()
+            || read.workloads.iter().any(|w| w.exec == "default")
+        {
+            execs.push("default".into());
+        }
         for w in &read.workloads {
             if !execs.contains(&w.exec) {
                 execs.push(w.exec.clone());
@@ -631,6 +684,9 @@ impl<'s, 'a> Cx<'s, 'a> {
                 }
             };
             if exec == "default" {
+                let Some((main_node, main_stmt, main_span, main_body, _)) = main else {
+                    return Err(vec!["Missing default flow function".into()]);
+                };
                 let name = display(self);
                 let i = self.flows.len();
                 self.edit(
@@ -736,6 +792,11 @@ impl<'s, 'a> Cx<'s, 'a> {
                 }
                 (m, "randomItem") if m.contains("jslib.k6.io/k6-utils") => Some(Name::RandomItem),
                 (m, "expect") if m.contains("k6-testing") => Some(Name::Expect),
+                ("k6/metrics", class)
+                    if matches!(s, ImportDeclarationSpecifier::ImportSpecifier(_)) =>
+                {
+                    Metric::of(class).map(Name::Metric)
+                }
                 _ => None,
             };
             match name {
@@ -761,14 +822,27 @@ impl<'s, 'a> Cx<'s, 'a> {
                         Name::Check | Name::CheckAsync => {
                             self.check_names.insert(local.name.to_string());
                         }
+                        Name::Metric(metric) => {
+                            self.metric_classes.push((local.name.to_string(), metric));
+                        }
                         _ => {}
                     }
                 }
-                None => unknown.push(if imported == local.name.as_str() {
-                    imported
-                } else {
-                    format!("{imported} as {}", local.name)
-                }),
+                None => {
+                    if let Some(symbol) = local.symbol_id.get() {
+                        self.unknown_imports.push((
+                            symbol,
+                            local.span,
+                            local.name.to_string(),
+                            module.clone(),
+                        ));
+                    }
+                    unknown.push(if imported == local.name.as_str() {
+                        imported
+                    } else {
+                        format!("{imported} as {}", local.name)
+                    })
+                }
             }
         }
         if module == "k6/experimental/browser" {
@@ -1591,7 +1665,11 @@ impl<'s, 'a> Cx<'s, 'a> {
                         self.todos.push((stmt, "k6-testing's expect() has no bt equivalent: write it as a Playwright wait or a check that throws".into()));
                     }
                 }
-                Name::Browser | Name::Http | Name::RandomInt | Name::RandomItem => {}
+                Name::Browser
+                | Name::Http
+                | Name::RandomInt
+                | Name::RandomItem
+                | Name::Metric(_) => {}
             }
             return;
         }
@@ -1669,6 +1747,15 @@ impl<'s, 'a> Cx<'s, 'a> {
                     call.span,
                     "request.size() / response.size() are k6-only: Playwright has request.sizes(), with other fields (TODO)",
                 );
+            }
+            "add"
+                if self
+                    .root_symbol(&m.object)
+                    .is_some_and(|s| self.metric_holders.contains(&s)) =>
+            {
+                // `trend.add(value, tags)` → `trend.add(vu, value, tags)`: the sample is the user's.
+                self.insert_vu_argument(call);
+                self.vu_sites.push(id);
             }
             "newContext" => self.rename_timezone(call),
             "setDefaultTimeout" | "setDefaultNavigationTimeout" => {
@@ -1952,6 +2039,176 @@ impl<'s, 'a> Cx<'s, 'a> {
                 _ => {}
             }
         }
+    }
+
+    // ---- custom metrics and what bt does not have ----
+
+    /// The binding a member chain (`a.b[c]`) starts from.
+    fn root_symbol(&self, expr: &Expression) -> Option<SymbolId> {
+        let mut e = expr.get_inner_expression();
+        loop {
+            match e {
+                Expression::StaticMemberExpression(m) => e = m.object.get_inner_expression(),
+                Expression::ComputedMemberExpression(m) => e = m.object.get_inner_expression(),
+                _ => return self.symbol(e),
+            }
+        }
+    }
+
+    /// The statement that declares what a node is part of, with its `export`.
+    fn declaring_statement(&self, id: NodeId) -> Option<NodeId> {
+        let stmt = self.statement_of(id)?;
+        let parent = self.parent(stmt);
+        Some(
+            if matches!(self.kind(parent), AstKind::ExportNamedDeclaration(_)) {
+                parent
+            } else {
+                stmt
+            },
+        )
+    }
+
+    /// `k6/metrics`: each `new Trend(...)` (Counter, Rate, Gauge) stays as written and makes an
+    /// object of the class of that name the output defines, which records bt custom samples
+    /// (`vu.sample`). The binding that holds it, alone or in an object or array, is a metric
+    /// holder: its `add()` calls take the user, which reaches helpers as other converted
+    /// calls do.
+    fn metrics(&mut self) {
+        let sem = self.sem;
+        let mut holders = Vec::new();
+        for node in sem.nodes().iter() {
+            let AstKind::NewExpression(new) = node.kind() else {
+                continue;
+            };
+            let Some(Name::Metric(metric)) = self.name(&new.callee) else {
+                continue;
+            };
+            let class = self.text(new.callee.span()).to_owned();
+            let name = match new.arguments.first() {
+                Some(Argument::StringLiteral(s)) => s.value.as_str().map(quote),
+                _ => None,
+            }
+            .unwrap_or_else(|| "(computed name)".into());
+            let mut at = self.parent(node.id());
+            let holder = loop {
+                match self.kind(at) {
+                    AstKind::ObjectProperty(_)
+                    | AstKind::ObjectExpression(_)
+                    | AstKind::ArrayExpression(_)
+                    | AstKind::ParenthesizedExpression(_) => at = self.parent(at),
+                    AstKind::VariableDeclarator(d) => {
+                        break d
+                            .id
+                            .get_binding_identifier()
+                            .and_then(|i| i.symbol_id.get());
+                    }
+                    _ => break None,
+                }
+            };
+            match holder {
+                Some(holder) => holders.push(holder),
+                None => {
+                    self.report(
+                        Level::Warning,
+                        new.span,
+                        format!("this {class} is not kept in a variable (or an object of them): its add() calls are not converted and need the user first, `add(vu, value, tags)` (TODO)"),
+                    );
+                    if let Some(stmt) = self.statement_of(node.id()) {
+                        self.notes_above.push((stmt, "a custom metric's add() takes the user first in bt: `add(vu, value, tags)`".into()));
+                    }
+                    continue;
+                }
+            }
+            match metric {
+                Metric::Trend => self.report(
+                    Level::Info,
+                    new.span,
+                    format!("Trend {name} is bt custom samples: each add(value, tags) is vu.sample() with the value as its time in milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{{tag:value}}`); they are with the summary's custom samples"),
+                ),
+                _ => {
+                    let how = match metric {
+                        Metric::Counter => "each add(value) is a custom sample with the value as its time: their count is the count of add() calls and count × average is the counter's total",
+                        Metric::Rate => "each add(value) is a 0 ms custom sample named after the rate with `: true` or `: false` after it (k6 counts a non-zero value as true): the rate is the share of `true` samples, and a false value fails nothing, as in k6",
+                        _ => "each add(value) is a custom sample with the value as its time: k6 keeps the last value, bt's summary has the samples' minimum, maximum and average",
+                    };
+                    self.report(
+                        Level::Warning,
+                        new.span,
+                        format!("{class} {name} has no bt equivalent and is approximated with custom samples: {how} (changed)"),
+                    );
+                    if let Some(stmt) = self.declaring_statement(node.id()) {
+                        self.notes_above.push((
+                            stmt,
+                            format!("REVIEW(bt import): approximated: bt has no k6 {class}; {how} (see the class {class} above)"),
+                        ));
+                    }
+                }
+            }
+        }
+        // What else uses a holder: only `holder.add(...)` (also `holder.x.add(...)`) and reading
+        // its `name` are converted.
+        for holder in holders {
+            self.metric_holders.insert(holder);
+            for r in sem.scoping().get_resolved_references(holder) {
+                let mut at = r.node_id();
+                let mut last = None;
+                loop {
+                    let parent = self.parent(at);
+                    match self.kind(parent) {
+                        AstKind::StaticMemberExpression(m)
+                            if m.object.span() == self.kind(at).span() =>
+                        {
+                            last = Some(m.property.name.as_str());
+                        }
+                        AstKind::ComputedMemberExpression(m)
+                            if m.object.span() == self.kind(at).span() =>
+                        {
+                            last = None;
+                        }
+                        _ => break,
+                    }
+                    at = parent;
+                }
+                let called = matches!(self.kind(self.parent(at)), AstKind::CallExpression(c) if c.callee.span() == self.kind(at).span());
+                if (called && last == Some("add")) || (!called && last == Some("name")) {
+                    continue;
+                }
+                let span = self.kind(at).span();
+                self.report(
+                    Level::Warning,
+                    span,
+                    "a custom metric is used other than by add(): an add() reached this way is not converted and needs the user first, `add(vu, value, tags)` (TODO)",
+                );
+                if let Some(stmt) = self.statement_of(at) {
+                    self.notes_above.push((stmt, "a custom metric's add() takes the user first in bt: `add(vu, value, tags)`".into()));
+                }
+            }
+        }
+    }
+
+    /// The imports bt does not have that the script uses where it loads (k6's init code, at
+    /// module level): bt evaluates the module to read the project's configuration, so each
+    /// gets a stand-in that does nothing while the module loads and throws, naming the import,
+    /// once a flow uses it.
+    fn stand_ins(&mut self) {
+        let unknown = std::mem::take(&mut self.unknown_imports);
+        for (symbol, span, name, module) in &unknown {
+            let at_load = self
+                .sem
+                .scoping()
+                .get_resolved_references(*symbol)
+                .any(|r| self.function_of(r.node_id()).is_none());
+            if !at_load {
+                continue;
+            }
+            self.stand_ins.push((name.clone(), module.clone()));
+            self.report(
+                Level::Warning,
+                *span,
+                format!("{name} from {module} is used where the script loads: a stand-in keeps the project's configuration loading (it does nothing there) and throws once a flow uses it (TODO)"),
+            );
+        }
+        self.unknown_imports = unknown;
     }
 
     // ---- the cookie hand-over ----
@@ -3020,13 +3277,14 @@ impl<'s, 'a> Cx<'s, 'a> {
             let has = !params.items.is_empty() || params.rest.is_some();
             let start = params.span.start as usize;
             if self.src[start..].starts_with('(') {
-                self.insert(start + 1, if has { "vu: VU, " } else { "vu: VU" });
+                let vu = format!("vu: {}", self.vu_type);
+                self.insert(start + 1, if has { format!("{vu}, ") } else { vu });
             } else {
                 // `x => ...`: the parameter gets parentheses, and its type here.
                 self.annotation(
                     start,
                     params.span.end as usize,
-                    format!("(vu: VU, {}: any)", self.text(params.span)),
+                    format!("(vu: {}, {}: any)", self.vu_type, self.text(params.span)),
                 );
             }
             if !named.values().any(|f| f == function) {
@@ -3049,7 +3307,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         let flows: HashSet<NodeId> = self.flows.iter().map(|f| f.node).collect();
         let mut done_params: HashSet<u32> = HashSet::new();
         for e in &self.edits {
-            if e.text.starts_with("(vu: VU, ") && e.text.ends_with(": any)") {
+            if e.text.starts_with("(vu: VU") && e.text.ends_with(": any)") {
                 done_params.insert(e.start as u32);
             }
         }
@@ -3324,13 +3582,145 @@ impl<'s, 'a> Cx<'s, 'a> {
         out
     }
 
-    fn module_state(&mut self, program: &Program<'a>) {
+    /// Whether the script changes a binding: assigns it, assigns a member of it, or calls a
+    /// collection method that changes it.
+    fn changed(&self, symbol: SymbolId) -> bool {
         const MUTATING: &[&str] = &[
             "set", "push", "add", "delete", "clear", "splice", "unshift", "pop", "shift", "sort",
             "reverse",
         ];
         let sem = self.sem;
-        let scoping = sem.scoping();
+        sem.scoping().get_resolved_references(symbol).any(|r| {
+            if r.is_write() {
+                return true;
+            }
+            let parent = sem.nodes().parent_node(r.node_id());
+            let grand = sem.nodes().parent_kind(parent.id());
+            match parent.kind() {
+                AstKind::StaticMemberExpression(m) => {
+                    (MUTATING.contains(&m.property.name.as_str())
+                        && matches!(grand, AstKind::CallExpression(c) if c.callee.span() == m.span))
+                        || matches!(grand, AstKind::AssignmentExpression(a) if a.left.span() == m.span)
+                }
+                AstKind::ComputedMemberExpression(m) => {
+                    matches!(grand, AstKind::AssignmentExpression(a) if a.left.span() == m.span)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// A module-level collection the script changes, declared empty (`const x = {}`, `[]`, `new
+    /// Map()`, `new Set()`) and used only in the flows and the named functions they call, is the
+    /// user's own: `vu.state.x`, which the flows' `state` makes. k6 gives every VU its own copy
+    /// of the module, where bt's users of one worker share it.
+    fn per_user_state(&mut self, program: &Program<'a>) {
+        let sem = self.sem;
+        let flows: HashSet<NodeId> = self.flows.iter().map(|f| f.node).collect();
+        // The named functions that only run in a flow: none is called where the module loads,
+        // where there is no user.
+        let named: HashSet<NodeId> = self
+            .named_functions()
+            .into_iter()
+            .filter(|(symbol, _)| {
+                sem.scoping()
+                    .get_resolved_references(*symbol)
+                    .all(|r| self.function_of(r.node_id()).is_some())
+            })
+            .map(|(_, node)| node)
+            .collect();
+        let page_functions = self.page_functions();
+        for statement in &program.body {
+            let Statement::VariableDeclaration(v) = statement else {
+                continue;
+            };
+            let [d] = v.declarations.as_slice() else {
+                continue;
+            };
+            if v.kind != VariableDeclarationKind::Const {
+                continue;
+            }
+            let (Some(id), Some(init)) = (d.id.get_binding_identifier(), &d.init) else {
+                continue;
+            };
+            let Some(symbol) = id.symbol_id.get() else {
+                continue;
+            };
+            let kind = match init.get_inner_expression() {
+                Expression::ObjectExpression(o) if o.properties.is_empty() => "any",
+                Expression::ArrayExpression(a) if a.elements.is_empty() => "any[]",
+                Expression::NewExpression(n) if n.arguments.is_empty() => match &n.callee {
+                    Expression::Identifier(c) if self.reference(c).is_none() => {
+                        match c.name.as_str() {
+                            "Map" => "Map<any, any>",
+                            "Set" => "Set<any>",
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if self.metric_holders.contains(&symbol) || !self.changed(symbol) {
+                continue;
+            }
+            let references: Vec<NodeId> = sem
+                .scoping()
+                .get_resolved_references(symbol)
+                .map(|r| r.node_id())
+                .collect();
+            let own = !references.is_empty()
+                && references.iter().all(|&r| {
+                    let span = self.kind(r).span();
+                    let outermost = sem
+                        .nodes()
+                        .ancestors(r)
+                        .filter(|a| {
+                            matches!(
+                                a.kind(),
+                                AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
+                            )
+                        })
+                        .last()
+                        .map(|a| a.id());
+                    !matches!(sem.nodes().parent_kind(r), AstKind::ObjectProperty(_))
+                        && !page_functions
+                            .iter()
+                            .any(|p| p.start <= span.start && span.end <= p.end)
+                        && outermost.is_some_and(|f| flows.contains(&f) || named.contains(&f))
+                });
+            if !own {
+                continue;
+            }
+            let name = id.name.to_string();
+            for r in references {
+                let span = self.kind(r).span();
+                self.edit(
+                    span.start as usize,
+                    span.end as usize,
+                    format!("vu.state.{name}"),
+                );
+                self.vu_sites.push(r);
+            }
+            self.removals.push(v.node_id.get());
+            self.per_user.push((
+                symbol,
+                name.clone(),
+                kind,
+                self.text(init.span()).to_owned(),
+            ));
+            self.report(
+                Level::Info,
+                id.span,
+                format!("module-level `{name}`, which the script changes, is the user's own: vu.state.{name}, which the flow's state makes, as k6 gives every VU its own copy (with a new user each iteration, bt's default, it starts anew each iteration)"),
+            );
+        }
+        if !self.per_user.is_empty() {
+            self.vu_type = "VU<K6State>";
+        }
+    }
+
+    fn module_state(&mut self, program: &Program<'a>) {
         for statement in &program.body {
             let declaration = match statement {
                 Statement::VariableDeclaration(v) => v,
@@ -3347,33 +3737,24 @@ impl<'s, 'a> Cx<'s, 'a> {
                 let Some(symbol) = id.symbol_id.get() else {
                     continue;
                 };
-                if id.name == "options" {
+                if id.name == "options"
+                    || self.metric_holders.contains(&symbol)
+                    || self.per_user.iter().any(|p| p.0 == symbol)
+                {
                     continue;
                 }
-                let changed = scoping.get_resolved_references(symbol).any(|r| {
-                    if r.is_write() {
-                        return true;
-                    }
-                    let parent = sem.nodes().parent_node(r.node_id());
-                    let grand = sem.nodes().parent_kind(parent.id());
-                    match parent.kind() {
-                        AstKind::StaticMemberExpression(m) => {
-                            (MUTATING.contains(&m.property.name.as_str())
-                                && matches!(grand, AstKind::CallExpression(c) if c.callee.span() == m.span))
-                                || matches!(grand, AstKind::AssignmentExpression(a) if a.left.span() == m.span)
-                        }
-                        AstKind::ComputedMemberExpression(m) => {
-                            matches!(grand, AstKind::AssignmentExpression(a) if a.left.span() == m.span)
-                        }
-                        _ => false,
-                    }
-                });
+                let changed = self.changed(symbol);
                 if changed {
                     self.report(
                         Level::Warning,
                         id.span,
                         format!("module-level `{}` is changed by the script: k6 gives every VU its own copy, bt's users of one worker share the module, so keep per-user values in vu.state (TODO)", id.name),
                     );
+                    let node = match statement {
+                        Statement::ExportDeclaration(e) => e.node_id.get(),
+                        _ => declaration.node_id.get(),
+                    };
+                    self.notes_above.push((node, format!("bt's users of one worker share `{}`, where k6 gives every VU its own copy: keep per-user values in vu.state", id.name)));
                 }
             }
         }
@@ -3794,7 +4175,11 @@ impl<'s, 'a> Cx<'s, 'a> {
             self.edits.push(Edit {
                 start,
                 end: start,
-                text: format!("// TODO(bt import): {note}\n{indent}"),
+                text: if note.starts_with("REVIEW(bt import)") {
+                    format!("// {note}\n{indent}")
+                } else {
+                    format!("// TODO(bt import): {note}\n{indent}")
+                },
                 order: STATEMENT_ORDER,
                 annotation: false,
             });
@@ -3912,7 +4297,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         let headers = options.headers.clone();
         let mut placeholders = Vec::new();
         for flow in &self.flows {
-            placeholders.push(flow_options(flow, &block, &headers));
+            placeholders.push(flow_options(flow, &block, &headers, &self.per_user));
         }
         let edits = std::mem::take(&mut self.edits);
         self.annotations += edits.iter().filter(|e| e.annotation).count();
@@ -3934,7 +4319,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             imports.join(", ")
         ));
         let mut types = Vec::new();
-        if self.vu_needed || self.helpers.contains("check") {
+        if self.vu_needed || self.helpers.contains("check") || !self.metric_classes.is_empty() {
             types.push("VU");
         }
         if self.typed_response && body.contains(": HttpResponse") {
@@ -3945,6 +4330,28 @@ impl<'s, 'a> Cx<'s, 'a> {
                 "import type {{ {} }} from \"breaktest\";\n",
                 types.join(", ")
             ));
+        }
+        if !self.per_user.is_empty() {
+            out.push_str(&format!(
+                "\n/** What each user keeps of its own (the module-level collections k6 gives every VU a copy of). */\ntype K6State = {{ {} }};\n",
+                self.per_user
+                    .iter()
+                    .map(|(_, name, kind, _)| format!("{name}: {kind}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        // Classes and the stand-ins come first: the module's code may use them as it loads.
+        out.push_str(&metric_classes(&self.metric_classes));
+        if !self.stand_ins.is_empty() {
+            out.push_str(MISSING);
+            for (name, module) in &self.stand_ins {
+                out.push_str(&format!(
+                    "// TODO(bt import): {name} from {module} has no bt equivalent: a stand-in until the code that uses it is converted\nconst {name}: any = k6Missing({}, {});\n",
+                    quote(name),
+                    quote(module)
+                ));
+            }
         }
         out.push('\n');
         out.push_str(body.trim_start_matches('\n').trim_end());
@@ -4135,7 +4542,12 @@ fn tidy(text: &str) -> String {
     out
 }
 
-fn flow_options(flow: &FlowFn, block: &[String], headers: &[(String, String)]) -> String {
+fn flow_options(
+    flow: &FlowFn,
+    block: &[String],
+    headers: &[(String, String)],
+    per_user: &[(SymbolId, String, &'static str, String)],
+) -> String {
     let name = flow
         .overrides
         .context
@@ -4193,6 +4605,16 @@ fn flow_options(flow: &FlowFn, block: &[String], headers: &[(String, String)]) -
         ));
     }
     let mut fields = vec![format!("name: {name}"), "onError: \"continue\"".to_owned()];
+    if !per_user.is_empty() {
+        fields.push(format!(
+            "state: (): K6State => ({{ {} }})",
+            per_user
+                .iter()
+                .map(|(_, name, _, init)| format!("{name}: {init}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if !overrides.is_empty() {
         fields.push(format!(
             "overrides: {{\n    {},\n  }}",
@@ -4263,5 +4685,129 @@ function k6Params(params: any): { headers?: Record<string, string>; name?: strin
     else if (key !== "responseType") throw new Error(`k6 request parameter ${key} has no bt equivalent; convert it by hand`);
   }
   return options;
+}
+"#;
+
+/// The classes that stand for the `k6/metrics` classes a script imports (by local name), and
+/// what they share: the code to put before the script's own.
+pub(super) fn metric_classes(classes: &[(String, Metric)]) -> String {
+    let mut classes = classes.to_vec();
+    classes.sort_by(|a, b| a.0.cmp(&b.0));
+    classes.dedup();
+    let mut out = String::new();
+    for (local, metric) in &classes {
+        let (template, class) = match metric {
+            Metric::Trend => (TREND, "Trend"),
+            Metric::Counter => (COUNTER, "Counter"),
+            Metric::Rate => (RATE, "Rate"),
+            Metric::Gauge => (GAUGE, "Gauge"),
+        };
+        out.push_str(&template.replace(&format!("class {class} "), &format!("class {local} ")));
+    }
+    if !classes.is_empty() {
+        out.push_str(METRIC_NAME);
+    }
+    out
+}
+
+const TREND: &str = r#"
+/** k6/metrics' Trend: each add() is a bt custom sample (vu.sample) with the value as its time in
+ *  milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{tag:value}`).
+ *  The samples are with the summary's custom samples. */
+class Trend {
+  readonly name: string;
+  constructor(name: string, _isTime?: boolean) {
+    this.name = name;
+  }
+  add(vu: VU, value: number, tags?: Record<string, unknown>): void {
+    vu.sample(k6MetricName(this.name, tags), k6MetricValue(value));
+  }
+}
+"#;
+
+const COUNTER: &str = r#"
+/** REVIEW(bt import): approximated: k6/metrics' Counter, which bt does not have. Each add() is a
+ *  custom sample (vu.sample) with the value as its time: their count is the count of add() calls,
+ *  and count × average is the counter's total. */
+class Counter {
+  readonly name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  add(vu: VU, value: number, tags?: Record<string, unknown>): void {
+    vu.sample(k6MetricName(this.name, tags), k6MetricValue(value));
+  }
+}
+"#;
+
+const RATE: &str = r#"
+/** REVIEW(bt import): approximated: k6/metrics' Rate, which bt does not have. Each add() is a 0 ms
+ *  custom sample (vu.sample) named after the rate with `: true` or `: false` after it, as k6 counts
+ *  a non-zero value as true: the rate is the share of `true` samples. A false value fails
+ *  nothing, as in k6. */
+class Rate {
+  readonly name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  add(vu: VU, value: unknown, tags?: Record<string, unknown>): void {
+    vu.sample(`${k6MetricName(this.name, tags)}: ${value ? "true" : "false"}`, 0);
+  }
+}
+"#;
+
+const GAUGE: &str = r#"
+/** REVIEW(bt import): approximated: k6/metrics' Gauge, which bt does not have. Each add() is a
+ *  custom sample (vu.sample) with the value as its time: k6 keeps the last value, bt's summary has
+ *  the samples' minimum, maximum and average. */
+class Gauge {
+  readonly name: string;
+  constructor(name: string, _isTime?: boolean) {
+    this.name = name;
+  }
+  add(vu: VU, value: number, tags?: Record<string, unknown>): void {
+    vu.sample(k6MetricName(this.name, tags), k6MetricValue(value));
+  }
+}
+"#;
+
+const METRIC_NAME: &str = r#"
+/** A k6 metric's name with its tags, as k6 writes a sub-metric: `name{tag:value,other:value}`. */
+function k6MetricName(name: string, tags?: Record<string, unknown>): string {
+  const pairs = Object.entries(tags ?? {}).map(([key, value]) => `${key}:${value}`);
+  return pairs.length > 0 ? `${name}{${pairs.join(",")}}` : name;
+}
+
+/** A sample's time in milliseconds: a number from 0 to the most bt records. */
+function k6MetricValue(value: number): number {
+  return Math.min(Math.max(Number(value) || 0, 0), 2147483647);
+}
+"#;
+
+const MISSING: &str = r#"
+/** A stand-in for an import bt does not have, used where the module loads (k6's init code). bt
+ *  evaluates the module to read the project's configuration: there, and while a worker loads the
+ *  module, every use of the stand-in does nothing. Once a flow uses it, it throws an error that
+ *  names the import. */
+function k6Missing(name: string, module: string): any {
+  const running = (): boolean => {
+    try {
+      // `vars` answers only while a flow runs.
+      (globalThis as any).vars.has("");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const use = (): any => {
+    if (running()) throw new Error(`${name} from ${module} has no bt equivalent: convert the code that uses it`);
+    return standIn;
+  };
+  const standIn: any = new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : use()),
+    apply: () => use(),
+    construct: () => use(),
+  });
+  return standIn;
 }
 "#;

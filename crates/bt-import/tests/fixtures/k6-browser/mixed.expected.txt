@@ -1,0 +1,16 @@
+info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
+warning (line 7): SharedArray from k6/data has no bt equivalent: the import is a TODO, and code that uses it fails when it runs
+warning (line 7): SharedArray from k6/data is used where the script loads: a stand-in keeps the project's configuration loading (it does nothing there) and throws once a flow uses it (TODO)
+info (line 10): Trend "api_time" is bt custom samples: each add(value, tags) is vu.sample() with the value as its time in milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{tag:value}`); they are with the summary's custom samples
+warning (line 11): Counter "orders" has no bt equivalent and is approximated with custom samples: each add(value) is a custom sample with the value as its time: their count is the count of add() calls and count × average is the counter's total (changed)
+warning (line 12): Rate "errors" has no bt equivalent and is approximated with custom samples: each add(value) is a 0 ms custom sample named after the rate with `: true` or `: false` after it (k6 counts a non-zero value as true): the rate is the share of `true` samples, and a false value fails nothing, as in k6 (changed)
+warning (line 13): Gauge "cart_size" has no bt equivalent and is approximated with custom samples: each add(value) is a custom sample with the value as its time: k6 keeps the last value, bt's summary has the samples' minimum, maximum and average (changed)
+info (line 14): Trend "basket" is bt custom samples: each add(value, tags) is vu.sample() with the value as its time in milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{tag:value}`); they are with the summary's custom samples
+info (line 14): Trend "search" is bt custom samples: each add(value, tags) is vu.sample() with the value as its time in milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{tag:value}`); they are with the summary's custom samples
+info (line 18): scenario api has no options.browser.type: k6 runs it without a browser, bt gives its flow one when it uses it
+info (line 35): k6/http requests are bt's own requests (vu.get, vu.post, ...): recorded as request samples, with their headers and bodies in a validation
+info (line 38): check() records each condition as a sample named after it (in the summary's custom samples); a false one fails the transaction it is in and the flow goes on, as k6 counts a failed check without stopping
+info (line 40): sleep(seconds) is vu.sleep("<seconds>s") (a computed value stays computed); bt skips it in a validation unless think time is on, as it does every vu.sleep
+info (line 44): browser.newPage() is `await vu.page()`, the user's page in the context bt makes from the flow's browser settings; its close() is bt's
+warning (line 56): k6's check() does not wait for an async condition and counts its promise as passed; the converted check waits for it, so a false condition now fails (changed)
+info (line 64): page.close() / context.close() of the user's own page and context are left out: bt closes them when the user ends

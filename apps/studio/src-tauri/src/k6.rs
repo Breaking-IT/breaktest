@@ -243,4 +243,29 @@ mod tests {
             .unwrap();
         assert_eq!(block, vec!["*.tracker.example.test".to_owned()]);
     }
+
+    #[test]
+    fn imports_a_browser_script_whose_init_code_makes_custom_metrics() {
+        // k6's init code runs where Studio evaluates the module for its test names: a
+        // module-level `new Trend(...)` and data made at load must not stop the import.
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
+        let script = dir.path().join("timers.js");
+        fs::write(
+            &script,
+            "import { browser } from 'k6/browser';\nimport { Trend } from 'k6/metrics';\nimport { SharedArray } from 'k6/data';\nconst rows = new SharedArray('rows', () => []);\nconst startTimes = {};\nexport const pages = new Trend('pages', true);\nexport function start(name) { startTimes[name] = Date.now(); }\nexport function end(name) { pages.add(Date.now() - startTimes[name], { page: name }); }\nexport const options = { scenarios: { portal: { executor: 'per-vu-iterations', vus: 1, iterations: 1, options: { browser: { type: 'chromium' } } } } };\nexport default async function () {\n  const page = await browser.newPage();\n  start('home');\n  await page.goto('https://portal.example.test/');\n  end('home');\n  console.log(rows.length);\n}\n",
+        )
+        .unwrap();
+        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        let code = fs::read_to_string(&imported.path).unwrap();
+        assert!(code.contains("pages.add(vu, "), "{code}");
+        assert!(code.contains("vu.state.startTimes[name]"), "{code}");
+        let (_, resolved) = bt_check::project(&manifest, Default::default(), &Default::default());
+        let plan = resolved.unwrap().plan.unwrap();
+        assert!(
+            plan.tests.contains_key("k6Timers-portal"),
+            "{:?}",
+            plan.tests.keys()
+        );
+    }
 }
