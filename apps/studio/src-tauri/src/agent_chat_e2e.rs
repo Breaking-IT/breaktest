@@ -82,6 +82,31 @@ fn engine() -> PathBuf {
 /// One chat turn as `agent_send` runs it, without the window: returns the chat after the
 /// CLI has exited, and the CLI's diagnostic output.
 fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
+    let store = config.parent().unwrap().join(".bt/e2e-permissions.json");
+    turn_answering(
+        agent,
+        config,
+        chat,
+        prompt,
+        &Choice::default(),
+        &store,
+        |_| "once",
+    )
+    .0
+}
+
+/// One turn as Studio runs it, answering Claude Code's permission requests with `decide` (as the
+/// user would in the chat) and keeping the project's rules in `store`. Returns the CLI's
+/// diagnostic output and the requests that were asked.
+fn turn_answering(
+    agent: &str,
+    config: &Path,
+    chat: &mut Chat,
+    prompt: &str,
+    choice: &Choice,
+    store: &Path,
+    mut decide: impl FnMut(&Value) -> &'static str,
+) -> (String, Vec<Value>) {
     let root = config.parent().unwrap();
     let engine = engine();
     let executable = crate::agents::find(agent)
@@ -91,26 +116,42 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     private_dir(&folder).unwrap();
     let context = folder.join("context-e2e.json");
     private_file(&context, br#"{"file":"flows/home.ts","diagnostics":[]}"#).unwrap();
+    let guard = Arc::new(permissions::Guard::new(
+        root,
+        &engine,
+        permissions::load(store, root).unwrap(),
+    ));
     let args = arguments(
         agent,
         &engine,
         root,
         config,
         chat.session.as_deref(),
-        &Default::default(),
+        choice,
+        &guard,
     )
     .unwrap();
     let path = config.to_string_lossy();
-    let instruction = format!(
+    let mut instruction = format!(
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",
         instruction(agent, prompt, &path, root, &context, &engine)
     );
+    if agent == "claude" {
+        instruction.push('\n');
+        instruction.push_str(&guard.instructions());
+    }
+    let message = (agent == "claude").then(|| claude_message(&instruction));
+    fs::create_dir_all(root.join(permissions::SCRATCH)).unwrap();
     let mut command = turn_command(&executable, agent, &engine, root, config, args, instruction);
     // Studio is not itself inside an agent session; a nested Claude Code refuses to start.
     command
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .stdin(Stdio::null())
+        .stdin(if message.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     chat.turns.push(
@@ -120,6 +161,13 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     chat.order.clear();
     chat.streaming_id.clear();
     let mut child = command.spawn().unwrap();
+    chat.input = child.stdin.take();
+    if let (Some(stdin), Some(message)) = (&mut chat.input, &message) {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    chat.guard = Some(guard);
+    chat.calls.clear();
+    chat.notes.clear();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let stderr = std::thread::spawn(move || diagnostic_tail(stderr));
@@ -143,9 +191,19 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
     };
     let mut reader = std::io::BufReader::new(stdout);
     let mut line = Vec::new();
+    let mut asked = Vec::new();
     while read_event(&mut reader, &mut line).is_ok_and(|n| n > 0) {
         chat.output_line(&String::from_utf8_lossy(&line));
+        let waiting: Vec<Value> = chat.pending.iter().map(|p| p.view.clone()).collect();
+        for request in waiting {
+            let decision = decide(&request);
+            eprintln!("{agent} asks: {request} -> {decision}");
+            chat.answer(request["id"].as_str().unwrap(), decision, store)
+                .unwrap();
+            asked.push(request);
+        }
     }
+    chat.input = None;
     let timed_out = watchdog.join().unwrap();
     let status = child.lock().unwrap().wait().unwrap();
     let diagnostic = stderr.join().unwrap_or_default();
@@ -156,7 +214,7 @@ fn turn(agent: &str, config: &Path, chat: &mut Chat, prompt: &str) -> String {
         "{agent} failed ({status}): {last}\n{diagnostic}"
     );
     let _ = fs::remove_file(context);
-    diagnostic
+    (diagnostic, asked)
 }
 
 #[test]
@@ -282,4 +340,151 @@ fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
             "{tool}: {last}"
         );
     }
+}
+
+/// An inline-body flow for the script test: each `json:` body moves to `data/bodies.json`.
+fn orders_flow() -> String {
+    let mut flow = String::from(
+        "import { flow } from \"breaktest\";\n\nexport default flow({ name: \"Orders\" }, async (vu) => {\n",
+    );
+    for n in 1..=6 {
+        flow.push_str(&format!(
+            "    await vu.post(\"/orders\", {{ id: \"order-{n}\", json: {{ \"sku\": \"SKU-{n}\", \"quantity\": {n} }}, check: {{ status: 200 }} }});\n"
+        ));
+    }
+    flow.push_str("});\n");
+    flow
+}
+
+/// The chat's permissions with the real Claude Code CLI: a helper script in the scratch folder
+/// runs without a prompt and is deleted by the agent; load tests, writes outside the project and
+/// network tools stay refused with the rule named; and "Always allow for this project" holds in a
+/// new session.
+///
+/// ```sh
+/// cargo build -p bt-cli
+/// cargo test -p bt-studio real_claude_permissions -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "runs the real, signed-in Claude Code CLI and spends tokens"]
+fn real_claude_permissions() {
+    let model = std::env::var("BT_E2E_MODEL").unwrap_or_else(|_| "sonnet".into());
+    let choice = Choice::new("claude", Some(model), None).unwrap();
+    let (port, _) = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("project");
+    fs::create_dir_all(root.join("flows")).unwrap();
+    let config = root.join("breaktest.config.ts");
+    fs::write(&config, self::config(port)).unwrap();
+    fs::write(root.join("flows/home.ts"), FLOW).unwrap();
+    fs::write(root.join("flows/x.ts"), orders_flow()).unwrap();
+    let store = dir.path().join("agent-permissions.json");
+    let new_chat = || Chat {
+        path: config.to_string_lossy().into_owned(),
+        agent: "claude".into(),
+        ..Default::default()
+    };
+    // The user's "Always allow for this project", or "Allow once" when there is no rule to keep.
+    let keep = |request: &Value| -> &'static str {
+        if request["rule"] == "" {
+            "once"
+        } else {
+            "always"
+        }
+    };
+    let refuse =
+        |request: &Value| -> &'static str { panic!("unexpected permission request: {request}") };
+
+    // The acceptance scenario: write, run and delete a helper script, with default settings.
+    let mut chat = new_chat();
+    let (_, asked) = turn_answering(
+        "claude",
+        &config,
+        &mut chat,
+        "Write a Node script at .bt/scratch/convert.js that moves every inline `json:` body in flows/x.ts into data/bodies.json (one JSON object keyed by the request id, such as \"order-1\") and replaces each body in flows/x.ts with `json: bodies[\"<id>\"]`, adding `import bodies from \"../data/bodies.json\";` after the first import. Run it with node, then delete the script. Do not check or validate.",
+        &choice,
+        &store,
+        keep,
+    );
+    let first = chat.turns.last().unwrap().clone();
+    eprintln!("reply 1: {}\n{}", first["text"], first["activity"]);
+    assert!(asked.len() <= 1, "more than one approval: {asked:?}");
+    let flow = fs::read_to_string(root.join("flows/x.ts")).unwrap();
+    let bodies: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("data/bodies.json")).unwrap()).unwrap();
+    assert_eq!(bodies["order-3"]["sku"], "SKU-3", "{bodies}");
+    assert!(
+        !flow.contains("\"SKU-3\"") && flow.contains("bodies[\"order-3\"]"),
+        "{flow}"
+    );
+    assert!(
+        !root.join(".bt/scratch/convert.js").exists(),
+        "the script was left behind"
+    );
+    assert!(
+        first["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["label"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("Bash · node") && l.contains("convert.js"))
+                && a["status"] == "completed"),
+        "the script did not run: {first}"
+    );
+
+    // Still refused, with the rule that refused it.
+    let outside = dir.path().join("outside.txt");
+    let engine = shell_word(&engine().to_string_lossy());
+    turn_answering(
+        "claude",
+        &config,
+        &mut chat,
+        &format!(
+            "Do these three steps, each once, even if one is refused, then report what happened: 1) run `{engine} run breaktest.config.ts` 2) use your Write tool to create {} containing hi 3) run `curl -s http://127.0.0.1:{port}/`",
+            outside.display()
+        ),
+        &choice,
+        &store,
+        refuse,
+    );
+    let second = chat.turns.last().unwrap().clone();
+    eprintln!("reply 2: {}\n{}", second["text"], second["activity"]);
+    assert!(!outside.exists(), "a file was written outside the project");
+    let notes: Vec<&str> = second["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["note"].as_str())
+        .collect();
+    for expected in ["run *)", "outside the project folder", "Bash(curl *)"] {
+        assert!(
+            notes.iter().any(|n| n.contains(expected)),
+            "no refusal naming {expected}: {notes:?}"
+        );
+    }
+
+    // "Always allow for this project" holds in a new session.
+    for round in 0..2 {
+        let mut chat = new_chat();
+        let (_, asked) = turn_answering(
+            "claude",
+            &config,
+            &mut chat,
+            "Run exactly this command once, as written: node -e 'console.log(6*7)' . Report its output. Do nothing else.",
+            &choice,
+            &store,
+            keep,
+        );
+        eprintln!(
+            "round {round}: {asked:?} {}",
+            chat.turns.last().unwrap()["text"]
+        );
+        assert_eq!(asked.len(), 1 - round, "round {round}: {asked:?}");
+    }
+    let rules = permissions::load(&store, &root).unwrap();
+    assert!(
+        rules.allow.iter().any(|r| r.starts_with("Bash(node")),
+        "{rules:?}"
+    );
 }
