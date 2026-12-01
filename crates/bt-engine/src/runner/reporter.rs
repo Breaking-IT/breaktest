@@ -137,34 +137,17 @@ impl Reporter {
                     }
                 }
             };
-            let report_users = |progress: &Progress| {
-                if users_to.is_some() {
-                    // Both clocks are read under the peak's lock, so rows leave in time order.
-                    let (peak, now) = {
-                        let mut pending = progress
-                            .pending_peak
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        (pending.take(), std::time::SystemTime::now())
-                    };
-                    let current = progress.users.load(Ordering::Relaxed) as i32;
-                    // A peak the regular row already shows needs no row of its own.
-                    if let Some((at, active, started, finished)) =
-                        peak.filter(|peak| peak.1 > current)
-                    {
-                        send_users(Users {
-                            at,
-                            active,
-                            started,
-                            finished,
-                        });
+            let report_users = |finished| {
+                if let Some(samples) = &progress.user_samples {
+                    let mut samples = samples.lock().unwrap_or_else(|e| e.into_inner());
+                    let (next, rows) = samples.drain(Instant::now(), finished);
+                    drop(samples);
+                    for row in rows {
+                        send_users(row);
                     }
-                    send_users(Users {
-                        at: now,
-                        active: current,
-                        started: progress.users_started.load(Ordering::Relaxed) as i32,
-                        finished: progress.users_finished.load(Ordering::Relaxed) as i32,
-                    });
+                    next
+                } else {
+                    Instant::now() + Duration::from_secs(1)
                 }
             };
             // The same accumulated histograms serve live percentiles and the final summary.
@@ -295,7 +278,7 @@ impl Reporter {
                 .text_workers
                 .as_ref()
                 .map(|_| run_started + text_period);
-            let mut next_users = Instant::now() + Duration::from_secs(1);
+            let mut next_users = report_users(false);
             let mut next_ui = ((events || users_to.is_some()) && !range_details)
                 .then(|| Instant::now() + Duration::from_secs(1));
             loop {
@@ -304,13 +287,8 @@ impl Reporter {
                     .chain(next_text)
                     .fold(next_users, Instant::min);
                 match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
-                    Ok(Report::FirstUser { instant, at }) => {
-                        send_users(Users {
-                            at,
-                            active: 1,
-                            started: 1,
-                            finished: 0,
-                        });
+                    Ok(Report::FirstUser { instant }) => {
+                        next_users = report_users(false);
                         if final_tick {
                             println!(
                                 "{}",
@@ -336,15 +314,14 @@ impl Reporter {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 }
                 let now = Instant::now();
+                if now >= next_users {
+                    next_users = report_users(false);
+                }
                 if let Some(ui) = next_ui
                     && now >= ui
                 {
                     report_tick(false, false);
                     next_ui = Some(now + Duration::from_secs(1));
-                }
-                if now >= next_users {
-                    report_users(&progress);
-                    next_users = now + Duration::from_secs(1);
                 }
                 if next_text.is_some_and(|deadline| now >= deadline)
                     && let Some(workers) = &progress.text_workers
@@ -392,12 +369,11 @@ impl Reporter {
                     next_text = Some(now + text_period);
                 }
             }
+            report_users(true);
             // Flush the workers' partial interval, including runs shorter than one second.
             if final_tick || users_to.is_some() {
                 report_tick(true, false);
             }
-            // One last count, so the store sees the users end.
-            report_users(&progress);
             cumulative
         })
     }
