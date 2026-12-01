@@ -38,9 +38,15 @@ pub(super) struct BrowserRequest {
     pub sent: f64,
     /// Bytes received on the wire, headers included (`encodedDataLength`).
     pub received: f64,
-    pub encoded_bytes: f64,
+    /// The body's bytes on the wire; none when Chromium's count cannot be trusted and nothing
+    /// else gives it (`browser-capture.js`, `bodyOnWire`).
+    #[serde(default)]
+    pub encoded_bytes: Option<f64>,
     pub decoded_bytes: f64,
     pub compression: Option<String>,
+    /// The page cancelled it after its response arrived (aborted, or left behind by a
+    /// navigation): no failure, but its body may be incomplete.
+    pub aborted: bool,
     pub error: Option<String>,
     /// The transaction index in this flow scope, or -1.
     #[serde(default = "none")]
@@ -300,9 +306,10 @@ impl User<'_> {
             gap_ms: request.gap_ms,
             receive_ms: request.receive_ms,
             total_ms: request.elapsed_ms.max(0.0),
-            encoded_bytes: request.encoded_bytes.max(0.0) as u64,
+            encoded_bytes: request.encoded_bytes.map(|bytes| bytes.max(0.0) as u64),
             decoded_bytes: Some(request.decoded_bytes.max(0.0) as u64),
             compression: request.compression.clone(),
+            measured: None,
         };
         let (body, sent_body) = if inspect {
             self.browser_bodies(request)
@@ -429,6 +436,9 @@ impl User<'_> {
         let mut shown = serde_json::Map::new();
         shown.insert("method".into(), request.method.as_str().into());
         shown.insert("resourceType".into(), request.resource_type.as_str().into());
+        if request.aborted {
+            shown.insert("aborted".into(), true.into());
+        }
         if let Some(id) = &request.request_id {
             shown.insert("requestId".into(), id.as_str().into());
         }

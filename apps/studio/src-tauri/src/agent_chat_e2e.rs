@@ -140,36 +140,27 @@ fn turn_answering(
         instruction.push('\n');
         instruction.push_str(&guard.instructions());
     }
-    let message = (agent == "claude").then(|| claude_message(&instruction));
     fs::create_dir_all(root.join(permissions::SCRATCH)).unwrap();
-    let mut command = turn_command(&executable, agent, &engine, root, config, args, instruction);
+    let (mut command, first_message) =
+        turn_command(&executable, agent, &engine, root, config, args, instruction);
     // Studio is not itself inside an agent session; a nested Claude Code refuses to start.
     command
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .stdin(if message.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     chat.turns.push(
         json!({"id":uuid::Uuid::new_v4().to_string(),"prompt":prompt,"text":"","activity":[],"error":null,"status":"running"}),
     );
-    chat.blocks.clear();
-    chat.order.clear();
-    chat.streaming_id.clear();
+    chat.begin_turn();
     let mut child = command.spawn().unwrap();
-    chat.input = child.stdin.take();
-    if let (Some(stdin), Some(message)) = (&mut chat.input, &message) {
-        writeln!(stdin, "{message}").unwrap();
-    }
     chat.guard = Some(guard);
-    chat.calls.clear();
-    chat.notes.clear();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
+    if let Some(message) = &first_message {
+        chat.open_input(child.stdin.take().unwrap(), message)
+            .unwrap();
+    }
     let stderr = std::thread::spawn(move || diagnostic_tail(stderr));
     let child = Arc::new(Mutex::new(child));
     let watchdog = {

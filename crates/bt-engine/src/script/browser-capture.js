@@ -22,7 +22,9 @@
 // prefetch cache or that a service worker answered, without sending the request itself. A
 // failed request's `error` says why (`failure`): a CORS refusal, a policy that blocked it, no
 // connection; one whose response arrived and was refused keeps that response's status and
-// headers.
+// headers. One the page cancelled after its response (aborted, or left behind by a
+// navigation) is pushed with that response and the body bytes that came, marked `aborted`:
+// no failure, but its body may be incomplete.
 //
 // A page can have a filter, the flow's `block` and `ignore` patterns compiled by the engine
 // (bt-plan's url_pattern.rs) as `{pattern, regex}` lists. A request whose URL an `ignore`
@@ -94,6 +96,31 @@ globalThis.__btCapture = (() => {
         if (request.postDataEntries) for (const e of request.postDataEntries) if (e.bytes) n += base64Bytes(e.bytes);
         return n;
     };
+    // The header's value as a byte count, or undefined.
+    const contentLength = headers => {
+        for (const k in headers) if (k.toLowerCase() === "content-length") {
+            const v = String(headers[k]).trim();
+            return /^\d+$/.test(v) ? Number(v) : undefined;
+        }
+        return undefined;
+    };
+    // The body's bytes on the wire: all received but what Chromium had at the response, its
+    // headers. With the page's requests open to interception (`Fetch.enable`, which `block`
+    // patterns turn on) Chromium counts an HTTP/2 or HTTP/3 body into what it had at the
+    // response, so what is left is a few bytes or none. Then the body's size is its
+    // Content-Length, or the decoded size of one that was not compressed; else it is unknown
+    // (null). HTTP/1.1 is counted as it should be either way.
+    const bodyOnWire = (p, r, resp, headers, bytes, compression, error) => {
+        if (r.method === "HEAD") return 0;
+        const multiplexed = !!(resp && resp.protocol) && !/^http\/1/i.test(resp.protocol);
+        if (!(p.block && multiplexed)) {
+            const headerLength = resp && resp.encodedDataLength > 0 ? resp.encodedDataLength : 0;
+            return Math.max(0, bytes - headerLength);
+        }
+        const length = error === undefined && headers ? contentLength(headers) : undefined;
+        if (length !== undefined) return length;
+        return compression === undefined ? r.decoded : null;
+    };
     const encoding = headers => {
         for (const k in headers) if (k.toLowerCase() === "content-encoding") {
             const v = String(headers[k]).trim().toLowerCase();
@@ -138,7 +165,7 @@ globalThis.__btCapture = (() => {
             name: request.method + " " + (origin === p.origin ? path : host + path),
             target: path + query, ts: e.timestamp, wall: e.wallTime, request, extra: undefined,
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
-            decoded: 0, sample: undefined, start: undefined, stream: false,
+            decoded: 0, wire: 0, aborted: false, sample: undefined, start: undefined, stream: false,
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
             initiator: e.initiator, serves: undefined, cookies: undefined,
         };
@@ -284,7 +311,7 @@ globalThis.__btCapture = (() => {
         // A 304 has no body on the wire: what Chromium reads into the page is the cached copy.
         const notModified = status === 304;
         const bytes = received > 0 ? received : 0;
-        const headerLength = resp && resp.encodedDataLength > 0 ? resp.encodedDataLength : 0;
+        const compression = headers && !notModified ? encoding(headers) : undefined;
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -296,9 +323,10 @@ globalThis.__btCapture = (() => {
             receiveMs: Math.max(0, elapsed - ttfb), reused: !!(resp && resp.connectionReused),
             // The request line, headers and body as HTTP/1.1 would send them: an estimate.
             sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r.request),
-            received: bytes, encodedBytes: notModified ? 0 : Math.max(0, bytes - headerLength),
+            received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
-            compression: headers && !notModified ? encoding(headers) : undefined,
+            compression,
+            aborted: r.aborted || undefined,
             error: error || (status >= 400 ? "status " + status : undefined),
         };
         done.push(r);
@@ -420,7 +448,11 @@ globalThis.__btCapture = (() => {
         },
         "Network.dataReceived"(p, e) {
             const r = p.requests.get(e.requestId);
-            if (r && e.dataLength > 0 && r.ignored === undefined) r.decoded += e.dataLength;
+            if (!r || r.ignored !== undefined) return;
+            if (e.dataLength > 0) r.decoded += e.dataLength;
+            // The body's bytes on the wire as they came, for a request cut off after its
+            // response (Chromium's own total comes only with `loadingFinished`).
+            if (e.encodedDataLength > 0) r.wire += e.encodedDataLength;
         },
         "Network.loadingFinished"(p, e, done) {
             if (streamEnds(p, e.requestId, done)) return;
@@ -463,8 +495,12 @@ globalThis.__btCapture = (() => {
                     finish(p, r, e.timestamp, 0, failure(p, r, e), done);
                 }
             } else {
-                // Cut off after its response: recorded with that response, ending here.
-                finish(p, r, e.timestamp, r.response.encodedDataLength, cancelled ? undefined : failure(p, r, e), done);
+                // Cut off after its response: recorded with that response and the body that
+                // came, ending here. Cancelled (the page aborted it, or navigated away) is no
+                // failure, but the record says so (`aborted`): its body may be incomplete.
+                r.aborted = cancelled;
+                const atResponse = r.response.encodedDataLength > 0 ? r.response.encodedDataLength : 0;
+                finish(p, r, e.timestamp, atResponse + r.wire, cancelled ? undefined : failure(p, r, e), done);
             }
             forget(p, e.requestId);
         },

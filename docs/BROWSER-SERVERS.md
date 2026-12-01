@@ -253,3 +253,5 @@ These are for the integration to decide; bt does not:
 - **One image or two.** bt with its managed browser in one image, or bt and a separate browser
   image (`bt browser serve` or Playwright's) reached over the private network.
 - **Capacity rules** for browser users per machine or pod, from measurements of the sites tested.
+
+A generator image can set `BT_CHROMIUM_EXECUTABLE` to an absolute path to its own compatible Chromium executable. With this setting, `bt browser install --system` installs the pinned Playwright package and uses that Chromium for local launches. Run `bt browser status` to launch it and verify the protocol connection.

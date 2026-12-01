@@ -106,6 +106,9 @@ pub struct Operation {
     existing_session_action: Existing,
     #[serde(default)]
     listeners: HashMap<String, Filter>,
+    #[serde(default)]
+    handlers: Vec<Filter>,
+    generation: Option<u64>,
     listener: Option<String>,
     #[serde(rename = "match")]
     filter: Option<Filter>,
@@ -181,7 +184,7 @@ struct Inbox {
     idle: bool,
     readers: Vec<(
         Matcher,
-        tokio::time::Instant,
+        Option<tokio::time::Instant>,
         oneshot::Sender<io::Result<Rc<Event>>>,
     )>,
 }
@@ -212,7 +215,7 @@ impl Inbox {
     fn prune(&mut self) {
         let now = tokio::time::Instant::now();
         self.readers
-            .retain(|(_, deadline, tx)| !tx.is_closed() && *deadline > now);
+            .retain(|(_, deadline, tx)| !tx.is_closed() && deadline.is_none_or(|d| d > now));
     }
     fn take(&mut self, m: &Matcher) -> io::Result<Option<Rc<Event>>> {
         self.idle = false;
@@ -233,9 +236,15 @@ impl Inbox {
 struct Queues {
     default: Inbox,
     listeners: HashMap<String, (Matcher, Inbox)>,
+    handlers: Vec<(Matcher, Inbox)>,
     end: Option<String>,
 }
+enum Queue<'a> {
+    Receive(Option<&'a str>),
+    Handler(usize),
+}
 struct Stream {
+    generation: Option<u64>,
     queues: RefCell<Queues>,
 }
 impl Stream {
@@ -249,24 +258,34 @@ impl Stream {
                 let _ = tx.send(Err(io::Error::other(reason.clone())));
             }
         }
+        for (_, queue) in &mut queues.handlers {
+            queue.readers.clear();
+        }
         queues.end = Some(reason);
     }
     async fn receive(
         &self,
-        op: &Operation,
-        deadline: tokio::time::Instant,
+        queue: Queue<'_>,
+        matcher: Matcher,
+        deadline: Option<tokio::time::Instant>,
     ) -> io::Result<Option<Event>> {
-        let matcher = Matcher::compile(op.filter.as_ref())?;
         let rx = {
             let mut queues = self.queues.borrow_mut();
             let end = queues.end.clone();
-            let inbox = match &op.listener {
-                None => &mut queues.default,
-                Some(name) => {
+            let inbox = match queue {
+                Queue::Receive(None) => &mut queues.default,
+                Queue::Receive(Some(name)) => {
                     &mut queues
                         .listeners
                         .get_mut(name)
                         .ok_or_else(|| io::Error::other("unknown SSE listener"))?
+                        .1
+                }
+                Queue::Handler(index) => {
+                    &mut queues
+                        .handlers
+                        .get_mut(index)
+                        .ok_or_else(|| io::Error::other("unknown SSE Match handler"))?
                         .1
                 }
             };
@@ -274,7 +293,11 @@ impl Stream {
                 return Ok(Some(Rc::unwrap_or_clone(e)));
             }
             if let Some(reason) = end {
-                return Err(io::Error::other(reason));
+                return if deadline.is_some() {
+                    Err(io::Error::other(reason))
+                } else {
+                    Ok(None)
+                };
             }
             inbox.prune();
             if inbox.readers.len() >= 64 {
@@ -284,14 +307,14 @@ impl Stream {
             inbox.readers.push((matcher, deadline, tx));
             rx
         };
-        let e = rx.await.map_err(|_| {
-            if tokio::time::Instant::now() >= deadline {
-                io::Error::new(io::ErrorKind::TimedOut, "SSE operation timed out")
-            } else {
-                io::Error::other("SSE reader closed")
-            }
-        })??;
-        Ok(Some(Rc::unwrap_or_clone(e)))
+        match rx.await {
+            Ok(event) => Ok(Some(Rc::unwrap_or_clone(event?))),
+            Err(_) if deadline.is_none() => Ok(None),
+            Err(_) if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) => Err(
+                io::Error::new(io::ErrorKind::TimedOut, "SSE operation timed out"),
+            ),
+            Err(_) => Err(io::Error::other("SSE reader closed")),
+        }
     }
 }
 struct Session {
@@ -321,6 +344,27 @@ impl Drop for Opening<'_> {
     }
 }
 impl Sessions {
+    pub async fn next_match(
+        &self,
+        id: &str,
+        generation: u64,
+        handler: usize,
+    ) -> io::Result<Option<Event>> {
+        let stream = self
+            .slots
+            .borrow()
+            .get(id)
+            .and_then(Option::as_ref)
+            .map(|session| session.stream.clone())
+            .filter(|stream| stream.generation == Some(generation));
+        let Some(stream) = stream else {
+            return Ok(None);
+        };
+        stream
+            .receive(Queue::Handler(handler), Matcher::default(), None)
+            .await
+    }
+
     pub async fn exchange(
         &self,
         op: &Operation,
@@ -357,7 +401,13 @@ impl Sessions {
                 return Ok(None);
             }
             drop(slots);
-            stream.receive(op, deadline).await
+            stream
+                .receive(
+                    Queue::Receive(op.listener.as_deref()),
+                    Matcher::compile(op.filter.as_ref())?,
+                    Some(deadline),
+                )
+                .await
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSE operation timed out"))?
@@ -397,15 +447,25 @@ impl Sessions {
                 "SSE requires a positive event limit and at most 16 listeners",
             ));
         }
+        if op.handlers.len() > 16 {
+            return Err(io::Error::other("at most 16 SSE Match handlers per stream"));
+        }
+        let handlers = op
+            .handlers
+            .iter()
+            .map(|f| Ok((Matcher::compile(Some(f))?, Inbox::default())))
+            .collect::<io::Result<_>>()?;
         let listeners = op
             .listeners
             .iter()
             .map(|(name, f)| Ok((name.clone(), (Matcher::compile(Some(f))?, Inbox::default()))))
             .collect::<io::Result<_>>()?;
         let stream = Rc::new(Stream {
+            generation: op.generation,
             queues: RefCell::new(Queues {
                 default: Inbox::default(),
                 listeners,
+                handlers,
                 end: None,
             }),
         });
@@ -501,7 +561,12 @@ impl Sessions {
                 let event = Rc::new(event);
                 let mut q = inbox.queues.borrow_mut();
                 q.default.push(&event);
-                for (m, queue) in q.listeners.values_mut() {
+                let Queues {
+                    listeners,
+                    handlers,
+                    ..
+                } = &mut *q;
+                for (m, queue) in listeners.values_mut().chain(handlers) {
                     if m.accepts(&event) {
                         queue.push(&event);
                     }

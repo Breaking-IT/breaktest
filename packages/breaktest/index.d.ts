@@ -203,9 +203,39 @@ declare module "breaktest" {
         /** Parse a document. Throws when it is not well-formed. */
         parse(source: string): XmlNode;
     }
+    /** The request's sample, as `after` sees it: it can fail the sample and set the times and
+     *  status it is recorded with (as JMeter's `SampleResult.setElapsed`, `setLatency` and
+     *  `setResponseCode` do). Every method is valid only while after() runs; later calls throw.
+     *
+     *  What is set is what is recorded: the request's sample, the validation event, the results
+     *  store and the thresholds all use it. The validation event's `responseStats.measured`
+     *  keeps the measured values that were replaced.
+     *  - The checks of `check` and the default status check run before after(), on the measured
+     *    values: setting a status does not pass or fail the sample. Call fail() for that.
+     *  - `response.duration`, `latency` and `status` read the measured values while after()
+     *    runs, and the values set once it has returned.
+     *  - A transaction with `timing: "sumSamples"` adds up the times set. Any other transaction
+     *    measures its own wall-clock time, which the times set do not change.
+     *  - Times are milliseconds and may have a fraction. They are stored at the run's precision,
+     *    as a measured time is: whole milliseconds by default (half a millisecond rounds up),
+     *    or microseconds with `metricsPrecision: "microseconds"`.
+     *  @example after(response, sample) {
+     *      // The server's own timing, without the queue in front of it.
+     *      sample.setDuration(Number(response.header("x-processing-ms")));
+     *  }
+     */
     export interface SampleContext {
-        /** Add a failure; never clear an existing one. Valid only during after(). */
+        /** Add a failure; never clear an existing one. */
         fail(message: string): void;
+        /** Record the sample with this response time, in milliseconds (0 or more), in place of
+         *  the measured one. A latency longer than it is lowered to it. */
+        setDuration(ms: number): void;
+        /** Record the sample with this latency (time to first byte), in milliseconds (0 or
+         *  more), in place of the measured one. It never exceeds the sample's response time. */
+        setLatency(ms: number): void;
+        /** Record the sample with this status code (100–599) in place of the received one. The
+         *  sample's verdict does not change. */
+        setStatus(code: number): void;
     }
     export interface Response<E extends Extraction = {}> {
         /** HTTP status code or UDP sampler status. */
@@ -274,7 +304,9 @@ declare module "breaktest" {
          * @example check: [{ status: 200 }, { contains: "ok" }]
          */
         check?: Check | readonly Check[];
-        /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
+        /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this
+         *  response, and sample.setDuration, setLatency or setStatus to record it with other
+         *  values (see `SampleContext`). */
         after?: (response: HttpResponse<E>, sample: SampleContext) => undefined;
     }
     /** Match a complete incoming message by its text or binary content. */
@@ -297,7 +329,9 @@ declare module "breaktest" {
         /** Rust regular expression applied to the event data. */
         regex?: string;
     };
-    export interface SseConnectOptions extends WsOptions {
+    export interface SseConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
+        /** Run a callback on each matching event for the life of this stream. */
+        on?: readonly SocketMatchHandler<S, SseMatch, SseResponse>[];
         /** Absolute HTTP or HTTPS event-stream URL. */
         url: string;
         /** HTTP method, defaults to GET. */
@@ -344,14 +378,15 @@ declare module "breaktest" {
         /** Maximum operation duration, default 10 seconds. */
         timeout?: Duration;
     }
-    export interface WsMatchHandler<S extends object = Record<string, unknown>> {
+    export interface SocketMatchHandler<S extends object, M, R extends Response> {
         /** Label in the Studio outline. */
         name?: string;
         /** Select incoming text or binary messages. */
-        match: WsMatch;
+        match: M;
         /** Run for each matching message with the same VU state and a separate flow scope. */
-        handle: (vu: VU<S>, message: Response) => void | Promise<void>;
+        handle: (vu: VU<S>, message: R) => void | Promise<void>;
     }
+    export type WsMatchHandler<S extends object = Record<string, unknown>> = SocketMatchHandler<S, WsMatch, Response>;
     export interface WsConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
         /** Absolute ws:// or wss:// URL. */
         url: string;
@@ -384,6 +419,8 @@ declare module "breaktest" {
     }
     export type UdpData = string | ArrayBuffer | ArrayBufferView;
     interface UdpOptions {
+        /** Record the request sample always (default), only on failure, or never. */
+        report?: "always" | "onError" | "never";
         /** Keep the matched datagram (default) or discard its body after matching and counting it. */
         response?: "keep" | "discard";
         /** Label used for this request sample. */
@@ -395,7 +432,17 @@ declare module "breaktest" {
         /** Close the socket when the operation finishes, including on timeout. */
         closeSocket?: boolean;
     }
-    export type UdpSendOptions = UdpOptions & {
+    export type UdpSendOptions<S extends object = Record<string, unknown>> = UdpOptions & ({
+        /** Register persistent datagram handlers before sending on a named socket. */
+        on: readonly SocketMatchHandler<S, WsMatch, Response>[];
+        /** Named socket that owns these handlers. */
+        socketId: string;
+        /** Keep the socket open for incoming datagrams. */
+        closeSocket?: false;
+    } | {
+        /** Omit handlers for a regular UDP send. */
+        on?: undefined;
+    }) & {
         /** One datagram, including a possible empty payload. */
         payload: UdpData;
         /** Receive a reply after sending. Defaults to true. */
@@ -535,7 +582,7 @@ declare module "breaktest" {
          */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** Open an SSE session and return once its response headers arrive. */
-        sseConnect(options: SseConnectOptions): Promise<Response>;
+        sseConnect(options: SseConnectOptions<S>): Promise<Response>;
         /** Receive a queued or future matching event from this stream. */
         sseReceive(options: SseReceiveOptions): Promise<SseResponse>;
         /** Close the named stream and cancel pending receivers. */
@@ -549,7 +596,7 @@ declare module "breaktest" {
         /** Complete the close handshake and release this socket ID. */
         wsClose(options: WsOptions): Promise<Response>;
         /** Send one UDP datagram and optionally wait for a matching response. */
-        udpSend(options: UdpSendOptions): Promise<Response>;
+        udpSend(options: UdpSendOptions<S>): Promise<Response>;
         /** Wait for a matching datagram on a named socket and record the wait as a request. */
         udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.

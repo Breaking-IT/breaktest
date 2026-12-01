@@ -74,6 +74,9 @@
     const index = run.samples.indexOf(sample);
     if (index >= 0) send({ type: "navigate", index });
   }
+  // Show browser and the page size, where a flow of the target may drive a browser. A state of
+  // a main window without the field shows them.
+  const browserOptions = $derived(run.browser !== false);
   // The page size of the browser flows for this validation only (`--viewport`).
   let customSize = $state(false);
   let sizeProblem = $state("");
@@ -119,12 +122,15 @@
     {/if}
     <Dropdown aria-label="When a request fails during validation" title="Choose whether a flow continues after a failed request" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "Continue on error" }, { value: "stop", label: "Stop flow on error" }]} />
     <label class="check" class:off={run.running} title="Wait for the pauses of the flows as a load run does: vu.sleep and the waits between vu.retry attempts (bt validate --think-time). Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
-    <label class="check" class:off={run.running} title="Browser flows open the browser's window, so you can follow them (bt validate --headed, needs full Chromium). Off, the browser runs headless. Flows that do not use a browser are not affected."><input type="checkbox" checked={run.options.headed} disabled={run.running} onchange={(event) => setOptions({ headed: event.currentTarget.checked })} /> Show browser</label>
-    <Dropdown aria-label="Page size of browser flows" title="Try the browser flows at another page size, for this validation only (bt validate --viewport). The project is not changed, and load runs keep their settings." value={sizeChoice} disabled={run.running} onchange={chooseSize}
-      options={[{ value: "", label: "Page size as configured" }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: run.options.viewport && !VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) ? `Custom: ${run.options.viewport.replace("x", " × ")}` : "Custom size…" }]} />
-    {#if sizeChoice === "custom"}<input class="size" aria-label="Page size, width x height" aria-invalid={!!sizeProblem} title={sizeProblem || "WIDTHxHEIGHT in pixels; empty for the flows' own size"} placeholder="1366x768" value={run.options.viewport} disabled={run.running} onchange={(e) => typedSize(e.currentTarget.value)} />{/if}
+    <!-- Only where a flow of the target drives a browser, or that is not known: other flows have no use for them. -->
+    {#if browserOptions}
+      <label class="check" class:off={run.running} title="Browser flows open the browser's window, so you can follow them (bt validate --headed, needs full Chromium). Off, the browser runs headless. Flows that do not use a browser are not affected."><input type="checkbox" checked={run.options.headed} disabled={run.running} onchange={(event) => setOptions({ headed: event.currentTarget.checked })} /> Show browser</label>
+      <Dropdown aria-label="Page size of browser flows" title="Try the browser flows at another page size, for this validation only (bt validate --viewport). The project is not changed, and load runs keep their settings." value={sizeChoice} disabled={run.running} onchange={chooseSize}
+        options={[{ value: "", label: "Page size as configured" }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: run.options.viewport && !VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) ? `Custom: ${run.options.viewport.replace("x", " × ")}` : "Custom size…" }]} />
+      {#if sizeChoice === "custom"}<input class="size" aria-label="Page size, width x height" aria-invalid={!!sizeProblem} title={sizeProblem || "WIDTHxHEIGHT in pixels; empty for the flows' own size"} placeholder="1366x768" value={run.options.viewport} disabled={run.running} onchange={(e) => typedSize(e.currentTarget.value)} />{/if}
+    {/if}
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
-    {#if ranAt && run.run > 0}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
+    {#if ranAt && run.run > 0 && browserOptions}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
     {#if saveable.length}
       {#if saveable.length > 1}

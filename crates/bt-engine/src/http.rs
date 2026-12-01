@@ -143,9 +143,84 @@ pub struct ResponseStats {
     pub gap_ms: f64,
     pub receive_ms: f64,
     pub total_ms: f64,
-    pub encoded_bytes: u64,
+    /// The body's bytes on the wire. Always known for bt's own requests; a browser's can be
+    /// unknown (see `exec/browser_sample.rs`).
+    pub encoded_bytes: Option<u64>,
     pub decoded_bytes: Option<u64>,
     pub compression: Option<String>,
+    /// What was measured where `after` set the sample's times or status itself
+    /// (`sample.setDuration` and the like): the values it replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Measured>,
+}
+
+/// The measured values a sample's `after` replaced; only those it set.
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Measured {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+/// What a request's `after` set on its sample, in place of what was measured:
+/// `sample.setDuration`, `sample.setLatency` and `sample.setStatus`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SampleOverride {
+    pub duration_ms: Option<f64>,
+    pub latency_ms: Option<f64>,
+    pub status: Option<u16>,
+}
+
+impl SampleOverride {
+    pub fn is_empty(&self) -> bool {
+        self.duration_ms.is_none() && self.latency_ms.is_none() && self.status.is_none()
+    }
+
+    /// Records `response` with these values. The latency never exceeds the response time: a
+    /// duration set below the latency lowers the latency to it. The phases (DNS, connect,
+    /// TLS) stay as measured; wait and receive follow the new times.
+    pub fn apply(&self, response: &mut Response) {
+        if self.is_empty() {
+            return;
+        }
+        // To the nearest nanosecond: `from_secs_f64` truncates, so 1234.4 would read back as
+        // 1234.3999999999999.
+        let duration = |ms: f64| Duration::from_nanos((ms * 1_000_000.0).round() as u64);
+        let mut measured = Measured::default();
+        if let Some(ms) = self.duration_ms {
+            measured.total_ms = Some(millis(response.elapsed));
+            response.elapsed = duration(ms);
+        }
+        if let Some(ms) = self.latency_ms {
+            measured.ttfb_ms = Some(millis(response.latency));
+            response.latency = duration(ms);
+        }
+        if response.latency > response.elapsed {
+            measured.ttfb_ms.get_or_insert(millis(response.latency));
+            response.latency = response.elapsed;
+        }
+        if let Some(status) = self.status {
+            measured.status = Some(response.status);
+            response.status = status;
+        }
+        if let Some(stats) = &mut response.stats {
+            stats.total_ms = millis(response.elapsed);
+            stats.ttfb_ms = millis(response.latency);
+            stats.finish_wait();
+            stats.receive_ms = (stats.total_ms - stats.ttfb_ms).max(0.0);
+            stats.measured = Some(measured);
+        }
+    }
+}
+
+/// A duration in milliseconds, as the nearest `f64`: one rounding, where
+/// `as_secs_f64() * 1000.0` rounds twice (1234.4 ms gives 1234.3999999999999).
+pub(crate) fn millis(duration: Duration) -> f64 {
+    duration.as_nanos() as f64 / 1_000_000.0
 }
 
 impl ResponseStats {
@@ -180,7 +255,7 @@ impl ResponseStats {
         self.ttfb_ms = latency.as_secs_f64() * 1000.0;
         self.finish_wait();
         self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
-        self.encoded_bytes = encoded;
+        self.encoded_bytes = Some(encoded);
         self.decoded_bytes = decoded_bytes;
         let encodings = headers
             .get_all(CONTENT_ENCODING)

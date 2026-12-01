@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { endpointText, external, headedNote, headline, idle, KEPT, need, offersChromium, progress, reduce, sizes, usesBrowser, type BrowserStatus, type SupportState } from "../src/lib/browser-support.ts";
+import { endpointText, external, headedNote, headline, idle, KEPT, need, offersChromium, progress, reduce, sizes, usesBrowser, validationBrowser, type BrowserStatus, type SupportState } from "../src/lib/browser-support.ts";
 import { mockBrowserSupport } from "../src/lib/mock-browser-support.ts";
 import type { InstallEvent } from "../src/lib/backend.ts";
 
@@ -22,6 +22,24 @@ test("a validation or run needs browser support only when it starts a browser fl
   // No browser flow, or no engine to say: nothing is needed.
   assert.equal(usesBrowser(undefined, { validate: true, target: "all-sequential" }), false);
   assert.equal(usesBrowser({ flows: [], tests: [] }, { validate: true, target: "all-sequential" }), false);
+});
+
+test("the validation's browser options show for a target that drives a browser, or when that is not known", () => {
+  // As the engine's check reports them: a flow that opens a page itself, one that does through a
+  // helper module and one that runs a step of another flow's module are browser flows alike.
+  const use = { flows: ["flows/shop.ts#default", "flows/helped.ts#default", "flows/chained.ts#default"], tests: ["smoke"] };
+  for (const flow of use.flows) assert.equal(validationBrowser(use, flow), true, flow);
+  assert.equal(validationBrowser(use, "flows/api.ts#default"), false, "an HTTP flow of a project with browser flows");
+  assert.equal(validationBrowser(use, "all-sequential"), true);
+  assert.equal(validationBrowser(use, "all-parallel"), true);
+  // A project without a browser flow: the check's lists are empty.
+  const none = { flows: [], tests: [] };
+  assert.equal(validationBrowser(none, "flows/api.ts#default"), false);
+  assert.equal(validationBrowser(none, "all-sequential"), false);
+  assert.equal(validationBrowser(none, "all-parallel"), false);
+  // Not known (no engine, or a configuration that did not resolve): better shown needlessly.
+  assert.equal(validationBrowser(undefined, "flows/api.ts#default"), true);
+  assert.equal(validationBrowser(null, "all-sequential"), true);
 });
 
 test("what is missing: support itself, only full Chromium for a headed run, or nothing", () => {

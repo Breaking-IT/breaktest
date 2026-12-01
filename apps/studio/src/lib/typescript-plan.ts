@@ -1,5 +1,5 @@
 import { HTTP_METHODS } from "./http-methods.ts";
-import { isStreamKind, streamLabels } from "./stream-steps.ts";
+import { isMatchKind, isStreamKind, matchKindFor, matchLabels, streamLabels, type MatchKind } from "./stream-steps.ts";
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
 import { tsContainer } from "./outline-rules.ts";
@@ -11,8 +11,7 @@ import { indentWidth } from "./editor-files.ts";
 export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
-export type TypeScriptNode = OutlineNode & { source: SourceSpan; sampleName?: string | null; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
-export { HTTP_METHODS };
+export type TypeScriptNode = OutlineNode & { source: SourceSpan; sampleName?: string | null; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };export { HTTP_METHODS };
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
 export function sourceRevision(text: string): string {
   let a = 2166136261;
@@ -74,6 +73,71 @@ function callOf(node: ts.Node): ts.CallExpression | undefined {
   }
   if (ts.isReturnStatement(node) && node.expression) return callOf(node.expression);
 }
+/** The samplers whose result code goes on to use: `vu.get(…)`, …, `vu.udpReceive(…)`,
+ *  `vu.wsReceive(…)`, `vu.sample(…)`. */
+const isSamplerMethod = (method: string): boolean =>
+  method === "request" || HTTP_METHODS.includes(method) || isStreamKind(method) || method === "udpSend" || method === "udpReceive" || method === "sample";
+/** A native call (`vu.method(…)`) that a statement is, and the code written around it. */
+export type NativeCall = { call: ts.CallExpression; method: string; wrapper: string };
+const brief = (text: string, max = 32): string => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > max ? flat.slice(0, max - 1) + "…" : flat; };
+/** The `vu.method(…)` call a statement is: as it is (`await vu.get(…);`), or with code around
+ *  its result that a form can leave alone: a declaration or assignment (`const r = await …`,
+ *  `r = …`), `return`, and for a sampler a chain on the result (`(await vu.udpReceive(…)).text()`,
+ *  `.status`, `[0]`, `!`, `as T`). `wrapper` says what is around it, for the explorer:
+ *  `→ request · .text()`. Code in any other place (an argument, an operand) is not a wrapper:
+ *  the statement stays code. */
+export function nativeCall(node: ts.Node, root: ts.SourceFile): NativeCall | undefined {
+  let target = "", expr: ts.Node = node;
+  if (ts.isExpressionStatement(expr)) expr = expr.expression;
+  else if (ts.isVariableStatement(expr)) {
+    const declarations = expr.declarationList.declarations;
+    if (declarations.length !== 1 || !declarations[0].initializer) return undefined;
+    target = declarations[0].name.getText(root); expr = declarations[0].initializer;
+  } else if (ts.isReturnStatement(expr)) {
+    if (!expr.expression) return undefined;
+    target = "return"; expr = expr.expression;
+  }
+  const strip = (n: ts.Node): ts.Node => ts.isParenthesizedExpression(n) ? strip(n.expression) : n;
+  const assigned = strip(expr);
+  let assignment = false;
+  if (!target && ts.isBinaryExpression(assigned) && assigned.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && (ts.isIdentifier(assigned.left) || ts.isPropertyAccessExpression(assigned.left) || ts.isElementAccessExpression(assigned.left))) {
+    target = assigned.left.getText(root); expr = assigned.right; assignment = true;
+  }
+  const chain: string[] = [];
+  for (;;) {
+    if (ts.isAwaitExpression(expr) || ts.isParenthesizedExpression(expr)) { expr = expr.expression; continue; }
+    if (ts.isNonNullExpression(expr)) { chain.unshift("!"); expr = expr.expression; continue; }
+    if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) { chain.unshift(` ${ts.isAsExpression(expr) ? "as" : "satisfies"} ${brief(expr.type.getText(root), 20)}`); expr = expr.expression; continue; }
+    if (ts.isPropertyAccessExpression(expr)) { chain.unshift(`${expr.questionDotToken ? "?." : "."}${expr.name.getText(root)}`); expr = expr.expression; continue; }
+    if (ts.isElementAccessExpression(expr)) { chain.unshift(`${expr.questionDotToken ? "?." : ""}[${brief(expr.argumentExpression.getText(root), 16)}]`); expr = expr.expression; continue; }
+    if (!ts.isCallExpression(expr)) return undefined;
+    const callee = expr.expression;
+    if (ts.isPropertyAccessExpression(callee) && callee.expression.getText(root) === "vu") {
+      const method = callee.name.text;
+      // Controllers (`vu.transaction`, `vu.parallel`, …) keep the shapes they always had.
+      if ((chain.length || assignment) && !isSamplerMethod(method)) return undefined;
+      const parts = [target && (target === "return" ? "return" : `→ ${brief(target)}`), chain.join("").trim()].filter(Boolean);
+      return { call: expr, method, wrapper: parts.join(" · ") };
+    }
+    // A method called on the result: `.text()`, `.json()`, `.then(…)`.
+    if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return undefined;
+    chain.unshift(`${expr.questionDotToken ? "?." : ""}(${expr.arguments.length ? "…" : ""})`);
+    expr = callee;
+  }
+}
+/** The code a wrapped step is written in, with the call's arguments left out: what the form
+ *  leaves alone, `const request = (await vu.udpReceive(…)).text();`. Null for a step that is
+ *  the call alone. */
+export function wrapperCode(text: string, node: OutlineNode): string | null {
+  if (!node.wrapper) return null;
+  const { root, syntax } = selected(text, node), call = vuCall(syntax, root);
+  if (!call) return null;
+  const start = syntax.getStart(root);
+  return brief(text.slice(start, call.arguments.pos) + (call.arguments.length ? "…" : "") + text.slice(call.arguments.end, syntax.end), 160);
+}
+/** The `vu.method(…)` call of a step, through the code that wraps it (nativeCall). */
+const vuCall = (node: ts.Node, root: ts.SourceFile): ts.CallExpression | undefined => nativeCall(node, root)?.call;
 /** The name of `const name = { "header": "text", … }`, at the top of a file. */
 export function headerSet(node: ts.Node): string | null {
   if (!ts.isVariableStatement(node) || node.declarationList.declarations.length !== 1) return null;
@@ -238,64 +302,9 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         }
       }
     }
-    const call = callOf(node);
-    if (call && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText(root) === "vu") {
-      const method = call.expression.name.text;
-      if (method === "request" || HTTP_METHODS.includes(method)) {
-        const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
-        const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
-        const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
-        if (hasResponseRule(options, "check")) result.hasAssertions = true;
-        if (hasResponseRule(options, "extract")) result.hasExtractors = true;
-        const sampleName = value(options, "name") ?? target;
-        result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
-        result.rec = name(value(options, "id")) || undefined; // the field keeps its old name `rec`
-        const after = property(options, "after");
-        if (after) result.children.push(make(after, "code", "After response", [], "after"));
-        return result;
-      }
-      if (isStreamKind(method)) {
-        const opts = call.arguments[0];
-        const result = make(node, method, name(value(opts, "name")) || streamLabels[method]);
-        const sampleName = value(opts, "name");
-        result.sampleName = sampleName ? ts.isStringLiteralLike(sampleName) ? sampleName.text : null : streamLabels[method].replace("WebSocket ", "WS ");
-        if (method === "wsConnect" || method === "sseConnect") result.rec = name(value(opts, "id")) || undefined;
-        const handlers = method === "wsConnect" ? value(opts, "on") : undefined;
-        if (handlers && ts.isArrayLiteralExpression(handlers)) {
-          result.children = handlers.elements.map(handler => ts.isObjectLiteralExpression(handler)
-            ? make(handler, "wsMatch", name(value(handler, "name")) || "WebSocket Match", body(callback(value(handler, "handle"))))
-            : make(handler, "code", "Computed WebSocket Match"));
-        }
-        return result;
-      }
-      if (method === "udpSend" || method === "udpReceive") {
-        return make(node, method, name(value(call.arguments[0], "name")) || (method === "udpSend" ? "UDP Send" : "UDP Receive"));
-      }
-      if (method === "sample") return make(node, "custom", name(call.arguments[0]) || "Custom sampler");
-      if (method === "transaction") {
-        const label = call.arguments[0];
-        return { ...make(node, "transaction", name(label) || "Transaction", body(callback(call.arguments[1]))),
-          sampleName: label && ts.isStringLiteralLike(label) ? label.text : null };
-      }
-      if (method === "parallel") {
-        const branches = call.arguments[0];
-        return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)
-          ? branches.elements.map((branch, i) => {
-              // A request written in the array is a branch and a step at once.
-              if (isRequestCall(branch)) return statement(branch);
-              // A branch of one step is shown as that step; the branch moves with it.
-              const steps = body(callback(branch)) as TypeScriptNode[];
-              if (steps.length !== 1) return make(branch, "group", `Branch ${i + 1}`, steps);
-              steps[0].unit = { start: branch.getStart(root), end: branch.end };
-              return steps[0];
-            })
-          : branches ? [make(branches, "code", "Computed branches")] : []);
-      }
-      if (method === "sleep") {
-        const result = make(node, "think", "Sleep"); result.delay = delayOf(call.arguments[0], root); return result;
-      }
-      if (method === "retry" || method === "background") return make(node, method, method, body(callback(call.arguments[1])));
-    }
+    const native = nativeCall(node, root), call = native?.call ?? callOf(node);
+    const step = native && nativeStep(node, native.call, native.method);
+    if (step) return native.wrapper ? { ...step, wrapper: native.wrapper } : step;
     if (call && ts.isIdentifier(call.expression)) return make(node, "call", call.expression.text, [], call.expression.text);
     if (ts.isBlock(node)) return make(node, "group", "Scope", body(node));
     if (ts.isTryStatement(node)) return make(node, "group", "Try", [make(node.tryBlock, "group", "Body", body(node.tryBlock)), ...(node.catchClause ? [make(node.catchClause, "group", "Catch", body(node.catchClause.block))] : []), ...(node.finallyBlock ? [make(node.finallyBlock, "group", "Finally", body(node.finallyBlock))] : [])]);
@@ -303,6 +312,65 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
     if (ts.isIfStatement(node)) return make(node, "if", `If ${node.expression.getText(root)}`, [make(node.thenStatement, "group", "Then", body(node.thenStatement)), ...(node.elseStatement ? [make(node.elseStatement, "group", "Else", body(node.elseStatement))] : [])]);
     if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node) || ts.isForInStatement(node)) return make(node, "repeat", ts.isWhileStatement(node) ? "While" : "For", body(node.statement));
     return make(node, "code", node.getText(root).split("\n")[0].slice(0, 90) || "Code");
+  }
+  /** The step a `vu.method(…)` call is, when the explorer knows the method. */
+  function nativeStep(node: ts.Node, call: ts.CallExpression, method: string): TypeScriptNode | undefined {
+    if (method === "request" || HTTP_METHODS.includes(method)) {
+      const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
+      const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
+      const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
+      if (hasResponseRule(options, "check")) result.hasAssertions = true;
+      if (hasResponseRule(options, "extract")) result.hasExtractors = true;
+      const sampleName = value(options, "name") ?? target;
+      result.sampleName = sampleName && ts.isStringLiteralLike(sampleName) ? sampleName.text : null;
+      result.rec = name(value(options, "id")) || undefined; // the field keeps its old name `rec`
+      const after = property(options, "after");
+      if (after) result.children.push(make(after, "code", "After response", [], "after"));
+      return result;
+    }
+    if (isStreamKind(method) || method === "udpSend" || method === "udpReceive") {
+      const opts = call.arguments[0];
+      const label = isStreamKind(method) ? streamLabels[method] : method === "udpSend" ? "UDP Send" : "UDP Receive";
+      const result = make(node, method, name(value(opts, "name")) || label);
+      if (isStreamKind(method)) {
+        const sampleName = value(opts, "name");
+        result.sampleName = sampleName ? ts.isStringLiteralLike(sampleName) ? sampleName.text : null : label.replace("WebSocket ", "WS ");
+      }
+      if (method === "wsConnect" || method === "sseConnect") result.rec = name(value(opts, "id")) || undefined;
+      const kind = matchKindFor(method);
+      const handlers = value(opts, "on");
+      if (kind && handlers && ts.isArrayLiteralExpression(handlers)) {
+        result.children = handlers.elements.map(handler => ts.isObjectLiteralExpression(handler)
+          ? make(handler, kind, name(value(handler, "name")) || matchLabels[kind], body(callback(value(handler, "handle"))))
+          : make(handler, "code", `Computed ${matchLabels[kind]}`));
+      }
+      return result;
+    }
+    if (method === "sample") return make(node, "custom", name(call.arguments[0]) || "Custom sampler");
+    if (method === "transaction") {
+      const label = call.arguments[0];
+      return { ...make(node, "transaction", name(label) || "Transaction", body(callback(call.arguments[1]))),
+        sampleName: label && ts.isStringLiteralLike(label) ? label.text : null };
+    }
+    if (method === "parallel") {
+      const branches = call.arguments[0];
+      return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)
+        ? branches.elements.map((branch, i) => {
+            // A request written in the array is a branch and a step at once.
+            if (isRequestCall(branch)) return statement(branch);
+            // A branch of one step is shown as that step; the branch moves with it.
+            const steps = body(callback(branch)) as TypeScriptNode[];
+            if (steps.length !== 1) return make(branch, "group", `Branch ${i + 1}`, steps);
+            steps[0].unit = { start: branch.getStart(root), end: branch.end };
+            return steps[0];
+          })
+        : branches ? [make(branches, "code", "Computed branches")] : []);
+    }
+    if (method === "sleep") {
+      const result = make(node, "think", "Sleep"); result.delay = delayOf(call.arguments[0], root); return result;
+    }
+    if (method === "retry" || method === "background") return make(node, method, method, body(callback(call.arguments[1])));
+    return undefined;
   }
   const outline: OutlineNode[] = [];
   // A node is identified by its place in the tree, not in the text: an edit elsewhere in
@@ -355,7 +423,7 @@ export function editTypeScriptProperty(current: string, expected: string, node: 
   if (!/^[A-Za-z_$][\w$]*$/.test(key)) throw new Error("Invalid property name.");
   const parsedValue = parse(`const value = (${expression});`, "value.ts") as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] };
   if (parsedValue.parseDiagnostics?.length) throw new Error("Enter a valid TypeScript expression.");
-  const { root, syntax } = selected(current, node), call = callOf(syntax);
+  const { root, syntax } = selected(current, node), call = vuCall(syntax, root);
   if (!call || !ts.isPropertyAccessExpression(call.expression)) throw new Error("This node is edited as code.");
   const index = call.expression.name.text === "request" ? 2 : 1, options = call.arguments[index];
   if (!options || !ts.isObjectLiteralExpression(options) || options.properties.some(ts.isSpreadAssignment)) throw new Error("Computed or missing options must be edited as code.");
@@ -426,7 +494,7 @@ function controllerBody(syntax: ts.Node, kind: string): Slot | null {
   const block = (found: ts.Node | undefined): Slot | null => found && ts.isBlock(found) ? { parent: found, list: found.statements, index: found.statements.length, array: false } : null;
   const fn = (found: ts.Node | undefined): Slot | null => found && (ts.isArrowFunction(found) || ts.isFunctionExpression(found) || ts.isFunctionDeclaration(found)) ? block(found.body) : null;
   // The `if` takes steps in its then-block; an `else if` (the Else group) has no block of its own.
-  if (kind === "wsMatch") return block(callback(value(syntax, "handle")));
+  if (isMatchKind(kind)) return block(callback(value(syntax, "handle")));
   if (ts.isIfStatement(syntax)) return kind === "group" ? null : block(syntax.thenStatement);
   const call = callOf(ts.isExportAssignment(syntax) ? syntax.expression : syntax);
   let slot = block(syntax) ?? fn(syntax);
@@ -504,8 +572,8 @@ export function nodeFrom(outline: OutlineNode[], file: string, at: number, kind:
 export function moveTypeScriptStep(current: string, expected: string, source: OutlineNode, target: OutlineNode, placement: "before" | "after" | "inside"): { text: string; at: number } {
   if (current !== expected) throw new Error(STALE);
   if(source.disabled==="child" || target.disabled==="child" || (target.disabled && placement==="inside"))throw new Error("Enable the enclosing step first.");
-  if (source.kind === "wsMatch" ? target.kind !== "wsMatch" || placement === "inside" : target.kind === "wsMatch" && placement !== "inside")
-    throw new Error("WebSocket Match belongs directly under WebSocket Connect.");
+  if (isMatchKind(source.kind) ? target.kind !== source.kind || placement === "inside" : isMatchKind(target.kind) && placement !== "inside")
+    throw new Error("Move a match handler next to another handler of the same protocol.");
   const root = parse(current, "flow.ts"), from = slotOf(root, source);
   const to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
   const item = from.list[from.index], same = from.list === to.list;
@@ -706,7 +774,7 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
 export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside", requestCalls?: string[]): { text: string; at: number; cursor: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
-  if (kind === "wsMatch" && placement === "inside") return addWebSocketMatch(current, target);
+  if (isMatchKind(kind) && placement === "inside") return addMatch(current, target, kind);
   if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
   if (target.path[0] !== "@ts") throw new Error("Select a TypeScript item.");
   const root = parse(current, "flow.ts");
@@ -742,23 +810,30 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const cursor = start + (bodyLine < 0 ? snippet.length : formatted.slice(0, bodyLine + 1).join("\n").length);
   return { text, at: start, cursor, kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
 }
-function addWebSocketMatch(text: string, target: OutlineNode) {
+function addMatch(text: string, target: OutlineNode, kind: MatchKind) {
   const { root, syntax } = selected(text, target);
-  const call = callOf(syntax);
+  const call = vuCall(syntax, root);
   const options = call?.arguments[0];
-  if (target.kind !== "wsConnect" || !options || !ts.isObjectLiteralExpression(options))
-    throw new Error("Add Match to a WebSocket Connect with an options object.");
+  if (matchKindFor(target.kind) !== kind || !options || !ts.isObjectLiteralExpression(options))
+    throw new Error(`Select a matching sampler with an options object to add a ${matchLabels[kind]}.`);
+  if (kind === "udpMatch") {
+    const id = value(options, "socketId");
+    if ((!property(options, "socketId") && !options.properties.some(ts.isSpreadAssignment))
+        || (id && ts.isStringLiteralLike(id) && !id.text.trim()))
+      throw new Error("Set a socket ID on UDP Send before adding a UDP Match.");
+  }
   const entry = [...options.properties].reverse().find(option =>
     ts.isSpreadAssignment(option) || (option.name && (ts.isComputedPropertyName(option.name) || name(option.name) === "on")));
   const handlers = entry && ts.isPropertyAssignment(entry) ? entry.initializer : undefined;
   if (entry && (!handlers || !ts.isArrayLiteralExpression(handlers) || !entry.name || name(entry.name) !== "on"))
-    throw new Error("Edit the computed WebSocket handlers in TypeScript.");
+    throw new Error("Edit the computed match handlers in TypeScript.");
   const array = handlers && ts.isArrayLiteralExpression(handlers) ? handlers : undefined;
   const unit = " ".repeat(indentWidth(text));
   const close = lineIndent(text, options.getStart(root));
   const listIndent = close + unit;
   const indent = listIndent + unit;
-  const handler = `{ match: { exact: "message" }, handle: async (vu, message) => {
+  const pattern = kind === "sseMatch" ? '{ eventName: "message" }' : '{ exact: "message" }';
+  const handler = `{ match: ${pattern}, handle: async (vu, message) => {
 ${indent}${unit}
 ${indent}} }`;
   const end = (array ?? options).end - 1;
@@ -776,10 +851,10 @@ ${close}`;
   const withComma = separator && last ? text.slice(0, last.end) + separator + text.slice(last.end) : text;
   const insertAt = end + separator.length;
   const next = withComma.slice(0, insertAt) + tail + withComma.slice(insertAt);
-  if (invalid(next)) throw new Error("The WebSocket Match would produce invalid TypeScript.");
+  if (invalid(next)) throw new Error(`The ${matchLabels[kind]} would produce invalid TypeScript.`);
   const at = insertAt + tail.indexOf(handler);
   const cursor = at + handler.indexOf("\n") + 1 + indent.length + unit.length;
-  return { text: next, at, cursor, kind: "wsMatch" };
+  return { text: next, at, cursor, kind };
 }
 /** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
 function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {
@@ -954,7 +1029,7 @@ export async function locateTypeScriptCall(text: string, sourcePath: string[]): 
 
 export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string;name?:string} {
   if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
-  const {root,syntax}=selected(text,node),call=callOf(syntax);
+  const {root,syntax}=selected(text,node),call=vuCall(syntax,root);
   if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
   const options=call.arguments[call.expression.name.text==='request'?2:1];
   const key=addition.kind==='assert'?'check':'extract',current=value(options,key);
@@ -1023,7 +1098,7 @@ export function controlFields(text:string,node:OutlineNode):ControlField[]{
     const value=text.slice(from,to);
     return value.includes("\n")?[]:[{name:ts.isIfStatement(syntax)||ts.isWhileStatement(syntax)?"Condition":"Loop header",value,from,to,type:"code"}];
   }
-  const call=callOf(syntax), arg=call?.arguments[0];
+  const call=vuCall(syntax,root), arg=call?.arguments[0];
   if(!arg)return [];
   if (node.kind === "custom" && call) {
     const [, duration, third, fourth] = call.arguments;

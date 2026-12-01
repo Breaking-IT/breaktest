@@ -289,6 +289,9 @@ pub(crate) struct RequestTotals {
 
 type WorkerTotals = std::sync::Arc<std::sync::Mutex<RequestTotals>>;
 
+mod user_samples;
+pub(crate) use user_samples::UserSamples;
+
 /// Live counters, readable from any thread while the run is going.
 #[derive(Default)]
 pub struct Progress {
@@ -299,8 +302,7 @@ pub struct Progress {
     pub browser_errors: AtomicU64,
     pub users: AtomicI64,
     pub max_users: AtomicI64,
-    // A subsecond spike must survive the one-second VU reporting interval.
-    pub(crate) pending_peak: std::sync::Mutex<Option<(std::time::SystemTime, i32, i32, i32)>>,
+    pub(crate) user_samples: Option<std::sync::Mutex<UserSamples>>,
     pub(crate) first_user: std::sync::OnceLock<std::time::Instant>,
     pub(crate) first_user_signal: std::sync::Weak<std::sync::mpsc::Sender<crate::runner::Report>>,
     pub users_started: AtomicU64,
@@ -317,10 +319,7 @@ impl Progress {
                 let instant = std::time::Instant::now();
                 self.increment_users();
                 if let Some(signal) = self.first_user_signal.upgrade() {
-                    let _ = signal.send(crate::runner::Report::FirstUser {
-                        instant,
-                        at: std::time::SystemTime::now(),
-                    });
+                    let _ = signal.send(crate::runner::Report::FirstUser { instant });
                 }
                 first = true;
                 instant
@@ -333,19 +332,27 @@ impl Progress {
     }
 
     fn increment_users(&self) {
-        let active = self.users.fetch_add(1, Ordering::Relaxed) + 1;
-        let started = self.users_started.fetch_add(1, Ordering::Relaxed) + 1;
-        self.max_users.fetch_max(active, Ordering::Relaxed);
-        {
-            let mut peak = self.pending_peak.lock().unwrap_or_else(|e| e.into_inner());
-            if peak.is_none_or(|(_, users, _, _)| active > i64::from(users)) {
-                *peak = Some((
-                    std::time::SystemTime::now(),
-                    active as i32,
-                    started as i32,
-                    self.users_finished.load(Ordering::Relaxed) as i32,
-                ));
-            }
+        self.change_users(1, 1, 0);
+    }
+
+    pub(crate) fn change_users(&self, active_delta: i64, starts: u64, finishes: u64) {
+        let mut timeline = self
+            .user_samples
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
+        let active = self.users.fetch_add(active_delta, Ordering::Relaxed) + active_delta;
+        let started = self.users_started.fetch_add(starts, Ordering::Relaxed) + starts;
+        let finished = self.users_finished.fetch_add(finishes, Ordering::Relaxed) + finishes;
+        if active_delta > 0 {
+            self.max_users.fetch_max(active, Ordering::Relaxed);
+        }
+        if let Some(timeline) = timeline.as_mut() {
+            timeline.changed(
+                std::time::Instant::now(),
+                active as i32,
+                started as i32,
+                finished as i32,
+            );
         }
     }
 }
@@ -634,7 +641,7 @@ impl Recorder {
     ) -> serde_json::Value {
         let ms = match self.precision {
             MetricsPrecision::Milliseconds => bt_sink::rounded_millis(sample.elapsed) as f64,
-            MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
+            MetricsPrecision::Microseconds => crate::http::millis(sample.elapsed),
         };
         let measured_start = sample
             .response_stats

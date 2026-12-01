@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-follow-up"
+description = "Enables the agent_follow_up command without any pre-configured scope."
+commands.allow = ["agent_follow_up"]
+
+[[permission]]
+identifier = "deny-agent-follow-up"
+description = "Denies the agent_follow_up command without any pre-configured scope."
+commands.deny = ["agent_follow_up"]

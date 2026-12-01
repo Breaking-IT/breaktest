@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { streamLabels } from "./stream-steps";
+  import { isMatchKind, matchKindFor, matchLabels, streamLabels } from "./stream-steps";
   // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
   // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
   // rows (outline-nav.ts), Delete removes the element under it.
@@ -12,7 +12,7 @@
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
 
 
-  let { manifestFile, onValidate, onFolder, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
@@ -70,10 +70,12 @@
     });
   }
   const diskEntry = (node: OutlineNode | null | undefined) => node?.path[0] === "@file";
+  /** A file or folder of the Files section, other than the project's configuration. */
+  const renamable = (node: OutlineNode | null) => diskEntry(node) && !!node!.file && node!.file !== manifestFile;
   const removable = (node: OutlineNode | null) => !!node && (diskEntry(node) ? !!node.file && node.file !== manifestFile : node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length))));
   function add(kind: string) {
     if (menu) {
-      if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
+      if (menu.node && (isMatchKind(kind) || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
       onAdd(menu.node, kind, "inside");
     }
     menu = null;
@@ -402,13 +404,13 @@
           {#if shown.length}
             <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { marked=[];anchor=key(node);pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}${node.wrapper ? ' · in code: ' + node.wrapper : ''}`}>
             <span class="icon {lookOf(node)}" aria-hidden="true">{#if node.kind === "think"}
               <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
             {:else if ["customCode", "code"].includes(lookOf(node))}
               <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
             {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[lookOf(node)] ?? "·"}{/if}</span>
-            <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
+            <span class="label">{node.label}</span>{#if node.wrapper}<span class="wrapper">{node.wrapper}</span>{/if}{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "result"}<span class="count">{node.detail}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
           {#if node.kind==="sharedGroup"}<button class="ghost" aria-label={"Add to "+node.label} onclick={()=>onEntity(node.detail as Entity)}>+</button>{/if}
@@ -430,7 +432,9 @@
     {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
     {/if}
+    {#if onNewFile && folderTarget!==null}<button onclick={()=>{onNewFile?.(folderTarget!);menu=null}}>New file…</button>{/if}
     {#if onFolder && folderTarget!==null}<button onclick={()=>{onFolder?.(folderTarget!);menu=null}}>New directory…</button>{/if}
+    {#if onRename && !markedNodes.length && renamable(menu.node)}<button onclick={()=>{if(menu?.node)onRename?.(menu.node);menu=null;}}>Rename…</button>{/if}
     {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
     {#if menu.node?.kind === "profile"}<button disabled={!current} onclick={()=>{if(menu?.node)onCsv(menu.node);menu=null;}}>Add CSV file…</button>{/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
@@ -440,10 +444,11 @@
     {#if markedNodes.length}<button class="danger" disabled={!current && !markedNodes.every(diskEntry)} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current && !diskEntry(menu.node)} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "folder" ? "Delete directory…" : menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
-    {#if menu.node?.kind === "wsConnect" && !menu.node.disabled}
-      <button disabled={!current} onclick={() => add("wsMatch")}>Add WebSocket Match</button>
+    {#if menu.node && !menu.node.disabled}
+      {@const kind = matchKindFor(menu.node.kind)}
+      {#if kind}<button disabled={!current} onclick={() => add(kind)}>Add {matchLabels[kind]}</button>{/if}
     {/if}
-    {#if menu.node?.kind === "wsMatch" && !menu.node.disabled}
+    {#if menu.node && isMatchKind(menu.node.kind) && !menu.node.disabled}
       <button disabled={!current} onclick={() => add("code")}>Add TypeScript code</button>
     {/if}
     {#if canInsert(menu.node)}
@@ -594,6 +599,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* The code around a native call (`→ request · .text()`): yields its room to the label first. */
+  .wrapper { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-family: var(--mono); font-size: 11px; }
 
   .dragging { opacity: .45; }
   .drop-before { box-shadow: inset 0 2px var(--accent); }

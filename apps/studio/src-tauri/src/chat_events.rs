@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(chat.turns[0]["text"], "It was refused.");
         assert_eq!(
             chat.turns[0]["activity"],
-            json!([{"id":"call_1","label":"shell · echo hi","status":"failed"}])
+            json!([{"id":"call_1","label":"shell · echo hi","status":"failed","step":1}])
         );
         assert!(chat.turns[0]["error"].is_null());
     }

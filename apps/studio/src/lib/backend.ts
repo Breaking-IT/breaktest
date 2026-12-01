@@ -12,14 +12,15 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
+import { createIn, renameIn, renamedPath } from "./file-actions.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
-export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them; absent without any or without the engine. */ browser?: BrowserUse };
+export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them (empty lists without any); absent when that is not known: without the engine, or a configuration that did not resolve. */ browser?: BrowserUse };
 /** `bt browser install`'s progress: each line it writes, then how it ended. */
 export type InstallEvent = { type: "line"; line: string } | { type: "done"; ok: boolean; cancelled: boolean; error?: string | null };
 
@@ -39,7 +40,9 @@ export type ResponseStats = {
   dnsMs: number | null; connectionMs: number | null; sslMs: number | null;
   source: string | null; destination: string | null; tlsVersion: string | null;
   reused: boolean; ttfbMs: number; waitMs?: number; overheadMs?: number; priorMs?: number; gapMs?: number; receiveMs: number; totalMs: number;
-  encodedBytes: number; decodedBytes: number | null; compression: string | null;
+  /** The body's bytes on the wire; null for a browser response whose count Chromium does not give
+   *  (HTTP/2 or HTTP/3 with the flow's block patterns on, compressed, no Content-Length). */
+  encodedBytes: number | null; decodedBytes: number | null; compression: string | null;
 };
 
 export type Sample = {
@@ -95,6 +98,9 @@ export type Sample = {
   /** Validation runs, a browser request: Chromium's resource type (`document`, `script`,
    * `stylesheet`, `image`, `font`, `xhr`, `fetch`, …). */
   resourceType?: string | null;
+  /** Validation runs, a browser request the page cancelled after its response arrived
+   * (aborted, or left behind by a navigation): not a failure, but its body may be incomplete. */
+  aborted?: boolean;
   /** Validation runs, a browser request: Chromium's id of it, the request it redirected from
    * and what started it. Kept whole: "Save as HTTP flow" passes them to the converter. */
   requestId?: string | null;
@@ -300,7 +306,9 @@ export interface Backend {
   recordCancel(): Promise<void>;
   /** Converts pasted curl commands into a new project at `out`, laid out as `harImport`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
-  configurationCheck?(plan:string,buffers:Record<string,string>):Promise<{ diagnostics: Diagnostic[]; browser?: BrowserUse }>;
+  /** `diagnostics` absent: the browser preview's stand-in, which evaluates no configuration;
+   *  the interface's own diagnostics stand. `browser` absent: the configuration did not resolve. */
+  configurationCheck?(plan:string,buffers:Record<string,string>):Promise<{ diagnostics?: Diagnostic[]; browser?: BrowserUse }>;
   /** For each `block` or `ignore` pattern of browser settings, why `bt check` rejects it, or null (bt-plan's url_pattern.rs). */
   browserPatternCheck?(patterns: string[]): Promise<(string | null)[]>;
   /** What is installed for browser flows (`bt browser status`); `fresh` asks the engine again instead of reusing an answer of the last seconds. */
@@ -324,6 +332,12 @@ export interface Backend {
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
   deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
+  /** Creates the empty file `name` in `folder` (relative to the project folder `root`, empty
+   * for the project folder) and answers its path relative to `root`. A taken name is refused. */
+  createFile(root: string, folder: string, name: string): Promise<string>;
+  /** Renames the file or folder `from` (relative to `root`) to `name` in its folder and answers
+   * the new path relative to `root`. A taken name, and `manifest` or a folder holding it, are refused. */
+  renameEntry(root: string, from: string, name: string, manifest: string): Promise<string>;
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
@@ -456,6 +470,17 @@ async function tauriBackend(): Promise<Transport> {
       await invoke("delete_file", { path, entry });
       revisions.delete(path);
       if (entry?.directory) for (const file of revisions.keys()) if (file.startsWith(path + "/")) revisions.delete(file);
+    },
+    createFile: (root, folder, name) => invoke("create_project_file", { root, folder, name }),
+    renameEntry: async (root, from, name, manifest) => {
+      const to = await invoke<string>("rename_project_entry", { root, from, name, manifest });
+      // A save to the new path still refuses to write over changes made on disk meanwhile.
+      const source = `${root}/${from}`, target = `${root}/${to}`;
+      for (const [file, text] of [...revisions]) {
+        const moved = renamedPath(file, source, target);
+        if (moved) { revisions.delete(file); revisions.set(moved, text); }
+      }
+      return to;
     },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
@@ -637,7 +662,9 @@ function previewBackend(): Transport {
     return out;
   };
   return {
-    ...(BROWSER_SUPPORT ? { ...mockBrowserSupport(BROWSER_SUPPORT), configurationCheck: async () => ({ diagnostics: [], browser: PREVIEW_BROWSER_USE }) } : {}),
+    // The engine's check as far as the preview knows it: which of its flows drive a browser.
+    configurationCheck: async () => ({ browser: PREVIEW_BROWSER_USE }),
+    ...(BROWSER_SUPPORT ? mockBrowserSupport(BROWSER_SUPPORT) : {}),
     // A stand-in for the engine's pattern check: it knows only the malformed cases of the table
     // that bt-plan's url_pattern.rs is tested with.
     browserPatternCheck: async (patterns) => patterns.map((pattern) => {
@@ -747,6 +774,8 @@ function previewBackend(): Transport {
         for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file);
       } else files.delete(path);
     },
+    createFile: async (root, folder, name) => createIn(files, root, folder, name),
+    renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false) => {

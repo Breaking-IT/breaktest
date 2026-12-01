@@ -66,6 +66,10 @@ export type ValidationState = {
   options: ValidationOptions;
   flows: {value:string;label:string}[];
   target: string;
+  /** The target may drive a browser (validationBrowser in browser-support.ts): a browser flow
+   * is among what it runs, or that is not known. Without, the browser options are not shown
+   * and a validation runs without them (runOptions). */
+  browser: boolean;
   planName: string;
   planPath: string | null;
   /** Something else keeps the engine busy (a load run): a validation cannot start. */
@@ -105,7 +109,7 @@ export type Action =
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
   | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; console?: BrowserConsoleEvent[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
-  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
+  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "browser" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 export const MAX_DIAGNOSTICS = 100;
@@ -118,7 +122,7 @@ export const MAX_INPUTS = 20000;
 export const MAX_FRAMES = 20000;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
-  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false };
+  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -345,6 +349,7 @@ export function lightSample(sample: Sample): LightSample {
   if (isStream(sample)) row.stream = true;
   // The size column: bytes received, and the decoded body for its tooltip.
   row.received = sample.received;
+  if (sample.aborted) row.aborted = true;
   if (sample.screenshot) row.shot = true;
   // Counts per pattern of what was blocked or ignored: small, and the heading shows them.
   if (sample.filtered?.length) row.filtered = sample.filtered;
@@ -833,6 +838,12 @@ export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-val
 export function readOptions(store: Store): ValidationOptions {
   const size = parseViewport(store.getItem(OPTION_KEYS.viewport) ?? "");
   return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "" };
+}
+/** The options a validation runs with: those chosen, or, when no flow it runs drives a browser,
+ * none of the browser ones (no `--headed`, no `--viewport`). What is chosen stays for the next
+ * validation of a browser flow. */
+export function runOptions(options: ValidationOptions, browser: boolean): ValidationOptions {
+  return browser ? options : { ...options, headed: false, viewport: "" };
 }
 /** The `--viewport` of a validation with these options, or null for the flows' own page size. */
 export function viewportArgument(options: ValidationOptions): string | null {

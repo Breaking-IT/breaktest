@@ -1779,14 +1779,14 @@ fn udp_timeout_close_reuse_and_empty_datagrams() {
     });
     let code = r#"
         const endpoint = {host:"127.0.0.1", port:PORT, socketId:"one"};
-        await vu.udpSend({...endpoint, payload:"silent", waitForResponse:false});
-        const idle = await vu.udpReceive({socketId:"one", timeout:"5ms"});
+        await vu.udpSend({...endpoint, name:"Silent send", report:"never", payload:"silent", waitForResponse:false});
+        const idle = await vu.udpReceive({name:"Idle", report:"onError", socketId:"one", timeout:"5ms"});
         if (!idle.ok || idle.status !== 204) throw Error("optional timeout");
         const conflict = await vu.udpSend({...endpoint, port:PORT === 1 ? 2 : 1, payload:"bad", name:"Conflict", closeSocket:true});
         if (conflict.ok) throw Error("changed destination");
-        const oversized = await vu.udpSend({socketId:"one", payload:new Uint8Array(65508), name:"Oversized"});
+        const oversized = await vu.udpSend({socketId:"one", payload:new Uint8Array(65508), name:"Oversized", report:"never"});
         if (oversized.ok) throw Error("oversized payload");
-        const required = await vu.udpReceive({socketId:"one", name:"Required", failOnTimeout:true, timeout:"5ms", closeSocket:true});
+        const required = await vu.udpReceive({socketId:"one", name:"Required", report:"onError", failOnTimeout:true, timeout:"5ms", closeSocket:true});
         if (required.ok || required.status !== 408) throw Error("required timeout");
         const closed = await vu.udpReceive({socketId:"one", name:"Closed"});
         if (closed.ok) throw Error("closed socket survived");
@@ -1795,8 +1795,11 @@ fn udp_timeout_close_reuse_and_empty_datagrams() {
     "#.replace("PORT", &port.to_string());
     let s = run(&js(&code));
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
-    assert_eq!(s.errors(), 4, "{:?}", reasons(&s));
-    for name in ["Conflict", "Oversized", "Required", "Closed"] {
+    assert_eq!(s.errors(), 3, "{:?}", reasons(&s));
+    for name in ["Silent send", "Idle", "Oversized"] {
+        assert!(!s.entries.contains_key(&(Kind::Request, name.into())));
+    }
+    for name in ["Conflict", "Required", "Closed"] {
         assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
     }
     echo.join().unwrap();
@@ -2542,5 +2545,61 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
     assert_eq!(
         summary.entries[&(Kind::Custom, "Feed / other".into())].count,
         6 * 41 - 32
+    );
+}
+
+#[test]
+fn udp_handlers_receive_unsolicited_datagrams_in_order_without_samples() {
+    use std::{net::UdpSocket, time::Duration};
+
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let port = server.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let mut buf = [0; 64];
+        let (n, client) = server.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"open");
+        for packet in [b"noise".as_slice(), b"push:1", b"push:2", &[0xff, 0x11]] {
+            server.send_to(packet, client).unwrap();
+        }
+        let mut acknowledgements = Vec::new();
+        for _ in 0..3 {
+            let n = server.recv(&mut buf).unwrap();
+            acknowledgements.push(buf[..n].to_vec());
+        }
+        assert!(acknowledgements.contains(&vec![0xff, 0x11]));
+        let ordered: Vec<_> = acknowledgements
+            .iter()
+            .filter(|v| v.starts_with(b"ack"))
+            .collect();
+        assert_eq!(ordered, [b"ack:push:1", b"ack:push:2"]);
+        server.send_to(b"done", client).unwrap();
+    });
+    let code = r#"
+        const options = { socketId:"bus", report:"never", waitForResponse:false };
+        const opened = await vu.udpSend({...options, host:"127.0.0.1", port:PORT, payload:"open", on:[
+            { match:{regex:"^push:"}, handle:async (child, msg) => {
+                await child.udpSend({...options, payload:"ack:"+msg.text()});
+            }},
+            { match:new Uint8Array([0xff]), handle:async (child, msg) => {
+                await child.udpSend({...options, payload:msg.bytes()});
+            }}
+        ]});
+        if (!opened.ok) throw Error("opening UDP socket failed");
+        const explicit = await vu.udpReceive({socketId:"bus", report:"never", match:"push:1", timeout:"2s"});
+        if (explicit.text() !== "push:1") throw Error("handler consumed the explicit receive");
+        const done = await vu.udpReceive({socketId:"bus", report:"never", match:"done", timeout:"2s", closeSocket:true});
+        if (done.text() !== "done") throw Error("missing callback acknowledgements");
+    "#.replace("PORT", &port.to_string());
+    let summary = run(&js(&code));
+    peer.join().unwrap();
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 0);
+    assert!(
+        summary.entries.is_empty(),
+        "unexpected handler samples: {:?}",
+        reasons(&summary)
     );
 }

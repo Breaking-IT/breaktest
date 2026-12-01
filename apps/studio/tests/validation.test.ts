@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -930,4 +930,18 @@ test('response difference reaches detached rows without sending their response t
   assert.equal(row.responseBody, undefined);
   applyAction(state, {type:'responseDiff', run:state.run-1, values:[[0, 100]]});
   assert.equal((state.samples[0] as Sample).responseDiff, 25);
+});
+
+test('a validation without a browser flow runs without the browser options, which stay chosen for the next one', () => {
+  const chosen = { onError: 'stop' as const, thinkTime: true, headed: true, viewport: '1280x720' };
+  assert.deepEqual(runOptions(chosen, true), chosen, 'a browser flow gets them as chosen');
+  const plain = runOptions(chosen, false);
+  assert.deepEqual(plain, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
+  assert.equal(viewportArgument(plain), null, 'no --viewport');
+  assert.deepEqual(chosen, { onError: 'stop', thinkTime: true, headed: true, viewport: '1280x720' }, 'the choice itself is kept');
+  // The view learns whether its target drives a browser from the main window, as other fields.
+  const state = emptyValidation();
+  assert.equal(state.browser, true, 'shown until known');
+  applyAction(state, { type: 'patch', fields: { browser: false } });
+  assert.equal(state.browser, false);
 });

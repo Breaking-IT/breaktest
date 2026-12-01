@@ -384,11 +384,11 @@ const flowTrack = (c, promise) => {
 const retryId = c => c.attempt ? c.attempt.id : -1;
 globalThis.__flowRawJSON = JSON.isRawJSON || (()=>false);
 globalThis.__flowBooleanValue = Function.prototype.call.bind(Boolean.prototype.valueOf);
-function wsPattern(value) {
+function socketPattern(value) {
     if (typeof value === "string") return {contains:value};
     if (value instanceof Uint8Array) return {binary:Array.from(value)};
     if (value && (typeof value.exact === "string" || typeof value.regex === "string")) return value;
-    throw new TypeError("WebSocket match expects text, Uint8Array, {exact} or {regex}");
+    throw new TypeError("Socket match expects text, Uint8Array, {exact} or {regex}");
 }
 function sseOperation(vu, action, {body, ...options}) {
     const c = flowScope(vu);
@@ -397,24 +397,34 @@ function sseOperation(vu, action, {body, ...options}) {
 function wsOperation(vu,action,{payload,match,...options},bodyUse) {
     const c=flowScope(vu);
     if (action==="send" && payload===undefined) throw new TypeError("wsSend requires a payload");
-    if (match!==undefined) options.match=wsPattern(match);
+    if (match!==undefined) options.match=socketPattern(match);
     return flowTrack(c,__ws(JSON.stringify({...options,action}),payload,c.tx,retryId(c),bodyUse==="metadata",bodyUse==="readOnce"));
 }
-let nextWebSocketGeneration = 0;
-async function connectWithWebSocketHandlers(vu, options, handlers) {
-    if (!Array.isArray(handlers) || handlers.some(handler => typeof handler?.handle !== "function"))
-        throw new TypeError("WebSocket on expects an array of match handlers");
-    const generation = ++nextWebSocketGeneration;
-    const result = await wsOperation(vu, "connect", {
-        ...options, generation, handlers: handlers.map(handler => wsPattern(handler.match)),
+function udpSendOperation(vu, {payload, match, ...options}, bodyUse) {
+    const c = flowScope(vu);
+    if (payload === undefined) throw new TypeError("udpSend requires a payload");
+    // JSON turns NaN into null, which reads as "not given". Keep such a value visible so
+    // the sample fails with it.
+    if (options.port !== undefined && !Number.isFinite(options.port)) options.port = String(options.port);
+    if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
+    if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
+    return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
+}
+let nextSocketGeneration = 0;
+async function withSocketHandlers(vu, protocol, options, handlers, open) {
+    if (!Array.isArray(handlers) || handlers.some(handler => typeof handler?.handle !== "function" || handler.match === undefined))
+        throw new TypeError(protocol + " on expects an array of match handlers");
+    const generation = ++nextSocketGeneration;
+    const result = await open({
+        ...options, generation, handlers: handlers.map(({match}) => protocol === "SSE" ? match : socketPattern(match)),
     });
-    // A reused connection (200, no handshake) keeps the handlers it connected with.
-    if (!result.ok || result.status !== 101) return result;
+    // A reused WebSocket returns 200. The transports also check the generation on every wait.
+    if (!result.ok || (protocol === "WebSocket" && result.status !== 101)) return result;
     const scope = flowScope(vu);
     const background = JSON.stringify({onIterationEnd:"keep", onTestEnd:"cancel"});
     const starts = handlers.map(({handle}, index) => __background(background, async child => {
         while (true) {
-            const message = await __wsMatch(options.socketId, generation, index);
+            const message = await __socketMatch(options.socketId, generation, index, protocol);
             if (!message) return;
             await handle(child, message);
         }
@@ -487,31 +497,34 @@ const FlowVu = freeze({
         }
         __sample(name, responseTimeMs, timestamp instanceof Date ? timestamp.getTime() : timestamp, c.tx, retryId(c), fields, successful);
     },
-    sseConnect(options) { return sseOperation(this, "connect", options); },
+    sseConnect(options) {
+        if (options.on === undefined) return sseOperation(this, "connect", options);
+        const {on, ...connection} = options;
+        return flowTrack(flowScope(this), withSocketHandlers(this, "SSE", connection, on,
+            registered => sseOperation(this, "connect", registered)));
+    },
     sseReceive(options) { return sseOperation(this, "receive", options); },
     sseClose(options) { return sseOperation(this, "close", options); },
     wsConnect({on, ...options}) {
         if (on === undefined) return wsOperation(this, "connect", options);
-        return flowTrack(flowScope(this), connectWithWebSocketHandlers(this, options, on));
+        return flowTrack(flowScope(this), withSocketHandlers(this, "WebSocket", options, on,
+            registered => wsOperation(this, "connect", registered)));
     },
     wsSend(options,bodyUse) {return wsOperation(this,"send",options,bodyUse);},
     wsReceive(options,bodyUse) {return wsOperation(this,"receive",options,bodyUse);},
     wsClose(options) {return wsOperation(this,"close",options);},
-    udpSend({payload, match, ...options}, bodyUse) {
-        const c = flowScope(this);
-        if (payload === undefined) throw new TypeError("udpSend requires a payload");
-        // JSON turns NaN into null, which reads as "not given". Keep such a value visible so
-        // the sample fails with it.
-        if (options.port !== undefined && !Number.isFinite(options.port)) options.port = String(options.port);
-        if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
-        if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
-        return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
+    udpSend(options, bodyUse) {
+        if (options.on === undefined) return udpSendOperation(this, options, bodyUse);
+        if (!options.socketId || options.closeSocket) throw new TypeError("UDP Match requires a named socket that stays open");
+        const {on, ...send} = options;
+        return flowTrack(flowScope(this), withSocketHandlers(this, "UDP", send, on,
+            registered => udpSendOperation(this, registered, bodyUse)));
     },
-    udpReceive({socketId, match, name, timeout, failOnTimeout, closeSocket, response}, bodyUse) {
+    udpReceive({socketId, match, name, timeout, failOnTimeout, closeSocket, response, report}, bodyUse) {
         const c = flowScope(this);
         if (!socketId) throw new TypeError("udpReceive requires a socketId");
         if (bodyUse === "metadata" && response === undefined) response = "discard";
-        return flowTrack(c, __udp(JSON.stringify({socketId, name, timeout, failOnTimeout, closeSocket, response}),
+        return flowTrack(c, __udp(JSON.stringify({socketId, name, timeout, failOnTimeout, closeSocket, response, report}),
             undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
@@ -778,14 +791,31 @@ globalThis.__flowResponse = (id,vu) => freeze(responseHandle(Object.create(FlowR
 globalThis.__flowAfter = (callback, response, failures, vu) => {
     const previous = flowContextGet();
     flowContextSet({vu,root:vu.__scope,hook:true});
-    let active = true;
-    const sample = freeze({fail(message) {
-        if (!active) throw __flowError("ScopeClosedError: sample is finalized");
-        if (failures.length < 64) failures.push(text(message).slice(0,4096));
-    }});
+    let active = true, set;
+    const open = () => { if (!active) throw __flowError("ScopeClosedError: sample is finalized"); };
+    // Milliseconds: finite, 0 or more, and small enough to be a Rust Duration.
+    const ms = (value, what) => {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER)
+            throw new TypeError(`${what} takes a number of milliseconds, 0 or more; got ${text(value)}`);
+        return value;
+    };
+    const sample = freeze({
+        fail(message) {
+            open();
+            if (failures.length < 64) failures.push(text(message).slice(0,4096));
+        },
+        setDuration(value) { open(); (set ||= {}).duration = ms(value, "setDuration"); },
+        setLatency(value) { open(); (set ||= {}).latency = ms(value, "setLatency"); },
+        setStatus(value) {
+            open();
+            if (!Number.isInteger(value) || value < 100 || value > 599) throw new TypeError(`setStatus takes a status code from 100 to 599; got ${text(value)}`);
+            (set ||= {}).status = value;
+        },
+    });
     try {
         const result = callback(response, sample);
         if (result && typeof result.then === "function") throw new Error("after returned a promise/thenable");
     } catch(e) { failures.push("after-script error: " + text(e)); }
     finally { active = false; flowContextSet(previous); }
+    return set;
 };

@@ -114,8 +114,15 @@ sample is emitted at most once. No writer sees a provisional success that is rev
 - Run after exactly once with a usable response, even if native checks fail; skip it on a
   transport failure with no usable response. Partial bodies from failed transfers are not
   usable response handles in the initial API.
-- `sample.fail` appends bounded diagnostics and does not throw. It cannot edit status, timing,
-  body or prior failures. Hook exceptions append an `after-script error` diagnostic to the
+- `sample.fail` appends bounded diagnostics and does not throw. It cannot edit body or prior
+  failures. `sample.setDuration(ms)`, `setLatency(ms)` and `setStatus(code)` replace the
+  times and status the sample is recorded with (JMeter's `SampleResult.setElapsed`,
+  `setLatency`, `setResponseCode`); an invalid value throws, which the hook's catch turns into
+  an `after-script error`. The checks ran before `after` on the measured values, so a status
+  set does not change the verdict. The recorded sample, the `sumSamples` transaction sum, the
+  validation event, the results store and the thresholds use the values set; the event's
+  `responseStats.measured` keeps the replaced ones. Latency is capped at the response time.
+  Wall-clock transactions are unaffected. Only HTTP requests take `after`. Hook exceptions append an `after-script error` diagnostic to the
   same sample; invalid JSON access therefore fails that request, not a separate script sample.
 - Async callbacks are forbidden. API types use return `undefined`, not `void`, because TS
   otherwise accepts async functions where a void callback is expected. Runtime checks remain

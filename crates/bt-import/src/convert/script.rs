@@ -80,7 +80,12 @@ impl Converter<'_> {
             .rsplit_once('.')
             .map(|(stem, _)| stem.trim_end_matches(".jmeter").to_owned())
             .unwrap_or_default();
-        self.record(element, Outcome::Review(format!("the script is not translated: the original is in {}, and a TODO(bt import) comment marks where it ran", self.report.scripts[index].file)));
+        let setters = if super::sample_script::sets_sample(source) {
+            "; it sets the sample's times or status, which `sample.setDuration`, `setLatency` and `setStatus` do in `after`"
+        } else {
+            ""
+        };
+        self.record(element, Outcome::Review(format!("the script is not translated: the original is in {}, and a TODO(bt import) comment marks where it ran{setters}", self.report.scripts[index].file)));
         Some(json!({ "file": format!("{file}.js") }))
     }
 
@@ -88,6 +93,27 @@ impl Converter<'_> {
     pub(super) fn hook(&mut self, element: &Element) -> Option<Value> {
         self.script_file(element)
             .map(|script| json!({ "script": script }))
+    }
+
+    /// A post-processor script as an `after` hook: written in TypeScript when all it does is
+    /// set its sample's times or status (see `sample_script`), otherwise as `hook`.
+    pub(super) fn after_hook(&mut self, element: &Element) -> Option<Value> {
+        let source = element.text("script").replace("\r\n", "\n");
+        let Some(code) = super::sample_script::translate(source.trim()) else {
+            return self.hook(element);
+        };
+        let language = if element.class.starts_with("BeanShell") {
+            "beanshell"
+        } else {
+            element.given("scriptLanguage").unwrap_or("groovy").trim()
+        };
+        self.record(element, Outcome::Converted);
+        let inline = format!(
+            "// The {} \"{}\" ({language}), translated by the import.\n{code}",
+            element.class,
+            element.name.replace(['\n', '\r'], " ")
+        );
+        Some(json!({ "script": { "inline": inline } }))
     }
 
     /// A JSR223 sampler reports its own timed sample, including placeholder failures.

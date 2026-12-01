@@ -127,7 +127,17 @@ fn the_server_gives_the_diagnostics_of_the_check_itself_edit_after_edit() {
     for (edit, buffers) in &edits {
         let (count, expected) = in_process(&plan, buffers);
         let reply = server.ask(&plan, buffers, false);
-        assert_eq!(reply, format!(r#"{{"diagnostics":{expected}}}"#), "{edit}");
+        // The diagnostics as the check wrote them; and, where the configuration resolved, that
+        // none of its flows drives a browser.
+        let browser = r#","browser":{"flows":[],"tests":[]}"#;
+        let bare = reply
+            .strip_suffix(&format!("{browser}}}"))
+            .map(|r| format!("{r}}}"));
+        assert_eq!(
+            bare.as_deref().unwrap_or(&reply),
+            format!(r#"{{"diagnostics":{expected}}}"#),
+            "{edit}"
+        );
         if *edit != "saved" && !edit.starts_with("saved ") {
             // Each edit shows a problem of its own; the saved project only its orphaned
             // recording.
@@ -164,7 +174,10 @@ fn the_server_gives_the_diagnostics_of_the_check_itself_edit_after_edit() {
     );
     assert_eq!(
         server.ask(&plan, &[], false),
-        format!(r#"{{"diagnostics":{}}}"#, in_process(&plan, &[]).1)
+        format!(
+            r#"{{"diagnostics":{},"browser":{{"flows":[],"tests":[]}}}}"#,
+            in_process(&plan, &[]).1
+        )
     );
 
     // Studio ending closes the server's input, which ends it.
@@ -172,34 +185,73 @@ fn the_server_gives_the_diagnostics_of_the_check_itself_edit_after_edit() {
     assert!(server.child.wait().unwrap().success());
 }
 
+/// Which flows drive a browser, as Studio reads it from the check: a flow that calls `vu.page()`
+/// itself, one that does through a helper module, and one that runs a step of another flow
+/// (imported from that flow's module, as an imported script's call of another flow is). An
+/// HTTP flow is none of them, also when the profile has browser settings.
 #[test]
 fn a_check_says_which_flows_and_tests_drive_a_browser() {
     let dir = TestDir::new("cli-check-server-browser");
     let (plan, _) = project(&dir);
-    let shop = dir.join("flows/shop.ts");
-    std::fs::write(
-        &shop,
-        "import { flow } from 'breaktest';\nexport default flow({ name: 'Shop' }, async (vu) => {\n  const page = await vu.page();\n  await page.goto('/');\n});\n",
-    )
-    .unwrap();
+    std::fs::create_dir_all(dir.join("steps")).unwrap();
+    for (file, text) in [
+        (
+            "flows/shop.ts",
+            "import { flow, type VU } from 'breaktest';\nexport async function openShop(vu: VU) {\n  const page = await vu.page();\n  await page.goto('/');\n}\nexport default flow({ name: 'Shop' }, async (vu) => {\n  await openShop(vu);\n});\n",
+        ),
+        (
+            "steps/browser.ts",
+            "import type { VU } from 'breaktest';\nexport async function signIn(vu: VU) {\n  const page = await vu.page();\n  await page.goto('/login');\n}\n",
+        ),
+        (
+            "flows/helped.ts",
+            "import { flow } from 'breaktest';\nimport { signIn } from '../steps/browser';\nexport default flow({ name: 'Helped' }, async (vu) => {\n  await signIn(vu);\n});\n",
+        ),
+        (
+            "flows/chained.ts",
+            "import { flow } from 'breaktest';\nimport { openShop } from './shop';\nexport default flow({ name: 'Chained' }, async (vu) => {\n  await vu.get('/api');\n  await openShop(vu);\n});\n",
+        ),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
     let config = config("local")
         .replace(
             "import browse from './flows/browse';",
-            "import browse from './flows/browse';\nimport shop from './flows/shop';",
+            "import browse from './flows/browse';\nimport shop from './flows/shop';\nimport helped from './flows/helped';\nimport chained from './flows/chained';",
+        )
+        .replace(
+            "http: { baseUrl: 'http://localhost:1' }",
+            "http: { baseUrl: 'http://localhost:1' }, browser: { viewport: { width: 1280, height: 720 } }",
         )
         .replace(
             "flows: [{ flow: browse, loops: 1 }]",
-            "flows: [{ flow: browse, loops: 1 }, { flow: shop, loops: 1 }]",
+            "flows: [{ flow: browse, loops: 1 }, { flow: shop, loops: 1 }, { flow: helped, loops: 1 }, { flow: chained, loops: 1 }]",
         );
     let mut server = Server::start();
     let reply: Reply<serde_json::Value> =
         serde_json::from_str(&server.ask(&plan, &[(&plan, &config)], false)).unwrap();
-    let browser = reply.browser.expect("browser use");
-    assert_eq!(browser.flows, ["flows/shop.ts#default"]);
+    let mut browser = reply.browser.expect("browser use");
+    browser.flows.sort();
+    assert_eq!(
+        browser.flows,
+        [
+            "flows/chained.ts#default",
+            "flows/helped.ts#default",
+            "flows/shop.ts#default"
+        ]
+    );
     assert_eq!(browser.tests, ["smoke"]);
-    // Without a browser flow there is none to report.
+    // Without a browser flow the lists are empty: Studio knows no flow needs a browser.
     let reply: Reply<serde_json::Value> =
         serde_json::from_str(&server.ask(&plan, &[], false)).unwrap();
+    let browser = reply
+        .browser
+        .expect("browser use of a configuration that resolved");
+    assert!(browser.flows.is_empty() && browser.tests.is_empty());
+    // A configuration that does not resolve says nothing: which flows drive one is not known.
+    let broken = config.replace("{ flow: chained, loops: 1 }", "{ flow: nowhere, loops: 1 }");
+    let reply: Reply<serde_json::Value> =
+        serde_json::from_str(&server.ask(&plan, &[(&plan, &broken)], false)).unwrap();
     assert!(reply.browser.is_none());
 }
 

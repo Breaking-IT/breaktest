@@ -123,6 +123,15 @@ impl Drop for CanceledFlowRequest<'_, '_> {
     }
 }
 
+/// What a flow's part of a request (its values, its `after`) gives back.
+#[derive(Default)]
+pub(crate) struct Hooked {
+    /// How long `after` ran, when it did.
+    pub after: Option<Duration>,
+    /// The times and status `after` set on the sample.
+    pub set: crate::http::SampleOverride,
+}
+
 /// One HTTP operation, including the final request after any redirects.
 struct Exchange {
     prepared: Option<Prepared>,
@@ -301,9 +310,7 @@ impl<'p> User<'p> {
         tx: Option<&Tx>,
         has_after: bool,
         keep_for_script: bool,
-        mut hook: Option<
-            &mut dyn FnMut(&Response, &Prepared, &mut Vec<String>) -> Option<Duration>,
-        >,
+        mut hook: Option<&mut dyn FnMut(&Response, &Prepared, &mut Vec<String>) -> Hooked>,
     ) -> Result<(), Abort> {
         let flow_request = hook.is_some();
         let main_name = self.render(&request.name);
@@ -423,6 +430,7 @@ impl<'p> User<'p> {
         let elapsed = exchange.elapsed;
         let prepared = exchange.prepared.as_ref();
         let wall_elapsed = started.elapsed().saturating_sub(exchange.excluded);
+        let mut overridden = None;
         let error = match &mut exchange.outcome {
             Ok(response) => {
                 if let Some(stats) = response.stats.as_mut() {
@@ -437,12 +445,12 @@ impl<'p> User<'p> {
                     self.evaluate(request, response, elapsed, prepared)
                 };
                 if let Some(hook) = hook.as_mut() {
-                    let duration = hook(
+                    let Hooked { after, set } = hook(
                         response,
                         prepared.expect("successful send has a prepared request"),
                         &mut problems,
                     );
-                    if let Some(duration) = duration {
+                    if let Some(duration) = after {
                         let stats =
                             response
                                 .stats
@@ -452,11 +460,20 @@ impl<'p> User<'p> {
                                 });
                         stats.after_duration_ms = Some(duration.as_secs_f64() * 1000.0);
                     }
+                    // What `after` set is what is recorded: the sample, its transaction's
+                    // sum, the validation event, the results store and the thresholds.
+                    set.apply(response);
+                    if set.duration_ms.is_some() {
+                        overridden = Some(response.elapsed);
+                    }
                 }
                 (!problems.is_empty()).then(|| problems.join("\n       "))
             }
             Err(message) => Some(message.clone()),
         };
+        if let Some(elapsed) = overridden {
+            exchange.elapsed = elapsed;
+        }
         let ok = error.is_none();
         self.record_http(
             request,

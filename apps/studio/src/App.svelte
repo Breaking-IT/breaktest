@@ -10,13 +10,15 @@
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
+  import { nameError, renamedPath } from "./lib/file-actions";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newSingleFileProject } from "./lib/new-project";
   import { starterLeftovers } from "./lib/starter-leftovers";
+  import { isMatchKind, matchLabels } from "./lib/stream-steps";
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
-  import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
+  import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
@@ -58,7 +60,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -507,7 +509,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -976,7 +978,7 @@
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot: it has this run's number at once.
     await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
-    const { headed, thinkTime, viewport, onError } = run.options;
+    const { headed, thinkTime, viewport, onError } = runOptions(run.options, validationBrowser(checked.browser, run.target));
     return { started: true, run: validation.run, flow: run.target.startsWith("all-") ? null : run.target, parallel: run.target === "all-parallel", options: { headed, thinkTime, viewport: viewport || null, onError } };
   }
   /** Saves a browser flow of the validation shown as an HTTP flow, as the import wizard does
@@ -1297,6 +1299,63 @@
       await invoke("add_project_entry",{root:base,folder:newFolderParent,name:newFolderName.trim(),source:null});
       await refreshFiles(); newFolderParent=null;
     } catch(e) {folderError=String(e);}
+  }
+  /** The explorer's New file and Rename dialog: a new file in `folder`, or a new name for `node`. */
+  let fileDialog = $state<{ mode: "new"; folder: string; name: string; error: string; busy: boolean } | { mode: "rename"; node: OutlineNode; name: string; error: string; busy: boolean } | null>(null);
+  function selectStem(input: HTMLInputElement) {
+    // The name without its extension is selected, as in a file manager.
+    const dot = input.value.lastIndexOf(".");
+    input.focus();
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+  }
+  async function submitFileDialog() {
+    const dialog = fileDialog;
+    if (!dialog || !api || !plan || dialog.busy) return;
+    const problem = nameError(dialog.name);
+    if (problem) { dialog.error = problem; return; }
+    dialog.busy = true;
+    dialog.error = "";
+    try {
+      if (dialog.mode === "new") {
+        const file = await api.createFile(base, dialog.folder, dialog.name.trim());
+        if (fileDialog === dialog) fileDialog = null;
+        searchDisk.clear();
+        await openProjectFile(file);
+        clearTimeout(checkTimer); await recheck();
+        message = "Created " + file;
+      } else {
+        await queued(() => renameEntry(dialog.node, dialog.name.trim()));
+        if (fileDialog === dialog) fileDialog = null;
+      }
+    } catch (error) { dialog.error = errorText(error); }
+    finally { dialog.busy = false; }
+  }
+  /** Renames a file or folder of the project. Files open in the editor, unsaved edits and all,
+   * follow it to the new name; the explorer and the check are refreshed. */
+  async function renameEntry(node: OutlineNode, name: string) {
+    if (!api || !plan || !node.file) return;
+    const project = plan, root = base, from = node.file;
+    // A selection or file switch on its way would land on the old name.
+    ++selectSeq;
+    ++switchSeq;
+    const to = await api.renameEntry(root, from, name, project);
+    if (plan !== project || to === from) return;
+    const fromAbs = absOf(from), toAbs = absOf(to);
+    if (path) path = renamedPath(path, fromAbs, toAbs) ?? path;
+    activeFile = renamedPath(activeFile, from, to) ?? activeFile;
+    for (const [file, entry] of Object.entries(others)) {
+      const moved = renamedPath(file, fromAbs, toAbs);
+      if (moved) { delete others[file]; others[moved] = entry; }
+    }
+    for (const edit of [...explorerEdits, ...explorerRedos]) edit.file = renamedPath(edit.file, from, to) ?? edit.file;
+    const movedSelection = selected?.file != null && selected.path[0] === "@file" ? renamedPath(selected.file, from, to) : null;
+    if (movedSelection) selected = { ...selected!, file: movedSelection, label: movedSelection.split("/").pop()! };
+    outlineSelected = null;
+    searchDisk.clear();
+    await refreshFiles();
+    clearTimeout(checkTimer);
+    await recheck();
+    message = `Renamed ${from} to ${to}`;
   }
   let entityName = $state("");
   async function projectSources() {
@@ -1793,7 +1852,8 @@
       return `${message}: the project has errors (plan_check lists them)`;
     }
     const target = chat?.target ?? validationTarget;
-    const options = chat?.options ?? validation.options;
+    // A validation without a browser flow runs without the browser options chosen for those.
+    const options = validate ? runOptions(chat?.options ?? validation.options, validationBrowser(checked.browser, target)) : chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
       starting = true;
       if (chat) {
@@ -1954,9 +2014,9 @@
     return queued(async () => {
       try {
         await editIn(target.file ?? "", target);
-        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && kind !== "wsMatch" && !tsContainer(target) ? "after" : placement);
+        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && !isMatchKind(kind) && !tsContainer(target) ? "after" : placement);
         await showStep(added,target,added.kind);
-        message = `Added ${kind === "wsMatch" ? "WebSocket Match" : kind === "think" ? "pause" : kind}`;
+        message = `Added ${isMatchKind(kind) ? matchLabels[kind] : kind === "think" ? "pause" : kind}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }
@@ -2133,7 +2193,10 @@
     if (targets.some(n => absOf(n.file!) === project)) throw new Error("The open project manifest cannot be deleted.");
     const paths = targets.map(n => n.file + (n.kind === "folder" ? "/" : ""));
     const prompt = paths.length === 1 ? "Delete " + paths[0] + "?" : "Delete these " + paths.length + " entries?\n" + paths.join("\n");
-    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + "\nThis cannot be undone.") || plan !== project) return;
+    // Files open in the editor close with them: their unsaved edits are lost too.
+    const open = [...Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file]) => file), ...(path && text !== savedText ? [path] : [])];
+    const unsaved = open.flatMap(file => { const relative = fileOf(file); return relative && targets.some(n => renamedPath(relative, n.file!, n.file!) !== null) ? [relative] : []; });
+    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + (unsaved.length ? "\nUnsaved changes to " + unsaved.join(", ") + " will be lost." : "") + "\nThis cannot be undone.") || plan !== project) return;
     const removed: string[] = [];
     try {
       ++selectSeq;
@@ -2855,7 +2918,7 @@
   {:else}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -2967,6 +3030,18 @@
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
 </fieldset>{/if}
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
+  </dialog>
+{/if}
+{#if fileDialog}
+  <dialog class="preferences" use:openDialog oncancel={()=>fileDialog=null}>
+    <h2>{fileDialog.mode === "new" ? "New file" : "Rename " + (fileDialog.node.kind === "folder" ? "directory" : "file")}</h2>
+    <form onsubmit={e=>{e.preventDefault();void submitFileDialog();}}>
+      <p class="dim">{fileDialog.mode === "new" ? "In " + (fileDialog.folder || "the project folder") : fileDialog.node.file}</p>
+      <label>Name <input required bind:value={fileDialog.name} use:selectStem oninput={()=>{if(fileDialog)fileDialog.error="";}}/></label>
+      {#if fileDialog.mode === "rename"}<p class="dim">Imports of it are not updated: the check shows where they point.</p>{/if}
+      {#if fileDialog.error}<p role="alert">{fileDialog.error}</p>{/if}
+      <div class="actions"><button type="button" onclick={()=>fileDialog=null}>Cancel</button><button class="primary" disabled={fileDialog.busy}>{fileDialog.mode === "new" ? "Create" : "Rename"}</button></div>
+    </form>
   </dialog>
 {/if}
 {#if newFolderParent!==null}

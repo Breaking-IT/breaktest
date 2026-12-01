@@ -45,7 +45,8 @@ struct Server {
 }
 
 /// A check's reply as the interface gets it: the diagnostics as the engine wrote them, and
-/// the flows and tests that drive a browser (absent without any).
+/// the flows and tests that drive a browser (empty lists without any; absent when the
+/// configuration did not resolve, so which flows drive one is not known).
 #[derive(serde::Serialize)]
 pub struct Checked {
     pub diagnostics: Box<RawValue>,
