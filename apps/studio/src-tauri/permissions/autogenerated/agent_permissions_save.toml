@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-permissions-save"
+description = "Enables the agent_permissions_save command without any pre-configured scope."
+commands.allow = ["agent_permissions_save"]
+
+[[permission]]
+identifier = "deny-agent-permissions-save"
+description = "Denies the agent_permissions_save command without any pre-configured scope."
+commands.deny = ["agent_permissions_save"]

@@ -8,6 +8,7 @@
   import { listen } from '@tauri-apps/api/event';
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
+  import AgentPermissions from './AgentPermissions.svelte';
   import {emptyChat, type ChatActivity, type ChatState} from './agent-chat';
   import {MARK_SIGN, toolFold, toolMark, turnLayout, turnTime} from './chat-turn';
   import {CHAT_DEMO, playChatDemo, type ChatDemo} from './mock-chat';
@@ -19,6 +20,7 @@
   let {path, defaultAgent, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let agent=$state(untrack(() => defaultAgent));
   let appliedDefault=untrack(() => defaultAgent);
+  let permsOpen=$state(false), deciding=$state<string|null>(null);
   let agents=$state<string[]>([]), draft=$state(''), error=$state(''), sending=$state(false), fresh=$state(false);
   let screenshot=$state<File|null>(null);
   let previewUrl=$state('');
@@ -95,7 +97,7 @@
   });
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
-    chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';screenshot=null;loading=!preview;
+    chat=emptyChat(currentPath,currentAgent);fresh=false;permsOpen=false;deciding=null;error='';draft='';screenshot=null;loading=!preview;
     demo=preview && CHAT_DEMO ? playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation) : null;
     if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation && !chat.turns.length)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
@@ -114,7 +116,7 @@
     const timer=setInterval(()=>now=Date.now(),1000);
     return ()=>clearInterval(timer);
   });
-  $effect(()=>{chat.turns;chat.running;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
+  $effect(()=>{chat.turns;chat.running;chat.pending;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
   export async function translateImport(project:string, chosen:string, message:string) {
     if(path!==project)return;
     if(sending||chat.running){error='Wait for the current chat turn to finish, then retry Translate all.';return;}
@@ -167,6 +169,14 @@
       return true;
     }catch(e){if(round===generation)error=String(e);return false;}finally{sending=false;}
   }
+  async function decide(requestId:string, decision:'once'|'always'|'deny'){
+    if(deciding||preview)return;
+    const currentPath=path,currentAgent=agent,round=generation;
+    deciding=requestId;
+    try{const state=await invoke<ChatState>('agent_permission',{path:currentPath,agent:currentAgent,requestId,decision});if(round===generation)chat=state;}
+    catch(e){if(round===generation)error=String(e);}
+    finally{if(round===generation)deciding=null;}
+  }
   /** Sends the queue's next messages together as one turn; held again if that fails. */
   async function sendQueued(){
     const key=chatKey;
@@ -202,10 +212,10 @@
 </script>
 {#snippet call(item:ChatActivity, running:boolean)}
   {@const mark=toolMark(item, running)}
-  <li class="tool" title={item.label}><span class="sign mark-{mark}" aria-label={mark}>{MARK_SIGN[mark]}</span><span class="label">{item.label}</span></li>
+  <li class="tool" title={item.label}><span class="sign mark-{mark}" aria-label={mark}>{MARK_SIGN[mark]}</span><span class="label">{item.label}</span>{#if item.note}<small class="refusal">{item.note}</small>{/if}</li>
 {/snippet}
 <section class="agent-chat" aria-label="Agent chat">
-  <header><strong>Chat</strong><span class="grow"></span><button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
+  <header><strong>Chat</strong><span class="grow"></span>{#if agent==='claude'&&!preview}<button class="ghost" onclick={()=>permsOpen=!permsOpen} aria-pressed={permsOpen} title="Rules for what Claude Code may run in this project">Permissions</button>{/if}<button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
   <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} placeholder="Select agent" disabled={chat.running||sending||!agents.length} options={agents.map(value=>({value,label:label(value)}))}/></label>
     {#if agent}<label>Model <Dropdown class="model-pick" aria-label="Chat model" value={choice.model ?? ''} unset={!choice.model} onchange={pickModel} disabled={chat.running||sending||!agents.length||agent==='antigravity'} options={modelOptions(agent,offered,choice)}/></label>{/if}
     {#if agent==='codex'}<label>Effort <Dropdown aria-label="Reasoning effort" value={choice.effort ?? ''} unset={!choice.effort} onchange={value=>setChoice({...choice,effort:value||undefined})} disabled={chat.running||sending||!agents.length} options={effortOptions(offered,choice)}/></label>{/if}
@@ -213,6 +223,7 @@
   {#if otherOpen}<form class="other-model" onsubmit={e=>{e.preventDefault();useOther();}}><input aria-label="Model name" placeholder="Model name, as the CLI takes it" bind:value={otherText} disabled={chat.running||sending} onkeydown={e=>{if(e.key==='Escape')otherOpen=false;e.stopPropagation();}}/><button type="submit" disabled={!otherText.trim()||chat.running||sending}>Use</button><button type="button" class="ghost" onclick={()=>otherOpen=false}>Cancel</button></form>{/if}
   {#if catalogHint(agent,offered)}<p class="hint notice">{catalogHint(agent,offered)}</p>{/if}
   {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
+  {#if permsOpen&&agent==='claude'&&!preview}<AgentPermissions {path} onClose={()=>permsOpen=false}/>{:else}
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
       <div class="welcome"><div class="mark">✦</div><h3>Work on this plan together</h3><p>Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.</p>
@@ -233,7 +244,7 @@
             {:else}
               {@const fold=toolFold(step.items, turn.status==='running' && index===layout.steps.length-1)}
               <li class="step tools">
-                {#if fold.earlier.length}<details><summary>{fold.summary}{#if fold.failed}<span class="failed"> · {fold.failed} failed</span>{/if}</summary><ul class="calls">{#each fold.earlier as item (item.id)}{@render call(item, turn.status==='running')}{/each}</ul></details>{/if}
+                {#if fold.earlier.length}<details open={fold.earlier.some(item=>item.note)}><summary>{fold.summary}{#if fold.failed}<span class="failed"> · {fold.failed} failed</span>{/if}</summary><ul class="calls">{#each fold.earlier as item (item.id)}{@render call(item, turn.status==='running')}{/each}</ul></details>{/if}
                 {#if fold.latest}<ul class="calls latest">{@render call(fold.latest, turn.status==='running')}</ul>{/if}
               </li>
             {/if}
@@ -266,6 +277,14 @@
       {#if chat.running}<p class="hint queue-note">Stop returns queued messages to the message box instead of sending them.</p>{/if}
     </section>{/if}
   </div>
+  {/if}
+  {#each chat.pending ?? [] as req (req.id)}
+    <div class="approval" role="alertdialog" aria-label="Permission request: {req.tool}" aria-describedby="perm-{req.id}">
+      <div id="perm-{req.id}"><strong>{label(agent)} wants to use {req.tool}</strong><pre>{req.summary}</pre><small class="hint">in {req.folder}</small>{#if req.reason}<small class="hint">{req.reason}</small>{/if}</div>
+      <div class="approval-actions"><button class="primary" disabled={!!deciding} onclick={()=>decide(req.id,'once')}>Allow once</button>{#if req.rule}<button disabled={!!deciding} title={req.rule} onclick={()=>decide(req.id,'always')}>Always allow for this project</button>{/if}<button class="ghost" disabled={!!deciding} onclick={()=>decide(req.id,'deny')}>Deny</button></div>
+      {#if req.rule}<small class="hint">Always allow saves the rule <code>{req.rule}</code> under Permissions</small>{:else}<small class="hint">No rule can cover this exact command, so it can only be allowed once.</small>{/if}
+    </div>
+  {/each}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
@@ -276,7 +295,7 @@
   </form>
 </section>
 <style>
-.attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
+.tool{flex-wrap:wrap}.refusal{flex-basis:100%;padding-left:calc(1em + 6px);white-space:normal;overflow-wrap:anywhere;color:var(--dim)}.approval{flex:none;max-height:45%;overflow:auto;margin:0 12px 10px;padding:10px 12px;border:1px solid var(--accent);border-radius:9px;background:var(--raised);display:flex;flex-direction:column;gap:8px}.approval pre{margin:6px 0;max-height:120px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:monospace;font-size:12px;padding:8px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.approval small{display:block}.approval code{font-family:monospace;overflow-wrap:anywhere}.approval-actions{display:flex;gap:6px;flex-wrap:wrap}.approval-actions button{font-size:12px}.attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
 .agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection :global(.dropdown){font-size:12px}.connection :global(.model-pick){max-width:200px}.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 11%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--text);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
 .steps{list-style:none;margin:4px 0 0;padding:0 0 0 14px;border-left:1px solid var(--line);font-size:12px;color:color-mix(in srgb,var(--text) 72%,var(--dim))}.step{position:relative;padding:2px 0 6px}.step::before{content:"";position:absolute;left:-18px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--raised);border:1px solid var(--dim);box-sizing:border-box}.step.tools::before{border-radius:2px;background:var(--dim);border-color:var(--dim);transform:scale(.8)}.note :global(p){margin:0 0 .5em}.note :global(p:last-child){margin-bottom:0}.note :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.tools summary{cursor:pointer;color:var(--dim);font-size:11px}.tools .failed{color:var(--bad)}.calls{list-style:none;margin:2px 0 0;padding:0}.latest{margin:0}details+.latest{margin-top:2px}.tool{display:flex;align-items:flex-start;gap:6px;padding:2px 0 2px 2px;font-size:11px;line-height:1.5;color:var(--dim)}.sign{flex:none;width:1em;text-align:center}.tool .label{font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}.latest .tool{color:color-mix(in srgb,var(--text) 72%,var(--dim))}.mark-done{color:var(--ok)}.mark-failed{color:var(--bad)}.mark-running{color:var(--accent)}.mark-stopped{color:var(--dim)}
 .reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}

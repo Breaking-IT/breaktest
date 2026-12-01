@@ -95,13 +95,15 @@ active CLI process group; **New chat** starts a separate conversation.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
   There is no approval popup for individual edits; the files are ordinary files, so use
-  version control to review and undo what the agent changed.
+  version control to review and undo what the agent changed. Claude Code asks in the chat
+  before a command Studio's rules do not cover (see [Claude Code permissions](#claude-code-permissions)).
 
 Codex uses `exec --json` and an explicit session ID with `resume`, with a writable sandbox for
 the project folder and network access (validation reaches the target host). Claude Code uses
-print mode with `stream-json`, partial messages and an explicit `--resume` ID; its tools are
-Read, Glob, Grep, Edit and Write confined to the project folder, plus `bt check` and
-`bt validate`, and `dontAsk` denies everything else. Both receive an explicit MCP configuration
+print mode with `stream-json` in both directions (the message comes on stdin), partial messages
+and an explicit `--resume` ID; its tools are Read, Glob, Grep, Edit, Write and Bash, with edits
+confined to the project folder, and every call its rules do not settle comes to Studio, which
+allows it, refuses it or asks you. Both receive an explicit MCP configuration
 (`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
 this noninteractive workflow.
 
@@ -143,15 +145,16 @@ the JMeter fork, unverified (not installed here).
 
 Every agent runs in the project folder (its working directory, and its workspace where the CLI
 has one), with no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass or `dangerously`
-modes) and nothing that stops to ask. The aim is Claude Code's and Codex's confinement: edits
-only inside the project folder, and in the shell only the engine's commands (Codex: any
-command, but in its sandbox). Where a CLI cannot be confined that way, the chat panel says so
+modes). Only Claude Code stops to ask, in the chat ([below](#claude-code-permissions)); the
+others refuse what they may not do. The aim is Claude Code's and Codex's confinement: edits
+only inside the project folder, and in the shell the engine's commands plus what Studio can
+confine or you approve (Codex: any command, but in its sandbox). Where a CLI cannot be confined that way, the chat panel says so
 beside the agent picker.
 
 | Agent | Edits | Shell | Network | How |
 |---|---|---|---|---|
 | Codex | project folder (sandbox) | any command, in the sandbox | yes, in the sandbox (validation) | `--sandbox workspace-write`, `network_access=true` |
-| Claude Code | project folder | `bt check`, `bt validate` | only through `bt validate` | `--tools`, `--allowedTools Edit(./**) Write(./**) Bash(bt check *)…`, `dontAsk` |
+| Claude Code | project folder | the engine's commands, scripts in the project, `sed -i` substitutions; anything else after you approve it | through `bt validate`; `curl`, `wget`, `ssh` and the like refused | `--allowedTools`, `--disallowedTools`, `acceptEdits`, `--permission-prompt-tool stdio` (below) |
 | Copilot CLI | working directory | none | none (BreakTest MCP only) | `--allow-tool=write`, `--allow-tool=breaktest` |
 | OpenCode | project folder | `bt guide`, `bt check`, `bt validate` | only through `bt validate` | `OPENCODE_PERMISSION`: `*` denied, file tools allowed, `external_directory` denied, `bash` limited to the engine |
 | Cursor CLI | workspace | Cursor's own allowlist, in its sandbox | as Cursor's sandbox settings allow | `--sandbox enabled --workspace <project>`, no `--force` |
@@ -182,6 +185,50 @@ are the ones Studio already used, unverified.
 
 Outside Studio, `bt init-agent <project>` writes the same guide as instruction files and a
 Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over stdio.
+
+### Claude Code permissions
+
+A Claude Code chat runs in `acceptEdits` mode with `--permission-prompt-tool stdio`. Claude Code
+itself applies the allow and deny rules Studio passes, and allows file edits and file commands
+(`mkdir`, `rm`, `cp`, `mv`, `touch`) inside the project. Every other tool call comes to Studio as a
+permission request, and Studio:
+
+- **refuses** anything outside the project folder (an Edit or Write there, or a command
+  Claude Code finds a path outside the project in) and background commands
+  (`run_in_background`; `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` also takes them away);
+- **allows** `node <script> [args]` or `python3 <script> [args]` for a script file inside the
+  project, as one plain command (no `cd`, `&&`, `;`, pipes, redirects, `$`, globs), and
+  `sed -i` whose expressions are only `s/…/…/` substitutions (flags `g`, `i`, `I`, digits) on
+  files inside the project, except `.claude/` and `.git/`;
+- **asks you** about the rest: the request appears in the chat with the tool, the command or
+  file, the folder and Claude Code's reason, and **Allow once**, **Always allow for this
+  project** and **Deny**. Always allow saves the rule Claude Code suggests (often the exact
+  command) for the project and for the rest of the session. Nothing is asked while the chat is
+  closed: the turn waits until you answer or stop it.
+
+The agent writes helper scripts to `.bt/scratch/` with its Write tool, runs them from the project
+folder and deletes them; Studio creates the folder before each Claude Code or Codex turn and
+removes it when the reply ends (unless another agent's turn on the project is still running).
+`.bt/` is excluded from the turn's undo backup.
+
+**Permissions** in the chat header (Claude Code only) lists Studio's built-in rules and the
+project's own allow and deny rules, which you can edit (Claude Code's syntax: `Tool` or
+`Tool(pattern)`, such as `Bash(npm test *)` or `Edit(./data/**)`). Deny rules start as
+`Bash(curl *)`, `Bash(wget *)`, `Bash(nc *)`, `Bash(ncat *)`, `Bash(scp *)`, `Bash(sftp *)`,
+`Bash(rsync *)`, `Bash(ssh *)`, `Bash(ftp *)` and `Bash(telnet *)`. They are kept per project in
+`~/.bt/agent-permissions.json` (outside every project, so the agent cannot grant itself more) and
+reach every new turn as `--allowedTools` and `--disallowedTools`; the agent's instructions list
+them too, so it does not try what will be refused. Fixed, whatever the project's rules:
+`bt run` (load tests start from Studio) and Edit or Write in the project's `.claude/` (Claude
+Code settings there would change the agent's permissions on the next turn).
+
+A refused call shows, under its line in the tool calls, which rule refused it: Studio's fixed
+rule, the project's deny rule (remove it under Permissions), your own answer, or a deny rule
+from Claude Code's own settings (`~/.claude/settings.json`, the project's
+`.claude/settings*.json`), which Studio still loads.
+
+A script the agent runs has your rights: Studio confines which scripts run without asking, not
+what they do. Review the agent's changes as usual.
 
 ## JMeter scripts
 
@@ -214,5 +261,19 @@ cargo build -p bt-cli
 BT_E2E_AGENTS=codex,claude cargo test -p bt-studio real_agents -- --ignored --nocapture
 ```
 
-It passed on 2026-11-22 with Codex CLI 0.169.0 and Claude Code 2.1.330. The Studio window
+It passed on 2026-11-22 with Codex CLI 0.169.0 and Claude Code 2.1.330, and for Claude Code
+again on 2026-11-30 with the permission requests over stdio.
+
+Another, `real_claude_permissions`, checks those permissions with the real Claude Code CLI
+(Sonnet unless `BT_E2E_MODEL` says otherwise): with the default rules the agent writes
+`.bt/scratch/convert.js`, runs it with `node` without a prompt (it moves six inline JSON bodies
+from `flows/x.ts` to `data/bodies.json`) and deletes it; `bt run`, a Write outside the project
+and `curl` are refused, each with the rule named; and a command allowed with "Always allow for
+this project" runs without a prompt in a new session. It passed on 2026-11-30 with Claude Code
+2.1.330:
+
+```sh
+cargo build -p bt-cli
+cargo test -p bt-studio real_claude_permissions -- --ignored --nocapture
+``` The Studio window
 itself (rendering, file reload, undo) is covered by the automated tests above, not by this run.
