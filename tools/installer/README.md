@@ -138,7 +138,7 @@ arm64 only, Apple silicon (`hostArchitectures`).
 
 To install, and to remove again:
 
-    sudo installer -pkg target/installer/macos/BreakTest-0.0.3-macos-arm64.pkg -target /
+    sudo installer -pkg target/installer/macos/BreakTest-0.0.8-macos-arm64.pkg -target /
     sudo "/Applications/BreakTest Studio.app/Contents/Resources/uninstall.sh" [--remove-browsers]
 
 or open the `.pkg` (unsigned: Control-click > Open). From the command line the browser choices
