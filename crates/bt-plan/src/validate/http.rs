@@ -130,6 +130,10 @@ impl Checker<'_> {
                     "clientCertificate",
                     overrides.http.client_certificate.is_some(),
                 ),
+                (
+                    "verifyCertificates",
+                    overrides.http.verify_certificates.is_some(),
+                ),
             ] {
                 if set {
                     self.error(

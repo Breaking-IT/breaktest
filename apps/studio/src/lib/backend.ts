@@ -484,7 +484,7 @@ async function tauriBackend(): Promise<Transport> {
     },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, insecure: false }),
+    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
     resultLibrary: () => invoke("result_library"),

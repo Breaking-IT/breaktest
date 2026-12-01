@@ -15,8 +15,8 @@ In another terminal:
 
 ```sh
 bt check examples/benchmark-rust --typecheck
-bt validate examples/benchmark-rust --test purchase --insecure
-bt run examples/benchmark-rust --test purchase --insecure
+bt validate examples/benchmark-rust --test purchase
+bt run examples/benchmark-rust --test purchase
 ```
 
 The target generates its own TLS certificate. Set `--param HTTP_VERSION=1.1`, `2` or `3`

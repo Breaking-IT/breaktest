@@ -51,8 +51,10 @@ pub struct ProxyOptions {
     pub ca_dir: PathBuf,
     /// Lifetime of a new recording authority, in days.
     pub ca_days: u16,
-    /// Accept any server certificate (self-signed test servers).
-    pub insecure_upstream: bool,
+    /// Check the recorded servers' certificates against the public certificate authorities.
+    /// Off by default, as in JMeter and NeoLoad: test servers with self-signed or private-CA
+    /// certificates are recorded as they are.
+    pub verify_upstream: bool,
     /// Stop on Ctrl+C instead of ending the process (the command line).
     pub stop_on_interrupt: bool,
 }
@@ -65,7 +67,7 @@ impl ProxyOptions {
             exclude: Vec::new(),
             ca_dir: default_ca_dir(),
             ca_days: DEFAULT_CA_DAYS,
-            insecure_upstream: false,
+            verify_upstream: false,
             stop_on_interrupt: false,
         }
     }
@@ -435,12 +437,12 @@ pub fn har(entries: &[Value]) -> String {
     serde_json::to_string_pretty(&json!({"log": {"version": "1.2", "creator": {"name": "bt record", "version": env!("CARGO_PKG_VERSION")}, "entries": entries}})).unwrap_or_default()
 }
 
-fn client_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+fn client_config(verify: bool) -> Result<Arc<rustls::ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?;
-    let mut config = if insecure {
+    let mut config = if !verify {
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
@@ -521,7 +523,7 @@ pub fn start_with_authority(
         Some(_) => return Err("The prepared certificate has expired or expires within the hour. Reopen the certificate folder to prepare a new one.".into()),
         None => Arc::new(Authority::load_or_create(&options.ca_dir, options.ca_days)?),
     };
-    let client = client_config(options.insecure_upstream)?;
+    let client = client_config(options.verify_upstream)?;
     let shared = Arc::new(Shared {
         options,
         authority,
@@ -1076,6 +1078,64 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A handshake of the recorder's upstream client with a self-signed server for localhost.
+    fn self_signed_handshake(verify: bool) -> Result<(), rustls::Error> {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![made.cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der())),
+        )
+        .unwrap();
+        let mut client = rustls::ClientConnection::new(
+            client_config(verify).unwrap(),
+            "localhost".try_into().unwrap(),
+        )
+        .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        while client.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            server.read_tls(&mut wire.as_slice()).unwrap();
+            if server.process_new_packets().is_err() {
+                // The client's alert follows: its error is the one to report.
+                let mut wire = Vec::new();
+                while server.wants_write() {
+                    server.write_tls(&mut wire).unwrap();
+                }
+                client.read_tls(&mut wire.as_slice()).unwrap();
+                client.process_new_packets()?;
+                return Err(rustls::Error::General("server failed".into()));
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            client.read_tls(&mut wire.as_slice()).unwrap();
+            client.process_new_packets()?;
+        }
+        Ok(())
+    }
+
+    /// Recording accepts any server certificate by default; `--verify-tls` checks it.
+    #[test]
+    fn upstream_certificates_are_checked_only_when_asked() {
+        assert!(self_signed_handshake(false).is_ok());
+        let refused = self_signed_handshake(true).unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("UnknownIssuer"),
+            "{refused:?}"
+        );
+    }
 
     #[test]
     fn leaves_of_a_long_lived_legacy_ca_stay_within_a_year() {

@@ -60,6 +60,7 @@ export function variantLabel(s: FormSchema): string {
 const documentedDefaults: Record<string, unknown> = {
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
+  'http.verifyCertificates': false,
   'http.maxConnectionsPerHost': 6,
   'request.report': 'always',
   'request.preflight': false, 'request.preflightSuffix': '_preflight',

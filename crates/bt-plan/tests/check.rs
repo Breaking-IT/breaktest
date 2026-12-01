@@ -40,6 +40,10 @@ fn broken_plan_reports_every_problem_with_its_place() {
             "flow-override",
             "flows.main.overrides.http.maxConnectionsPerHost",
         ),
+        (
+            "flow-override",
+            "flows.main.overrides.http.verifyCertificates",
+        ),
         ("out-of-range", "tests.one.duration"),
         ("unknown-profile", "tests.one.profile"),
         ("unknown-flow", "tests.one.flows[0].flow"),

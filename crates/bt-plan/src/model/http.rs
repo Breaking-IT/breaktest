@@ -63,6 +63,12 @@ pub struct HttpSettings {
     /// Certificate this client presents to servers that ask for one (mutual TLS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_certificate: Option<ClientCertificate>,
+    /// Check server certificates (HTTP, WebSocket, SSE and browser flows) against the public
+    /// certificate authorities. Off by default, as in JMeter and NeoLoad: self-signed and
+    /// private-CA certificates of test environments are accepted. `bt run --verify-tls`
+    /// checks them whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_certificates: Option<bool>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
@@ -126,6 +132,7 @@ impl HttpSettings {
                 .client_certificate
                 .clone()
                 .or_else(|| base.client_certificate.clone()),
+            verify_certificates: self.verify_certificates.or(base.verify_certificates),
         }
     }
 }

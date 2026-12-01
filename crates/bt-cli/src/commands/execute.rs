@@ -196,8 +196,15 @@ struct Target {
     /// Profile to run with, instead of the test's (or, validating, the flow's).
     #[arg(long)]
     profile: Option<String>,
-    /// Accept any TLS certificate (browser flows too).
+    /// Check server certificates (browser flows too), whatever the profile's
+    /// `http.verifyCertificates` says. Without it, any certificate is accepted (self-signed,
+    /// private CA), as in JMeter and NeoLoad, unless the profile asks for checks.
     #[arg(long)]
+    verify_tls: bool,
+    /// Accepted for compatibility: certificates are not checked unless --verify-tls (or the
+    /// profile) asks.
+    #[arg(long, hide = true, conflicts_with = "verify_tls")]
+    #[allow(dead_code)]
     insecure: bool,
     /// Browser flows: show the browser's window (full Chromium) instead of running the
     /// headless shell. Needs `bt browser install` without --headless-only.
@@ -729,7 +736,7 @@ fn execute(
     }
     let events = target.events;
     let mut options = bt_engine::Options::new()
-        .insecure(target.insecure)
+        .verify_tls(target.verify_tls)
         .validate(validate)
         .quiet(quiet)
         .events(events)

@@ -139,11 +139,7 @@ fn run(name: &str, http: serde_json::Value, flow: &str, test: serde_json::Value)
     let program = bt_engine::compile(&loaded).unwrap_or_else(|error| panic!("{error}"));
     bt_engine::run(
         Arc::new(program),
-        &Options::new()
-            .test("test")
-            .workers(2)
-            .insecure(true)
-            .quiet(true),
+        &Options::new().test("test").workers(2).quiet(true),
     )
     .unwrap()
 }

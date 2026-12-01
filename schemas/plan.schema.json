@@ -664,6 +664,13 @@
               "type": "null"
             }
           ]
+        },
+        "verifyCertificates": {
+          "description": "Check server certificates (HTTP, WebSocket, SSE and browser flows) against the public\ncertificate authorities. Off by default, as in JMeter and NeoLoad: self-signed and\nprivate-CA certificates of test environments are accepted. `bt run --verify-tls`\nchecks them whatever this says.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -1003,7 +1010,7 @@
           }
         },
         "ignoreHTTPSErrors": {
-          "description": "Accept invalid certificates. A run with `--insecure` does so whatever this says.",
+          "description": "Accept invalid certificates. Unset, the browser follows the run: it accepts any\ncertificate unless the profile's `http.verifyCertificates` or `--verify-tls` asks for\nchecks.",
           "type": [
             "boolean",
             "null"

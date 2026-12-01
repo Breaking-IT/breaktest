@@ -969,8 +969,9 @@ bt run my-test --test load --browser-endpoint ws://browsers:9300/ID1,ws://browse
 
 Repeat the option or give a comma list for several servers: users take the endpoints in turn.
 Before any user starts, bt connects to every endpoint and reports one that cannot be reached
-or whose Playwright version differs. `--insecure` also makes the browser accept any
-certificate. What a browser server must be, what a load generator or container image needs, how
+or whose Playwright version differs. The browser accepts any certificate, like bt's own
+requests, unless `--verify-tls` or the profile's `http.verifyCertificates` asks for checks (a
+context's own `ignoreHTTPSErrors` wins). What a browser server must be, what a load generator or container image needs, how
 many browsers to plan for and what a browser run writes are in
 [Browser servers](BROWSER-SERVERS.md).
 

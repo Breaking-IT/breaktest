@@ -247,7 +247,9 @@ pub struct ContextSettings {
         skip_serializing_if = "Map::is_empty"
     )]
     pub extra_http_headers: Map<String>,
-    /// Accept invalid certificates. A run with `--insecure` does so whatever this says.
+    /// Accept invalid certificates. Unset, the browser follows the run: it accepts any
+    /// certificate unless the profile's `http.verifyCertificates` or `--verify-tls` asks for
+    /// checks.
     #[serde(
         default,
         rename = "ignoreHTTPSErrors",

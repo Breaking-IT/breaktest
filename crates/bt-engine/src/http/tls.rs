@@ -167,7 +167,7 @@ impl H2Authority {
         let Some((leaf, chain)) = self.certificates.split_first() else {
             return false;
         };
-        // Even --insecure must not authorize unrelated names on a shared connection.
+        // Even without certificate checks (the default), unrelated names never share a connection.
         let Ok(parsed) = rustls::server::ParsedCertificate::try_from(leaf) else {
             return false;
         };

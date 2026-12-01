@@ -20,7 +20,8 @@
       "profile": "nowhere",
       "overrides": {
         "http": {
-          "maxConnectionsPerHost": 2
+          "maxConnectionsPerHost": 2,
+          "verifyCertificates": true
         }
       },
       "script": {

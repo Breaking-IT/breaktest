@@ -27,7 +27,9 @@ pub const CLIENT: &str = include_str!("playwright-client.js");
 pub struct Config {
     /// Browser server endpoints; a user takes `user id % count`.
     pub endpoints: Vec<url::Url>,
-    /// `--insecure`: the browser accepts any certificate too.
+    /// The run does not check certificates (the default; not with `--verify-tls` or the
+    /// profile's `http.verifyCertificates`): the browser accepts any certificate too, unless
+    /// a context's own `ignoreHTTPSErrors` says otherwise.
     pub ignore_https_errors: bool,
     /// `--viewport`: the page size of every browser flow of the run, instead of what its
     /// settings say.
@@ -95,7 +97,11 @@ impl Config {
         }
         context.insert(
             "ignoreHTTPSErrors".into(),
-            (self.ignore_https_errors || settings.context.ignore_https_errors == Some(true)).into(),
+            settings
+                .context
+                .ignore_https_errors
+                .unwrap_or(self.ignore_https_errors)
+                .into(),
         );
         // A zero timeout means none to Playwright: a positive one is at least a millisecond.
         let ms = |d: Option<bt_plan::duration::Dur>| {

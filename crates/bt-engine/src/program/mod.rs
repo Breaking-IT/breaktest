@@ -62,6 +62,8 @@ pub struct Program {
     pub auth: Vec<AuthRule>,
     /// Certificate chain and key files for mutual TLS.
     pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// The run profile's `http.verifyCertificates`: check server certificates. Off by default.
+    pub verify_certificates: bool,
     /// Every flow script of the plan; flows refer to them by index.
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
@@ -389,6 +391,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         http: settings,
         auth,
         client_certificate,
+        verify_certificates: http.verify_certificates == Some(true),
         vars: c.slots.keys().cloned().collect(),
         slots: c
             .slots

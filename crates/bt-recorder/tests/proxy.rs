@@ -140,7 +140,6 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     let ca_dir = temp("ca");
     let mut options = proxy::ProxyOptions::new(0);
     options.ca_dir = ca_dir.to_path_buf();
-    options.insecure_upstream = true;
     options.exclude = vec!["ignored.invalid".into()];
     let authority = proxy::Authority::load_or_create(&options.ca_dir, options.ca_days).unwrap();
     let ca_path = authority.cert_path().to_owned();

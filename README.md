@@ -124,7 +124,8 @@ optional (`[project]`) it defaults to the current folder.
 
 Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file file.json`
 (read by `env()` in the configuration; `check` takes them too), `--secret NAME=VALUE` and
-`--secret-file file.json` (read by `vu.secret()`), `--insecure` (accept any TLS certificate),
+`--secret-file file.json` (read by `vu.secret()`), `--verify-tls` (check server certificates,
+browser flows too; see below),
 `--headed` (browser flows show their window, with full Chromium), `--viewport WxH` (the page
 size of every browser flow of the run, over its settings), `--users-per-browser N`
 (users sharing one browser bt starts, default 50), `--browser-endpoint ws://…` (Playwright
@@ -237,6 +238,8 @@ The proxy reuses a valid recorder CA and its matching signing key from the confi
 (macOS and Linux) or `%USERPROFILE%\.bt\recorder-settings.json` (Windows). The CLI equivalents are `--ca-dir` and
 `--ca-days`. New signing keys are kept in the folder’s hidden `.breaktest-private` directory. Share only the public `.cer` file. A client already using the proxy can
 download the same file from `http://bt.recorder/ca.cer`.
+The proxy does not check the recorded servers' certificates (self-signed and private-CA test
+servers record as they are); `bt record --verify-tls` checks them.
 
 HAR transactions come from the BreakTest HAR recorder's markers, or else from idle gaps;
 requests that overlapped in the recording run in `vu.parallel`.
@@ -371,11 +374,18 @@ Connection settings live on a profile, under `http` (`baseUrl`, `keepAlive`, `ve
 request can override `keepAlive`, `connectTimeout` and `version`. The names and types are in
 `packages/breaktest/native.d.ts`.
 
+Server certificates are not checked by default, as in JMeter and NeoLoad: test environments
+with self-signed or private-CA certificates work without a setting. To check them, set the
+profile's `http.verifyCertificates: true` or pass `--verify-tls` to `bt run` / `bt validate`;
+a certificate the public certificate authorities do not vouch for then fails the request (HTTP,
+WebSocket, SSE and browser flows alike; a browser context's own `ignoreHTTPSErrors` wins for
+that context). `--insecure` is still accepted and changes nothing.
+
 The engine coalesces direct HTTPS HTTP/2 connections across hostnames within a virtual user
 when their resolved destination IP and port match and the server certificate is valid for the
 additional hostname. Connection routes and requested protocol versions must match; proxy and
-client-certificate connections stay separate. Hostname coverage is checked even with
-`--insecure`. A `421 Misdirected Request` on a coalesced connection retries the request once
+client-certificate connections stay separate. Hostname coverage is checked even when
+certificates are not verified. A `421 Misdirected Request` on a coalesced connection retries the request once
 on a fresh connection for that hostname and keeps it dedicated for the rest of that user
 session.
 

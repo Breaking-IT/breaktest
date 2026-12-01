@@ -144,7 +144,7 @@ export function defaultText(path: Path, context: { baseUrl?: unknown; timeout?: 
     case "context.timezoneId": return "the machine's";
     case "context.userAgent": return "Chromium's own";
     case "headlessIdentity": return "chrome";
-    case "context.ignoreHTTPSErrors": return "Off (on with --insecure)";
+    case "context.ignoreHTTPSErrors": return "On (off when the profile verifies certificates)";
     case "context.deviceScaleFactor": return "1";
     case "context.isMobile": case "context.hasTouch": case "context.offline": case "context.bypassCSP": return "Off";
     case "context.colorScheme": return "light";

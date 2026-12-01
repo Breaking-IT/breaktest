@@ -162,7 +162,9 @@ declare module "breaktest/native" {
         /** Credentials sent to servers that ask for them. */
         "auth"?: ReadonlyArray<Auth>;
         /** Certificate this client presents to servers that ask for one (mutual TLS). */
-        "clientCertificate"?: (ClientCertificate) | (null)
+        "clientCertificate"?: (ClientCertificate) | (null);
+        /** Check server certificates (HTTP, WebSocket, SSE and browser flows) against the public certificate authorities. Off by default, as in JMeter and NeoLoad: self-signed and private-CA certificates of test environments are accepted. `bt run --verify-tls` checks them whatever this says. */
+        "verifyCertificates"?: boolean | null
     };
     export type HttpVersion = "auto" | "1.1" | "2" | "3";
     export type Proxy = {
@@ -244,7 +246,7 @@ declare module "breaktest/native" {
         "extraHTTPHeaders"?: {
         [key: string]: string
     };
-        /** Accept invalid certificates. A run with `--insecure` does so whatever this says. */
+        /** Accept invalid certificates. Unset, the browser follows the run: it accepts any certificate unless the profile's `http.verifyCertificates` or `--verify-tls` asks for checks. */
         "ignoreHTTPSErrors"?: boolean | null;
         /** Run the page's JavaScript. Default true. */
         "javaScriptEnabled"?: boolean | null;

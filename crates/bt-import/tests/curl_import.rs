@@ -190,8 +190,9 @@ fn connection_options_become_profile_settings() {
         request["method"] == "PUT" && request["headers"]["x-trace"] == "1",
         "{plan:#}"
     );
+    // `-k` is what bt does by default: nothing to note.
     assert!(
-        converted.notes.iter().any(|n| n.contains("--insecure")),
+        !converted.notes.iter().any(|n| n.contains("`-k`")),
         "{:?}",
         converted.notes
     );

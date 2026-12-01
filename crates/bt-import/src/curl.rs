@@ -827,7 +827,8 @@ fn apply(
         "connect-timeout" => connection.connect_timeout_ms = seconds_to_ms(value, name, notes).or(connection.connect_timeout_ms),
         "max-time" => connection.response_timeout_ms = seconds_to_ms(value, name, notes).or(connection.response_timeout_ms),
         "location" => connection.follow_redirects = true,
-        "insecure" => notes.push("`-k`: certificates are not checked only when the plan runs with `bt run --insecure`".into()),
+        // bt does not check certificates unless the profile asks: `-k` is the default.
+        "insecure" => {}
         "compressed" => {}
         "cert" => {
             // file[:password]; a Windows path `C:\…` keeps its colon.
@@ -846,7 +847,7 @@ fn apply(
             connection.client_certificate = Some((cert, value.to_owned()));
         }
         "cert-type" | "key-type" if !value.eq_ignore_ascii_case("pem") => notes.push(format!("`--{name} {value}`: the engine reads PEM files; convert the certificate to PEM")),
-        "cacert" | "capath" => notes.push(format!("`--{name}` is left out; add the certificate authority to the system's trust store, or run with `--insecure`")),
+        "cacert" | "capath" => notes.push(format!("`--{name}` is left out; bt does not check certificates unless the profile's `http.verifyCertificates` asks, and then trusts the public certificate authorities only")),
         "http1.0" => notes.push("`--http1.0` is sent as HTTP/1.1".into()),
         "http1.1" => connection.version = Some("1.1".into()),
         "http2" | "http2-prior-knowledge" => connection.version = Some("2".into()),
