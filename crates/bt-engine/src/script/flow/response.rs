@@ -9,14 +9,14 @@ pub struct HttpRequestSnapshot {
     body: Option<Bytes>,
 }
 impl HttpRequestSnapshot {
-    pub fn new(request: &crate::http::Prepared, keep: bool) -> Self {
+    pub fn new(request: &crate::http::Prepared) -> Self {
         Self {
             method: request.method.clone(),
             url: request.url.to_string(),
             headers: FlatHeaders::from_pairs(
                 request.headers.iter().map(|(name, value)| (name, value)),
             ),
-            body: keep.then(|| request.body.clone()),
+            body: Some(request.body.clone()),
         }
     }
     fn holds_body(&self) -> bool {

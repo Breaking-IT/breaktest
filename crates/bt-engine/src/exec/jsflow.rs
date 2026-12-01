@@ -784,6 +784,7 @@ impl<'p> User<'p> {
                         path,
                         options,
                         binary_body,
+                        extracted_only,
                         after,
                         tx,
                         retry,
@@ -826,7 +827,7 @@ impl<'p> User<'p> {
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
-                            let keep = !discard;
+                            let keep = after.is_some() || (!discard && !extracted_only);
                             let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;
@@ -867,7 +868,19 @@ impl<'p> User<'p> {
                                 }
                                 let extracted=values.into_iter().collect();
 
-                                let native=NativeResponse{request:Some(Box::new(crate::script::HttpRequestSnapshot::new(prepared,keep))),read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body_unavailable.is_none()).then(||response.body.clone()),body_unavailable:response.body_unavailable.clone(),extracted};
+                                let native = NativeResponse {
+                                    request: keep.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
+                                    read_once: false,
+                                    ok: problems.is_empty(),
+                                    latency: response.latency.as_secs_f64()*1000.0,
+                                    size: response.received,
+                                    status: response.status,
+                                    duration: response.elapsed.as_secs_f64()*1000.0,
+                                    headers: if keep { crate::script::FlatHeaders::new(&response.headers) } else { Default::default() },
+                                    body: (keep && response.body_unavailable.is_none()).then(|| response.body.clone()),
+                                    body_unavailable: response.body_unavailable.clone(),
+                                    extracted,
+                                };
                                 let after = after.as_ref().filter(|_| !prepared.is_preflight);
                                 let mut set=crate::http::SampleOverride::default();
                                 match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems,&mut set){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
@@ -880,7 +893,7 @@ impl<'p> User<'p> {
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
                             let base=flow.base_tpl.as_ref().map(|base|self.render(base));
-                            let request=self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),keep,Some(&mut hook));
+                            let request=self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),!discard,Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {
