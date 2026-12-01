@@ -189,7 +189,8 @@ fn indentation(text: &str, at: usize) -> &str {
 /// relative to the member, in the unit of the configuration it goes into. Both members are
 /// two levels deep (`defineProject({ tests: { name: … } })`).
 fn reindent(value: &str, from: &str, to: &str) -> String {
-    let spaces = |s: &str| s.chars().all(|c| c == ' ') && !s.is_empty() && s.len().is_multiple_of(2);
+    let spaces =
+        |s: &str| s.chars().all(|c| c == ' ') && !s.is_empty() && s.len().is_multiple_of(2);
     let scale = (spaces(from) && spaces(to)).then_some((from.len() / 2, to.len() / 2));
     let mut lines = value.split('\n');
     let mut out = lines.next().unwrap_or_default().to_owned();
