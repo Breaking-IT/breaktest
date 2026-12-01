@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-chat-agent"
+description = "Enables the agent_chat_agent command without any pre-configured scope."
+commands.allow = ["agent_chat_agent"]
+
+[[permission]]
+identifier = "deny-agent-chat-agent"
+description = "Denies the agent_chat_agent command without any pre-configured scope."
+commands.deny = ["agent_chat_agent"]

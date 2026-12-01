@@ -6,7 +6,39 @@ handles authentication and model access.
 Replies and tool activity appear as the CLI produces them. Replies render Markdown,
 including headings, emphasis, lists, links, tables and fenced code blocks. Raw HTML
 is displayed as text and remote images are not loaded. **Stop** terminates the
-active CLI process group; **New chat** starts a separate conversation.
+active CLI process group; **+** opens another chat in a tab of its own.
+
+## Tabs
+
+A project can have several chats at once, each in a tab at the top of the panel. Every tab is
+a conversation of its own: its own agent process and CLI session, transcript, model choice,
+turn timer, queued messages, folded tool calls and permission requests. Tabs work at the same
+time; a tab that is not shown keeps working, queueing and asking.
+
+- **+** (⌘T / Ctrl+T) opens a new, empty chat beside the one shown, with that tab's agent and
+  model. The agent of a tab can be changed until its first message; after that the
+  conversation stays with its agent, so another agent gets a new tab.
+- The strip shows a spinner on a tab whose agent works, **!** on one that waits for your answer
+  to a permission request, and a dot (and a bold name) on one whose turn finished while you
+  looked at another tab.
+- A tab is named after its first message; double-click its name (or press F2 on it) to rename
+  it, and clear the name to go back to the automatic one.
+- **×** (⌘W / Ctrl+W) closes a tab. Closing one whose agent works or waits for an answer asks
+  first, then stops that agent. A closed chat with messages is kept: **Closed** in the strip
+  lists the last 30 to reopen. A chat without a message is forgotten.
+- Ctrl+Tab and Ctrl+Shift+Tab (or ⌘⇧] and ⌘⇧[) show the next and previous tab; ← and → move
+  between tabs in the strip. The shortcuts work while the chat panel has the keys.
+- At most 20 tabs are open at once.
+
+Studio's own state is shared by the tabs: each turn's context (the open file, the selection,
+the last validation) is what Studio shows when that turn starts, and the agents of every tab
+can read Studio's validation and ask Studio to act. Studio does one action for the chat at a
+time; an action from another tab waits up to 4 s for the one under way.
+
+Agents in two tabs edit the same project folder. Each turn still lists the files that changed
+while it ran, but when another tab's turn worked on the project at the same time, those files
+may hold that turn's edits too, so **Undo this turn** is not offered for it (the turn says
+why). Undo is unavailable while any chat of the project is working.
 
 ## Setup and behavior
 
@@ -83,14 +115,19 @@ active CLI process group; **New chat** starts a separate conversation.
   values.
 - The agent is told not to start load tests (`bt run`); load runs are disabled in the chat's
   MCP configuration. MCP `run_status` shares captured output with Studio's Results panel.
-- Conversations are scoped by project and provider and resume the exact CLI session.
-  Closing the panel keeps the conversation; switching projects stops active work.
-  The last 100 messages and exact CLI session ID are checkpointed under
-  `.bt/chats/<project file>/<provider>.json` with private file permissions and
-  atomic replacement. Reopen the same project and select the same provider to continue
-  after restarting Studio. Interrupted replies appear as stopped; they are not
-  automatically rerun. The CLI's own session history must still be available.
-  **New chat** resets that provider's active transcript and session for this project.
+- Conversations are scoped by project and tab and resume the exact CLI session.
+  Closing the panel keeps the conversations (and their agents keep working); switching
+  projects stops active work. Under `.bt/chats/<project file>/`, `index.json` lists the
+  project's chats (id, title, agent, created and updated times), which are open as tabs in
+  which order, and which tab was shown last; `<chat id>.json` holds a chat's last 100 messages
+  and its exact CLI session ID. Both are written with private file permissions and atomic
+  replacement. Reopen the project after restarting Studio and its tabs come back as they were.
+  Interrupted replies appear as stopped; they are not automatically rerun. The CLI's own
+  session history must still be available.
+  Studio before tabs kept one chat per provider in `<provider>.json`; the first time the
+  project is opened, each of those becomes a tab of its own (the most recently used one shown)
+  and the old file is removed once the new one is saved. A file that cannot be read stays where
+  it is.
 - Browser preview (`pnpm dev` in a browser) shows the panel but cannot launch local CLIs.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
@@ -119,9 +156,11 @@ once per agent while Studio runs. The choice is disabled while a turn runs and a
 next turn, in a continued conversation too: every CLI below takes the model per run, so the
 session is kept. The model that answered is still shown on each reply.
 
-The choice is kept per agent in this machine's Studio settings (`localStorage`, next to the
-chosen agent), not in `.bt/chats/`: which models exist depends on the CLI installed and signed
-in here, and the project folder may be shared. **Translate** on an imported script uses the
+Each tab has its own choice; a new tab starts with the choice of the tab it was opened from.
+The last choice made is also kept per agent in this machine's Studio settings
+(`localStorage`, next to the chosen agent), not in `.bt/chats/`, and a tab opened after a
+restart starts from it: which models exist depends on the CLI installed and signed in here,
+and the project folder may be shared. **Translate** on an imported script uses the
 same choice for its agent.
 
 | Agent | List from | Flag |
@@ -233,7 +272,8 @@ what they do. Review the agent's changes as usual.
 ## JMeter scripts
 
 In the JMX import report, **Translate all** opens Agent Chat and sends the selected agent
-a request to translate the remaining script markers in the imported TypeScript file.
+a request to translate the remaining script markers in the imported TypeScript file: in the
+tab shown when it is idle and has that agent (or no message yet), else in a new tab.
 Activity, edits and errors appear in that conversation. Each marker represents a call site,
 so one original script can appear several times.
 
@@ -241,6 +281,15 @@ The individual **Translate** actions use Codex, Claude Code or Pi to translate a
 marker. Studio validates the reply and applies it in the editor.
 
 ## Verification
+
+Tabs were checked in the desktop app (a development build) on 2026-12-01 with Claude Code and
+Codex: a project with an older Studio's Claude Code chat opened with that chat as its one tab,
+and its CLI session still answered from the earlier turn; a Codex tab opened with ⌘T ran at
+the same time as the Claude Code tab (both spinners at once), and its finished turn left it
+unread; a Claude Code permission request appeared only in its own tab, with **!** in the strip,
+and the denial reached that agent; after a restart both tabs came back in order, with the
+renamed tab shown, and a closed tab was reopened from **Closed**. The list's logic (titles,
+shortcuts, unread, closing) and the saved list (migration, repair, limits) have unit tests.
 
 Automated coverage exercises streamed text without duplication, exact session resume, MCP
 configuration, the exact command line of each agent's new and resumed turns (no blanket approval

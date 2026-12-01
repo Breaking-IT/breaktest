@@ -547,13 +547,13 @@
   });
   const lastSummary = $derived(runMode === "validate" ? validation.summary : summary);
 
-  async function undoChatTurn(agent:string, turnId:string, files:string[]) {
+  async function undoChatTurn(chat:string, turnId:string, files:string[]) {
     for (const file of files) {
       const target = base + "/" + file;
       const buffer = target === path ? {text,saved:savedText} : others[target];
       if (buffer && buffer.text !== buffer.saved) throw new Error("Save or discard your edits to " + file + " first.");
     }
-    const state = await invoke<ChatState>("agent_undo", {path:plan, agent, turnId});
+    const state = await invoke<ChatState>("agent_undo", {path:plan, chat, turnId});
     await refreshFiles();
     for (const file of files) {
       const target = base + "/" + file;

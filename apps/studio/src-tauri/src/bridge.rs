@@ -33,6 +33,10 @@ struct Inner {
 /// What the chat may ask Studio to do (`action`), and how long Studio has to answer each:
 /// `validate` answers once the run has started.
 const ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
+/// How long an action waits for one of another chat (tab) to finish. The agent server waits 5 s
+/// longer than the kind's time, so this fits inside its patience.
+const SLOT_WAIT: Duration = Duration::from_secs(4);
+const BUSY: &str = "Studio is busy with another request from the chat";
 #[derive(Clone, Default)]
 pub struct Bridge(Arc<Mutex<Inner>>);
 fn private_dir(path: &Path) -> Result<(), String> {
@@ -122,7 +126,7 @@ fn begin_action(inner: &mut Inner, value: &Value) -> Result<Asked, String> {
         ));
     };
     if inner.pending.is_some() {
-        return Err("Studio is busy with another request from the chat".into());
+        return Err(BUSY.into());
     }
     let mut params = params.as_object().cloned().unwrap_or_default();
     params.remove("path");
@@ -138,15 +142,27 @@ fn begin_action(inner: &mut Inner, value: &Value) -> Result<Asked, String> {
     })
 }
 /// Does an action: `emit` hands it to the main window, whose answer comes back through
-/// [`Bridge::done`]. The lock is not held meanwhile, so other requests are answered. `limit`
-/// replaces the kind's time limit (tests).
+/// [`Bridge::done`]. The lock is not held meanwhile, so other requests are answered. An action
+/// that arrives while another chat's is under way waits for it, up to `SLOT_WAIT`. `limit`
+/// replaces the kind's time limit and shortens that wait (tests).
 fn action(
     state: &Bridge,
     value: &Value,
     emit: impl FnOnce(&Value) -> Result<(), String>,
     limit: Option<Duration>,
 ) -> Result<Value, String> {
-    let asked = begin_action(&mut state.0.lock().unwrap(), value)?;
+    let waited = std::time::Instant::now();
+    let wait = limit.map_or(SLOT_WAIT, |l| l.min(SLOT_WAIT));
+    let asked = loop {
+        // The lock is released before waiting, so the action under way can finish.
+        let begun = begin_action(&mut state.0.lock().unwrap(), value);
+        match begun {
+            Err(e) if e == BUSY && waited.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => break other?,
+        }
+    };
     let outcome = emit(&asked.event).and_then(|()| {
         asked
             .answer
@@ -506,8 +522,13 @@ mod tests {
         let id = handed.recv().unwrap();
         let never = |_: &Value| -> Result<(), String> { panic!("not handed to the window") };
         assert_eq!(
-            action(&bridge, &ask("open", "/p/breaktest.config.ts"), never, None),
-            Err("Studio is busy with another request from the chat".into())
+            action(
+                &bridge,
+                &ask("open", "/p/breaktest.config.ts"),
+                never,
+                Some(Duration::from_millis(60))
+            ),
+            Err(BUSY.into())
         );
         // The snapshot is read while the save goes on.
         let snapshot = request(
@@ -520,6 +541,44 @@ mod tests {
         assert!(bridge.done(id + 1, Ok(Value::Null)).is_err());
         bridge.done(id, Ok(json!({"flow":"shop-http"}))).unwrap();
         assert_eq!(first.join().unwrap().unwrap()["flow"], "shop-http");
+    }
+    /// Two chats (tabs) asking at once: the second waits for the first instead of failing.
+    #[test]
+    fn an_action_of_another_chat_waits_for_the_one_under_way() {
+        let bridge = studio();
+        let (sender, handed) = mpsc::channel();
+        let (first_sender, second_sender) = (sender.clone(), sender);
+        let (a, b) = (bridge.clone(), bridge.clone());
+        let first = std::thread::spawn(move || {
+            action(
+                &a,
+                &ask("open", "/p/breaktest.config.ts"),
+                move |event| {
+                    first_sender.send(event["id"].as_u64().unwrap()).unwrap();
+                    Ok(())
+                },
+                None,
+            )
+        });
+        let first_id = handed.recv().unwrap();
+        let second = std::thread::spawn(move || {
+            action(
+                &b,
+                &ask("open", "/p/breaktest.config.ts"),
+                move |event| {
+                    second_sender.send(event["id"].as_u64().unwrap()).unwrap();
+                    Ok(())
+                },
+                None,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        bridge.done(first_id, Ok(json!("first"))).unwrap();
+        let second_id = handed.recv().unwrap();
+        assert_ne!(first_id, second_id);
+        bridge.done(second_id, Ok(json!("second"))).unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), "first");
+        assert_eq!(second.join().unwrap().unwrap(), "second");
     }
     #[test]
     fn only_a_late_snapshot_of_the_same_page_and_project_is_ignored() {

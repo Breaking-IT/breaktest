@@ -222,6 +222,7 @@ fn real_agents_edit_validate_and_resume() {
         fs::write(root.join("flows/home.ts"), FLOW).unwrap();
         let mut chat = Chat {
             path: config.to_string_lossy().into_owned(),
+            id: history::new_id(),
             agent: agent.into(),
             ..Default::default()
         };
@@ -312,6 +313,7 @@ fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
     for (prompt, tool, allowed) in cases {
         let mut chat = Chat {
             path: config.to_string_lossy().into_owned(),
+            id: history::new_id(),
             agent: "opencode".into(),
             ..Default::default()
         };
@@ -372,6 +374,7 @@ fn real_claude_permissions() {
     let store = dir.path().join("agent-permissions.json");
     let new_chat = || Chat {
         path: config.to_string_lossy().into_owned(),
+        id: history::new_id(),
         agent: "claude".into(),
         ..Default::default()
     };

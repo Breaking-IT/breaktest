@@ -82,6 +82,8 @@ fn diagnostic_tail(mut reader: impl Read) -> String {
 #[derive(Default)]
 pub(super) struct Chat {
     path: String,
+    /// The conversation (the chat's tab); every command and event of the chat names it.
+    id: String,
     agent: String,
     session: Option<String>,
     /// The project folder `session` was created for.
@@ -113,6 +115,9 @@ pub(super) struct Chat {
     calls: BTreeMap<String, (String, Value)>,
     /// Why a tool call was refused, by tool call id, when Studio or the user refused it.
     notes: BTreeMap<String, String>,
+    /// Another chat's turn worked on the same project during this turn, so the files this turn
+    /// changed may hold that turn's edits too, and its undo is not offered.
+    overlapped: bool,
 }
 /// A permission request the user has yet to answer.
 struct Pending {
@@ -123,8 +128,13 @@ struct Pending {
     view: Value,
 }
 impl Chat {
-    fn restore(path: &str, agent: &str) -> Result<Self, String> {
-        let mut saved = history::load(path, agent)?;
+    /// The conversation `id` of the plan, as saved (`agent` until its first message is saved).
+    fn restore(path: &str, id: &str, agent: &str) -> Result<Self, String> {
+        let mut saved = history::load(path, id)?;
+        let agent = saved
+            .as_ref()
+            .map_or(agent, |h| h.agent.as_str())
+            .to_owned();
         if agent == "codex"
             && let Some(h) = &mut saved
             && let Some(session) = &h.session
@@ -133,7 +143,8 @@ impl Chat {
         }
         Ok(Self {
             path: path.into(),
-            agent: agent.into(),
+            id: id.into(),
+            agent,
             session: saved.as_ref().and_then(|h| h.session.clone()),
             session_root: saved.as_ref().and_then(|h| h.session_root.clone()),
             turns: saved.map(|h| h.turns).unwrap_or_default(),
@@ -150,6 +161,7 @@ impl Chat {
         }
         self.storage_error = history::save(
             &self.path,
+            &self.id,
             &self.agent,
             &self.session,
             &self.turns,
@@ -174,6 +186,7 @@ impl Chat {
         self.pending.clear();
         self.calls.clear();
         self.notes.clear();
+        self.overlapped = false;
     }
     /// Gives the running turn's CLI its input, writing the turn's first message to it.
     fn open_input(&mut self, mut input: ChildStdin, first: &str) -> std::io::Result<()> {
@@ -251,7 +264,7 @@ impl Chat {
         }
     }
     fn view(&self) -> Value {
-        json!({"path":self.path,"agent":self.agent,"session":self.session,"running":self.active(),"turns":self.turns,"undoable":self.undo.keys().collect::<Vec<_>>(),"storageError":self.storage_error,"pending":self.pending.iter().map(|p| &p.view).collect::<Vec<_>>()})
+        json!({"path":self.path,"chat":self.id,"agent":self.agent,"session":self.session,"running":self.active(),"turns":self.turns,"undoable":self.undo.keys().collect::<Vec<_>>(),"storageError":self.storage_error,"pending":self.pending.iter().map(|p| &p.view).collect::<Vec<_>>()})
     }
     fn block(&mut self, id: &str, text: &str, append: bool) {
         if !self.blocks.contains_key(id) {
@@ -693,8 +706,180 @@ fn terminate(child: &mut Child) {
     }
     let _ = child.kill();
 }
-fn key(path: &str, agent: &str) -> String {
-    format!("{path}\0{agent}")
+/// A chat's key in Studio's state: the plan and the conversation (tab) id.
+fn key(path: &str, chat: &str) -> String {
+    format!("{path}\0{chat}")
+}
+/// The conversation `chat` of the plan, read from its checkpoint the first time.
+fn ensure<'a>(
+    chats: &'a mut BTreeMap<String, Chat>,
+    path: &str,
+    chat: &str,
+) -> Result<&'a mut Chat, String> {
+    let id = key(path, chat);
+    if !chats.contains_key(&id) {
+        let index = history::load_index(path)?;
+        let entry = index.entry(chat).ok_or("This chat is no longer kept")?;
+        chats.insert(id.clone(), Chat::restore(path, chat, &entry.agent)?);
+    }
+    Ok(chats.get_mut(&id).unwrap())
+}
+/// Changes the plan's list of chats with `change`, saves it and returns it.
+fn update_index(
+    path: &str,
+    change: impl FnOnce(&mut history::Index) -> Result<(), String>,
+) -> Result<history::Index, String> {
+    let mut index = history::load_index(path)?;
+    change(&mut index)?;
+    history::save_index(path, &mut index)?;
+    Ok(index)
+}
+fn index_view(index: &history::Index) -> Value {
+    json!({"chats": index.chats, "open": index.open, "active": index.active})
+}
+/// The plan's chats: the open tabs in order, the one shown last, and the closed ones that can be
+/// reopened. The first call for a plan moves the chats of an older Studio (one per agent) into
+/// tabs.
+#[tauri::command]
+pub fn agent_chats(state: State<Bridge>, path: String) -> Result<Value, String> {
+    let _inner = state.0.lock().unwrap();
+    Ok(index_view(&history::load_index(&path)?))
+}
+/// Opens a new, empty chat with `agent` as a tab beside the active one.
+#[tauri::command]
+pub fn agent_chat_new(state: State<Bridge>, path: String, agent: String) -> Result<Value, String> {
+    if crate::agents::find(&agent).is_none() {
+        return Err("Unknown chat provider".into());
+    }
+    let _inner = state.0.lock().unwrap();
+    let index = update_index(&path, |index| index.add(&agent).map(drop))?;
+    Ok(index_view(&index))
+}
+/// Closes a chat's tab and stops its agent. A chat without a message is forgotten; the others
+/// can be reopened.
+#[tauri::command]
+pub fn agent_chat_close(state: State<Bridge>, path: String, chat: String) -> Result<Value, String> {
+    let mut inner = state.0.lock().unwrap();
+    let id = key(&path, &chat);
+    let empty = match inner.chats.get_mut(&id) {
+        Some(c) => {
+            c.stop();
+            c.turns.is_empty()
+        }
+        // One that cannot be read is closed for good, as its error says.
+        None => history::load(&path, &chat).map_or(true, |h| h.is_none_or(|h| h.turns.is_empty())),
+    };
+    let index = update_index(&path, |index| {
+        index.close(&chat, empty);
+        Ok(())
+    })?;
+    if empty {
+        inner.chats.remove(&id);
+        history::forget(&path, &chat)?;
+    }
+    Ok(index_view(&index))
+}
+/// Opens a closed chat as a tab again.
+#[tauri::command]
+pub fn agent_chat_reopen(
+    state: State<Bridge>,
+    path: String,
+    chat: String,
+) -> Result<Value, String> {
+    let _inner = state.0.lock().unwrap();
+    let index = update_index(&path, |index| index.reopen(&chat))?;
+    Ok(index_view(&index))
+}
+/// Remembers the tab shown, to show it again when the project is opened.
+#[tauri::command]
+pub fn agent_chat_activate(
+    state: State<Bridge>,
+    path: String,
+    chat: String,
+) -> Result<Value, String> {
+    let _inner = state.0.lock().unwrap();
+    let index = update_index(&path, |index| {
+        if index.open.contains(&chat) {
+            index.active = Some(chat);
+        }
+        Ok(())
+    })?;
+    Ok(index_view(&index))
+}
+/// Names a chat's tab; an empty name brings back the automatic title (its first message).
+#[tauri::command]
+pub fn agent_chat_rename(
+    state: State<Bridge>,
+    path: String,
+    chat: String,
+    title: String,
+) -> Result<Value, String> {
+    let mut inner = state.0.lock().unwrap();
+    let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 80 {
+        return Err("A chat name has at most 80 characters".into());
+    }
+    let first = ensure(&mut inner.chats, &path, &chat)?
+        .turns
+        .first()
+        .and_then(|t| t["prompt"].as_str())
+        .map(history::auto_title)
+        .unwrap_or_default();
+    let index = update_index(&path, |index| {
+        let entry = index
+            .entry_mut(&chat)
+            .ok_or("This chat is no longer kept")?;
+        entry.renamed = !title.is_empty();
+        entry.title = if title.is_empty() { first } else { title };
+        Ok(())
+    })?;
+    Ok(index_view(&index))
+}
+/// Chooses the agent of a chat that has no message yet; a conversation stays with its agent.
+#[tauri::command]
+pub fn agent_chat_agent(
+    state: State<Bridge>,
+    path: String,
+    chat: String,
+    agent: String,
+) -> Result<Value, String> {
+    if crate::agents::find(&agent).is_none() {
+        return Err("Unknown chat provider".into());
+    }
+    let mut inner = state.0.lock().unwrap();
+    let current = ensure(&mut inner.chats, &path, &chat)?;
+    if current.agent != agent {
+        if current.active() || !current.turns.is_empty() {
+            return Err("This chat keeps its agent; open a new tab to talk to another one".into());
+        }
+        current.agent = agent.clone();
+        current.session = None;
+        current.session_root = None;
+    }
+    let view = current.view();
+    update_index(&path, |index| {
+        if let Some(entry) = index.entry_mut(&chat) {
+            entry.agent = agent;
+        }
+        Ok(())
+    })?;
+    Ok(view)
+}
+/// The chat's last change, for the list of chats; the list is only a guide, so a failure to
+/// save it leaves the conversation as it is.
+fn touch(path: &str, chat: &str, prompt: Option<&str>) {
+    let _ = update_index(path, |index| {
+        if let Some(entry) = index.entry_mut(chat) {
+            entry.updated = history::now();
+            if let Some(prompt) = prompt
+                && !entry.renamed
+                && entry.title.is_empty()
+            {
+                entry.title = history::auto_title(prompt);
+            }
+        }
+        Ok(())
+    });
 }
 #[tauri::command]
 pub async fn agent_list() -> Result<Vec<String>, String> {
@@ -982,34 +1167,24 @@ fn arguments(
     Ok(args)
 }
 #[tauri::command]
-pub fn agent_chat_state(
-    state: State<Bridge>,
-    path: String,
-    agent: String,
-) -> Result<Value, String> {
+pub fn agent_chat_state(state: State<Bridge>, path: String, chat: String) -> Result<Value, String> {
     let mut inner = state.0.lock().unwrap();
-    let id = key(&path, &agent);
-    if !inner.chats.contains_key(&id) {
-        inner
-            .chats
-            .insert(id.clone(), Chat::restore(&path, &agent)?);
-    }
-    Ok(inner.chats[&id].view())
+    Ok(ensure(&mut inner.chats, &path, &chat)?.view())
 }
 #[tauri::command]
 pub fn agent_undo(
     state: State<Bridge>,
     path: String,
-    agent: String,
+    chat: String,
     turn_id: String,
 ) -> Result<Value, String> {
     let mut inner = state.0.lock().unwrap();
     if inner.chats.values().any(|c| c.path == path && c.active()) {
-        return Err("Wait for the current reply to finish".into());
+        return Err("Wait until no chat of this project is working".into());
     }
     let chat = inner
         .chats
-        .get_mut(&key(&path, &agent))
+        .get_mut(&key(&path, &chat))
         .ok_or("Chat unavailable")?;
     chat.undo
         .get(&turn_id)
@@ -1021,26 +1196,6 @@ pub fn agent_undo(
     }
     chat.checkpoint(true);
     Ok(chat.view())
-}
-#[tauri::command]
-pub fn agent_new_chat(state: State<Bridge>, path: String, agent: String) -> Result<Value, String> {
-    let mut inner = state.0.lock().unwrap();
-    let id = key(&path, &agent);
-    if inner.chats.values().any(|c| c.path == path && c.active()) {
-        return Err("Stop the current reply first".into());
-    }
-    let mut chat = Chat {
-        path,
-        agent,
-        ..Default::default()
-    };
-    chat.checkpoint(true);
-    if let Some(error) = &chat.storage_error {
-        return Err(error.clone());
-    }
-    let view = chat.view();
-    inner.chats.insert(id, chat);
-    Ok(view)
 }
 fn attach_screenshot(agent: &str, file: &Path, args: &mut Vec<String>, instruction: &mut String) {
     let filename = file.to_string_lossy();
@@ -1092,14 +1247,14 @@ pub fn agent_follow_up(
     app: AppHandle,
     state: State<Bridge>,
     path: String,
-    agent: String,
+    chat: String,
     prompt: String,
 ) -> Result<bool, String> {
     if prompt.trim().is_empty() || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
     }
     let mut inner = state.0.lock().unwrap();
-    let Some(chat) = inner.chats.get_mut(&key(&path, &agent)) else {
+    let Some(chat) = inner.chats.get_mut(&key(&path, &chat)) else {
         return Ok(false);
     };
     if !chat.active() || !chat.follow_up(&prompt) {
@@ -1112,8 +1267,8 @@ pub fn agent_follow_up(
     Ok(true)
 }
 #[tauri::command]
-pub fn agent_stop(state: State<Bridge>, path: String, agent: String) -> Result<(), String> {
-    if let Some(chat) = state.0.lock().unwrap().chats.get_mut(&key(&path, &agent)) {
+pub fn agent_stop(state: State<Bridge>, path: String, chat: String) -> Result<(), String> {
+    if let Some(chat) = state.0.lock().unwrap().chats.get_mut(&key(&path, &chat)) {
         chat.stop();
     }
     Ok(())
@@ -1124,7 +1279,7 @@ pub fn agent_permission(
     app: AppHandle,
     state: State<Bridge>,
     path: String,
-    agent: String,
+    chat: String,
     request_id: String,
     decision: String,
 ) -> Result<Value, String> {
@@ -1132,7 +1287,7 @@ pub fn agent_permission(
     let mut inner = state.0.lock().unwrap();
     let chat = inner
         .chats
-        .get_mut(&key(&path, &agent))
+        .get_mut(&key(&path, &chat))
         .ok_or("Chat unavailable")?;
     chat.answer(&request_id, &decision, &store)?;
     let view = chat.view();
@@ -1186,9 +1341,9 @@ pub fn agent_send(
     app: AppHandle,
     state: State<Bridge>,
     path: String,
+    chat: String,
     agent: String,
     prompt: String,
-    new_chat: bool,
     image: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -1221,17 +1376,24 @@ pub fn agent_send(
     if inner.snapshot["path"] != path {
         return Err("The open plan changed; send again from its chat".into());
     }
-    let id = key(&path, &agent);
-    if !inner.chats.contains_key(&id) && !new_chat {
-        inner
-            .chats
-            .insert(id.clone(), Chat::restore(&path, &agent)?);
-    }
-    if inner.chats.get(&id).is_some_and(Chat::active) {
+    let id = key(&path, &chat);
+    let current = ensure(&mut inner.chats, &path, &chat)?;
+    if current.active() {
         return Err("Wait for the current reply or stop it first".into());
     }
-    if new_chat {
-        inner.chats.remove(&id);
+    if current.agent != agent {
+        if !current.turns.is_empty() {
+            return Err("This chat keeps its agent; open a new tab to talk to another one".into());
+        }
+        current.agent = agent.clone();
+        current.session = None;
+        current.session_root = None;
+        let _ = update_index(&path, |index| {
+            if let Some(entry) = index.entry_mut(&chat) {
+                entry.agent = agent.clone();
+            }
+            Ok(())
+        });
     }
     let mut resume = inner.chats.get(&id).and_then(|c| c.session.clone());
     // An OpenCode 2 session keeps the folder it was created in, and denies every other one.
@@ -1253,7 +1415,7 @@ pub fn agent_send(
         .get(&id)
         .is_some_and(|c| !c.turns.is_empty() && c.session.is_none())
     {
-        return Err("The CLI did not return a session ID. Start a new chat to retry.".into());
+        return Err("The CLI did not return a session ID. Open a new tab to retry.".into());
     }
     let engine = resolve_program(&super::super::engine())
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
@@ -1338,11 +1500,15 @@ pub fn agent_send(
     let stderr = child.stderr.take().unwrap();
     let input = child.stdin.take();
     let child = Arc::new(Mutex::new(child));
-    let chat = inner.chats.entry(id.clone()).or_insert_with(|| Chat {
-        path: path.clone(),
-        agent: agent.clone(),
-        ..Default::default()
-    });
+    // Turns of other chats on this project change the same files as this one.
+    let mut overlapped = false;
+    for (other_id, other) in inner.chats.iter_mut() {
+        if *other_id != id && other.active() && Path::new(&other.path).parent() == Some(root) {
+            other.overlapped = true;
+            overlapped = true;
+        }
+    }
+    let chat = inner.chats.get_mut(&id).ok_or("Chat unavailable")?;
     if resume.is_none() {
         chat.session_root = Some(root.to_string_lossy().into_owned());
     } else if chat.session_root.is_none() && agent == "opencode" {
@@ -1351,6 +1517,7 @@ pub fn agent_send(
     }
     chat.session = resume;
     chat.begin_turn();
+    chat.overlapped = overlapped;
     chat.guard = Some(guard);
     chat.child = Some(child.clone());
     if chat.turns.len() >= 100 {
@@ -1377,6 +1544,7 @@ pub fn agent_send(
         return Err(error);
     }
     let initial = chat.view();
+    touch(&path, &chat.id, Some(&prompt));
     drop(inner);
     let shared = state.inner().clone();
     let out_state = shared.clone();
@@ -1488,8 +1656,14 @@ pub fn agent_send(
                 match edits {
                     Ok(changes) if !changes.files.is_empty() => {
                         turn["files"] = json!(changes.files);
-                        let id = turn["id"].as_str().unwrap().to_owned();
-                        chat.undo.insert(id, changes);
+                        if chat.overlapped {
+                            turn["undoNote"] = json!(
+                                "Another chat worked on this project at the same time, so these changes may include its edits and cannot be undone here."
+                            );
+                        } else {
+                            let id = turn["id"].as_str().unwrap().to_owned();
+                            chat.undo.insert(id, changes);
+                        }
                     }
                     Err(error) => turn["editError"] = json!(error.to_string()),
                     _ => {}
@@ -1515,6 +1689,7 @@ pub fn agent_send(
             }
             chat.checkpoint(true);
             let view = chat.view();
+            touch(&chat.path, &chat.id, None);
             drop(inner);
             let _ = app.emit("bt-agent-chat", view);
         }
@@ -2561,6 +2736,46 @@ mod tests {
         assert!(!c.follow_up("Finished"));
         assert!(c.turns[0]["followUps"].is_null());
         c.input = None;
+        child.wait().unwrap();
+    }
+    /// Two tabs of one plan are two chats: each has its own agent, turns, input and
+    /// permission requests, and its events name it.
+    #[test]
+    fn tabs_of_one_plan_are_separate_chats() {
+        let dir = bt_test_support::TestDir::new("chat-tabs");
+        let plan = dir
+            .join("breaktest.config.ts")
+            .to_string_lossy()
+            .into_owned();
+        let index = update_index(&plan, |index| {
+            index.add("claude")?;
+            index.add("codex")?;
+            Ok(())
+        })
+        .unwrap();
+        let (first, second) = (index.open[0].clone(), index.open[1].clone());
+        let mut chats = BTreeMap::new();
+        let mut c = ensure(&mut chats, &plan, &first).unwrap();
+        c.turns.push(json!({"id":"t","prompt":"Remember cobalt","text":"","activity":[],"error":null,"status":"completed"}));
+        c.checkpoint(true);
+        assert!(c.storage_error.is_none(), "{:?}", c.storage_error);
+        c = ensure(&mut chats, &plan, &second).unwrap();
+        assert_eq!(c.agent, "codex");
+        assert!(c.turns.is_empty());
+        assert_eq!(c.view()["chat"], second.as_str());
+        assert_eq!(chats.len(), 2);
+        // After a restart the first tab's conversation comes back under its own id.
+        let mut restarted = BTreeMap::new();
+        let again = ensure(&mut restarted, &plan, &first).unwrap();
+        assert_eq!((again.agent.as_str(), again.turns.len()), ("claude", 1));
+        assert_eq!(again.view()["chat"], first.as_str());
+        assert!(ensure(&mut restarted, &plan, &history::new_id()).is_err());
+        // Follow-ups and permission answers go to one chat's input only.
+        let (mut a, mut child) = echoing_chat();
+        let b = chat();
+        assert!(a.follow_up("Only for A"));
+        assert!(b.turns[0]["followUps"].is_null());
+        a.input = None;
         child.wait().unwrap();
     }
 }
