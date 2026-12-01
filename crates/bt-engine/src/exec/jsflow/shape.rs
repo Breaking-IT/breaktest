@@ -152,8 +152,7 @@ impl<'p> User<'p> {
             shape
         };
         // Dynamic values never participate in cache identity and cannot grow it with URL IDs.
-        let url = flow_url(flow, path, o.get("query").and_then(Value::as_object))?;
-        shape.request.url = Tpl::literal(url.as_str());
+        shape.request.url = flow_target(flow, path, o.get("query").and_then(Value::as_object))?;
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
         shape.request.id = request_id(o);
@@ -186,7 +185,7 @@ impl<'p> User<'p> {
             *slots.entry(var).or_insert(next)
         };
         let method = http::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let url = flow_url(flow, path, o.get("query").and_then(Value::as_object))?;
+        let url = flow_target(flow, path, o.get("query").and_then(Value::as_object))?;
         let mut headers = t.headers.clone();
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
             for (k, v) in h {
@@ -323,7 +322,7 @@ impl<'p> User<'p> {
             id: request_id(o),
             name: Tpl::literal(name),
             method,
-            url: Tpl::literal(url.as_str()),
+            url,
             query: Vec::new(),
             headers,
             body,
@@ -378,7 +377,7 @@ pub(super) fn flow_url(
     path: &str,
     query: Option<&serde_json::Map<String, Value>>,
 ) -> Result<url::Url, String> {
-    let target = if path.starts_with("http://") || path.starts_with("https://") {
+    let target = if absolute(path) {
         path.to_owned()
     } else {
         format!("{}{path}", flow.base)
@@ -390,6 +389,36 @@ pub(super) fn flow_url(
         }
     }
     Ok(url)
+}
+fn absolute(path: &str) -> bool {
+    path.starts_with("http://") || path.starts_with("https://")
+}
+/// The address of a request call as the request's template. On a base with variables in it
+/// (`https://${host}`) the path and query are written as a URL writes them and the base is
+/// left to fill in for each user; otherwise it is the literal address.
+pub(super) fn flow_target(
+    flow: &JsFlow,
+    path: &str,
+    query: Option<&serde_json::Map<String, Value>>,
+) -> Result<Tpl, String> {
+    let Some(base) = flow.base_tpl.as_ref().filter(|_| !absolute(path)) else {
+        return Ok(Tpl::literal(flow_url(flow, path, query)?.as_str()));
+    };
+    let mut url = url::Url::parse(&format!(
+        "http://base.invalid/{}",
+        path.trim_start_matches('/')
+    ))
+    .map_err(|e| e.to_string())?;
+    if let Some(query) = query {
+        for (k, v) in query {
+            url.query_pairs_mut().append_pair(k, &scalar(v));
+        }
+    }
+    let mut segments = base.0.clone();
+    segments.push(crate::program::Seg::Text(
+        url[url::Position::BeforePath..].into(),
+    ));
+    Ok(Tpl(segments))
 }
 pub(super) fn scalar(v: &Value) -> String {
     v.as_str()

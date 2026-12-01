@@ -110,6 +110,17 @@ pub struct Credentials {
     pub prefix: String,
 }
 
+impl Credentials {
+    /// Whether these credentials go with a request to `url`: its address starts with the
+    /// prefix, and for NTLM, which is bound to a connection, it is on the prefix's origin.
+    pub fn apply_to(&self, url: &url::Url) -> bool {
+        url.as_str().starts_with(&self.prefix)
+            && (self.mechanism != bt_plan::model::AuthMechanism::Ntlm
+                || self.prefix.is_empty()
+                || url::Url::parse(&self.prefix).is_ok_and(|scope| scope.origin() == url.origin()))
+    }
+}
+
 pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

@@ -563,19 +563,41 @@ fn transport_managers_and_reporting_keep_their_scope() {
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "transport");
     let plan = imported.plan.clone();
-    let a = &plan["flows"]["users"]["steps"][0]["request"];
+    // The Authorization Manager is registered once where its scope starts, for the user.
+    let registered = &plan["flows"]["users"]["steps"][0]["auth"];
+    assert_eq!(registered[0]["mechanism"], "digest", "{plan:#}");
+    let a = &plan["flows"]["users"]["steps"][1]["request"];
     let b = &plan["flows"]["other"]["steps"][0]["request"];
+    assert!(a["auth"].is_null());
     assert_eq!(a["hosts"]["app.test"], "127.0.0.1");
-    assert_eq!(a["auth"][0]["mechanism"], "digest");
     assert!(a["cache"].is_null() && a["cacheExpires"].is_null());
     assert_eq!(a["proxy"]["url"], "http://127.0.0.1:8080");
     assert_eq!(a["sourceAddress"], "127.0.0.1");
     assert_eq!(a["headers"]["Connection"], "close");
     assert!(a.get("keepAlive").is_none());
     assert!(a.get("response").is_none());
-    assert!(!common::typescript(&plan).contains("keepOnError"));
+    let typescript = common::typescript(&plan);
+    assert!(!typescript.contains("keepOnError"));
+    // The scoped transport settings are options of the request in TypeScript too.
+    for expected in [
+        "hosts: { \"app.test\": \"127.0.0.1\" }",
+        "proxy: { url: \"http://127.0.0.1:8080\" }",
+        "sourceAddress: \"127.0.0.1\"",
+        "vu.auth.add({ url: \"http://app.test\", username: \"demo\", password: \"example-only\", mechanism: \"digest\" });",
+    ] {
+        assert!(typescript.contains(expected), "{expected} in {typescript}");
+    }
+    assert!(
+        !typescript.contains("left out: the request option"),
+        "{typescript}"
+    );
     assert_eq!(a["report"], "onError");
     assert!(b["hosts"].is_null() && b["auth"].is_null() && b["cache"].is_null());
+    assert_eq!(
+        typescript.matches("vu.auth.add(").count(),
+        1,
+        "{typescript}"
+    );
     common::imported(&imported.plan);
     for class in ["DNSCacheManager", "AuthManager"] {
         assert_eq!(imported.report.elements[class].converted, 1);
@@ -586,7 +608,7 @@ fn transport_managers_and_reporting_keep_their_scope() {
     );
     let source = bt_import::jmx::read_bytes(with_domain.as_bytes()).unwrap();
     let ntlm = bt_import::convert(&source, None, "ntlm");
-    let rule = &ntlm.plan["flows"]["users"]["steps"][0]["request"]["auth"][0];
+    let rule = &ntlm.plan["flows"]["users"]["steps"][0]["auth"][0];
     assert_eq!(rule["mechanism"], "ntlm");
     assert_eq!(rule["domain"], "DEMO");
     // The HTTP Cache Manager is dropped with a note: requests are sent as written.
@@ -1019,4 +1041,94 @@ fn breaktest_websocket_samplers_become_socket_calls() {
     ] {
         assert!(source.contains(expected), "{expected}\n{source}");
     }
+}
+
+/// A JMeter test plan of one thread group around `body`.
+fn one_group(body: &str) -> String {
+    format!(
+        r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>{body}</hashTree></hashTree></hashTree></jmeterTestPlan>"#
+    )
+}
+
+/// An argument JMeter encodes is encoded when it is sent, `${…}` in it included: the
+/// function in it is not sent as encoded text.
+#[test]
+fn encoded_arguments_encode_their_variables_when_sent() {
+    let xml = one_group(
+        r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Sign in"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/trust</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments">
+<elementProp name="wresult" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">wresult</stringProp><stringProp name="Argument.value">a b=${__unescapeHtml(${wresult})}/${user}</stringProp></elementProp>
+<elementProp name="wctx" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.name">wctx</stringProp><stringProp name="Argument.value">https://app.test/x?y=1</stringProp></elementProp>
+</collectionProp></elementProp></HTTPSamplerProxy><hashTree/>"#,
+    );
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let plan = bt_import::convert(&source, None, "encoded").plan;
+    let body = &requests(&plan)[0]["body"];
+    assert_eq!(
+        body,
+        r#"wresult=a+b%3D${urlEncode('${unescapeHtml(\'${wresult}\')}')}%2F${urlEncode('${user}')}&wctx=https://app.test/x?y=1"#,
+        "{plan:#}"
+    );
+    common::imported(&plan);
+    let typescript = common::typescript(&plan);
+    assert!(
+        typescript.contains("wresult=a+b%3D${formEncode(unescapeHtml(vu.vars.wresult))}%2F${formEncode(vu.vars.user)}&wctx="),
+        "{typescript}"
+    );
+}
+
+/// A file name with variables in it: the files next to the JMX that fit it are copied, and
+/// the plan keeps the variables.
+#[test]
+fn computed_file_names_copy_the_files_that_fit() {
+    let dir = bt_test_support::TestDir::new("import-computed-file");
+    for name in ["10KB.docx", "250KB.docx", "notes.txt", "KB.docx"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    let xml = one_group(
+        r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Upload"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/upload</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><elementProp name="HTTPsampler.Files" elementType="HTTPFileArgs"><collectionProp name="HTTPFileArgs.files"><elementProp name="f" elementType="HTTPFileArg"><stringProp name="File.path">${sizeKB}KB.docx</stringProp><stringProp name="File.paramname"></stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy><hashTree/>"#,
+    );
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, Some(&dir), "upload");
+    let copied: Vec<&str> = imported
+        .files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(copied, ["files/10KB.docx", "files/250KB.docx"]);
+    assert_eq!(
+        requests(&imported.plan)[0]["body"]["file"],
+        "files/${sizeKB}KB.docx"
+    );
+    assert!(
+        !imported
+            .report
+            .review
+            .iter()
+            .any(|n| n.reason.contains("computed")),
+        "{:?}",
+        imported.report.review
+    );
+}
+
+/// A regex extractor taking one match, whose groups the plan reads as `${name_g2}`, keeps
+/// JMeter's names with `compat`; one whose groups nobody reads does not get it.
+#[test]
+fn group_variables_the_plan_reads_keep_jmeter_names() {
+    let extractor = |name: &str| {
+        format!(
+            r#"<RegexExtractor testclass="RegexExtractor" testname="{name}"><stringProp name="RegexExtractor.refname">{name}</stringProp><stringProp name="RegexExtractor.regex">id=(\w+)-(\w+)</stringProp><stringProp name="RegexExtractor.template">$1$,$2$</stringProp><stringProp name="RegexExtractor.match_number">1</stringProp></RegexExtractor><hashTree/>"#
+        )
+    };
+    let xml = one_group(&format!(
+        r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Find"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/find</stringProp></HTTPSamplerProxy><hashTree>{}{}</hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Open"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/open/${{parts_g1}}/${{parts_g2}}</stringProp></HTTPSamplerProxy><hashTree/>"#,
+        extractor("parts"),
+        extractor("other")
+    ));
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let plan = bt_import::convert(&source, None, "groups").plan;
+    let extract = &requests(&plan)[0]["extract"];
+    assert_eq!(extract["parts"]["compat"], "jmeterNames", "{plan:#}");
+    assert!(extract["other"].get("compat").is_none(), "{plan:#}");
+    common::imported(&plan);
 }

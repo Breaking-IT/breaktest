@@ -365,7 +365,7 @@
     file: "▫",
     folder: "▸",
     profile: "●",
-    request: "→", udpSend: "→", udpReceive: "←", custom: "◇",
+    request: "→", udpSend: "→", udpReceive: "←", custom: "◇", auth: "⚿",
     transaction: "▣",
     parallel: "⇉",
     background: "⇢",

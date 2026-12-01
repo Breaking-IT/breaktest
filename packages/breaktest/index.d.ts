@@ -184,6 +184,18 @@ declare module "breaktest" {
         /** Remove every cookie. */
         clear(): void;
     }
+    /** A user's credentials by URL prefix (JMeter's HTTP Authorization Manager). Requests under
+     *  a registered `url` use them; a request's own `auth` comes first, the profile's last. */
+    export interface AuthRegistry {
+        /** Register, or replace, the credentials for `rule.url`. Values are read now.
+         * @example vu.auth.add({ url: "https://sso.example.com/", username: vu.vars.user, password: vu.vars.password, mechanism: "ntlm" });
+         */
+        add(rule: Native.Auth): void;
+        /** Forget those of `url`; false when there were none. */
+        remove(url: string): boolean;
+        /** Forget all. */
+        clear(): void;
+    }
     /** A node of an XML document, or a document. */
     export interface XmlNode {
         /** The text content. */
@@ -573,6 +585,8 @@ declare module "breaktest" {
         head<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<HttpResponse<E>>;
         /** The cookies of this virtual user; the same jar as the global `cookies`. */
         readonly cookies: CookieJar;
+        /** This user's credentials by URL prefix. */
+        readonly auth: AuthRegistry;
         /** Send an HTTP POST request. A relative path uses the profile’s baseUrl.
          * @example await vu.post("/cart", { json: { productId: 42, quantity: 1 } });
          */

@@ -897,3 +897,149 @@ fn certificates_are_checked_only_when_asked() {
         );
     }
 }
+
+/// An NTLM Type 2 (challenge) message for domain `BT`, with the target information NTLMv2
+/// answers need.
+fn ntlm_challenge() -> Vec<u8> {
+    let name: Vec<u8> = "BT".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut info = Vec::new();
+    info.extend(2u16.to_le_bytes()); // MsvAvNbDomainName
+    info.extend((name.len() as u16).to_le_bytes());
+    info.extend(&name);
+    info.extend([0, 0, 0, 0]); // MsvAvEOL
+    let buffer = |len: usize, offset: usize| {
+        let mut b = Vec::new();
+        b.extend((len as u16).to_le_bytes());
+        b.extend((len as u16).to_le_bytes());
+        b.extend((offset as u32).to_le_bytes());
+        b
+    };
+    let mut message = b"NTLMSSP\0".to_vec();
+    message.extend(2u32.to_le_bytes());
+    message.extend(buffer(name.len(), 48));
+    message.extend(0x0089_8205u32.to_le_bytes());
+    message.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+    message.extend([0; 8]);
+    message.extend(buffer(info.len(), 48 + name.len()));
+    message.extend(&name);
+    message.extend(&info);
+    message
+}
+
+/// Credentials a user registers with `vu.auth.add` go with every later request under their
+/// URL prefix: an NTLM handshake on one connection (no credentials, then Type 1 and Type 3),
+/// Basic elsewhere. Adding a prefix again replaces its credentials; a request's own `auth`
+/// comes first; a removed prefix sends none.
+#[test]
+fn registered_credentials_authenticate_later_requests() {
+    use base64::Engine as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let log = log.clone();
+            std::thread::spawn(move || {
+                use std::io::{BufRead, BufReader, Write};
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = line.split(' ').nth(1).unwrap_or("").to_owned();
+                    let mut authorization = String::new();
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            header.to_ascii_lowercase().strip_prefix("authorization: ")
+                        {
+                            authorization = header[header.len() - value.len()..].trim().to_owned();
+                        }
+                    }
+                    log.lock()
+                        .unwrap()
+                        .push((path.clone(), authorization.clone()));
+                    let ntlm = path.starts_with("/sso/");
+                    let response = if ntlm && authorization.is_empty() {
+                        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n".to_owned()
+                    } else if ntlm
+                        && base64::engine::general_purpose::STANDARD
+                            .decode(authorization.trim_start_matches("NTLM "))
+                            .is_ok_and(|token| token.get(8) == Some(&1))
+                    {
+                        format!(
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM {}\r\nContent-Length: 0\r\n\r\n",
+                            base64::engine::general_purpose::STANDARD.encode(ntlm_challenge())
+                        )
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_owned()
+                    };
+                    if stream.write_all(response.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let body = format!(
+        r#"vu.auth.add({{ url: '{base}/sso/', username: vu.vars.user, password: 'secret', domain: 'BT', mechanism: 'ntlm' }});
+vu.auth.add({{ url: '{base}/api/', username: 'old', password: 'pass' }});
+vu.auth.add({{ url: '{base}/api/', username: 'api', password: 'pass' }});
+await vu.get('/sso/login');
+await vu.get('/api/items');
+await vu.get('/api/own', {{ auth: [{{ url: '', username: 'own', password: 'pass' }}] }});
+if (!vu.auth.remove('{base}/api/') || vu.auth.remove('{base}/api/')) throw new Error('remove');
+await vu.get('/api/after');
+await vu.get('/other');"#
+    );
+    let mut plan = plan(&base, json!({}), &body);
+    plan["profiles"]["local"]["variables"] = json!({"user": "anna"});
+    let result = run(&plan);
+    assert_eq!(result.errors(), 0, "{result}");
+    let seen = seen.lock().unwrap().clone();
+    let paths: Vec<&str> = seen.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/sso/login",
+            "/sso/login",
+            "/sso/login",
+            "/api/items",
+            "/api/own",
+            "/api/after",
+            "/other"
+        ]
+    );
+    let token = |at: usize| {
+        base64::engine::general_purpose::STANDARD
+            .decode(seen[at].1.trim_start_matches("NTLM "))
+            .unwrap()
+    };
+    assert_eq!(seen[0].1, "");
+    assert_eq!(token(1)[8], 1, "Type 1");
+    let answer = token(2);
+    assert_eq!(answer[8], 3, "Type 3");
+    let user: Vec<u8> = "anna".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert!(
+        answer.windows(user.len()).any(|w| w == user),
+        "the user's name"
+    );
+    let basic = |user: &str| {
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:pass"))
+        )
+    };
+    assert_eq!(seen[3].1, basic("api"));
+    assert_eq!(seen[4].1, basic("own"));
+    assert_eq!((seen[5].1.as_str(), seen[6].1.as_str()), ("", ""));
+}

@@ -1608,9 +1608,9 @@ fn direct_and_callback_branches_behave_alike() {
 
 /// An extractor with `which: "all"` gives an array of strings in `vu.vars` and in
 /// `response.extracted`: every match in order, a match holding a newline as one element,
-/// `[default]` or `[]` when nothing matched, and no numbered JMeter names, also not with
-/// `compat: "jmeterNames"`. Other extractors still give a string, and an extractor reading the
-/// variable natively still reads the matches one per line.
+/// `[default]` or `[]` when nothing matched, and no numbered JMeter names unless asked for with
+/// `compat: "jmeterNames"` (an imported script reads them). Other extractors still give a
+/// string, and an extractor reading the variable natively still reads the matches one per line.
 #[test]
 fn all_matches_are_an_array() {
     let f = ts_flow(
@@ -1644,9 +1644,19 @@ fn all_matches_are_an_array() {
         await vu.post('/echo', {json: {}, extract: {items: {jsonpath: '$.items[*].id', match: 'all', default: 'none'}}});
         if (JSON.stringify(vu.vars.items) !== '["none"]') fail('default', vu.vars.items);
 
+        for (const name of ['items_1', 'items_matchNr']) if (name in vu.vars) fail('numbered name without compat', name);
         const j = await vu.post('/echo', {json: {items: [{id: 'x'}, {id: 'y'}]}, extract: {items: {jsonpath: '$.items[*].id', which: 'all', compat: 'jmeterNames'}}});
         if (JSON.stringify(j.extracted.items) !== '["x","y"]') fail('compat', j.extracted.items);
-        for (const name of ['items_1', 'items_2', 'items_matchNr', 'items_rand']) if (name in vu.vars) fail('numbered name', name);
+        if (JSON.stringify(vu.vars.items) !== '["x","y"]') fail('compat vars', vu.vars.items);
+        if (vu.vars.items_1 !== 'x' || vu.vars.items_2 !== 'y' || vu.vars.items_matchNr !== '2') fail('numbered names', [vu.vars.items_1, vu.vars.items_2, vu.vars.items_matchNr]);
+        if ('items_1' in j.extracted || 'items_rand' in vu.vars) fail('numbered names outside vu.vars', Object.keys(j.extracted));
+        // A regex's groups: of every match (`_N_gK`), and of the match taken (`_gK`, `_g`).
+        await vu.post('/echo', {json: {p: 'k1=a&k2=b'}, extract: {
+            pairs: {regex: 'k(\\d)=(\\w)', template: '$1$,$2$', which: 'all', compat: 'jmeterNames'},
+            pair: {regex: 'k(\\d)=(\\w)', which: 2, compat: 'jmeterNames'},
+        }});
+        const got = ['pairs_1', 'pairs_2_g1', 'pairs_2_g2', 'pairs_matchNr', 'pair', 'pair_g', 'pair_g0', 'pair_g2'].map((name) => vu.vars[name]);
+        if (JSON.stringify(got) !== '["1,a","2","b","2","2","2","k2=b","b"]') fail('groups', got);
 
         const one = await vu.post('/echo', {json: {items: [{id: 'z'}]}, extract: {items: {jsonpath: '$.items[*].id', which: 'all'}}});
         if (JSON.stringify(vu.vars.items) !== '["z"]' || JSON.stringify(one.extracted.items) !== '["z"]') fail('one match', vu.vars.items);
@@ -2597,5 +2607,43 @@ fn udp_handlers_receive_unsolicited_datagrams_in_order_without_samples() {
         summary.entries.is_empty(),
         "unexpected handler samples: {:?}",
         reasons(&summary)
+    );
+}
+
+/// A profile's `baseUrl` with variables in it (`http://${host}${prefix}`, as an imported
+/// JMeter plan's HTTP Request Defaults have) is filled in with each user's values when a
+/// request is sent, also from a call site whose request is kept.
+#[test]
+fn a_templated_base_url_is_filled_in_for_each_user() {
+    let mut f = js("");
+    let host = f.base.trim_start_matches("http://").to_owned();
+    std::fs::write(f.dir.join("prefixes.csv"), "prefix\n/a\n/b\n").unwrap();
+    let source = format!(
+        r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{name:'main',onError:'continue'}},async vu=>{{
+            for (const q of ['1', '2']) await vu.get('/templated', {{query: {{q}}}});
+            await vu.get('/templated?q=3');
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:'http://${{host}}${{prefix}}'}},files:['prefixes.csv'],variables:{{host:{host}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+    "#,
+        host = serde_json::to_string(&host).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(
+        paths(&f),
+        [
+            "/a/templated?q=1",
+            "/a/templated?q=2",
+            "/a/templated?q=3",
+            "/b/templated?q=1",
+            "/b/templated?q=2",
+            "/b/templated?q=3"
+        ]
     );
 }

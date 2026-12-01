@@ -157,6 +157,10 @@ pub struct User<'p> {
     /// The matches of the last `which: all` extraction per variable, so `vu.vars` gets them
     /// whole even when one holds a newline. Empty (no allocation) unless a flow uses `all`.
     pub lists: RefCell<std::collections::HashMap<usize, Vec<String>>>,
+    /// JMeter's numbered names of a `compat: jmeterNames` extraction (`_1`, `_1_g1`,
+    /// `_matchNr`, as suffixes of the extractor's name), by the extractor's slot, until the
+    /// flow's request takes them into `vu.vars`.
+    pub numbered: RefCell<std::collections::HashMap<usize, Vec<(String, String)>>>,
     /// The worker thread's script engine, shared by its users.
     pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     pub id: u64,
@@ -256,6 +260,7 @@ impl<'p> User<'p> {
             on_error,
             extra: RefCell::new(std::collections::HashMap::new()),
             lists: RefCell::new(std::collections::HashMap::new()),
+            numbered: RefCell::new(std::collections::HashMap::new()),
             id,
             iteration: Cell::new(0),
             data_ended: Cell::new(false),

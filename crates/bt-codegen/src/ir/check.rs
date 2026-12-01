@@ -397,8 +397,8 @@ impl Checker<'_> {
                 "an extractor with a `default` never fails; drop `required: true` or the `default`",
             );
         }
-        if e.compat.is_some() && !all {
-            self.error(&at(here, &["compat"]), "`compat: jmeterNames` writes `name_1`, `name_2`, … for `which: all`; add `which: all` or drop `compat`");
+        if e.compat.is_some() && !all && e.regex.is_none() {
+            self.error(&at(here, &["compat"]), "`compat: jmeterNames` writes `name_1`, `name_2`, … for `which: all`, or a regex's groups as `name_g1`, …; add `which: all` or drop `compat`");
         }
     }
 
@@ -635,7 +635,7 @@ mod tests {
             "never fails",
         );
         reports(
-            json!({"extract": {"a": {"regex": "x", "compat": "jmeterNames"}}}),
+            json!({"extract": {"a": {"jsonpath": "$.x", "compat": "jmeterNames"}}}),
             "add `which: all`",
         );
         reports(

@@ -53,7 +53,9 @@ impl Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Compat {
-    /// With `which: all`, also write JMeter's `name_1`, `name_2`, … and `name_matchNr`.
+    /// Also write JMeter's names: with `which: all` `name_1`, `name_2`, … and `name_matchNr`
+    /// (and a regex's groups as `name_1_g1`, …); otherwise a regex's groups of the match
+    /// taken as `name_g0`, `name_g1`, … and their count as `name_g`.
     JmeterNames,
 }
 
@@ -117,7 +119,9 @@ pub struct Extract {
     /// Value when nothing matches; may be empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
-    /// `jmeterNames`: with `which: all`, also write `name_1` … `name_<n>` and `name_matchNr`.
+    /// `jmeterNames`: also write JMeter's names. With `which: all`: `name_1` … `name_<n>`,
+    /// `name_matchNr`, and for a regex `name_<n>_g<k>`; otherwise, for a regex, the groups of
+    /// the match taken as `name_g<k>` and their count as `name_g`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compat: Option<Compat>,
 }

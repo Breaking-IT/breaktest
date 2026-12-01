@@ -92,3 +92,23 @@ test("HEAD is an editable request with a recording ID and a header extractor", (
   assert.equal(tag.name, "tag");
   assert.match(tag.detail, /extracted by HEAD \/health/);
 });
+
+test("registered credentials are one step, shown by the URL they cover and edited as code", async () => {
+  const { typescriptOutline } = await import("../src/lib/typescript-plan.ts");
+  const { formModel } = await import("../src/lib/typescript-forms.ts");
+  const text = `export default flow({}, async vu => {
+    vu.auth.add({
+        url: \`https://\${vu.vars.fedHost}/adfs/ls/\`,
+        username: vu.vars.user,
+        password: vu.vars.password,
+        domain: "BZ",
+        mechanism: "ntlm",
+    });
+    await vu.get("/home");
+});`;
+  const checked = typescriptOutline(text);
+  const [auth, request] = checked.outline[0].children;
+  assert.deepEqual({ kind: auth.kind, label: auth.label, detail: auth.detail }, { kind: "auth", label: "Credentials https://${vu.vars.fedHost}/adfs/ls/", detail: "ntlm" });
+  assert.equal(request.kind, "request");
+  assert.equal(formModel(text, auth), null);
+});

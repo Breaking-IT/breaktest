@@ -253,31 +253,34 @@ impl<'p> User<'p> {
                 }
             }
         }
-        // The first credentials whose URL prefix matches, filled in for this user.
-        let credentials = request
-            .auth
-            .as_deref()
-            .unwrap_or(&self.program.auth)
-            .iter()
-            .find_map(|rule| {
-                let prefix = self.render(&rule.prefix);
-                if !url.as_str().starts_with(&prefix) {
-                    return None;
-                }
-                if rule.mechanism == bt_plan::model::AuthMechanism::Ntlm
-                    && !prefix.is_empty()
-                    && !url::Url::parse(&prefix).is_ok_and(|scope| scope.origin() == url.origin())
-                {
-                    return None;
-                }
-                Some(crate::settings::Credentials {
-                    username: self.render(&rule.username),
-                    password: self.render(&rule.password),
+        // The first credentials whose URL prefix matches, filled in for this user: the
+        // request's own, else those the user registered (`vu.auth`), else the profile's.
+        let first = |rules: &[crate::program::AuthRule]| {
+            rules.iter().find_map(|rule| {
+                let credentials = crate::settings::Credentials {
+                    prefix: self.render(&rule.prefix),
+                    username: String::new(),
+                    password: String::new(),
                     mechanism: rule.mechanism,
-                    domain: rule.domain.as_ref().map(|domain| self.render(domain)),
-                    prefix,
-                })
-            });
+                    domain: None,
+                };
+                credentials
+                    .apply_to(&url)
+                    .then(|| crate::settings::Credentials {
+                        username: self.render(&rule.username),
+                        password: self.render(&rule.password),
+                        domain: rule.domain.as_ref().map(|domain| self.render(domain)),
+                        ..credentials
+                    })
+            })
+        };
+        let credentials = match request.auth.as_deref() {
+            Some(own) => first(own),
+            None => self
+                .client
+                .registered_auth(&url)
+                .or_else(|| first(&self.program.auth)),
+        };
         let version = request.version.map(|v| match v {
             bt_plan::model::HttpVersion::Http11 => crate::http::Versions::Http11,
             bt_plan::model::HttpVersion::Http2 => crate::http::Versions::Http2,

@@ -127,6 +127,14 @@ impl Converter<'_> {
                     },
                 }
                 let selected = which(element.text("RegexExtractor.match_number"));
+                // One match whose groups the plan reads as `${name_g1}`: JMeter's names too.
+                if selected != Some(json!("all"))
+                    && self
+                        .group_reads
+                        .contains(element.text("RegexExtractor.refname").trim())
+                {
+                    body.insert("compat".into(), json!("jmeterNames"));
+                }
                 out.extend(entry(
                     element.text("RegexExtractor.refname"),
                     body,

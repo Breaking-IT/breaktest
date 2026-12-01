@@ -302,6 +302,12 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         }
       }
     }
+    // `vu.auth.add({ url, … })`: credentials the user registers, shown by the URL they cover.
+    const registered = callOf(node);
+    if (registered && registered.expression.getText(root) === "vu.auth.add") {
+      const rule = registered.arguments[0];
+      return make(node, "auth", `Credentials ${literal(value(rule, "url")) || "…"}`, [], literal(value(rule, "mechanism")) || "basic");
+    }
     const native = nativeCall(node, root), call = native?.call ?? callOf(node);
     const step = native && nativeStep(node, native.call, native.method);
     if (step) return native.wrapper ? { ...step, wrapper: native.wrapper } : step;

@@ -41,6 +41,8 @@ impl Compiler<'_> {
             .unwrap_or_default()
             .trim_end_matches('/')
             .to_owned();
+        // A base with `${…}` in it is filled in for each user, as a plan request's is.
+        let base_tpl = base.contains("${").then(|| self.tpl(&base));
         let template = self.template()?;
         // The browser settings of the flow; its context's base URL is the profile's unless
         // set, which a templated one cannot be.
@@ -79,6 +81,7 @@ impl Compiler<'_> {
             phase,
             template: template.clone(),
             base: base.clone(),
+            base_tpl: base_tpl.clone(),
             browser: browser.clone(),
             slots: Default::default(),
         };
@@ -124,6 +127,9 @@ pub struct JsFlow {
     /// sends copies it and changes the URL, name, headers, extractors and checks.
     pub template: Request,
     pub base: String,
+    /// `base` as a template, when it has variables in it (`https://${host}`): each user's
+    /// requests go to the base with that user's values.
+    pub base_tpl: Option<Tpl>,
     /// What the flow's browser context starts with.
     pub browser: std::sync::Arc<m::BrowserSettings>,
     /// Variable slots for extracted values, after the plan's own.

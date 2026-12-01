@@ -6,7 +6,7 @@
 //! applies to it. One file per area: `request`, `flow`, `extract`, `assert`, `data`,
 //! `script`, `workload`.
 
-use crate::jmx::{Element, Source};
+use crate::jmx::{Element, Prop, Source};
 use crate::registry::{Kind, kind};
 use crate::report::{Outcome, Report};
 use serde_json::{Map, Value, json};
@@ -107,6 +107,8 @@ pub(crate) struct Converter<'a> {
     pub foreach_inputs: std::collections::HashSet<String>,
     /// Defaults the extractor just converted puts back after the request.
     pub restore: Vec<(String, Value)>,
+    /// Names the plan reads JMeter's regex group variables of (`${name_g1}`, `${name_g}`).
+    pub group_reads: std::collections::HashSet<String>,
     /// What was left out outside the flows; see [`Imported::comments`].
     pub comments: Vec<bt_codegen::Manual>,
 }
@@ -432,6 +434,8 @@ impl<'a> Converter<'a> {
         self.at_group_top = false;
         let throttles = std::mem::take(&mut scope.throttles);
         let mut steps = std::mem::take(&mut scope.data_steps);
+        // Credentials are registered with the values they read, so after the rows are read.
+        steps.sort_by_key(|step| step.get("auth").is_some());
         steps.extend(throttles.into_iter().map(throttle_step));
         for child in children {
             let kind = kind(&child.class);
@@ -891,6 +895,33 @@ pub(crate) fn recording_id(prefix: &str, index: usize) -> String {
     format!("jmx-{prefix}-{index}")
 }
 
+/// The names whose regex group variables (`${name_g2}`, `${name_g}`) some text of the plan
+/// reads, which JMeter sets for a regex extractor that takes one match.
+fn group_reads(root: &Element) -> std::collections::HashSet<String> {
+    fn texts<'a>(props: &'a [(String, Prop)], out: &mut Vec<&'a str>) {
+        for (_, prop) in props {
+            match prop {
+                Prop::Text(text) => out.push(text),
+                Prop::Element(element) => walk(element, out),
+                Prop::List(items) => texts(items, out),
+            }
+        }
+    }
+    fn walk<'a>(element: &'a Element, out: &mut Vec<&'a str>) {
+        if element.enabled {
+            texts(&element.props, out);
+            element.children.iter().for_each(|child| walk(child, out));
+        }
+    }
+    let mut all = Vec::new();
+    walk(root, &mut all);
+    let read = regex::Regex::new(r"\$\{([^${}()]+?)_g\d*\}").expect("pattern");
+    all.iter()
+        .flat_map(|text| read.captures_iter(text))
+        .map(|found| found[1].to_owned())
+        .collect()
+}
+
 pub(crate) fn convert_for_project(
     source: &Source,
     source_dir: Option<&Path>,
@@ -919,6 +950,7 @@ pub(crate) fn convert_for_project(
         indexed: Default::default(),
         foreach_inputs: Default::default(),
         restore: Vec::new(),
+        group_reads: group_reads(&source.root),
         comments: Vec::new(),
     };
     let mut plan = converter.plan(&source.root, name);

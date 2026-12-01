@@ -21,10 +21,7 @@ impl Converter<'_> {
     pub(super) fn file(&mut self, raw: &str, folder: &str, notes: &mut Vec<String>) -> String {
         let raw = raw.trim();
         if raw.contains("${") {
-            notes.push(format!(
-                "the file name `{raw}` is computed; copy the files next to the plan"
-            ));
-            return text(raw);
+            return self.computed_file(raw, folder, notes);
         }
         let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
         let target = format!("{folder}/{base}");
@@ -61,6 +58,65 @@ impl Converter<'_> {
                 target
             }
         }
+    }
+
+    /// A file name with variables in it (`${size}KB.docx`): every file in the archive or next
+    /// to the JMX whose name fits it is copied into `folder`, and the plan's path keeps the
+    /// variables. A folder with variables in it is left for a person.
+    fn computed_file(&mut self, raw: &str, folder: &str, notes: &mut Vec<String>) -> String {
+        let (dir, base) = match raw.rfind(['/', '\\']) {
+            Some(at) => (&raw[..at], &raw[at + 1..]),
+            None => ("", raw),
+        };
+        let target = format!("{folder}/{base}");
+        let fits = (!dir.contains("${")).then(|| name_pattern(base)).flatten();
+        let Some(fits) = fits else {
+            notes.push(format!(
+                "the file name `{raw}` is computed; copy the files next to the plan"
+            ));
+            return text(raw);
+        };
+        let mut found: Vec<(String, Vec<u8>)> = self
+            .archive
+            .iter()
+            .filter_map(|(path, bytes)| {
+                let name = path.rsplit('/').next()?;
+                fits.is_match(name)
+                    .then(|| (name.to_owned(), bytes.clone()))
+            })
+            .collect();
+        if found.is_empty() {
+            let dir = Path::new(dir);
+            let dir = if dir.is_absolute() {
+                Some(dir.to_path_buf())
+            } else {
+                self.source_dir.map(|source| source.join(dir))
+            };
+            if let Some(Ok(entries)) = dir.map(std::fs::read_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if fits.is_match(&name)
+                        && entry.file_type().is_ok_and(|kind| kind.is_file())
+                        && let Ok(bytes) = std::fs::read(entry.path())
+                    {
+                        found.push((name, bytes));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            notes.push(format!(
+                "the file name `{raw}` is computed and no file next to the JMX fits it; put the files at `{target}`"
+            ));
+        }
+        found.sort();
+        for (name, bytes) in found {
+            let path = format!("{folder}/{name}");
+            if !self.files.iter().any(|(known, _)| *known == path) {
+                self.files.push((path, bytes));
+            }
+        }
+        text(&target)
     }
 
     /// Reading options shared by profile files and flow-local CSV steps.
@@ -288,4 +344,36 @@ impl Converter<'_> {
             }
         }
     }
+}
+
+/// The file names a name with `${…}` in it can be: each `${…}` stands for any text.
+fn name_pattern(name: &str) -> Option<regex::Regex> {
+    let mut pattern = String::from("^");
+    let mut literal = false;
+    let mut rest = name;
+    while let Some(start) = rest.find("${") {
+        let mut depth = 0usize;
+        let end = rest[start..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(start + i + 1);
+                    }
+                }
+                _ => {}
+            }
+            None
+        })?;
+        literal |= start > 0;
+        pattern.push_str(&regex::escape(&rest[..start]));
+        pattern.push_str(".+");
+        rest = &rest[end..];
+    }
+    literal |= !rest.is_empty();
+    pattern.push_str(&regex::escape(rest));
+    pattern.push('$');
+    // A name that is only variables would take every file.
+    literal.then(|| regex::Regex::new(&pattern).ok()).flatten()
 }

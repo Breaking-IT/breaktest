@@ -1,5 +1,5 @@
 //! Steps as statements.
-use super::code::{Code, line, one_line};
+use super::code::{Code, INDENT, line, one_line};
 use super::controllers::padded;
 use super::names::vars_member;
 use super::text::{data_of, optional};
@@ -249,6 +249,13 @@ impl Emitter<'_> {
                     Some(limit) => line(out, depth, &format!("], {{ concurrency: {limit} }});")),
                     None if children.len() > 100 => line(out, depth, "], { concurrency: 100 });"),
                     None => line(out, depth, "]);"),
+                }
+            }
+            Step::Auth(rules) => {
+                for rule in rules {
+                    let rule = self.data(&data_of(rule)?)?;
+                    let call = rule.print(0, depth * INDENT.len() + "vu.auth.add(".len());
+                    line(out, depth, &format!("vu.auth.add({call});"));
                 }
             }
             Step::Set(values) => {
