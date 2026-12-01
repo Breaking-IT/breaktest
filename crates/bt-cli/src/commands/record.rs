@@ -39,8 +39,12 @@ pub struct Record {
     /// Recording root certificate lifetime in days.
     #[arg(long, default_value_t = bt_recorder::proxy::DEFAULT_CA_DAYS, value_parser = clap::value_parser!(u16).range(1..=365))]
     ca_days: u16,
-    /// Accept any server certificate (self-signed test servers).
+    /// Check the recorded servers' certificates. Without it, any certificate is accepted
+    /// (self-signed, private CA), as in JMeter and NeoLoad.
     #[arg(long)]
+    verify_tls: bool,
+    /// Accepted for compatibility: certificates are not checked unless --verify-tls asks.
+    #[arg(long, hide = true, conflicts_with = "verify_tls")]
     insecure: bool,
     /// Apply no correlation rules.
     #[arg(long)]
@@ -70,7 +74,8 @@ impl Record {
             exclude,
             ca_dir,
             ca_days,
-            insecure,
+            verify_tls,
+            insecure: _,
             no_correlate,
             correlate_generic,
             rule_files,
@@ -113,7 +118,7 @@ impl Record {
         let mut options = proxy::ProxyOptions::new(port);
         options.include = hosts;
         options.exclude = exclude;
-        options.insecure_upstream = insecure;
+        options.verify_upstream = verify_tls;
         options.stop_on_interrupt = true;
         options.ca_days = ca_days;
         if let Some(dir) = ca_dir {

@@ -377,11 +377,7 @@ fn each_user_gets_one_context_and_page_over_its_own_connection() {
         json!({"browser": true}),
         json!({"flow": "main", "stages": [{"users": 2}], "loops": 1}),
     );
-    let summary = run(
-        &loaded,
-        Options::new().browser_endpoint(&server.url).insecure(true),
-    )
-    .unwrap();
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
     assert_clean(&summary);
     assert_eq!(count(&summary, "open"), 2);
     // The probe and two users, each with the version bt speaks.
@@ -393,7 +389,7 @@ fn each_user_gets_one_context_and_page_over_its_own_connection() {
     );
     let contexts = server.methods("newContext");
     assert_eq!(contexts.len(), 2);
-    // `--insecure` reaches the context.
+    // Certificates are not checked by default, in the browser too.
     assert!(
         contexts
             .iter()
@@ -609,7 +605,7 @@ fn browser_settings_reach_the_context_of_each_flow() {
     let flow = |overrides: Value| json!({"browser": true, "overrides": overrides});
     let workload = json!({"flow": "main", "loops": 1});
 
-    // The profile's settings, and `--insecure` and the profile's base URL by default.
+    // The profile's settings, and unchecked certificates and the profile's base URL by default.
     let first = server(None);
     let dir = bt_test_support::TestDir::new("browser-settings-profile");
     let loaded = plan_with(
@@ -619,11 +615,7 @@ fn browser_settings_reach_the_context_of_each_flow() {
         workload.clone(),
         profile.clone(),
     );
-    let summary = run(
-        &loaded,
-        Options::new().browser_endpoint(&first.url).insecure(true),
-    )
-    .unwrap();
+    let summary = run(&loaded, Options::new().browser_endpoint(&first.url)).unwrap();
     assert_clean(&summary);
     let contexts = first.methods("newContext");
     assert_eq!(contexts.len(), 1);
@@ -646,8 +638,8 @@ fn browser_settings_reach_the_context_of_each_flow() {
     assert_eq!(timeouts(&first, "click"), [json!(5000)]);
     assert_eq!(timeouts(&first, "goto"), [json!(60000)]);
 
-    // A flow's overrides replace field by field; the rest stays the profile's. Without
-    // `--insecure` the context accepts invalid certificates only when it says so.
+    // A flow's overrides replace field by field; the rest stays the profile's. With
+    // `--verify-tls` the context accepts invalid certificates only when it says so.
     let stand_in = server(None);
     let dir = bt_test_support::TestDir::new("browser-settings-flow");
     let loaded = plan_with(
@@ -660,7 +652,13 @@ fn browser_settings_reach_the_context_of_each_flow() {
         workload,
         profile,
     );
-    let summary = run(&loaded, Options::new().browser_endpoint(&stand_in.url)).unwrap();
+    let summary = run(
+        &loaded,
+        Options::new()
+            .browser_endpoint(&stand_in.url)
+            .verify_tls(true),
+    )
+    .unwrap();
     assert_clean(&summary);
     let contexts = stand_in.methods("newContext");
     assert_eq!(contexts.len(), 1);
@@ -740,9 +738,59 @@ fn a_flow_without_browser_settings_keeps_playwrights_defaults() {
     assert_eq!(contexts.len(), 1);
     let params = &contexts[0]["params"];
     assert!(params.get("viewport").is_none() && params.get("baseURL").is_none());
-    assert_eq!(params["ignoreHTTPSErrors"], false);
+    // bt's default: certificates are not checked.
+    assert_eq!(params["ignoreHTTPSErrors"], true);
     assert_eq!(timeouts(&server, "click"), [json!(30000)]);
     assert_eq!(timeouts(&server, "goto"), [json!(30000)]);
+}
+
+/// `--verify-tls`, or the profile's `http.verifyCertificates`, makes the browser check
+/// certificates; a context's own `ignoreHTTPSErrors` still wins either way.
+#[test]
+fn verifying_certificates_reaches_the_browser_context() {
+    let workload = json!({"flow": "main", "loops": 1});
+    let ignore =
+        |server: &Server| server.methods("newContext")[0]["params"]["ignoreHTTPSErrors"].clone();
+
+    let stand_in = server(None);
+    let dir = bt_test_support::TestDir::new("browser-verify-tls-flag");
+    let loaded = plan(&dir, CALLS, json!({"browser": true}), workload.clone());
+    let summary = run(
+        &loaded,
+        Options::new()
+            .browser_endpoint(&stand_in.url)
+            .verify_tls(true),
+    )
+    .unwrap();
+    assert_clean(&summary);
+    assert_eq!(ignore(&stand_in), false);
+
+    let stand_in = server(None);
+    let dir = bt_test_support::TestDir::new("browser-verify-tls-profile");
+    let profile = json!({"p": {"http": {"verifyCertificates": true}}});
+    let loaded = plan_with(
+        &dir,
+        CALLS,
+        json!({"browser": true}),
+        workload.clone(),
+        profile,
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&stand_in.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(ignore(&stand_in), false);
+
+    // Not verifying, a context that asks for checks gets them.
+    let stand_in = server(None);
+    let dir = bt_test_support::TestDir::new("browser-verify-tls-context");
+    let loaded = plan(
+        &dir,
+        CALLS,
+        json!({"browser": true, "overrides": {"browser": {"context": {"ignoreHTTPSErrors": false}}}}),
+        workload,
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&stand_in.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(ignore(&stand_in), false);
 }
 
 /// A stand-in for Node running bt's launcher: a shell script that ignores its arguments and

@@ -637,7 +637,6 @@ fn start(
     path: String,
     test: Option<String>,
     validate: bool,
-    insecure: bool,
     on_error: Option<String>,
     think_time: Option<bool>,
     flow: Option<String>,
@@ -695,9 +694,6 @@ fn start(
     }
     if let Some(test) = test {
         command.args(["--test", &test]);
-    }
-    if insecure {
-        command.arg("--insecure");
     }
     if let Some(policy) = on_error {
         command.args(["--on-error", &policy]);

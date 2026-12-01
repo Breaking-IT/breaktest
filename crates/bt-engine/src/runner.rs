@@ -30,8 +30,10 @@ pub struct Options {
     pub test: Option<String>,
     /// Worker threads; one per core when absent.
     pub workers: Option<usize>,
-    /// Accept any TLS certificate.
-    pub insecure: bool,
+    /// Check server certificates (`--verify-tls`), whatever the profile says. Off by default,
+    /// as in JMeter and NeoLoad: any certificate is accepted unless this or the profile's
+    /// `http.verifyCertificates` asks for checks.
+    pub verify_tls: bool,
     /// Run test flows, or all flows in a plan without tests, once with one user.
     pub validate: bool,
     /// No progress lines.
@@ -72,8 +74,8 @@ impl Options {
         self.workers = Some(workers);
         self
     }
-    pub fn insecure(mut self, insecure: bool) -> Self {
-        self.insecure = insecure;
+    pub fn verify_tls(mut self, verify: bool) -> Self {
+        self.verify_tls = verify;
         self
     }
     pub fn validate(mut self, validate: bool) -> Self {
@@ -124,6 +126,13 @@ struct ManagedBrowsers {
     died: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+/// Whether the run checks server certificates: only when `--verify-tls` or the run profile's
+/// `http.verifyCertificates` asks. Load tests accept any certificate by default, as JMeter
+/// and NeoLoad do, so test environments with self-signed or private-CA certificates work.
+fn verifies_certificates(program: &Program, options: &Options) -> bool {
+    options.verify_tls || program.verify_certificates
+}
+
 /// The browser servers of a run whose flows include a browser flow, each checked to take a
 /// connection from this Playwright version: the endpoints given, or else servers started
 /// from `options.browser_launch`, which stop the run when one exits during it. None for a
@@ -144,8 +153,11 @@ fn browser_config(
     else {
         return Ok(None);
     };
-    let mut config = crate::browser::Config::new(&options.browser_endpoints, options.insecure)
-        .map_err(EngineError::Setup)?;
+    let mut config = crate::browser::Config::new(
+        &options.browser_endpoints,
+        !verifies_certificates(program, options),
+    )
+    .map_err(EngineError::Setup)?;
     config.viewport = options.viewport;
     // The flows' `http.hosts`: switches of the browser bt starts; one started elsewhere has
     // its own.
@@ -558,7 +570,12 @@ pub fn run_controlled(
     })()
     .map_err(EngineError::Setup)?;
     let tls = Arc::new(
-        Tls::new(versions, options.insecure, client_certificate).map_err(EngineError::Setup)?,
+        Tls::new(
+            versions,
+            !verifies_certificates(&program, options),
+            client_certificate,
+        )
+        .map_err(EngineError::Setup)?,
     );
     let script_stop = Arc::new(AtomicBool::new(false));
 

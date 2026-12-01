@@ -588,7 +588,6 @@ const WORKLOADS: &str = r#"
 function __tests(options,flow) {
   for(const key of Object.keys(options))if(!['vus','duration','iterations','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
   if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');
-  if(options.insecureSkipTLSVerify)throw new Error('Remove insecureSkipTLSVerify after selecting the explicit BreakTest TLS verification setting');
   if(options.batchPerHost && options.batchPerHost < (options.batch || 20))throw new Error('k6 batchPerHost requires explicit per-host policy review');
   const tests={};
   if(options.iterations !== undefined) {

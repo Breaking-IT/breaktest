@@ -85,7 +85,7 @@
   </nav>
   {#if tab === 'HTTP Settings'}
   <section>
-    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily", "verifyCertificates"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
       <Dropdown aria-label="Cookies per virtual user" unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Enabled (default)' }, { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]} />
@@ -179,6 +179,13 @@
       {#if profile.http?.dnsServer}<p class="hint">Browser flows: not applied. The browser resolves with the system's DNS servers.</p>{/if}
       <p class="hint">Map a request hostname to an IP address or another hostname. Browser flows use it too, in the browser bt starts (not in one given with <code>--browser-endpoint</code>).</p>
       <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
+    </section>
+  {:else if tab === 'Certificates'}
+    <section>
+      <label class="row" title="Browser flows too, unless a browser context sets its own ignoreHTTPSErrors"><input type="checkbox" checked={profile.http?.verifyCertificates === true} onchange={e => act(() => e.currentTarget.checked ? placeKey(data, [...path, 'http'], 'verifyCertificates', true) : deleteIn(data, [...path, 'http', 'verifyCertificates']))}/> Verify server certificates</label>
+      <p class="hint">Off by default, as in JMeter and NeoLoad: self-signed and private-CA certificates of test environments are accepted. On, a certificate the public authorities do not vouch for fails the request. <code>bt run --verify-tls</code> turns checks on for one run.</p>
+      <p class="hint">Client certificate (mutual TLS): presented to servers that ask for one.</p>
+      <SchemaForm {data} path={[...path,'http','clientCertificate']} {onEdit} label="Certificates"/>
     </section>
   {:else if tab in httpFields}
     <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>

@@ -241,12 +241,24 @@ impl Reader<'_> {
                     }
                     None => self.leave(*at, key, "it is computed when the script runs", &mut out),
                 },
-                "insecureSkipTLSVerify" => self.leave(
-                    *at,
-                    key,
-                    "bt has no project setting for it: run with `bt run --insecure` / `bt validate --insecure` (HTTP requests and the browser)",
-                    &mut out,
-                ),
+                "insecureSkipTLSVerify" => match value {
+                    Lit::Bool(true) => self.report(
+                        Level::Info,
+                        *at,
+                        "insecureSkipTLSVerify is left out: bt does not check certificates unless the profile's http.verifyCertificates (or `--verify-tls`) asks".into(),
+                    ),
+                    Lit::Bool(false) => self.report(
+                        Level::Info,
+                        *at,
+                        "insecureSkipTLSVerify: false is left out: unlike k6, bt does not check certificates unless the profile sets http.verifyCertificates: true (or the run passes `--verify-tls`)".into(),
+                    ),
+                    _ => self.leave(
+                        *at,
+                        key,
+                        "it is computed when the script runs; bt checks certificates only when the profile's http.verifyCertificates asks",
+                        &mut out,
+                    ),
+                },
                 "hosts" => self.leave(
                     *at,
                     key,

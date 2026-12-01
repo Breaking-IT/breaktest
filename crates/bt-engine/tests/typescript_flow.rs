@@ -2332,11 +2332,7 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
         await vu.sseClose({{socketId}});
     "#
     ));
-    let options = Options::new()
-        .test("test")
-        .workers(1)
-        .insecure(true)
-        .quiet(true);
+    let options = Options::new().test("test").workers(1).quiet(true);
     let result =
         bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     peer.join().unwrap();

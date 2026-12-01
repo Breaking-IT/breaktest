@@ -54,14 +54,14 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
 }
 /// Runs test `test` of the plan, loaded from a new folder.
 fn run(plan: &Value) -> Summary {
+    run_with(plan, Options::new())
+}
+/// As [`run`], from `options` (test, workers and quiet are set here).
+fn run_with(plan: &Value, options: Options) -> Summary {
     let loaded = common::load(&common::temp_dir("http-connections"), plan);
     bt_engine::run(
         Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
-        &Options::new()
-            .test("test")
-            .workers(1)
-            .insecure(true)
-            .quiet(true),
+        &options.test("test").workers(1).quiet(true),
     )
     .unwrap()
 }
@@ -812,5 +812,88 @@ fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
             }
         });
         server.join().unwrap();
+    }
+}
+
+/// An HTTPS server with a self-signed certificate for localhost that answers `ok`.
+fn self_signed_server() -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));
+                loop {
+                    let Ok((tcp, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let acceptor = acceptor.clone();
+                    tokio::spawn(async move {
+                        let Ok(mut socket) = acceptor.accept(tcp).await else {
+                            return;
+                        };
+                        loop {
+                            let mut head = Vec::new();
+                            let mut byte = [0];
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                            if socket.write_all(reply).await.is_err()
+                                || socket.flush().await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    format!("https://localhost:{}", rx.recv().unwrap())
+}
+
+/// Load tests accept any server certificate by default, as JMeter and NeoLoad do: a test
+/// environment's self-signed certificate works without a setting. `--verify-tls` or the
+/// profile's `http.verifyCertificates` checks it, and an unknown issuer fails the request.
+#[test]
+fn certificates_are_checked_only_when_asked() {
+    let url = self_signed_server();
+    let body = "await vu.get('/', {name: 'home'});";
+
+    let result = run(&plan(&url, json!({}), body));
+    assert_eq!(result.requests(), 1);
+    assert_eq!(result.errors(), 0, "{:?}", common::reasons(&result));
+
+    // Explicitly off is the default too.
+    let result = run(&plan(&url, json!({"verifyCertificates": false}), body));
+    assert_eq!(result.errors(), 0, "{:?}", common::reasons(&result));
+
+    for (how, result) in [
+        (
+            "--verify-tls",
+            run_with(
+                &plan(&url, json!({}), body),
+                Options::new().verify_tls(true),
+            ),
+        ),
+        (
+            "verifyCertificates",
+            run(&plan(&url, json!({"verifyCertificates": true}), body)),
+        ),
+    ] {
+        assert_eq!(result.requests(), 1, "{how}");
+        assert_eq!(result.errors(), 1, "{how}");
+        let reasons = common::reasons(&result);
+        assert!(
+            reasons.iter().any(|r| r.contains("UnknownIssuer")),
+            "{how}: {reasons:?}"
+        );
     }
 }

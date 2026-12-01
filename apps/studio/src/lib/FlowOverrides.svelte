@@ -12,7 +12,7 @@
   const headers = $derived(getIn(data, [...root, 'headers']));
   const variables = $derived(getIn(data, [...root, 'variables']));
   const properties: Record<string, FormSchema> = resolveSchema({ $ref: '#/$defs/HttpSettings' }).properties;
-  const supported = Object.keys(properties).filter(key => !['maxConnectionsPerHost', 'clientCertificate'].includes(key));
+  const supported = Object.keys(properties).filter(key => !['maxConnectionsPerHost', 'clientCertificate', 'verifyCertificates'].includes(key));
   let pending = $state('');
   let error = $state('');
   const shown = $derived(supported.filter(key => key === pending || (isObject(http) && http[key] != null)));
