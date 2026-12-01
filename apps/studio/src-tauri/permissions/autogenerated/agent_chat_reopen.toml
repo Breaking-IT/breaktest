@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-chat-reopen"
+description = "Enables the agent_chat_reopen command without any pre-configured scope."
+commands.allow = ["agent_chat_reopen"]
+
+[[permission]]
+identifier = "deny-agent-chat-reopen"
+description = "Denies the agent_chat_reopen command without any pre-configured scope."
+commands.deny = ["agent_chat_reopen"]
