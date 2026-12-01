@@ -587,6 +587,16 @@ fn execute(
     };
     // The engine starts or checks the browser servers before any user starts; what a
     // browser flow is missing is reported here already, before a run is stored for it.
+    // The flow asked for, as the program names it: Studio names a flow of a file outside the
+    // configuration by its source (`flows/x.ts#default`). Mapped before anything looks it up,
+    // so the browser check below sees the flow the run gets.
+    let flow = flow.map(|id| {
+        if program.flows.contains_key(&id) {
+            id
+        } else {
+            loaded.flow_sources.get(&id).cloned().unwrap_or(id)
+        }
+    });
     // As the engine reads them: a blank `BT_BROWSER_ENDPOINT` (or `,`) names no server, and
     // must not keep the installed browser from being used.
     let browser_endpoints: Vec<String> = target
@@ -764,13 +774,6 @@ fn execute(
     if let Some(path) = target.csv {
         options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
     }
-    let flow = flow.map(|id| {
-        if program.flows.contains_key(&id) {
-            id
-        } else {
-            loaded.flow_sources.get(&id).cloned().unwrap_or(id)
-        }
-    });
     let outcome = bt_engine::run_controlled(
         program,
         &options,
