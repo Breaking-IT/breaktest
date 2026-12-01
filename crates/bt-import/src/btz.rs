@@ -189,8 +189,8 @@ fn indentation(text: &str, at: usize) -> &str {
 /// relative to the member, in the unit of the configuration it goes into. Both members are
 /// two levels deep (`defineProject({ tests: { name: … } })`).
 fn reindent(value: &str, from: &str, to: &str) -> String {
-    let spaces = |s: &str| s.chars().all(|c| c == ' ') && !s.is_empty() && s.len() % 2 == 0;
-    let scale = (spaces(from) && spaces(to)).then(|| (from.len() / 2, to.len() / 2));
+    let spaces = |s: &str| s.chars().all(|c| c == ' ') && !s.is_empty() && s.len().is_multiple_of(2);
+    let scale = (spaces(from) && spaces(to)).then_some((from.len() / 2, to.len() / 2));
     let mut lines = value.split('\n');
     let mut out = lines.next().unwrap_or_default().to_owned();
     for line in lines {
@@ -656,7 +656,7 @@ pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
         let name = profile_names[&member.key].clone();
         let into = target_profiles
             .as_ref()
-            .map_or_else(|| "    ".to_owned(), |p| indent(p));
+            .map_or_else(|| "    ".to_owned(), indent);
         let value = reindent(&member.value, indentation(&edited, member.start), &into);
         profile_members.push(format!("{}: {value}", property(&name)));
         profiles.push(name);
