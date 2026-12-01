@@ -1,5 +1,18 @@
 use std::path::{Path, PathBuf};
 
+/// Starts `command` without a console window on Windows. Studio has no console of its own, so
+/// Windows opens one for every console program it starts (`bt`, an agent's CLI) unless asked
+/// not to; `bt`'s own children (Node for the browser) share that hidden console.
+pub fn without_console(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// The engine Studio runs: for its live project checks (on every project it opens, with the
 /// unsaved files), Validate and Run alike. Only two places are trusted:
 ///

@@ -134,13 +134,7 @@ fn field<T: serde::de::DeserializeOwned + Default>(value: &serde_json::Value, ke
 fn engine_command() -> Command {
     let mut command = Command::new(crate::engine());
     crate::agents::offer_node(&mut command);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Studio has no console of its own: without this, Windows opens one for the engine.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::engine::without_console(&mut command);
     command
 }
 

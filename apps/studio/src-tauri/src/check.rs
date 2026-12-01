@@ -89,14 +89,8 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // Studio has no console of its own: without this, Windows opens one for the
-            // engine, and keeps it open for as long as Studio runs.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        // Without it Windows opens a console that stays as long as Studio runs.
+        crate::engine::without_console(&mut command);
         let mut child = command
             .spawn()
             .map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;

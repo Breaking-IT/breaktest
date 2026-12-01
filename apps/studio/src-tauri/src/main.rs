@@ -536,6 +536,7 @@ async fn export_pack(
     tauri::async_runtime::spawn_blocking(move || {
         let engine = engine();
         let mut command = Command::new(&engine);
+        engine::without_console(&mut command);
         command
             .args(["--format", "json", "pack"])
             .arg(&plan)
@@ -653,6 +654,7 @@ fn start(
     }
     let engine = engine();
     let mut command = Command::new(&engine);
+    engine::without_console(&mut command);
     if let Some(proxy) = proxy {
         command.env("BT_STUDIO_PROXY", proxy);
     }
