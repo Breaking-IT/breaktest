@@ -154,6 +154,13 @@ fn prepare_system(root: &Path) -> Result<(), String> {
 /// Downloads and unpacks the package unless bt has it bundled or it is there, runs
 /// Playwright's installer for the browsers not yet in the folder, and writes
 /// `installed.json`, which it returns.
+/// The `NN% of SIZE` of a line of Playwright's download bar (`|■■■   |  30% of 172.8 MiB`).
+fn download_progress(line: &str) -> Option<&str> {
+    let (bar, after) = line.trim_start().strip_prefix('|')?.split_once('|')?;
+    let progress = after.trim();
+    (bar.chars().all(|c| c == '■' || c == ' ') && progress.contains('%')).then_some(progress)
+}
+
 fn install(
     folder: Folder,
     layout: Layout,
@@ -245,15 +252,50 @@ fn install(
             .env("PLAYWRIGHT_BROWSERS_PATH", layout.browsers())
             .stdin(std::process::Stdio::null());
         // Its progress is shown; with JSON output on standard error, so standard output stays JSON.
-        if format == Format::Json {
-            installer.stdout(std::io::stderr());
-        }
-        let status = installer.status().map_err(|e| {
+        let json = format == Format::Json;
+        let terminal = if json {
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+        } else {
+            std::io::IsTerminal::is_terminal(&std::io::stdout())
+        };
+        let cannot_run = |e: std::io::Error| {
             format!(
                 "cannot run Playwright's installer with {}: {e}",
                 node.path.display()
             )
-        })?;
+        };
+        let status = if terminal {
+            if json {
+                installer.stdout(std::io::stderr());
+            }
+            installer.status().map_err(cannot_run)?
+        } else {
+            // Off a terminal (an installer's details pane, a log) Playwright prints a whole `■`
+            // bar every 10%, which a Windows setup shows as `â– â– …`: pass its lines on with
+            // each bar cut to its `NN% of SIZE`.
+            let mut child = installer
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .map_err(cannot_run)?;
+            if let Some(out) = child.stdout.take() {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(out).split(b'\n') {
+                    let Ok(line) = line else { break };
+                    let line = String::from_utf8_lossy(&line);
+                    let line = line.trim_end_matches('\r');
+                    let shown = match download_progress(line) {
+                        Some(progress) => format!("    {progress}"),
+                        None => line.to_owned(),
+                    };
+                    if json {
+                        eprintln!("{shown}");
+                    } else {
+                        println!("{shown}");
+                    }
+                }
+            }
+            child.wait().map_err(cannot_run)?
+        };
         if !status.success() {
             return Err(format!(
                 "Playwright's installer failed ({status}); its output above says why. Run `bt browser install{}` again to resume",
@@ -629,4 +671,32 @@ fn stdin_ends() -> bool {
 #[cfg(not(unix))]
 fn stdin_ends() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_progress;
+
+    #[test]
+    fn download_bars_read_as_their_percentage() {
+        assert_eq!(
+            download_progress(
+                "|■■■■■■■■                                                                        |  10% of 172.8 MiB"
+            ),
+            Some("10% of 172.8 MiB")
+        );
+        assert_eq!(
+            download_progress(
+                "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 172.8 MiB"
+            ),
+            Some("100% of 172.8 MiB")
+        );
+        assert_eq!(
+            download_progress(
+                "Downloading Chromium 145.0.7632.6 (playwright build v1208) from https://cdn.playwright.dev/x.zip"
+            ),
+            None
+        );
+        assert_eq!(download_progress("| a table | row |"), None);
+    }
 }
