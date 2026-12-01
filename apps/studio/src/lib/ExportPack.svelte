@@ -52,7 +52,7 @@
     {#if phase === "done" && result}
       <h3 id="export-pack-title">Pack exported</h3>
       <p class="path">{result.output}</p>
-      <p class="dim">{result.files.length} file{result.files.length === 1 ? "" : "s"}, {kib(result.total_size)} packed into {kib(result.archive_size)}. Open, validate or run it as it is with <code>bt run</code>.</p>
+      <p class="dim">{result.files.length} file{result.files.length === 1 ? "" : "s"}, {kib(result.total_size)} packed into {kib(result.archive_size)}. Open, validate or run it as it is with <code>bt run</code>; File › Open unpacks it into a project folder to edit.</p>
       {#if result.external?.length}
         <p>Data files left out; put them beside the archive at these paths before it runs:</p>
         <ul>{#each result.external as file (file)}<li><code>{file}</code></li>{/each}</ul>

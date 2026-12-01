@@ -114,7 +114,8 @@ browserless.
 | `bt import-playwright <spec or folder>` | Converts Playwright tests (a spec, a folder, or its `playwright.config.ts`) into browser flows: steps become transactions, `expect` stays (bt has Playwright's `expect`), the configuration's projects become profiles and tests; what is not converted is a TODO in the output and the report |
 | `bt import-openapi <api.json or URL>` | Creates a project from an OpenAPI 3 or Swagger 2 JSON document (a file, or the URL it is served at), or adds to one with `--into <project>`: each operation becomes a request function with sample values, in a module per tag |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
-| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
+| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files, `--no-data` leaves the CSV data files out (a run reads them from beside the archive) |
+| `bt unpack <file.btz>` | Unpacks a packed project into a project folder to edit: a new folder named after the archive, next to it, or `--output <folder>`. Only the project's own files come out (not the source maps and `breaktest.project.json` that `bt pack` adds); every file is checked against the archive's checksums first, and a path out of the folder or a link is refused. A folder that holds files is written into only with `--replace`. Data files the archive left out are copied from beside it when they are there, otherwise listed to copy by hand |
 | `bt init-types [project]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
 | `bt schema` | JSON Schema of the data a project's configuration resolves to |
@@ -289,6 +290,19 @@ To share a run, select it in **Results**, open **Edit**, and choose **Export res
 (or `bt results export`).
 The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen (or run
 `bt results import`). The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
+
+To share a project, choose **File › Export pack…**: one `.btz` archive (`bt pack`) that `bt check`,
+`validate` and `run` open as it is, with or without its data files. **File › Open…** opens a
+`.btz` too (so does dropping one on the window, or passing it on the command line): Studio
+unpacks it into a project folder, by default a new folder named after the archive next to it,
+and opens that (`bt unpack` does the same). A folder that holds files is used only when you
+tick that the pack may replace its files of the same name. To add a pack to the open project
+instead, choose **Import → Packed project (.btz)**: its flow modules go into
+`flows/<pack name>/`, its data files keep their paths, and its imports, tests and profiles are
+added to `breaktest.config.ts`. A test or profile name the project already has is added under
+another name (`shop-smoke`), a pack's profile is never the project's default, and a data file
+the project already has with other contents stops the import before anything is written.
+After either, Studio lists the data files a pack was exported without, to copy into the project.
 
 `results/index.json` holds the overview across runs. Each run's `run.json` holds its
 metadata alongside the portable Enterprise bundle in `data/`. A graceful stop drains

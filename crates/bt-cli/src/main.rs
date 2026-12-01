@@ -69,6 +69,9 @@ enum Command {
     /// Pack a TypeScript project and every file it reads into one archive (.btz) that run,
     /// check and validate open directly.
     Pack(pack::Pack),
+    /// Unpack a packed project (.btz) into a project folder to edit: its sources and data
+    /// files, without the source maps and metadata `bt pack` added.
+    Unpack(pack::Unpack),
     /// Print the JSON Schema of the plan data a project's configuration resolves to.
     Schema(agent::Schema),
     /// Print the agent guide: the project layout, the `breaktest` API how-to, the repair
@@ -101,6 +104,7 @@ fn main() -> ExitCode {
         Command::ImportOpenapi(command) => command.run(format),
         Command::Record(command) => command.run(format),
         Command::Pack(command) => command.run(format),
+        Command::Unpack(command) => command.run(format),
         Command::Schema(command) => command.run(),
         Command::Guide(command) => command.run(format),
         Command::InitTypes(command) => command.run(format),

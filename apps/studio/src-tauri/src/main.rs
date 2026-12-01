@@ -21,6 +21,7 @@ mod file_limit;
 mod har_project;
 mod k6;
 mod menu;
+mod pack_open;
 mod playwright;
 mod project_files;
 mod record;
@@ -1131,6 +1132,9 @@ fn main() {
             k6_import,
             playwright_import,
             export_pack,
+            pack_open::pack_unpack_target,
+            pack_open::pack_unpack,
+            pack_open::pack_import,
             translate::translate_script,
             har_project::har_import_project,
             recorded::recorded_read,

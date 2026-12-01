@@ -12,7 +12,7 @@
     "allow-start", "allow-stop", "allow-validation-pause", "allow-validation-har", "allow-validation-har-discard","allow-result-history", "allow-result-library", "allow-transfer-result", "allow-edit-result", "allow-scatter", "allow-error-range", "allow-open-recorder-store", "allow-note",
     "allow-har-analyze", "allow-har-import", "allow-curl-import", "allow-curl-requests", "allow-har-correlations",
     "allow-recorder-settings-load", "allow-recorder-settings-save", "allow-record-prepare-certificate", "allow-record-start", "allow-record-open-certificate", "allow-record-mark", "allow-record-status", "allow-record-stop", "allow-record-cancel",
-    "allow-jmx-import", "allow-openapi-import", "allow-k6-import", "allow-playwright-import", "allow-export-pack", "allow-translate-script", "allow-har-import-project",
+    "allow-jmx-import", "allow-openapi-import", "allow-k6-import", "allow-playwright-import", "allow-export-pack", "allow-pack-unpack-target", "allow-pack-unpack", "allow-pack-import", "allow-translate-script", "allow-har-import-project",
     "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
     "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
     "allow-menu-recent", "allow-menu-state", "allow-license-text",

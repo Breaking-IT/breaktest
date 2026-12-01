@@ -22,7 +22,7 @@
   import { flowIdFor, httpFlowId, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
-  let { api, initial = null, project = null, k6Project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onClose, onImported }: {
+  let { api, initial = null, project = null, k6Project = null, newProject = false, flows = [], beforeImport, onCurl, onJmx, onPack, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
     /** The open project's manifest or configuration: the recording becomes a new flow of it. */
@@ -35,6 +35,8 @@
     beforeImport?: () => Promise<boolean>;
     onCurl?: (source: string) => Promise<void>;
     onJmx: (source: string) => Promise<void>;
+    /** Opens a packed project as a project of its own (unpacked), when no project is open. */
+    onPack?: (source: string) => void;
     onClose: () => void;
     /** `functions`: the import added request functions, not a flow; `file` is their first
      *  module in the open project, or null for a new project. */
@@ -170,7 +172,7 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "jmx" | "neoload" | "k6" | "playwright" | "openapi" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "neoload" | "k6" | "playwright" | "openapi" | "btz" | "curl" | "record">("har");
 
   let k6Path = $state("");
   async function chooseK6() {
@@ -239,6 +241,22 @@
       if (project && beforeImport && !(await beforeImport())) return;
       const result = await api.openapiImport(document, project ?? undefined, folder ?? undefined);
       onImported(result.path, result.notes, { file: result.module });
+    } catch (error) { problem = String(error); }
+    finally { busy = false; }
+  }
+
+  // A packed project (.btz, Export pack or `bt pack`): its modules, data files, tests and
+  // profiles are added to the open project; without one, it is unpacked and opened.
+  async function choosePack() {
+    busy = true;
+    problem = "";
+    try {
+      const file = await api.pickPack();
+      if (!file) return;
+      if (!project) { onClose(); onPack?.(file); return; }
+      if (beforeImport && !(await beforeImport())) return;
+      const result = await api.packImport(file, project);
+      onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
@@ -494,6 +512,7 @@
           <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}><img src={k6Icon} alt="" width="18" height="18" /> k6 script</button>
           <button role="tab" class:on={source === "playwright"} aria-selected={source === "playwright"} onclick={() => ((source = "playwright"), (problem = ""))} disabled={busy || !!recordingAt}><img src={playwrightIcon} alt="" width="18" height="18" /> Playwright test</button>
           <button role="tab" class:on={source === "openapi"} aria-selected={source === "openapi"} onclick={() => ((source = "openapi"), (problem = ""))} disabled={busy || !!recordingAt}><img src={openapiIcon} alt="" width="18" height="18" /> OpenAPI</button>
+          <button role="tab" class:on={source === "btz"} aria-selected={source === "btz"} onclick={() => ((source = "btz"), (problem = ""))} disabled={busy || !!recordingAt}>Packed project (.btz)</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={busy || !!recordingAt}>Paste curl</button>
           <button role="tab" disabled={busy} class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Proxy Record</button>
         </div>
@@ -534,6 +553,9 @@
         <p>{project ? "Add the operations of an OpenAPI document (OpenAPI 3 or Swagger 2, as JSON) to the open project as request functions with sample values, one module per tag. Call them from your flows." : "Make a BreakTest project of an OpenAPI document (OpenAPI 3 or Swagger 2, as JSON), with its operations as request functions with sample values, one module per tag."}</p>
         <label class="row hostlist"><span>From a URL</span><input class="mono" style="flex: 1; min-width: 0" type="url" spellcheck="false" placeholder="https://api.example.com/swagger/v1/swagger.json" bind:value={openapiUrl} disabled={busy} onkeydown={(e) => e.key === "Enter" && openapiAddress && chooseOpenApi(true)} /></label>
         <p class="dim small">Or choose a file. The document is only read: no request is sent to the API itself.</p>
+      {:else if step === 1 && source === "btz"}
+        <p>{project ? "Add a packed project (.btz, from Export pack or bt pack) to this project: its flow modules go into a folder of their own under flows/, its data files keep their paths, and its tests and profiles are added to breaktest.config.ts." : "Open a packed project (.btz, from Export pack or bt pack): it is unpacked into a project folder of its own and opened."}</p>
+        {#if project}<p class="dim small">A test or profile whose name the project already has is added under another name. A data file the project already has with other contents stops the import; nothing is changed then.</p>{/if}
       {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
@@ -737,6 +759,8 @@
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "neoload"}
         <button class="primary" onclick={chooseNeoLoad}>Choose NeoLoad project…</button>
+      {:else if source === "btz"}
+        <button class="primary" onclick={choosePack} disabled={busy}>{busy ? "Importing…" : project ? "Choose pack…" : "Choose pack to open…"}</button>
       {:else if source === "openapi"}
         <button class:primary={!openapiAddress} onclick={() => chooseOpenApi()} disabled={busy}>{busy && !openapiAddress ? "Importing…" : "Choose file…"}</button>
         {#if openapiAddress}<button class="primary" onclick={() => chooseOpenApi(true)} disabled={busy}>{busy ? "Importing…" : "Import from URL"}</button>{/if}

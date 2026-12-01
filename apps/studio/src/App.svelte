@@ -68,6 +68,8 @@
   import ImportReport from "./lib/ImportReport.svelte";
   import CorrelationRules from "./lib/CorrelationRules.svelte";
   import ExportPack from "./lib/ExportPack.svelte";
+  import OpenPack from "./lib/OpenPack.svelte";
+  import { droppedPack, isPack, unpackNotes } from "./lib/pack-open.ts";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
   import Problems from "./lib/Problems.svelte";
@@ -659,10 +661,13 @@
     const removers: (() => void)[] = [];
     const keep = (off: () => void) => { if (disposed) off(); else removers.push(off); };
     void import("@tauri-apps/api/webview").then(({getCurrentWebview})=>getCurrentWebview().onDragDropEvent(async ({payload})=>{
-      if(payload.type!=="drop" || !base) return;
+      if(payload.type!=="drop") return;
       const el=document.elementFromPoint(payload.position.x/devicePixelRatio,payload.position.y/devicePixelRatio);
       const folder=el?.closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder;
-      if(folder===undefined)return;
+      // A packed project dropped on the window opens; on an explorer folder it is copied in.
+      const pack=droppedPack(payload.paths, !!base && folder!==undefined);
+      if(pack){ void openPath(pack); return; }
+      if(!base || folder===undefined)return;
       const root=base, failures:string[]=[];
       for(const source of payload.paths) {
         const name=source.split(/[\\/]/).pop();
@@ -1005,6 +1010,10 @@
     });
   }
   let notes = $state<string[]>([]);
+  /** The heading of the notes sheet: after an import, or after unpacking a pack. */
+  let notesTitle = $state("Import finished");
+  /** A packed project (.btz) to unpack and open. */
+  let packToOpen = $state<string | null>(null);
   // The report of the JMX opened last, and whether its sheet is showing.
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
@@ -1473,6 +1482,7 @@
   }
 
   async function openPath(target: string) {
+    if (isPack(target)) { packToOpen = target; return; }
     if (/\.jmx$/i.test(target)) return openJmx(target);
     if (!api || opening) return;
     opening = true;
@@ -2767,7 +2777,7 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || jmxImport !== null || notes.length > 0;
+      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || packToOpen !== null || jmxImport !== null || notes.length > 0;
       help = false;
       if (!other && validationOpen && !validationDetached) closeValidation();
     }
@@ -3139,6 +3149,7 @@
       message = `Imported ${result.calls.length} request(s) into ${target.label}`;
     } : undefined}
     onJmx={openJmx}
+    onPack={(file) => { void openPath(file); }}
     initial={importFrom}
     newProject={importing === "new-project"}
     k6Project={plan}
@@ -3184,6 +3195,22 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if packToOpen && api}
+  <OpenPack
+    {api}
+    archive={packToOpen}
+    beforeOpen={async () => !dirty || !!(await save())}
+    onOpen={async (unpacked) => {
+      packToOpen = null;
+      const config = unpacked.config.replaceAll("\\", "/");
+      await openPath(config);
+      // openPath shows its own failures in the status line.
+      if (plan === config) { notesTitle = "Project unpacked"; notes = unpackNotes(unpacked); }
+    }}
+    onClose={() => (packToOpen = null)}
+  />
 {/if}
 
 {#if exportOpen && api && plan}
@@ -3244,11 +3271,11 @@
 {#if notes.length}
   <div class="backdrop">
     <div class="sheet">
-      <h3>Import finished</h3>
+      <h3>{notesTitle}</h3>
       <ul class="notes">
         {#each notes as note}<li>{note}</li>{/each}
       </ul>
-      <button class="primary" onclick={() => (notes = [])}>OK</button>
+      <button class="primary" onclick={() => { notes = []; notesTitle = "Import finished"; }}>OK</button>
     </div>
   </div>
 {/if}

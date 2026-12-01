@@ -205,6 +205,10 @@ export type JmxImported = { path: string; module?: string; summary: string; repo
 /** A project packed into a `.btz` archive (`bt pack`): `files` are its paths in the project
  *  folder, `external` the data files left out, which a run reads from beside the archive. */
 export type PackExported = { output: string; files: string[]; total_size: number; archive_size: number; sha256: string; warnings: string[]; external?: string[] };
+/** A packed project unpacked into a project folder (`bt unpack`): `config` is the project's
+ *  breaktest.config.ts, `copied` the left-out data files found beside the archive and copied in,
+ *  `missing` the left-out data files to copy into the project by hand. */
+export type PackUnpacked = { folder: string; config: string; files: string[]; copied?: string[]; missing?: string[]; engine: string };
 
 /** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
  * project is done here, in the front end, on top of `readFile` and `listFiles`
@@ -268,6 +272,17 @@ export interface Backend {
   /** Packs the project of `plan` into `out` (`bt pack`); without `includeData` the CSV data
    *  files are left out of the archive and read from beside it when it runs. */
   exportPack(plan: string, out: string, includeData: boolean): Promise<PackExported>;
+  /** A packed project (`.btz`) to open or import. */
+  pickPack(): Promise<string | null>;
+  /** Where the archive `path` would be unpacked (by default a new folder named after it, next
+   *  to it; in a `chosen` folder that holds files, a folder of its own there), and whether
+   *  that folder holds files already. */
+  packUnpackTarget(path: string, chosen?: string): Promise<{ folder: string; inUse: boolean }>;
+  /** Unpacks the archive into `folder`; a folder that holds files only with `replace`. */
+  packUnpack(path: string, folder: string, replace: boolean): Promise<PackUnpacked>;
+  /** Adds the archive's modules, data files, tests and profiles to the project of `manifest`;
+   *  `path` is the first module added. */
+  packImport(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   /** Converts a HAR recording into a new project at `out` (its `breaktest.config.ts`): the
    *  configuration and the flow module `flows/<id>.ts`; returns the configuration's path. */
@@ -390,7 +405,7 @@ async function tauriBackend(): Promise<Transport> {
     },
     initialPath: () => invoke("initial_path"),
     pickPlan: async (defaultPath) => {
-      const picked = await dialog.open({ defaultPath, multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "jmx"] }] });
+      const picked = await dialog.open({ defaultPath, multiple: false, filters: [{ name: "Projects and packs", extensions: ["ts", "js", "jmx", "btz"] }, { name: "Packed projects", extensions: ["btz"] }] });
       return typeof picked === "string" ? picked : null;
     },
     pickFolder: async (defaultPath, title) => {
@@ -432,6 +447,13 @@ async function tauriBackend(): Promise<Transport> {
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     pickSavePack: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Packed projects", extensions: ["btz"] }] }),
     exportPack: (plan, out, includeData) => invoke("export_pack", { plan, out, includeData }),
+    pickPack: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Packed projects", extensions: ["btz"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    packUnpackTarget: (path, chosen) => invoke("pack_unpack_target", { path, chosen: chosen ?? null }),
+    packUnpack: (path, folder, replace) => invoke("pack_unpack", { path, folder, replace }),
+    packImport: (path, manifest) => invoke("pack_import", { path, manifest }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
@@ -737,6 +759,10 @@ function previewBackend(): Transport {
     pickSavePlan: async (suggested) => suggested,
     pickSavePack: async (suggested) => suggested,
     exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),
+    pickPack: async () => { throw new Error("Open Studio on your desktop to open a packed project."); },
+    packUnpackTarget: async (path) => ({ folder: path.replace(/\.btz$/i, ""), inUse: false }),
+    packUnpack: async () => { throw new Error("Unpacking a packed project requires desktop Studio."); },
+    packImport: async () => { throw new Error("Importing a packed project requires desktop Studio."); },
     harAnalyze: async () => ({ origins: ["shop.example.com", "api.example.com", "cdn.example.net"].map((host): [string, string] => [host, `https://${host}`]), requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (path, out, options) => ({ path: standIn(out, path.replace(/^.*[\\/]/, "").replace(/\.har$/i, "")), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [

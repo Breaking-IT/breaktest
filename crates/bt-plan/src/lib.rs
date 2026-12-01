@@ -14,6 +14,7 @@ pub mod pattern;
 pub mod request_name;
 pub mod sse;
 pub mod template;
+pub mod unpack;
 pub mod url_pattern;
 pub mod validate;
 pub mod values;
