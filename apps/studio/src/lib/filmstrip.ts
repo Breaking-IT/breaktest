@@ -69,21 +69,50 @@ export function filmByFlow(frames: readonly FilmFrame[]): Map<string | null, Fil
   return byFlow;
 }
 
+/** How long after a group's end its strip looks for what the page painted then. */
+export const AFTER_END_MS = 250;
+/** How far into the next group of its flow, when nothing came before it started: a frame the
+ * page presented just before that group started can reach bt a few milliseconds after, and the
+ * next page's first frame takes longer. */
+export const AFTER_NEXT_MS = 10;
+
 /** The frames of a waterfall group, in time order, from its flow's (`filmByFlow`): those
  * presented during it, and the last one before it (what the page showed as it started).
- * `dropped`: the engine showed no more frames of the flow from a time before the group's end. */
-export function groupFilm(flowFrames: readonly FilmFrame[] | undefined, axis: FilmAxis): { frames: FilmFrame[]; dropped: boolean } {
-  if (!flowFrames?.length) return { frames: [], dropped: false };
+ * `after`, with `next` given (when the next group of the flow starts, null for none): what the
+ * page painted once the group's last step was done, as the transaction's screenshot (taken
+ * after its end) shows it. A step that ends as an element is in the page ends a frame or two
+ * before the browser paints it. That is the last frame after its end, up to AFTER_END_MS and
+ * before `next`, else the first within AFTER_NEXT_MS after `next`. `dropped`: the engine showed
+ * no more frames of the flow from a time before the group's end. */
+export function groupFilm(flowFrames: readonly FilmFrame[] | undefined, axis: FilmAxis, next?: number | null): { frames: FilmFrame[]; after: FilmFrame | null; dropped: boolean } {
+  if (!flowFrames?.length) return { frames: [], after: null, dropped: false };
   const end = axis.start + axis.span;
+  const until = next === undefined ? end : Math.min(end + AFTER_END_MS, next === null ? Infinity : next + AFTER_NEXT_MS);
   const shown: FilmFrame[] = [];
-  let before: FilmFrame | null = null, dropped = false;
-  for (let i = 0; i < flowFrames.length && flowFrames[i].at <= end; i++) {
+  let before: FilmFrame | null = null, after: FilmFrame | null = null, dropped = false;
+  for (let i = 0; i < flowFrames.length && flowFrames[i].at <= until; i++) {
     const frame = flowFrames[i];
-    if (frame.dropped) dropped = true;
+    if (frame.dropped) { if (frame.at <= end) dropped = true; }
+    else if (frame.at > end) {
+      if (next == null || frame.at < next || !after) after = frame;
+      if (next != null && frame.at >= next) break;
+    }
     else if (frame.at < axis.start) before = frame;
     else shown.push(frame);
   }
-  return { frames: before ? [before, ...shown] : shown, dropped };
+  return { frames: before ? [before, ...shown] : shown, after, dropped };
+}
+
+/** When the next group of `group`'s flow starts, of `groups` (a waterfall's): the earliest
+ * start, at or after `group`'s end, of a timed group of the same flow; null when none does. */
+export function nextStart(groups: readonly { flowId?: string; start: number; span: number; timed: boolean }[], group: { flowId?: string; start: number; span: number }): number | null {
+  const end = group.start + group.span;
+  let next: number | null = null;
+  for (const other of groups) {
+    if (other === group || !other.timed || (other.flowId ?? null) !== (group.flowId ?? null) || other.start < end) continue;
+    if (next === null || other.start < next) next = other.start;
+  }
+  return next;
 }
 
 /** The frame the page showed at `t`: the last one presented at or before it, or null before

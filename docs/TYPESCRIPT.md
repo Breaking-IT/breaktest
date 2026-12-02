@@ -1031,7 +1031,9 @@ line across the waterfall at that time. Expand a transaction to see its strip.
   shows the page once it has painted. The strip shows what the page presented at each moment.
   A step that ends as soon as an element is in the page (`waitFor`, a `getBy…` check) often ends
   a frame or two before the browser paints it: the strip's last frame then still shows the page
-  before, and the painted page is the first frame of the next transaction's strip.
+  before. The strip then ends with one more thumbnail, outlined dashed, just past its time axis:
+  what the page painted after the transaction's end and before the next transaction of the
+  flow started (within 250 ms), which is what the screenshot shows.
 - **Pages.** Every page bt records the requests of has its frames: the flow's page, pages of
   contexts the flow makes, and pages a page opens itself (a popup), from when Playwright reports
   them. A page's screencast follows it across navigations, also to another site's process.

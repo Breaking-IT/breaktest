@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyValidation, isCommand, lightAction, lightState, readOptions, runOptions, storeOptions } from '../src/lib/validation-state.ts';
-import { addFilmFrame, emptyFilm, filmByFlow, frameAt, groupFilm, MAX_FILM_CHARS, MAX_FILM_FRAMES, offsetText, stripCells, type FilmFrame } from '../src/lib/filmstrip.ts';
+import { addFilmFrame, emptyFilm, filmByFlow, frameAt, groupFilm, MAX_FILM_CHARS, MAX_FILM_FRAMES, nextStart, offsetText, stripCells, type FilmFrame } from '../src/lib/filmstrip.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent } from '../src/lib/backend.ts';
 
@@ -54,11 +54,33 @@ test('a transaction shows its flow’s frames during it and the one the page sho
   assert.deepEqual(shown.map((f) => f.at), [5, 12, 20, 50]);
   assert.equal(dropped, false);
   assert.deepEqual(groupFilm(byFlow.get('g'), { flowId: 'g', start: 10, span: 45 }).frames.map((f) => f.at), [30]);
-  assert.deepEqual(groupFilm(undefined, { flowId: 'h', start: 0, span: 1 }), { frames: [], dropped: false });
+  assert.deepEqual(groupFilm(undefined, { flowId: 'h', start: 0, span: 1 }), { frames: [], after: null, dropped: false });
   // The engine stopped sending frames of the flow before the transaction ended.
   const cut = filmByFlow(run([shot(5), { type: 'filmstripFrame', dropped: true, startMs: 30, flowId: 'f' }]).film.frames);
   assert.equal(groupFilm(cut.get('f'), { flowId: 'f', start: 10, span: 45 }).dropped, true);
   assert.equal(groupFilm(cut.get('f'), { flowId: 'f', start: 0, span: 10 }).dropped, false);
+});
+
+test('a transaction’s strip ends with what the page painted after its end, before the next began', () => {
+  const axis = { flowId: 'f', start: 10, span: 40 };
+  const of = (...at: number[]) => filmByFlow(run(at.map((t) => shot(t))).film.frames).get('f');
+  // Only asked for with when the next group starts.
+  assert.equal(groupFilm(of(20, 55), axis).after, null);
+  assert.equal(groupFilm(of(20, 55), axis).frames.length, 1);
+  // The last painted before the next group started; the next group's own frames are not it.
+  assert.equal(groupFilm(of(20, 53, 58, 75), axis, 70).after?.at, 58);
+  // Nothing before it started: one within a few ms of its start (it reached bt after).
+  assert.equal(groupFilm(of(20, 72, 90), axis, 70).after?.at, 72);
+  assert.equal(groupFilm(of(20, 85), axis, 70).after, null);
+  // No next group: up to AFTER_END_MS.
+  assert.equal(groupFilm(of(20, 60, 290, 400), axis, null).after?.at, 290);
+  // Nothing after the end.
+  assert.equal(groupFilm(of(20, 45), axis, 70).after, null);
+  // nextStart: the earliest group of the same flow from the end on.
+  const g = (flowId: string, start: number, span = 10) => ({ flowId, start, span, timed: true });
+  const groups = [g('f', 10, 40), g('f', 30, 5), g('g', 55), g('f', 80), g('f', 60)];
+  assert.equal(nextStart(groups, groups[0]), 60);
+  assert.equal(nextStart(groups, groups[3]), null);
 });
 
 test('the frame at a time is the last one presented at or before it', () => {

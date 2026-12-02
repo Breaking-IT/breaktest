@@ -238,6 +238,8 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     say(cart, "error", "network", "Failed to load resource: net::ERR_FAILED", clock + 49.2, api),
     say(cart, "warning", "console", "recommendations unavailable TypeError: Failed to fetch", clock + 49.5, `${origin}/assets/app.js?v=8f3e1c`, 1042),
     metric(cart, "INP", 88, clock), transaction(cart, 52, { screenshot: MOCK_SCREENSHOT }),
+    // The cart as the browser painted it, after the click's step was done.
+    ...film(cart, 6, clock + 56),
   );
   clock += 60;
 
