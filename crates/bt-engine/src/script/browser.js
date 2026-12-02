@@ -266,6 +266,7 @@
         };
         if (parent) parent.children++;
         s.frames.add(f);
+        if (f.own) s.filmCuts = (s.filmCuts || 0) + 1;
         return f;
     };
     // Closes a frame: `failed` with `error` when its transaction's body threw. When bodies of
@@ -280,6 +281,7 @@
         f.closed = true;
         const s = f.session;
         s.frames.delete(f);
+        if (f.own) s.filmCuts = (s.filmCuts || 0) + 1;
         if (f.parent) f.parent.children--;
         const bodies = f.pending && f.pending.size ? [...f.pending] : undefined;
         const report = f.own && !f.reported && f.used;
@@ -625,15 +627,20 @@
 
     // ---- the filmstrip, in a validation with `--filmstrip` ----
     // What each page shows as the flow runs, as `filmstripFrame` validation events of what is
-    // open when the page shows it (`__browserFrame`). Chromium's screencast on the page's own
+    // open when the frame comes (`__browserFrame`). Chromium's screencast on the page's own
     // DevTools session (`Page.startScreencast`) sends a JPEG each time the page presents a new
     // frame, and nothing while it shows the same; it waits for each to be acknowledged, which
     // is done at once. Each frame carries when it was presented, on the browser's wall clock,
     // which its requests' times are on too. The screencast follows the page across its
     // navigations, also to another site's process. Frames are scaled to fit FILM_SIZE pixels;
     // at most one is shown per FILM_INTERVAL ms: the first that comes, then the last of those
-    // that came meanwhile, so what a page settles on is always shown. A frame like the one
-    // shown before is left out. A user shows at most FILM_FRAMES, then one `dropped` marker.
+    // that came meanwhile, so what a page settles on is always shown. One held back shows as
+    // the next frame comes, however soon, when a transaction started or ended in between
+    // (`s.filmCuts`), as what the page showed then, and when the next is what was shown before
+    // it (a page that went back), which would show nothing. A frame's time is when the page
+    // presented it, but never later than when it came: Chromium stamps it about 12 ms later
+    // than that. A frame like the one shown before is left out. A user shows at most
+    // FILM_FRAMES, then one `dropped` marker.
     const FILM_SIZE = 480, FILM_QUALITY = 60, FILM_INTERVAL = 100, FILM_FRAMES = 600;
     const filmstrip = async (s, ps) => {
         const film = ps.film = {pending: undefined, timer: undefined, image: ""};
@@ -647,9 +654,15 @@
         // What the page shows while it is reset for a new user is no one's.
         if (s.resetting || !e.data || (s.filmed || 0) > FILM_FRAMES) return;
         const m = e.metadata || {};
+        const now = Date.now();
         const frame = {image: e.data, width: m.deviceWidth, height: m.deviceHeight,
-            epochMs: m.timestamp > 0 ? m.timestamp * 1000 : Date.now()};
-        if (film.timer !== undefined && s.timers.has(film.timer)) { film.pending = frame; return; }
+            epochMs: m.timestamp > 0 ? Math.min(m.timestamp * 1000, now) : now, owned: owner(s), cuts: s.filmCuts};
+        if (film.timer !== undefined && s.timers.has(film.timer)) {
+            const held = film.pending;
+            if (held && (held.cuts !== frame.cuts || frame.image === film.image)) showFrame(s, ps, film, held);
+            film.pending = frame;
+            return;
+        }
         // The flow scope the wait was in closed, and its timers with it: the frame held back
         // still shows, at its own time.
         if (film.pending) showFrame(s, ps, film, film.pending);
@@ -673,10 +686,9 @@
     const showFrame = (s, ps, film, frame) => {
         if (frame.image === film.image) return;
         const n = s.filmed = (s.filmed || 0) + 1;
-        if (n > FILM_FRAMES) frame = {dropped: true, epochMs: frame.epochMs};
-        else film.image = frame.image;
-        const owned = owner(s);
-        try { __browserFrame(owned ? owned.tx : -1, JSON.stringify({page: ps.page.prefix.slice(0, -1), ...frame})); }
+        const {owned, cuts, ...shown} = n > FILM_FRAMES ? {dropped: true, epochMs: frame.epochMs, owned: frame.owned} : frame;
+        if (!shown.dropped) film.image = frame.image;
+        try { __browserFrame(owned ? owned.tx : -1, JSON.stringify({page: ps.page.prefix.slice(0, -1), ...shown})); }
         catch (e) { log.warn("browser: a filmstrip frame is not shown: " + firstLine(e)); }
     };
     // The flow's end waits FILM_SETTLE ms for the frames its last step made the pages present:

@@ -1017,13 +1017,21 @@ line across the waterfall at that time. Expand a transaction to see its strip.
   own DevTools session) sends a frame each time the page presents a new one, and nothing while
   it shows the same. Frames are JPEGs (quality 60) scaled to fit 480 × 480 pixels. At most one is
   kept per 100 ms: the first that comes, then the last of those that came meanwhile, so what a
-  page settles on is always there. A frame identical to the one before is left out. A flow's
+  page settles on is always there. A frame held back is kept anyway when a transaction starts or
+  ends before the next comes, and when the next is what the page showed before (it went back):
+  a transaction shorter than 100 ms keeps what its page showed. A frame identical to the one before is left out. A flow's
   pages give at most 600 frames in all; after that one marker says the rest are not shown.
 - **Time.** Each frame carries when the browser presented it, on the browser's wall clock, the
-  clock its requests' times are taken on: it is placed on the waterfall where it happened, not
-  where bt received it. The capture does not pause the flow; the browser does the work
+  clock its requests' times are taken on: it is placed on the waterfall where it happened.
+  Chromium stamps a frame about 12 ms later than it reaches bt, so a frame's time is at most
+  when bt received it, a few milliseconds after the page presented it. The capture does not pause the flow; the browser does the work
   between its other tasks. The flow's end waits 250 ms for the frames its last step made the
   pages present, which are still on their way.
+- **The strip and the screenshot.** A transaction's screenshot is taken after it ended, and
+  shows the page once it has painted. The strip shows what the page presented at each moment.
+  A step that ends as soon as an element is in the page (`waitFor`, a `getBy…` check) often ends
+  a frame or two before the browser paints it: the strip's last frame then still shows the page
+  before, and the painted page is the first frame of the next transaction's strip.
 - **Pages.** Every page bt records the requests of has its frames: the flow's page, pages of
   contexts the flow makes, and pages a page opens itself (a popup), from when Playwright reports
   them. A page's screencast follows it across navigations, also to another site's process.

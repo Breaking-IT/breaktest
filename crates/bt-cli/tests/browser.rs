@@ -2358,6 +2358,15 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
     await popup.waitForTimeout(200);
     await popup.close();
   }});
+  // Changes three frames apart, each in a transaction of its own, the page white again in
+  // between: each shows, though they come within 100 ms of each other.
+  const colours = ['#ff0000', '#ffffff', '#00ff00', '#ffffff', '#0000ff'];
+  for (let i = 0; i < colours.length; i++) {{
+    await vu.transaction('Quick ' + (i + 1), () => page.evaluate(colour => new Promise(done => {{
+      document.body.style.background = colour;
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
+    }}), colours[i]));
+  }}
   // Two changes a few frames apart, and the flow ends: the second, held back as it came
   // within 100 ms of the first, still shows.
   await vu.transaction('Last', async () => {{
@@ -2471,6 +2480,21 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
         .filter(|f| f["startMs"].as_f64().unwrap() >= start - 20.0)
         .count();
     assert!(at_last >= 3, "Last ({start} to {end}): {at_last} frames");
+    // Each of the five quick changes is a frame of its own, though they came within 100 ms of
+    // each other, two of them what the page showed before.
+    let (from, to) = (
+        tx("Quick 1")["startMs"].as_f64().unwrap(),
+        tx("Last")["startMs"].as_f64().unwrap(),
+    );
+    let quick: Vec<f64> = frames
+        .iter()
+        .map(|f| f["startMs"].as_f64().unwrap())
+        .filter(|at| (from..to).contains(at))
+        .collect();
+    assert!(
+        quick.len() >= 5,
+        "the quick changes ({from} to {to}): {quick:?}"
+    );
     // The popup shows the same page as the first: its frames may be the same images.
     assert!(images.len() >= 8, "{} different frames", images.len());
 }
