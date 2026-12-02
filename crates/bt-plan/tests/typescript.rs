@@ -330,6 +330,33 @@ export default scenario({}, async (user) => {
 }
 
 #[test]
+fn only_proven_extraction_reads_get_the_http_hint() {
+    let f = Fixture::new();
+    f.write(
+        "breaktest.config.ts",
+        r#"import {flow} from 'breaktest';
+export default flow({}, async vu => {
+  const snapshot = await vu.get('/snapshot');
+  const later = () => snapshot.extracted.token;
+  const direct = (await vu.get('/direct')).extracted.token;
+  const mixed = await vu.get('/mixed');
+  use(mixed.extracted.token, mixed.text());
+  const alias = await vu.get('/alias');
+  use(alias.extracted);
+  const escape = await vu.get('/escape');
+  use(escape);
+});
+export const dynamicFlow = flow({}, async vu => {
+  const dynamic = await vu.get('/eval'); eval('dynamic.text()');
+});"#,
+    );
+    let project = typescript::prepare(&f.0).unwrap();
+    // The local snapshot and the unnamed temporary are the only two safe sites.
+    let code = &project.files[0].code;
+    assert_eq!(code.matches("null, true)").count(), 2, "{code}");
+}
+
+#[test]
 fn secret_bindings_are_names_only_and_restored_from_archive() {
     let f = Fixture::new();
     f.write("breaktest.config.ts", r#"import {defineProject, flow, secret} from 'breaktest';

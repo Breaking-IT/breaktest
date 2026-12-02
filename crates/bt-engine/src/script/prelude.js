@@ -477,7 +477,7 @@ const FlowVu = freeze({
             }
         }
         const native = site !== undefined && typeof site.id === "number"
-            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site)
+            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site, site.extractedOnly)
             : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined);
         // Track the original promise; no forwarding promise is needed for native-only requests.
         return flowTrack(c,native);

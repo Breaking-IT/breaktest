@@ -46,6 +46,7 @@ impl<'p> User<'p> {
     }
 
     pub(super) fn extract(&self, request: &Request, seen: &Seen, problems: &mut Vec<String>) {
+        let mut html_body = None;
         for extractor in request.extract.iter() {
             let text = self.input_text(extractor.from, seen);
             let mut found: Vec<String> = Vec::new();
@@ -112,14 +113,21 @@ impl<'p> User<'p> {
                     }
                 }
                 Source::Css(selector, attribute) => {
-                    let document = scraper::Html::parse_document(&text);
+                    let other;
+                    let document = if extractor.from == In::Body {
+                        html_body.get_or_insert_with(|| scraper::Html::parse_document(&text))
+                    } else {
+                        other = scraper::Html::parse_document(&text);
+                        &other
+                    };
                     found.extend(
                         document
                             .select(selector)
                             .filter_map(|node| match attribute {
                                 Some(name) => node.value().attr(name.as_str()).map(str::to_owned),
                                 None => Some(node.text().collect::<String>()),
-                            }),
+                            })
+                            .take(limit),
                     );
                 }
                 Source::XPath(xpath) => xpath.select(&text, &mut found),

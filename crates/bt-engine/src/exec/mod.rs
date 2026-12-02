@@ -105,6 +105,7 @@ impl<'a> Sample<'a> {
 /// A worker-wide stop signal for load-test users.
 pub struct RunStop {
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    script: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     signal: std::cell::OnceCell<tokio::sync::watch::Receiver<bool>>,
 }
 
@@ -112,22 +113,42 @@ impl RunStop {
     pub fn new(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         Self {
             flag,
+            script: None,
             signal: Default::default(),
         }
     }
 
-    async fn wait(&self) {
+    /// Scheduling observes script stops as well as external stops. Active requests
+    /// retain their own cancellation and teardown semantics.
+    pub(crate) fn for_schedule(
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        script: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            script: Some(script),
+            ..Self::new(flag)
+        }
+    }
+
+    pub(crate) async fn wait(&self) {
+        use std::sync::atomic::Ordering;
         let mut signal = self
             .signal
             .get_or_init(|| {
                 let (sender, receiver) = tokio::sync::watch::channel(false);
                 let flag = self.flag.clone();
-                // Poll once per worker. Sleeping users are woken only when Stop arrives.
+                let script = self.script.clone();
+                let interval = Duration::from_millis(if script.is_some() { 100 } else { 10 });
                 tokio::task::spawn_local(async move {
-                    while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    while !sender.is_closed() {
+                        if flag.load(Ordering::Relaxed)
+                            || script.as_ref().is_some_and(|s| s.load(Ordering::Relaxed))
+                        {
+                            sender.send_replace(true);
+                            break;
+                        }
+                        tokio::time::sleep(interval).await;
                     }
-                    sender.send_replace(true);
                 });
                 receiver
             })

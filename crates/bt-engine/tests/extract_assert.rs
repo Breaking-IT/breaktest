@@ -43,6 +43,11 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 .insert("set-cookie", "sid=s123; Path=/".parse().unwrap());
             response
         }
+        "/catalog" => reply(
+            200,
+            "text/html",
+            r#"<i></i><i data-id="a">Alpha</i><i data-id="b">Beta</i>"#.into(),
+        ),
         "/one" => reply(200, "text/plain", "id=99&".into()),
         "/lines" => reply(200, "text/html", "<b>first\nline</b><b>second</b>".into()),
         "/json" => reply(
@@ -294,6 +299,36 @@ fn limited_regex_selection_preserves_fallbacks_and_fancy_templates() {
     ] {
         passed(&summary, name);
     }
+}
+
+#[test]
+fn css_extraction_counts_usable_matches_and_keeps_inputs_separate() {
+    let summary = run(r#"
+        await vu.get('/catalog', {
+          name: 'Catalog',
+          extract: {
+            first: {css: 'i', group: 'data-id'},
+            second: {css: 'i', group: 'data-id', which: 2},
+            missing: {css: 'i', group: 'data-id', which: 3, default: 'absent'},
+            ids: {css: 'i', group: 'data-id', which: 'all'},
+            fromVar: {css: 'body', from: {variable: 'second'}},
+          },
+          check: [
+            {equals: 'a', in: {variable: 'first'}},
+            {equals: 'b', in: {variable: 'second'}},
+            {equals: 'absent', in: {variable: 'missing'}},
+            {equals: 'b', in: {variable: 'fromVar'}},
+          ],
+        });
+        await vu.get('/page', {
+          name: 'Next document',
+          headers: {Ids: vu.vars.ids.join(',')},
+          extract: {token: {css: 'input', group: 'value'}},
+          check: [{equals: 'abc', in: {variable: 'token'}}, {contains: 'a,b', in: 'requestHeaders'}],
+        });
+    "#);
+    passed(&summary, "Catalog");
+    passed(&summary, "Next document");
 }
 
 #[test]

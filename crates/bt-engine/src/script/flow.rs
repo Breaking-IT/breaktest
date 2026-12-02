@@ -85,6 +85,7 @@ pub enum Op {
         /// None for a call site the worker has already prepared.
         options: Option<serde_json::Value>,
         binary_body: Option<Bytes>,
+        extracted_only: bool,
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,

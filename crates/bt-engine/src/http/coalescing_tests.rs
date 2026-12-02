@@ -585,3 +585,65 @@ fn h2_write_buffer_grows_across_continuation_frames() {
         assert_eq!(server.connections.load(Ordering::SeqCst), 1);
     });
 }
+
+#[test]
+fn h2_receive_queue_preserves_headers_push_data_and_trailers() {
+    run(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let request = |path| http::Request::get(path).body(()).unwrap();
+            let response = |status| http::Response::builder().status(status).body(()).unwrap();
+
+            let server = tokio::spawn(async move {
+                let mut server = h2::server::handshake(server_io).await.unwrap();
+                let (req, mut reply) = server.accept().await.unwrap().unwrap();
+                assert_eq!(req.uri().path(), "/page");
+                let mut push = reply.push_request(request("https://test/asset")).unwrap();
+                push.send_response(response(204), true).unwrap();
+                reply.send_informational(response(103)).unwrap();
+                let mut body = reply.send_response(response(200), false).unwrap();
+                body.send_data(Bytes::from_static(b"content"), false)
+                    .unwrap();
+                let mut trailers = http::HeaderMap::new();
+                trailers.insert("x-result", "done".parse().unwrap());
+                body.send_trailers(trailers).unwrap();
+                // Drive queued frames until the client closes its connection.
+                assert!(server.accept().await.is_none());
+            });
+
+            let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
+            let driver = tokio::spawn(connection);
+            let (mut reply, send) = client
+                .send_request(request("https://test/page"), true)
+                .unwrap();
+            let mut promises = reply.push_promises();
+            let promise = promises.push_promise().await.unwrap().unwrap();
+            let (asset, pushed) = promise.into_parts();
+            assert_eq!(asset.uri().path(), "/asset");
+            assert_eq!(pushed.await.unwrap().status(), 204);
+
+            let info = std::future::poll_fn(|cx| reply.poll_informational(cx))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.status(), 103);
+            assert!(
+                std::future::poll_fn(|cx| reply.poll_informational(cx))
+                    .await
+                    .is_none()
+            );
+            let response = reply.await.unwrap();
+            assert_eq!(response.status(), 200);
+            let mut body = response.into_body();
+            assert_eq!(body.data().await.unwrap().unwrap(), &b"content"[..]);
+            assert!(body.data().await.is_none());
+            assert_eq!(body.trailers().await.unwrap().unwrap()["x-result"], "done");
+
+            drop((body, send, promises, client));
+            driver.await.unwrap().unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}
