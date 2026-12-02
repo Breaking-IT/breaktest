@@ -5,10 +5,10 @@ import { mockBrowserSupport } from "../src/lib/mock-browser-support.ts";
 import type { InstallEvent } from "../src/lib/backend.ts";
 
 const status = (shell: boolean, chromium: boolean, node?: string): BrowserStatus => ({
-  playwright: "1.58.2", ready: shell && !node, missing: shell ? null : "Chromium's headless shell is not installed: run `bt browser install`",
+  playwright: "1.65.1", ready: shell && !node, missing: shell ? null : "Chromium's headless shell is not installed: run `bt browser install`",
   missingHeaded: chromium ? null : "--headed needs full Chromium", root: "/u/.bt/browser", systemRoot: "/opt/breaktest/browser",
-  package: { installed: true, version: "1.58.2", source: "bundled" }, node: node ? { error: node } : { version: "v24.11.1", source: "bundled" },
-  headless: { installed: shell, sizeMb: 190 }, chromium: { installed: chromium, sizeMb: 330 },
+  package: { installed: true, version: "1.65.1", source: "bundled" }, node: node ? { error: node } : { version: "v24.11.1", source: "bundled" },
+  headless: { installed: shell, sizeMb: 210 }, chromium: { installed: chromium, sizeMb: 380 },
 });
 
 test("a validation or run needs browser support only when it starts a browser flow", () => {
@@ -100,7 +100,7 @@ test("missing, installing, then installed: the pending validation can start", ()
   assert.equal(state.need, "support");
   assert.deepEqual(state.pending, pending);
   assert.equal(headline(state), "Browser support is not installed");
-  assert.deepEqual(sizes(state.status), { headless: 190, chromium: 330 });
+  assert.deepEqual(sizes(state.status), { headless: 210, chromium: 380 });
   state = reduce(state, { type: "install", choice: "headless" });
   assert.equal(state.phase, "installing");
   // A second start while one runs changes nothing.
@@ -145,7 +145,7 @@ test("a status with everything a run needs shows no notice", () => {
 test("progress follows Playwright's lines and starts over with each download", () => {
   assert.equal(progress([]), null);
   assert.equal(progress(["|■■   | 20% of 110 MiB", "|■■■■ | 80% of 110 MiB"]), 80);
-  assert.equal(progress(["|■■■■ | 100% of 110 MiB", "  Chromium 145.0: downloading, about 330 MB on disk…"]), null);
+  assert.equal(progress(["|■■■■ | 100% of 110 MiB", "  Chromium 159.0: downloading, about 380 MB on disk…"]), null);
 });
 
 /** Runs the preview's install to its end. */

@@ -12,6 +12,7 @@
 import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
 import { bridgeSample } from "./bridge-sample.ts";
 import { isStream } from "./result-timing.ts";
+import { addTrailEvent, type Trail } from "./stream-trail.ts";
 
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -99,6 +100,13 @@ export type ValidationState = {
   /** A converter event was not kept (a budget ran out): the validation cannot be saved as an
    * HTTP flow, as what was dropped may be a secret's value or part of the traffic. */
   inputsCut: boolean;
+  /** What each WebSocket and event stream carried, by `trailKey` (the flow and the handshake's
+   * request id): shown as the request's "Messages"; each message
+   * stays in the window of the run, as `inputs` does. At most MAX_FRAMES messages in all (`trailed`). */
+  trails: Record<string, Trail>;
+  trailed: number;
+  /** The characters of all the trails' messages, for their budget. */
+  trailChars: number;
 };
 
 export type Action =
@@ -122,7 +130,7 @@ export const MAX_INPUTS = 20000;
 export const MAX_FRAMES = 20000;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
-  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false };
+  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -133,7 +141,7 @@ export function heldText(event: { at?: string; name?: string | null; flowName?: 
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.paused = false; state.held = "";
+  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.paused = false; state.held = "";
   state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.browserFailed = 0; state.notice = ""; state.stale = false;
 }
 
@@ -201,10 +209,15 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
       if (state.inputs.length - state.frames < MAX_INPUTS) state.inputs.push(event);
       else state.inputsCut = true;
       break;
-    case "webSocketFrame": case "webSocketClosed": case "serverSentEvent":
+    case "webSocketFrame": case "webSocketClosed": case "serverSentEvent": {
+      // Shown as the request's messages, and kept whole for "Save as HTTP flow".
+      const used = { chars: state.trailChars, messages: state.trailed };
+      addTrailEvent(state.trails, event, used, MAX_FRAMES);
+      state.trailChars = used.chars; state.trailed = used.messages;
       if (state.frames < MAX_FRAMES) { state.inputs.push(event); state.frames++; }
       else state.inputsCut = true;
       break;
+    }
     case "summary": state.summary = event; state.seconds = event.seconds; break;
     case "log":
       state.logs.push(event.line);
@@ -243,7 +256,7 @@ export function applyAction(state: ValidationState, action: Action): void {
       if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
       state.agent = true; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
       // The chat's results come without the flow's inputs: those of the run before are not theirs.
-      state.inputs = []; state.frames = 0; state.inputsCut = false;
+      state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0;
       state.metrics = []; state.marks = state.marks.filter(m => m.name !== "FCP" && m.name !== "LCP");
       state.samples = action.samples.filter(item => {
         if (!("kind" in item) || !item.pageMetric) return true;
@@ -399,8 +412,8 @@ const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 /** The state as it crosses: plain data, its results as light rows. `state` may be reactive. */
 export function lightState(state: ValidationState): ValidationState {
-  const { samples, inputs: _secrets, ...rest } = state;
-  return { ...plain(rest), inputs: [], samples: samples.map(lightItem) };
+  const { samples, inputs: _secrets, trails: _trails, ...rest } = state;
+  return { ...plain(rest), inputs: [], trails: {}, trailed: 0, trailChars: 0, samples: samples.map(lightItem) };
 }
 
 /** Whether the event is one kept for "Save as HTTP flow" only. */
@@ -412,7 +425,7 @@ export function converterEvent(event: { type: string }): event is ConverterEvent
 export function lightAction(action: Action): Action {
   switch (action.type) {
     // `inputs` events may carry secrets, and the other converter events belong with them: none
-    // crosses.
+    // crosses (the messages of sockets, which may carry one too, stay in the window of the run).
     case "events": return { type: "events", events: action.events.filter((event) => !converterEvent(event)).map((event) => (event.type === "sample" ? lightSample(event) : plain(event))) };
     case "replace": return { ...plain({ ...action, samples: [] }), samples: action.samples.map(lightItem) };
     default: return plain(action);

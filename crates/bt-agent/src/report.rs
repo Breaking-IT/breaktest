@@ -346,10 +346,10 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 /// `<index>.<ext>`. Never the image bytes themselves.
 fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
     let mut out = json!({"width":shot["width"],"height":shot["height"]});
-    let ext = if shot["mimeType"] == "image/png" {
-        "png"
-    } else {
-        "jpg"
+    let ext = match shot["mimeType"].as_str() {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        _ => "jpg",
     };
     match (context.screenshots, shot["base64"].as_str()) {
         (Some(dir), Some(data)) => {

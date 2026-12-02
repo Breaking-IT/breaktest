@@ -693,7 +693,7 @@ mod tests {
         );
         assert_eq!(
             download_progress(
-                "Downloading Chromium 145.0.7632.6 (playwright build v1208) from https://cdn.playwright.dev/x.zip"
+                "Downloading Chromium 159.0.8154.6 (playwright build v1255) from https://cdn.playwright.dev/x.zip"
             ),
             None
         );

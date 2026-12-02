@@ -441,6 +441,26 @@ impl Engine {
             finish.call(scope, undef, &[vu.into()]);
         });
     }
+    /// The user `vu` ended, its scopes closed: the glue's state of its browser session when the
+    /// glue finds it can be reset to a new user's state (`script/browser.js`, `release`).
+    pub fn flow_browser_release(
+        &mut self,
+        vu: &v8::Global<v8::Object>,
+        call: &Call<'_>,
+        ops: &FlowOps,
+    ) -> Option<v8::Global<v8::Value>> {
+        if self.flow_poisoned {
+            return None;
+        }
+        self.flow_enter(call, ops, |scope, _| {
+            let release = global_function(scope, "__flowBrowserRelease");
+            let vu = v8::Local::new(scope, vu);
+            let undef = v8::undefined(scope).into();
+            let state = release.call(scope, undef, &[vu.into()])?;
+            state.is_object().then(|| v8::Global::new(scope, state))
+        })
+        .0
+    }
     pub fn flow_close(&mut self, vu: &v8::Global<v8::Object>, call: &Call<'_>, ops: &FlowOps) {
         if !self.flow_poisoned {
             self.flow_enter(call, ops, |scope, _| {

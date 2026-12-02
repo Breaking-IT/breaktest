@@ -6,14 +6,17 @@ folder builds that client into `crates/bt-engine/src/browser/playwright-client.j
 committed and embedded in `bt`; building bt needs no Node.
 
 - `entry.ts`: what the bundle exposes to bt's glue (`crates/bt-engine/src/script/browser.js`).
-- `shims/`: a `Uint8Array`-based `Buffer` and stubs for the Node modules the client imports.
+- `shims/`: a `Uint8Array`-based `Buffer`, stubs for the Node modules the client imports, and
+  isolate versions of the Node-backed `@utils` modules it uses (`utils.js`: ids, no debug log, no
+  async zones) and of `colors/safe` (`colors.js`: plain text). Since 1.59 the client has no
+  platform layer of its own: `build.sh` swaps these in by alias.
 - `build.sh`: bundles a Playwright checkout at the pinned release (see the variables at its top)
   with the pinned esbuild, and wraps it in a factory so its timers stay private.
 - `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
 
 To rebuild after changing the version (also in `crates/bt-engine/src/browser/version.rs`):
 
-    git clone --depth 1 --branch v1.58.2 https://github.com/microsoft/playwright.git <dir>
+    git clone --depth 1 --branch v1.65.1 https://github.com/microsoft/playwright.git <dir>
     ESBUILD=<esbuild 0.28.1> tools/playwright-client/build.sh <dir>
 
 `build-types.js` writes `packages/breaktest/playwright.d.ts`, the types of what `vu.page()`,

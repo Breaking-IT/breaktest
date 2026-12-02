@@ -762,6 +762,7 @@ pub fn run_controlled(
             gates: None,
             limits: limits.clone(),
             failure: Default::default(),
+            browsers: Default::default(),
         };
         let local = tokio::task::LocalSet::new();
         if let Some(live) = live_sender.clone().filter(|_| range_details) {
@@ -871,6 +872,7 @@ pub fn run_controlled(
                     gates,
                     limits,
                     failure: Default::default(),
+                    browsers: Default::default(),
                 });
                 if events {
                     let mut recorder = recorder.borrow_mut();

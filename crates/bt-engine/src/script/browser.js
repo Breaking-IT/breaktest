@@ -10,13 +10,26 @@
 // and waits again. Nothing awaits the pump: the engine drops its wait when the scope closes,
 // and the scope's close clears the timers, so nothing of one iteration runs in the next.
 // Messages that arrive in between stay queued until the next browser call.
+//
+// A new user can take over the session of a user that ended before it on the same worker
+// (`release`, then `__browserAdopt()`): its connection, context and page, and the CDP sessions,
+// capture and metrics of the page. Its first browser call resets them to a new user's state
+// (`reset`); until that is done, nothing the page does is recorded. A session the reset cannot
+// restore (`taint`) is not handed on.
 (() => {
     const sessions = new WeakMap();
     let nextTimer = 1;
 
     const sessionOf = vu => {
         let s = sessions.get(vu);
-        if (!s) sessions.set(vu, s = {
+        if (s) return s;
+        s = __browserAdopt();
+        if (s) {
+            takeOver(s, vu);
+            sessions.set(vu, s);
+            return s;
+        }
+        sessions.set(vu, s = {
             vu, conn: null, browser: null, context: null, page: null, closed: undefined,
             pending: Object.create(null), timers: new Map(), pumpRoot: null, waiting: false,
             // Request capture: open transactions and attempts, pages with a CDP session,
@@ -31,8 +44,35 @@
             // `block` and `ignore`: the filter of the pages attached last, and in a validation
             // what was blocked or ignored outside any transaction in this scope.
             filter: undefined, unowned: undefined, blockedDocument: undefined,
+            // Hand-over: why the context cannot be reset to a new user's state, if it cannot;
+            // whether the page crashed; the origins its pages' frames visited; the capture
+            // state of its pages; the listeners of its objects that are Playwright's or bt's;
+            // the CDP session of each page bt has one of. `handover`: taken over, the reset is to
+            // come; `resetting`: what the page does is no one's.
+            tainted: undefined, crashed: false, origins: new Set(), captures: new Set(),
+            own: new Map(), cdps: new WeakMap(), handover: false, resetting: false,
         });
         return s;
+    };
+    // The user `vu` takes over `s` from the user before it. Nothing of that user's flow scopes
+    // is left (`close` ended them); what the page does from here on is no one's until the reset.
+    const takeOver = (s, vu) => {
+        s.vu = vu;
+        s.handover = true;
+        s.resetting = true;
+        s.timers.clear();
+        s.pumpRoot = null;
+        s.waiting = false;
+        s.frames.clear();
+        s.fetching.clear();
+        s.out = [];
+        s.reported = s.outside = s.announced = s.unowned = s.unownedConsole = s.blockedDocument = undefined;
+        for (const ps of s.captures) {
+            ps.document = undefined;
+            if (ps.sockets) ps.sockets.clear();
+            if (ps.streams) { ps.streams.clear(); ps.early.clear(); }
+            if (ps.metrics) { ps.metrics.current = undefined; ps.metrics.loads.clear(); }
+        }
     };
     const background = what => new TypeError(`${what} is not available in vu.background: drive the browser from the flow, a vu.parallel branch, setup or teardown`);
     // Playwright's text as results and diagnostics carry it: without ANSI colour codes.
@@ -289,6 +329,8 @@
     // A finished record, as the engine takes it, with what it belongs to.
     function emit(s, ps, r, flags) {
         const start = r.start;
+        // One that started for the user before, or during the reset, is no one's now.
+        if (start.vu !== s.vu) return;
         if (r.blocked !== undefined && ps.inspect) tally(s, start, r.blocked, "blocked");
         const sample = r.sample;
         if (!sample) return;
@@ -326,6 +368,7 @@
             body => { if (body.base64Encoded) sample.bodyBase64 = body.body; else sample.body = body.body; },
             error => { sample.bodyError = firstLine(error); },
         ).then(() => {
+            if (start.vu !== s.vu) return;
             s.fetching.delete(fetch);
             if (frame && frame.pending) frame.pending.delete(fetch);
             s.out.push(sample);
@@ -338,21 +381,25 @@
         const done = [];
         const started = capture.feed(ps.page, method, params, done);
         if (started) {
-            started.start = {frame: owner(s), root: s.vu.__scope};
+            // While the session is reset for a new user its requests are no one's.
+            started.start = s.resetting ? {frame: undefined, root: undefined, vu: undefined} : {frame: owner(s), root: s.vu.__scope, vu: s.vu};
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
             if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
             // A validation follows the frames of a WebSocket it records.
-            if (ps.sockets && started.type === "websocket" && started.ignored === undefined) {
+            if (ps.sockets && started.type === "websocket" && started.ignored === undefined && !s.resetting) {
                 ps.sockets.set(started.id, {key: capture.links(ps.page, started).requestId, frames: 0});
             }
         }
         // A validation follows the events of an event stream it records, from its response on.
-        if (ps.streams && method === "Network.responseReceived") follow(s, ps, params.requestId);
-        else if (ps.streams && (method === "Network.loadingFinished" || method === "Network.loadingFailed")
-            && !capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
+        if (ps.streams && method === "Network.requestWillBeSent") streamEarly(ps, params);
+        else if (ps.streams && method === "Network.responseReceived") follow(s, ps, params.requestId);
+        else if (ps.streams && (method === "Network.loadingFinished" || method === "Network.loadingFailed")) {
+            ps.early.delete(params.requestId);
+            if (!capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
+        }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
         if (done.length) {
             const flags = __browserCapture();
@@ -406,10 +453,27 @@
     // an EventSource would; what arrived before its response was handled is in the reply. One
     // whose body cannot be streamed shows its connection only, with a `dropped` marker. A run
     // does not listen for them.
+    //
+    // With the bodies kept in the browser process (`Network.configureDurableMessages`, which a
+    // validation turns on) Chromium 159 leaves that reply empty: what came before it is lost.
+    // So a fetch or XHR that asks for an event stream (`Accept: text/event-stream`) is streamed
+    // from its request on (`streamEarly`); its body stays available as any other's. What came
+    // before that took effect (a server that answers at once, or a fetch that did not ask for
+    // a stream) is not shown, and a warning says so.
     const STREAM_EVENTS = ["Network.eventSourceMessageReceived", "Network.dataReceived"];
+    const ASKS_FOR_STREAM = /text\/event-stream/i;
+    const streamEarly = (ps, e) => {
+        if ((e.type !== "Fetch" && e.type !== "XHR") || e.redirectResponse) return;
+        const headers = (e.request && e.request.headers) || {};
+        if (!Object.keys(headers).some(k => k.toLowerCase() === "accept" && ASKS_FOR_STREAM.test(String(headers[k])))) return;
+        const started = ps.cdp.send("Network.streamResourceContent", {requestId: e.requestId});
+        // A request that turns out to be no stream only had its body sent along as it came.
+        started.catch(() => {});
+        ps.early.set(e.requestId, started);
+    };
     const follow = (s, ps, id) => {
         const r = capture.stream(ps.page, id);
-        if (!r || !r.start || r.ignored !== undefined || ps.streams.has(id)) return;
+        if (!r || !r.start || r.start.vu !== s.vu || r.ignored !== undefined || ps.streams.has(id)) return;
         const st = {key: capture.links(ps.page, r).requestId, events: 0};
         ps.streams.set(id, st);
         if (r.type === "eventsource") return;
@@ -417,10 +481,13 @@
         st.body = capture.eventStream(STREAM_EVENT);
         st.bytes = "";
         st.pending = [];
-        ps.cdp.send("Network.streamResourceContent", {requestId: id}).then(
+        const early = ps.early.get(id);
+        ps.early.delete(id);
+        (early || ps.cdp.send("Network.streamResourceContent", {requestId: id})).then(
             reply => {
                 const pending = st.pending;
                 st.pending = undefined;
+                if (!reply.bufferedData && st.missed) log.warn(`browser: the events of ${r.name} in its first ${st.missed} bytes are not shown: they came before bt could read them`);
                 read(s, ps, st, reply.bufferedData, undefined);
                 for (const [data, timestamp] of pending) read(s, ps, st, data, timestamp);
             },
@@ -468,7 +535,9 @@
         const st = ps.streams.get(e.requestId);
         if (!st) return;
         if (method === "Network.eventSourceMessageReceived") { streamEvent(s, ps, st, e, e.timestamp); return; }
-        if (!st.body || !e.data) return;
+        if (!st.body) return;
+        // Bytes that came before streaming did and without their data.
+        if (!e.data) { if (st.pending && e.dataLength > 0) st.missed = (st.missed || 0) + e.dataLength; return; }
         if (st.pending) st.pending.push([e.data, e.timestamp]);
         else read(s, ps, st, e.data, e.timestamp);
     };
@@ -490,7 +559,9 @@
             // A browser known to have no headless identity needs nothing of it.
             if (identity && identities.get(identityKey(s)) === null) identity = false;
             if (!identity && !(flags & (CAPTURE | FILTER))) return;
-            const cdp = await page.context().newCDPSession(page);
+            const cdp = await own(() => page.context().newCDPSession(page));
+            // A reset clears the context through it.
+            s.cdps.set(page, cdp);
             // Side by side with what capture sends, before the page is used.
             const identified = identity ? identityOf(s, cdp).then(found => found && identify(cdp, found))
                 .catch(e => log.warn("browser: a page keeps the browser's headless identity: " + firstLine(e))) : undefined;
@@ -509,6 +580,7 @@
     const capturing = async (s, page, cdp, flags, filter) => {
         const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
         const ps = {cdp, page: capture.page(undefined, filter, prefix), inspect: !!(flags & INSPECT)};
+        s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
         });
@@ -518,6 +590,8 @@
                 try { onSocket(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
             });
             ps.streams = new Map();
+            // Streaming started at the request (`streamEarly`), by request id.
+            ps.early = new Map();
             for (const event of STREAM_EVENTS) cdp.on(event, params => {
                 try { onStream(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
             });
@@ -535,10 +609,11 @@
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
         page.once("close", () => {
+            s.captures.delete(ps);
             // Its sockets close with it.
             if (ps.sockets) for (const socket of ps.sockets.values()) socketEvent(s, {type: "webSocketClosed", requestId: socket.key, epochMs: Date.now()});
             if (ps.sockets) ps.sockets.clear();
-            if (ps.streams) ps.streams.clear();
+            if (ps.streams) { ps.streams.clear(); ps.early.clear(); }
             capture.clear(ps.page);
             if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
         });
@@ -792,6 +867,8 @@
         return s.unownedConsole;
     };
     const consoleEntry = (s, entry) => {
+        // What the previous user's page logs while it is reset is no one's.
+        if (s.resetting) return;
         const frame = owner(s), holder = consoleHolder(s, frame);
         holder.consoleCount = (holder.consoleCount || 0) + 1;
         if (holder.consoleCount > CONSOLE_PER_TX) { holder.consoleDropped = (holder.consoleDropped || 0) + 1; return; }
@@ -823,6 +900,8 @@
     // the engine calls also when it stops the user).
     const PATH = /^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*([^?#]*)/i;
     const pathOf = url => { const m = PATH.exec(url || ""); return m ? m[1] || "/" : String(url || ""); };
+    // What a page load or interaction during a reset belongs to: no flow scope.
+    const NO_ONE = freeze({root: undefined, tx: -1, attempt: undefined, name: undefined});
     const outside = s => {
         const root = s.vu.__scope;
         if (!s.outside || s.outside.root !== root) s.outside = {root, tx: -1, attempt: undefined, name: undefined};
@@ -838,7 +917,8 @@
         const types = [selected.includes("LCP") && "largest-contentful-paint", selected.includes("CLS") && "layout-shift"].filter(Boolean);
         ps.shown = new Set(flags & INSPECT && lifecycle ? [...selected, ...LIFECYCLE_METRICS] : selected);
         ps.metrics = metrics.page(ps.page.mainFrame);
-        ps.metrics.owner = () => owner(s) || outside(s);
+        // While the session is reset for a new user, its page loads are no one's.
+        ps.metrics.owner = () => s.resetting ? NO_ONE : owner(s) || outside(s);
         ps.metrics.waits = LIFECYCLE_METRICS.filter(m => ps.shown.has(m));
         for (const event of metrics.EVENTS) ps.cdp.on(event, params => {
             try { onMetric(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -964,6 +1044,9 @@
         // Unwrapped, for the identity probe's own context.
         s.newContext = newContext;
         browser.newContext = async function (...args) {
+            // A context of the flow's own (`browser.newPage()` makes one too) goes with the
+            // user's session.
+            if (!internal) taint(s, "browser.newContext");
             const made = await newContext.apply(this, args);
             // The setting in force, unless the context has a user agent of its own.
             const options = args[0];
@@ -1052,18 +1135,158 @@
         })().catch(e => log.warn("browser: " + firstLine(e)));
     };
     // ---- the session's browser, context and page ----
-    const plainColors = new Proxy(Object.create(null), {get: (_, key) => key === "enabled" ? false : text => text});
     // A browser call in a transaction: it and the transactions around it used the browser.
     const used = c => { for (let f = c.frame; f && !f.used; f = f.parent) f.used = true; };
     // One promise per thing being made, so parallel branches asking at once share it.
     const once = (s, key, make) => s.pending[key] || (s.pending[key] = make().finally(() => { s.pending[key] = undefined; }));
     const usable = s => { if (s.closed !== undefined) throw new Error(s.closed); };
+
+    // ---- handing the session to the next new user ----
+    // bt's own calls of what taints a session.
+    let internal = 0;
+    const own = call => { internal++; try { return call(); } finally { internal--; } };
+    // The flow did something to the context or its page that the reset does not undo: the
+    // session goes with the user.
+    const taint = (s, what) => { if (s.tainted === undefined) s.tainted = what; };
+    // What persists in a context or on a page past the reset, by object, for `taintOn`.
+    const CONTEXT_TAINTS = ["addInitScript", "exposeBinding", "exposeFunction", "grantPermissions", "route", "routeFromHAR",
+        "routeWebSocket", "setExtraHTTPHeaders", "setGeolocation", "setHTTPCredentials", "setOffline", "newCDPSession"];
+    const PAGE_TAINTS = ["addInitScript", "addLocatorHandler", "exposeBinding", "exposeFunction", "route", "routeFromHAR",
+        "routeWebSocket", "setExtraHTTPHeaders", "setViewportSize", "emulateMedia", "pickLocator"];
+    const BROWSER_TAINTS = ["newBrowserCDPSession", "startTracing", "bind", "_newContextForReuse"];
+    const taintOn = (s, target, names, what) => {
+        if (!target) return;
+        for (const name of names) {
+            const original = target[name];
+            if (typeof original !== "function") continue;
+            target[name] = function (...args) {
+                if (!internal) taint(s, `${what}.${name}`);
+                return original.apply(this, args);
+            };
+        }
+    };
+    // Every method of `target`'s class but `except` taints.
+    const taintAll = (s, target, what, except = []) => {
+        if (!target) return;
+        const names = Object.getOwnPropertyNames(Object.getPrototypeOf(target))
+            .filter(n => n !== "constructor" && !except.includes(n) && (!n.startsWith("_") || n === "_enable"));
+        taintOn(s, target, names, what);
+    };
+    const watchContext = (s, context) => {
+        taintOn(s, context, CONTEXT_TAINTS, "context");
+        // Virtual authenticator credentials stay with the context.
+        const setStorageState = context.setStorageState;
+        context.setStorageState = function (state, ...rest) {
+            if (state && typeof state === "object" && Array.isArray(state.credentials) && state.credentials.length) taint(s, "context.setStorageState");
+            return setStorageState.call(this, state, ...rest);
+        };
+        taintOn(s, context.clock, ["install", "fastForward", "pauseAt", "resume", "runFor", "setFixedTime", "setSystemTime"], "clock");
+        taintOn(s, context.credentials, ["install", "create", "delete"], "credentials");
+        taintOn(s, context.tracing, ["start", "startChunk", "startHar", "group"], "tracing");
+        taintAll(s, context.debugger, "debugger", ["pausedDetails"]);
+        taintOn(s, context.request, ["dispose"], "request");
+        // The origins whose storage the reset clears: of every frame of the context's pages.
+        context.on("framenavigated", frame => visited(s, frame.url()));
+        context.on("page", page => { for (const frame of page.frames()) visited(s, frame.url()); });
+    };
+    const watchPage = (s, page) => {
+        taintOn(s, page, PAGE_TAINTS, "page");
+        taintAll(s, page.coverage, "coverage");
+        taintAll(s, page.screencast, "screencast", ["stop", "hideActions", "hideOverlays"]);
+        page.once("crash", () => { if (s.page === page) s.crashed = true; });
+        for (const frame of page.frames()) visited(s, frame.url());
+    };
+    const ORIGIN = /^(https?):\/\/(?:[^\/?#@]*@)?([^\/?#]+)/i;
+    const visited = (s, url) => {
+        const m = ORIGIN.exec(url || "");
+        if (m) s.origins.add(m[1].toLowerCase() + "://" + m[2].toLowerCase());
+    };
+    // The listeners on `target` now are Playwright's own and bt's: a reset keeps them, and
+    // removes those the flow added.
+    const keepListeners = (s, target) => {
+        const kept = new Set();
+        const events = target && target._events;
+        if (!events) return;
+        for (const type of Object.keys(events)) {
+            const list = events[type];
+            for (const l of typeof list === "function" ? [list] : list) kept.add(l);
+        }
+        s.own.set(target, kept);
+    };
+    const dropListeners = s => {
+        for (const [target, kept] of s.own) {
+            const events = target._events || {};
+            for (const type of Object.keys(events)) {
+                const list = events[type];
+                for (const l of typeof list === "function" ? [list] : [...list]) {
+                    if (!kept.has(l)) target.removeListener(type, l.listener || l);
+                }
+            }
+        }
+    };
+    // Calls that wait for an answer: what a session handed on may still have under way. bt's
+    // DevTools calls (body fetches, blocking), listener changes and the identity probe's close
+    // are no part of what the flow did.
+    const settled = s => {
+        for (const c of s.conn._callbacks.values()) {
+            if (c.type !== "CDPSession" && c.method !== "updateSubscription" && !(c.type === "BrowserContext" && c.method === "close")) return false;
+        }
+        return true;
+    };
+    // Why `s` cannot be handed to a new user, or undefined when it can: its connection,
+    // context and page are open, the page did not crash, the flow did nothing the reset cannot
+    // undo, and nothing it started still waits for the browser.
+    const unusable = s => {
+        if (s.closed !== undefined || !s.conn || !s.browser) return "no open connection";
+        if (!s.context || !s.page || s.page.isClosed()) return "no open context and page";
+        if (s.crashed) return "the page crashed";
+        if (s.tainted !== undefined) return `the flow called ${s.tainted}`;
+        if (Object.values(s.pending).some(Boolean) || !settled(s)) return "a browser call is still under way";
+        return undefined;
+    };
+    // The previous user's state is cleared from the context and its page, as a new context
+    // would have it. Its other pages close; its page goes to about:blank with an empty
+    // history; cookies, the HTTP cache and the storage of every origin its pages' frames
+    // visited are cleared (local and session storage, IndexedDB, Cache Storage, service
+    // workers); default timeouts and listeners the flow set are gone. What the page does
+    // meanwhile is no one's (`resetting`).
+    const reset = s => once(s, "reset", async () => {
+        try {
+            dropListeners(s);
+            const options = JSON.parse(__browserOptions());
+            const context = s.context, kept = s.page;
+            context.setDefaultTimeout(options.timeout);
+            context.setDefaultNavigationTimeout(options.navigationTimeout);
+            kept.setDefaultTimeout(undefined);
+            kept.setDefaultNavigationTimeout(undefined);
+            await Promise.all(context.pages().filter(p => p !== kept).map(p => p.close()));
+            await kept.goto("about:blank");
+            let cdp = s.cdps.get(kept);
+            if (!cdp) s.cdps.set(kept, cdp = await own(() => context.newCDPSession(kept)));
+            const origins = [...s.origins];
+            s.origins.clear();
+            await Promise.all([
+                context.clearCookies(),
+                cdp.send("Network.clearBrowserCache"),
+                cdp.send("Page.resetNavigationHistory"),
+                ...origins.map(origin => cdp.send("Storage.clearDataForOrigin", {origin, storageTypes: "all"})),
+            ]);
+            // What the page had under way when it left is gone.
+            for (const ps of s.captures) capture.clear(ps.page);
+        } catch (e) {
+            // A new context, as the user would have had without the hand-over.
+            log.warn("browser: the previous user's browser context could not be reset; this user gets a new one: " + firstLine(e));
+            const old = s.context;
+            s.context = s.page = null;
+            if (old) own(() => old.close()).catch(() => {});
+        } finally {
+            s.handover = s.resetting = false;
+        }
+    });
     const connect = s => s.browser ? Promise.resolve(s.browser) : once(s, "browser", async () => {
         await __browserConnect();
+        // Its call logs come uncoloured (tools/playwright-client/shims/colors.js).
         const conn = client.createConnection();
-        // Playwright colours its call logs for a terminal; results and diagnostics get them
-        // as plain text.
-        conn._platform = {...conn._platform, colors: plainColors};
         conn.onmessage = message => {
             const c = mainContext("the browser");
             if (c.vu !== s.vu) throw new Error("this browser belongs to another virtual user");
@@ -1076,22 +1299,33 @@
         const browser = playwright._preLaunchedBrowser();
         if (!browser) throw new Error("the browser server has no browser; start it with chromium.launchServer()");
         instrument(s, browser);
+        taintOn(s, browser, BROWSER_TAINTS, "browser");
         s.browser = browser;
         return browser;
     });
     const context = s => s.context ? Promise.resolve(s.context) : once(s, "context", async () => {
         const browser = await connect(s);
         const options = JSON.parse(__browserOptions());
-        const made = await browser.newContext(options.context);
+        const made = await own(() => browser.newContext(options.context));
         if (options.timeout !== undefined) made.setDefaultTimeout(options.timeout);
         if (options.navigationTimeout !== undefined) made.setDefaultNavigationTimeout(options.navigationTimeout);
         made.once("close", () => { if (s.context === made) { s.context = null; s.page = null; } });
+        s.origins.clear();
+        s.own = new Map();
+        watchContext(s, made);
+        keepListeners(s, made);
+        keepListeners(s, browser);
         s.context = made;
         return made;
     });
     const page = s => s.page && !s.page.isClosed() ? Promise.resolve(s.page) : once(s, "page", async () => {
         const made = await (await context(s)).newPage();
+        if (s.page) { s.own.delete(s.page); s.own.delete(s.page.mainFrame()); }
         s.page = made;
+        s.crashed = false;
+        watchPage(s, made);
+        keepListeners(s, made);
+        keepListeners(s, made.mainFrame());
         return made;
     });
     const entry = (what, get) => vu => {
@@ -1102,9 +1336,12 @@
             const s = sessionOf(vu);
             usable(s);
             used(scope);
+            // A session taken over is reset first: its listeners go before any message queued
+            // for it is dispatched.
+            const ready = s.handover ? reset(s) : undefined;
             // Messages queued while no scope was open are dispatched from here on.
             arm(s, scope);
-            return get(s);
+            return ready ? ready.then(() => get(s)) : get(s);
         } catch (e) { return Promise.reject(e); }
     };
     __flowInstallBrowser(freeze({
@@ -1147,5 +1384,18 @@
         frameClose: close,
         settle,
         finish: finishMetrics,
+        // The user ended: its session for the next new user when it can be reset to a new
+        // user's state, else undefined (the engine then closes its connection).
+        release(vu) {
+            const s = sessions.get(vu);
+            if (!s) return undefined;
+            sessions.delete(vu);
+            const why = s.handover ? undefined : unusable(s);
+            if (why !== undefined) {
+                log.debug("browser: the next user gets a new browser context: " + why);
+                return undefined;
+            }
+            return s;
+        },
     }));
 })();

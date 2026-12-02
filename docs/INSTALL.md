@@ -2,7 +2,7 @@
 
 There is one installer per operating system. Each installs BreakTest Studio and `bt` together,
 with the runtime `bt` drives browsers with: Node.js (24 LTS) and the pinned Playwright package
-(`playwright-core` 1.58.2). Neither Node nor npm is needed on the machine, and nothing is
+(`playwright-core` 1.65.1). Neither Node nor npm is needed on the machine, and nothing is
 installed into a Node of the user's.
 
 Chromium itself is not inside the installer. It is downloaded when browser support is chosen:
@@ -29,8 +29,8 @@ are not claimed.
 
 | Choice | Downloads | Needed for |
 | --- | --- | --- |
-| **Browser support** | Chromium's headless shell, about 190 MB on disk | every browser flow in `bt run` and `bt validate`, and in Studio |
-| **Full Chromium (visible browser)** | full Chromium, about 330 MB more | **Show browser** in Studio's validation, and `--headed` |
+| **Browser support** | Chromium's headless shell, about 210 MB on disk | every browser flow in `bt run` and `bt validate`, and in Studio |
+| **Full Chromium (visible browser)** | full Chromium, about 380 MB more | **Show browser** in Studio's validation, and `--headed` |
 | neither | nothing | protocol flows only; browser support can be added later |
 
 The browsers come from Playwright's download servers (`cdn.playwright.dev` and its mirrors),
@@ -61,8 +61,8 @@ Security** after the first attempt. The installer then shows these steps:
    under it for the one you click:
    - **BreakTest Studio and bt (required)**: always ticked.
    - **Install browser support (downloads Chromium now)**: ticked. Untick it to skip the
-     download (about 190 MB).
-   - **Also install full Chromium (visible browser)**: unticked; about 330 MB more, for
+     download (about 210 MB).
+   - **Also install full Chromium (visible browser)**: unticked; about 380 MB more, for
      **Show browser** and `--headed`. It can be ticked only while browser support is.
 4. **Installation**: **Install** asks for your administrator password. With browser support
    the download runs at the end and takes a few minutes; Installer shows no download progress
@@ -248,7 +248,7 @@ and data (macOS `~/Library/Application Support/io.breaktest.studio` and
 
 ## Offline and locked-down machines
 
-- **Copy a browser folder.** The browser folder (`playwright-1.58.2/` and `ms-playwright/`) is
+- **Copy a browser folder.** The browser folder (`playwright-1.65.1/` and `ms-playwright/`) is
   self-contained. Install it on a machine with internet access and copy it to a machine of the
   **same operating system and architecture** (for Linux, also a distribution that has the
   libraries the package declares), into the machine-wide folder above, or anywhere with

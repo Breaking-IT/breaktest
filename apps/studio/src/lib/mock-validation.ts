@@ -144,6 +144,13 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
   const sse = (tx: { id: string }, requestId: string, eventName: string, eventId: string, data: string, at: number): EngineEvent =>
     ({ type: "serverSentEvent", requestId, eventName, eventId, data, size: data.length, startMs: at, transactionId: tx.id, flowId, flowName });
 
+  // A WebSocket's handshake, and the messages and close that follow it, as the engine sends them.
+  const socket: Partial<Sample> = { status: 101, responseBody: null, received: 0, responseHeaders: "HTTP/1.1 101 Switching Protocols\nupgrade: websocket\nconnection: Upgrade\n",
+    responseBodyUnavailable: "a WebSocket: what it carried is shown as its messages" };
+  const frame = (tx: { id: string }, requestId: string, direction: "sent" | "received", data: string, at: number, opcode = 1, extra: Record<string, unknown> = {}): EngineEvent =>
+    ({ type: "webSocketFrame", requestId, direction, opcode, data, size: opcode === 2 ? Math.floor(data.length * 3 / 4) : new TextEncoder().encode(data).length, startMs: at, transactionId: tx.id, flowId, flowName, ...extra });
+  const closed = (tx: { id: string }, requestId: string, at: number): EngineEvent => ({ type: "webSocketClosed", requestId, startMs: at, transactionId: tx.id, flowId, flowName });
+
   // A page load, with what it embeds, and two images that are still loading as it ends.
   const shop = { id: "b-shop", name: "Open shop", start: clock };
   const s = shop.start;
@@ -163,6 +170,17 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     // and the events that come after are kept for "Save as HTTP flow".
     request(shop, "GET", "/api/live/prices", "eventsource", s + 88, 7, { ...stream, requestId: "p1:prices" }),
     request(shop, "GET", "/api/assistant/stream", "fetch", s + 89, 11, { ...stream, requestId: "p1:assistant" }),
+    request(shop, "GET", "/ws/chat", "websocket", s + 90, 6, { ...socket, requestId: "p1:ws1", protocol: "WebSocket", url: "wss://shop.example.com/ws/chat" }),
+    request(shop, "GET", "/ws/telemetry", "websocket", s + 91, 5, { ...socket, requestId: "p1:ws2", protocol: "WebSocket", url: "wss://shop.example.com/ws/telemetry" }),
+    frame(shop, "p1:ws1", "sent", '{"type":"hello","user":"demo"}', s + 97),
+    frame(shop, "p1:ws1", "received", '{"type":"welcome","session":"c1f0","motd":"Welcome back","features":["chat","presence","typing"],"limits":{"rate":20,"size":65536}}', s + 99),
+    frame(shop, "p1:ws1", "received", "typing…", s + 108),
+    frame(shop, "p1:ws1", "sent", "ping?", s + 112),
+    frame(shop, "p1:ws1", "received", "AAEC/wCAgP8=", s + 118, 2),
+    frame(shop, "p1:ws1", "received", '{"type":"history","items":[' + Array.from({ length: 60 }, (_, i) => `{"id":${i},"text":"message ${i}"}`).join(",") + "]}", s + 125, 1, { truncated: true, size: 70000 }),
+    frame(shop, "p1:ws2", "received", '{"cpu":0.31}', s + 100),
+    frame(shop, "p1:ws2", "received", "", s + 130, 1, { dropped: true, data: undefined, size: undefined }),
+    closed(shop, "p1:ws1", s + 127),
     sse(shop, "p1:prices", "price", "1", '{"sku":"tee-42","eur":19.5}', s + 102),
     sse(shop, "p1:assistant", "message", "", '{"delta":"Hello"}', s + 104),
     metric(shop, "LCP", 96, s, { url: `${origin}/img/hero.jpg`, element: "img.hero" }),

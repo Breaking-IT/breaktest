@@ -217,7 +217,9 @@ declare module "breaktest/native" {
         /** Requests sent as usual but not recorded: no sample, nothing in a validation's list, and a failure fails nothing, unless it is a page's main document. Patterns as for `block`, which wins when both match. A flow's override replaces the list whole; `[]` ignores nothing. */
         "ignore"?: ReadonlyArray<string> | null;
         /** What a headless browser identifies as. `chrome` (the default): the regular Chrome it is, as the same build reports when headed, in its user agent and client hints, without the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A `context.userAgent` replaces either: the page then sends that user agent, and the client hints are Playwright's for it. A headed browser identifies as regular Chrome anyway. */
-        "headlessIdentity"?: (HeadlessIdentity) | (null)
+        "headlessIdentity"?: (HeadlessIdentity) | (null);
+        /** What a new user (`newUserEachIteration`) gets of the browser. `new` (the default): a new connection to the browser and a new context, as a browser started for the user would have, with its own connections to the site. `reset`: the browser context and page of a user that ended before it on the same worker, reset to a new user's state: its other pages closed, its page at `about:blank` with an empty history, cookies, HTTP cache, and every origin's storage cleared (local and session storage, IndexedDB, Cache Storage, service workers). Its connections to the site stay open, so the site sees fewer connections and TLS handshakes than its new users would make (measured: about 11% less browser CPU, 0.25 instead of 1.2 new connections per user). A context the reset cannot restore (one the flow routed, gave init scripts, permissions or headers, and the like) is never handed on. */
+        "newUserContext"?: (NewUserContext) | (null)
     };
     export type BrowserViewport = {
         /** Width in pixels. */
@@ -229,12 +231,12 @@ declare module "breaktest/native" {
     export type BrowserScreenshots = {
         /** Take one when a transaction that used the browser fails, for its error in the results store. Default true. Taken only when the run stores error details. */
         "onError"?: boolean | null;
-        /** Image format. Default `png`. */
+        /** Image format: `webp` (lossy, quality 80 unless `quality` says otherwise), `jpeg` or `png`. Default `webp`. */
         "type"?: (BrowserScreenshotType) | (null);
-        /** JPEG quality, from 1 to 100. Only for `jpeg`. */
+        /** Quality of a `jpeg` or `webp` screenshot, from 1 to 100; `webp` at 100 is lossless. Not for `png`. Default 80 for `webp`. */
         "quality"?: number | null
     };
-    export type BrowserScreenshotType = "png" | "jpeg";
+    export type BrowserScreenshotType = "png" | "jpeg" | "webp";
     export type ContextSettings = {
         /** Locale of the page, for example `nl-NL`. Sets `navigator.language` and the `Accept-Language` header. */
         "locale"?: string | null;
@@ -293,6 +295,7 @@ declare module "breaktest/native" {
     };
     export type BrowserServiceWorkers = "allow" | "block";
     export type HeadlessIdentity = ("chrome") | ("headless");
+    export type NewUserContext = ("new") | ("reset");
     export type Scalar = (boolean) | (number) | (string);
     export type ProfileFile = (string) | (Csv) | (RecordFile);
     export type Csv = {

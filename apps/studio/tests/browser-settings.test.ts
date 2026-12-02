@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 import {
-  DEFAULT_METRICS, HEADLESS_IDENTITIES, PAGE_METRICS, VIEWPORT_PRESETS, codeSource, defaultText, durationProblem, editList, editSetting, editSettings, effective, isCode, lookup,
+  DEFAULT_METRICS, HEADLESS_IDENTITIES, NEW_USER_CONTEXTS, PAGE_METRICS, VIEWPORT_PRESETS, codeSource, defaultText, durationProblem, editList, editSetting, editSettings, effective, isCode, lookup,
   metricsChosen, metricsValue, missingMobile, numberProblem, parseViewport, presetOf, qualityProblem, sizeProblem, valueText,
 } from "../src/lib/browser-settings.ts";
 
@@ -72,6 +72,7 @@ test("each kind of control writes what one would type and reads back the same", 
     [["context", "baseURL"], "http://localhost:3000/app/", 'context: { baseURL: "http://localhost:3000/app/" }'],
     [["block"], ["*.doubleclick.net"], 'block: ["*.doubleclick.net"]'],
     [["headlessIdentity"], "headless", 'headlessIdentity: "headless"'],
+    [["newUserContext"], "reset", 'newUserContext: "reset"'],
   ];
   for (const [path, value, written] of edits) {
     const text = write(config, "profile", "local", (data, p) => editSetting(data, profileBase(p), path, value));
@@ -222,6 +223,9 @@ test("where a flow's value comes from: its override, the profile, or the default
   // The headless identity's choices come from the schema; regular Chrome is the default.
   assert.deepEqual(HEADLESS_IDENTITIES, ["chrome", "headless"]);
   assert.equal(defaultText(["headlessIdentity"]), "chrome");
+  // A new user takes over a reset context unless told otherwise.
+  assert.deepEqual(NEW_USER_CONTEXTS, ["new", "reset"]);
+  assert.equal(defaultText(["newUserContext"]), "new");
   assert.match(defaultText(["navigationTimeout"], { timeout: "10s" }), /10s, the action timeout/);
   assert.match(defaultText(["context", "baseURL"], { baseUrl: "http://localhost:8080" }), /http:\/\/localhost:8080, the profile's HTTP base URL/);
   assert.match(defaultText(["context", "baseURL"], { baseUrl: "${env(\"URL\")}" }), /no fixed HTTP base URL/);
@@ -283,6 +287,7 @@ test("fields are checked as bt check checks them before anything is written", ()
   assert.match(durationProblem("30"), /duration/);
   assert.equal(qualityProblem("80", "jpeg"), "");
   assert.match(qualityProblem("0", "jpeg"), /1 to 100/);
+  assert.equal(qualityProblem("80", "webp"), "");
   assert.match(qualityProblem("80", "png"), /PNG has none/);
   assert.equal(numberProblem("2", { min: 0, above: true }), "");
   assert.match(numberProblem("0", { min: 0, above: true }), /Above 0/);

@@ -34,13 +34,13 @@
   <!-- On by default: browser flows are part of what Studio does, and a failed download never
        fails the installation (Studio offers it again later). -->
   <choice id="browser" title="Install browser support (downloads Chromium now)"
-      description="Needed for browser flows: tests that drive a real Chromium. Downloads Chromium's headless shell now, about 190 MB, from Playwright's servers into /Library/Application Support/BreakTest/browser, for all users. This takes a few minutes. If the download fails or you are offline, the installation still completes and Studio offers &quot;Install browser support&quot; later. Untick to skip it."
+      description="Needed for browser flows: tests that drive a real Chromium. Downloads Chromium's headless shell now, about 210 MB, from Playwright's servers into /Library/Application Support/BreakTest/browser, for all users. This takes a few minutes. If the download fails or you are offline, the installation still completes and Studio offers &quot;Install browser support&quot; later. Untick to skip it."
       start_selected="true">
     <pkg-ref id="io.breaktest.studio.pkg.browser"/>
   </choice>
   <!-- Only with browser support: unselected and disabled while that is off. -->
   <choice id="browser-full" title="Also install full Chromium (visible browser)"
-      description="Only needed to watch the browser: &quot;Show browser&quot; in a validation and bt --headed. Downloads about 330 MB more, now. Can be chosen only together with browser support."
+      description="Only needed to watch the browser: &quot;Show browser&quot; in a validation and bt --headed. Downloads about 380 MB more, now. Can be chosen only together with browser support."
       start_selected="false"
       enabled="choices['browser'].selected"
       selected="my.choice.selected &amp;&amp; choices['browser'].selected">

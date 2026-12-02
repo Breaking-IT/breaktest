@@ -310,11 +310,11 @@ mod tests {
 
     #[test]
     fn a_status_of_the_engine_is_read_whether_or_not_support_is_complete() {
-        let missing = br#"{"playwright":"1.58.2","root":"/u/.bt/browser","systemRoot":"/opt/breaktest/browser",
-            "package":{"path":"/app/runtime/playwright-core","version":"1.58.2","installed":true,"source":"bundled","ignored":null},
-            "browsers":{"chromium-headless-shell":{"revision":"1208","browserVersion":"145.0","path":"/u/.bt/browser/ms-playwright/chromium_headless_shell-1208","installed":false,"folder":null,"sizeMb":190},
-                        "chromium":{"revision":"1208","browserVersion":"145.0","path":"/x","installed":false,"folder":null,"sizeMb":330}},
-            "node":{"path":"/app/runtime/node/bin/node","version":"v24.11.1","required":">=18","source":"bundled"},
+        let missing = br#"{"playwright":"1.65.1","root":"/u/.bt/browser","systemRoot":"/opt/breaktest/browser",
+            "package":{"path":"/app/runtime/playwright-core","version":"1.65.1","installed":true,"source":"bundled","ignored":null},
+            "browsers":{"chromium-headless-shell":{"revision":"1255","browserVersion":"159.0","path":"/u/.bt/browser/ms-playwright/chromium_headless_shell-1255","installed":false,"folder":null,"sizeMb":210},
+                        "chromium":{"revision":"1255","browserVersion":"159.0","path":"/x","installed":false,"folder":null,"sizeMb":380}},
+            "node":{"path":"/app/runtime/node/bin/node","version":"v24.11.1","required":">=20","source":"bundled"},
             "installed":null,"missing":"Chromium's headless shell is not installed in /u/.bt/browser/ms-playwright: run `bt browser install`",
             "missingHeaded":"Chromium's headless shell is not installed","probe":null,"ready":false}"#;
         let status = parse_status(missing, b"").unwrap();
@@ -323,14 +323,14 @@ mod tests {
         assert_eq!(status.package.source.as_deref(), Some("bundled"));
         assert_eq!(status.node.source.as_deref(), Some("bundled"));
         let headless = status.headless.unwrap();
-        assert_eq!((headless.installed, headless.size_mb), (false, Some(190)));
-        assert_eq!(status.chromium.unwrap().size_mb, Some(330));
+        assert_eq!((headless.installed, headless.size_mb), (false, Some(210)));
+        assert_eq!(status.chromium.unwrap().size_mb, Some(380));
         assert_eq!(
             status.system_root.as_deref(),
             Some("/opt/breaktest/browser")
         );
         // Node missing, no package yet: what is known still comes through.
-        let bare = br#"{"playwright":"1.58.2","root":"/u","package":{"path":"/u/p","version":null,"installed":false},
+        let bare = br#"{"playwright":"1.65.1","root":"/u","package":{"path":"/u/p","version":null,"installed":false},
             "browsers":{"chromium-headless-shell":null,"chromium":null},
             "node":{"error":"Node.js was not found on PATH: ... set BT_NODE to its executable","required":null},
             "missing":"the browser is not installed","ready":false}"#;
@@ -340,7 +340,7 @@ mod tests {
         assert!(!status.package.installed);
         assert_eq!(status.endpoint, None);
         // Browser servers elsewhere: ready with nothing installed.
-        let external = br#"{"playwright":"1.58.2","root":"/u","package":{"installed":false},"browsers":{"chromium-headless-shell":null,"chromium":null},
+        let external = br#"{"playwright":"1.65.1","root":"/u","package":{"installed":false},"browsers":{"chromium-headless-shell":null,"chromium":null},
             "node":{"error":"no Node"},"missing":"the browser is not installed","missingHeaded":"the browser is not installed",
             "endpoint":{"source":"BT_BROWSER_ENDPOINT","count":2},"ready":true}"#;
         let status = parse_status(external, b"").unwrap();

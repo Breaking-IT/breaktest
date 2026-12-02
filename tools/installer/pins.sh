@@ -2,9 +2,9 @@
 #
 # Node.js: the official binary build from https://nodejs.org/dist/, checked against the SHA-256
 # below (copied from that release's SHASUMS256.txt). The 24 line ("Krypton") is LTS until
-# 2028-04-30 and is the newest line Playwright 1.58 was released and tested against; it
-# satisfies playwright-core's `engines` (`node >=18`). Node 26 became LTS in October 2026:
-# move to it together with a Playwright release that supports it. To bump, see README.md.
+# 2028-04-30; Playwright 1.65 is tested against Node 22, 24 and 26 and its `engines` asks for
+# `node >=20`. Node 26 became LTS in October 2026 and Playwright 1.65 supports it: moving to it
+# is a step of its own. To bump, see README.md.
 NODE_VERSION=24.22.3
 
 # The oldest macOS this Node runs on (the minos of its binary's LC_BUILD_VERSION): the .pkg

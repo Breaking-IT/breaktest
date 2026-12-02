@@ -72,8 +72,16 @@ assert.deepEqual([last().on, last().expression, last().expectedText[0].regexSour
 await expect(page).toHaveURL('secure');
 assert.equal(last().expectedText[0].string, 'https://shop.example.test/app/secure');
 // A failure says what was expected and what the page had.
-answer = { matches: false, received: ['Buy milk'], timedOut: true, log: ['waiting for getByTestId(\'todo-title\')'] };
+answer = { matches: false, received: { value: ['Buy milk'] }, timedOut: true, log: ['waiting for getByTestId(\'todo-title\')'] };
 await fails(expect(todos, 'two todos').toHaveText(['Buy milk', 'Write tests']), 'two todos', "expect(locator).toHaveText() failed", "Locator:  getByTestId('todo-title')", 'Expected: ["Buy milk","Write tests"]', 'Received: ["Buy milk"]', 'Timeout: 5000ms', 'Call log:');
+// No such element: said as what was received, not as an error.
+answer = { matches: false, timedOut: true, errorMessage: 'Error: element(s) not found' };
+try { await expect(todos).toBeVisible(); assert.fail('expected a failure'); } catch (e) {
+  assert.ok(e.message.includes('Received: <element(s) not found>') && !e.message.includes('Error: element'), e.message);
+}
+// Another error is shown as it comes.
+answer = { matches: false, errorMessage: 'Error: strict mode violation' };
+await fails(expect(todos).toBeVisible(), '\nError: strict mode violation');
 // `not` fails when it matches.
 answer = { matches: true };
 await fails(expect(todos).not.toBeVisible(), 'expect(locator).not.toBeVisible() failed');

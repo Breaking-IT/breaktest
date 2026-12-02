@@ -1,6 +1,7 @@
 //! Browser flows: Playwright's client runs in the flow's isolate and drives a browser through
 //! a Playwright browser server (`chromium.launchServer`), one WebSocket and one browser context
-//! per user.
+//! per user. A new user can take over the WebSocket and context of a user that ended before it
+//! on the same worker, which the glue resets to a new user's state ([`Pool`]).
 //!
 //! Nothing here is used unless the run has a browser flow: then [`Config`] holds the run's
 //! endpoints, each user of such a run gets a [`Session`], and the engine loads the glue
@@ -12,7 +13,7 @@ mod probe;
 mod server;
 mod version;
 
-pub use connection::Session;
+pub use connection::{Idle, Pool, Session};
 pub use probe::probe;
 pub use server::{Launch, READY_TIMEOUT, Servers};
 pub(crate) use server::{browsers_for, host_rules};

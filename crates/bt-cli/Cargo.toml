@@ -44,8 +44,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 bt-codegen.workspace = true
 bt-local-db.workspace = true
 bt-test-support.workspace = true
-# Decodes the screenshots the browser tests read back; already in the lock file.
-png = "0.18"
 
 [lints]
 workspace = true

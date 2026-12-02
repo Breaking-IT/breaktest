@@ -1,9 +1,11 @@
 //! Browser flows against an in-process stand-in for a Playwright browser server: no browser
 //! runs. The stand-in answers `initialize`, `newContext` and `newPage` with what a real
-//! Playwright 1.58.2 server sent (`browser/playwright-1.58.2.json`), acknowledges
-//! `waitForEventInfo`, answers `screenshot` with a small image after [`SHOT_DELAY`] and a
-//! `click` on `#fail` with a timeout error, and never answers anything else, so a call such
-//! as `goto` stays pending.
+//! Playwright 1.65.1 server sent (`browser/playwright-1.65.1.json`), answers `screenshot`
+//! with a small image after [`SHOT_DELAY`] and a `click` on `#fail` with a timeout error, a
+//! `goto` to `about:blank` or to a page of `https://shop.test` (which it reports as the
+//! frame's navigation), and the calls in [`DONE`] with nothing; it never answers anything
+//! else, so a call such as another `goto` stays pending (`__waitInfo__` has no answer from a
+//! real server either).
 
 use bt_engine::{EngineError, Options, Summary};
 use futures_util::SinkExt;
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const RECORDED: &str = include_str!("browser/playwright-1.58.2.json");
+const RECORDED: &str = include_str!("browser/playwright-1.65.1.json");
 
 /// What the stand-in saw: each connection's `User-Agent`, and every message, in order.
 #[derive(Default)]
@@ -47,12 +49,13 @@ const CALLS: &str = r#"
     ]);
 "#;
 
-/// The `timeout` parameter of each `method` message the stand-in saw.
+/// The timeout each `method` message the stand-in saw carries (in its metadata since
+/// Playwright 1.59).
 fn timeouts(server: &Server, method: &str) -> Vec<Value> {
     server
         .methods(method)
         .iter()
-        .map(|m| m["params"]["timeout"].clone())
+        .map(|m| m["metadata"]["timeout"].clone())
         .collect()
 }
 
@@ -143,7 +146,7 @@ fn cdp(message: &Value, session: &mut Option<String>, headless: bool) -> Option<
 /// How long the stand-in takes to answer `screenshot`.
 const SHOT_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The start of an 800×600 image of `kind` (`png` or `jpeg`), as far as its size is read.
+/// The start of an 800×600 image of `kind` (`png`, `jpeg` or `webp`), as far as its size is read.
 fn image(kind: &str) -> Vec<u8> {
     if kind == "jpeg" {
         // SOI, an APP0 segment, then SOF0 with height 600 and width 800, and EOI.
@@ -152,18 +155,54 @@ fn image(kind: &str) -> Vec<u8> {
             0x11, 0, 0xff, 0xd9,
         ];
     }
+    if kind == "webp" {
+        // RIFF header, then a lossy `VP8 ` frame with width 800 and height 600.
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0".to_vec();
+        webp.extend_from_slice(&[0x50, 0x02, 0, 0x9d, 0x01, 0x2a, 0x20, 0x03, 0x58, 0x02]);
+        return webp;
+    }
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     png.extend_from_slice(&800u32.to_be_bytes());
     png.extend_from_slice(&600u32.to_be_bytes());
     png
 }
 
+/// Calls the stand-in answers with an empty result: those a new user's reset makes, and the
+/// context settings the flows of these tests change.
+const DONE: &[&str] = &[
+    "clearCookies",
+    "updateSubscription",
+    "setExtraHTTPHeaders",
+    "emulateMedia",
+    "grantPermissions",
+];
+
 /// The stand-in's answers that are not recorded ones: a screenshot, and a failing click whose
 /// message and call log carry ANSI colour codes, as Playwright's do.
 async fn answer(message: &Value) -> Option<Vec<Value>> {
     use base64::Engine;
     let id = message["id"].clone();
-    match message["method"].as_str()? {
+    let method = message["method"].as_str()?;
+    if DONE.contains(&method) {
+        return Some(vec![json!({"id": id, "result": {}})]);
+    }
+    match method {
+        "goto" => {
+            let url = message["params"]["url"].as_str()?;
+            if url != "about:blank" && !url.starts_with("https://shop.test") {
+                return None;
+            }
+            Some(vec![
+                json!({"guid": message["guid"], "method": "navigated",
+                    "params": {"url": url, "name": "", "newDocument": {}}}),
+                json!({"id": id, "result": {}}),
+            ])
+        }
+        // A page closes: it says so, then answers.
+        "close" if message["guid"].as_str()?.starts_with("page@") => Some(vec![
+            json!({"guid": message["guid"], "method": "close", "params": {}}),
+            json!({"id": id, "result": {}}),
+        ]),
         "screenshot" => {
             tokio::time::sleep(SHOT_DELAY).await;
             let kind = message["params"]["type"].as_str().unwrap_or("png");
@@ -272,7 +311,6 @@ fn serve(refusal: Option<&'static str>, headless: bool) -> Server {
                                     replies.last_mut().unwrap()["id"] = id;
                                     replies
                                 }
-                                None if method == "waitForEventInfo" => vec![json!({"id": id})],
                                 None => continue,
                             },
                             };
@@ -384,7 +422,7 @@ fn each_user_gets_one_context_and_page_over_its_own_connection() {
     let agents = server.seen.lock().unwrap().agents.clone();
     assert_eq!(agents.len(), 3, "{agents:?}");
     assert!(
-        agents.iter().all(|a| a.starts_with("Playwright/1.58.2")),
+        agents.iter().all(|a| a.starts_with("Playwright/1.65.1")),
         "{agents:?}"
     );
     let contexts = server.methods("newContext");
@@ -451,9 +489,9 @@ fn timers_end_with_their_scope() {
     let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
     assert_clean(&summary);
     let phases: Vec<String> = server
-        .methods("waitForEventInfo")
+        .methods("__waitInfo__")
         .iter()
-        .map(|m| m["params"]["info"]["phase"].as_str().unwrap().to_owned())
+        .map(|m| m["params"]["phase"].as_str().unwrap().to_owned())
         .collect();
     let after = phases.iter().filter(|p| *p == "after").count();
     assert_eq!(after, 1, "{phases:?}");
@@ -985,6 +1023,171 @@ fn run_csv(
     (summary, csv_rows(&csv))
 }
 
+/// The DevTools methods the engine sent, in order.
+fn cdp_methods(server: &Server) -> Vec<String> {
+    server
+        .methods("send")
+        .iter()
+        .map(|m| m["params"]["method"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The `goto` calls to `url`.
+fn gotos(server: &Server, url: &str) -> usize {
+    server
+        .methods("goto")
+        .iter()
+        .filter(|m| m["params"]["url"] == url)
+        .count()
+}
+
+/// Each new user after the first takes over the session of the one before: the same socket,
+/// context, page and DevTools session, reset before its first browser call. The previous
+/// user's listeners and timeouts are gone, what its page had under way is no sample, and the
+/// storage of the origins its page visited is cleared.
+#[test]
+fn a_new_user_takes_over_the_reset_session_of_the_user_before() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-handover");
+    let body = format!(
+        r#"{REQUESTS}
+        if (vu.id > 1) {{
+            if (page.url() !== "about:blank") throw new Error("the page is at " + page.url());
+            if (page.listenerCount("dialog")) throw new Error("the previous user's listener is left");
+            if (page._timeoutSettings._defaultTimeout !== undefined) throw new Error("the previous user's timeout is left");
+            // What the page of the user before had under way finishes now.
+            await emit(end("left" + (vu.id - 1)));
+        }}
+        page.on("dialog", dialog => dialog.dismiss());
+        page.setDefaultTimeout(1234);
+        await page.goto("https://shop.test/cart");
+        await vu.transaction("visit", () => emit(request("1", "/visit")));
+        await emit(begin("left" + vu.id, "/left"));
+        "#
+    );
+    let loaded = plan(
+        &dir,
+        &body,
+        json!({"browser": true, "overrides": {"browser": {"newUserContext": "reset"}}}),
+        json!({"flow": "main", "loops": 3}),
+    );
+    let (summary, rows) = run_csv(&dir, &loaded, &server);
+    assert_clean(&summary);
+    assert_eq!(count(&summary, "visit"), 3);
+    assert_eq!(count(&summary, "GET /visit"), 3);
+    assert_eq!(count(&summary, "GET /left"), 0, "{rows:#?}");
+    // The probe and one socket for the three users.
+    assert_eq!(server.seen.lock().unwrap().agents.len(), 2);
+    assert_eq!(server.methods("newContext").len(), 1);
+    assert_eq!(server.methods("newPage").len(), 1);
+    assert_eq!(server.methods("newCDPSession").len(), 1);
+    // The reset of the second and third user.
+    assert_eq!(gotos(&server, "about:blank"), 2);
+    assert_eq!(server.methods("clearCookies").len(), 2);
+    let sent = cdp_methods(&server);
+    for method in ["Network.clearBrowserCache", "Page.resetNavigationHistory"] {
+        assert_eq!(sent.iter().filter(|m| *m == method).count(), 2, "{sent:?}");
+    }
+    let cleared: Vec<Value> = server
+        .methods("send")
+        .iter()
+        .filter(|m| m["params"]["method"] == "Storage.clearDataForOrigin")
+        .map(|m| m["params"]["params"].clone())
+        .collect();
+    assert_eq!(
+        cleared,
+        vec![json!({"origin": "https://shop.test", "storageTypes": "all"}); 2]
+    );
+    // The page was set up once: its DevTools domains are not enabled again.
+    assert_eq!(sent.iter().filter(|m| *m == "Network.enable").count(), 1);
+}
+
+/// A user that does something to its context or page that the reset cannot undo hands nothing
+/// on: the next user gets a new socket and context, as without the hand-over. The user after
+/// that takes over the clean one again.
+#[test]
+fn a_session_the_reset_cannot_restore_is_not_handed_on() {
+    for (taint, what) in [
+        (
+            "await (await vu.browserContext()).setExtraHTTPHeaders({'x-user': '1'});",
+            "context",
+        ),
+        ("await page.emulateMedia({colorScheme: 'dark'});", "page"),
+    ] {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-taint");
+        let body = format!(
+            "const page = await vu.page();\nif (vu.id === 1) {{ {taint} }}\nawait vu.transaction('done', async () => {{}});"
+        );
+        let loaded = plan(
+            &dir,
+            &body,
+            json!({"browser": true, "overrides": {"browser": {"newUserContext": "reset"}}}),
+            json!({"flow": "main", "loops": 3}),
+        );
+        let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+        assert_clean(&summary);
+        assert_eq!(count(&summary, "done"), 3);
+        assert_eq!(server.methods("newContext").len(), 2, "{what}");
+        assert_eq!(server.seen.lock().unwrap().agents.len(), 3, "{what}");
+        assert_eq!(gotos(&server, "about:blank"), 1, "{what}");
+    }
+}
+
+/// With `newUserContext: "reset"`, only a context made with the same settings is taken over:
+/// setup flows one after the other share it while their settings agree. With the default,
+/// `new`, every new user gets its own socket and context.
+#[test]
+fn settings_decide_whether_a_new_user_takes_over_a_context() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-handover-settings");
+    let flow = |viewport: u32| {
+        let mut flow = bt_plan::json::script_flow(&bt_plan::json::flow_script(
+            "const page = await vu.page();\nawait vu.transaction('open', async () => {});",
+        ));
+        flow["browser"] = json!(true);
+        flow["overrides"] = json!({"browser": {"viewport": {"width": viewport, "height": 600}, "newUserContext": "reset"}});
+        flow
+    };
+    let plan = json!({
+        "version": 3,
+        "name": "Browser flows",
+        "flows": {"a": flow(800), "b": flow(800), "c": flow(900), "main": flow(800)},
+        "tests": {"test": {"duration": "1m", "setup": ["a", "b", "c"],
+            "flows": [{"flow": "main", "loops": 1}]}},
+    });
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(count(&summary, "open"), 4);
+    // `a` and `b` share one; `c` and the workload's user (on another worker) each have their own.
+    let widths: Vec<Value> = server
+        .methods("newContext")
+        .iter()
+        .map(|c| c["params"]["viewport"]["width"].clone())
+        .collect();
+    assert_eq!(widths.len(), 3, "{widths:?}");
+    assert_eq!(widths.iter().filter(|w| **w == 900).count(), 1);
+    assert_eq!(gotos(&server, "about:blank"), 1);
+
+    // The default, `new`: a socket and context per user.
+    let server = self::server(None);
+    let dir = bt_test_support::TestDir::new("browser-handover-off");
+    let loaded = self::plan(
+        &dir,
+        "const page = await vu.page();\nawait vu.transaction('open', async () => {});",
+        json!({"browser": true}),
+        json!({"flow": "main", "loops": 3}),
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(count(&summary, "open"), 3);
+    assert_eq!(server.methods("newContext").len(), 3);
+    assert_eq!(server.seen.lock().unwrap().agents.len(), 4);
+    assert_eq!(gotos(&server, "about:blank"), 0);
+    assert!(server.methods("clearCookies").is_empty());
+}
+
 /// The transaction each request row was recorded in, by name.
 fn owners(rows: &[(String, String, String, bool, String)]) -> Vec<(String, String)> {
     rows.iter()
@@ -1509,7 +1712,7 @@ fn a_failed_browser_transaction_reports_one_error_with_a_screenshot() {
         ("about:blank", "browser")
     );
     let (mime, bytes) = inner.screenshot.clone().expect("inner's screenshot");
-    assert_eq!((mime.as_str(), bytes), ("image/png", image("png")));
+    assert_eq!((mime.as_str(), bytes), ("image/webp", image("webp")));
     // Its parent fails with it, and reports nothing again.
     let outer = transaction(&rows, "outer");
     assert!(!outer.ok && outer.detail.is_none());
@@ -1522,14 +1725,12 @@ fn a_failed_browser_transaction_reports_one_error_with_a_screenshot() {
     assert!(!plain.ok && plain.detail.is_none());
     let fine = transaction(&rows, "fine");
     assert!(fine.ok && fine.detail.is_none());
-    // One screenshot per error, in the default format and time limit.
+    // One screenshot per error, in the default format (lossy WebP) and time limit.
     let shots = server.methods("screenshot");
     assert_eq!(shots.len(), 3, "{shots:#?}");
-    assert!(
-        shots
-            .iter()
-            .all(|m| m["params"]["type"] == "png" && m["params"]["timeout"] == 5000)
-    );
+    assert!(shots.iter().all(|m| m["params"]["type"] == "webp"
+        && m["params"]["quality"] == 80
+        && m["metadata"]["timeout"] == 5000));
     // The screenshot is no part of the transaction's duration.
     assert!(inner.elapsed < SHOT_DELAY, "{:?}", inner.elapsed);
     assert!(outer.elapsed < SHOT_DELAY, "{:?}", outer.elapsed);
@@ -1576,6 +1777,36 @@ fn screenshot_settings_and_sinks_decide_what_is_taken() {
         (params["type"].as_str(), params["quality"].as_u64()),
         (Some("jpeg"), Some(50))
     );
+
+    // The format of each kind: PNG has no quality, WebP takes one (80 unless set).
+    for (name, setting, kind, quality) in [
+        ("png", json!({"type": "png"}), "png", None),
+        ("webp", json!({"type": "webp"}), "webp", Some(80)),
+        (
+            "webp-set",
+            json!({"type": "webp", "quality": 100}),
+            "webp",
+            Some(100),
+        ),
+        ("quality-only", json!({"quality": 60}), "webp", Some(60)),
+    ] {
+        let stand_in = server(None);
+        let dir = bt_test_support::TestDir::new(&format!("browser-shots-{name}"));
+        let loaded = plan(&dir, body, flow(setting), workload.clone());
+        let rows = kept_transactions(&loaded, &stand_in);
+        let (mime, bytes) = transaction(&rows, "pay").screenshot.clone().unwrap();
+        assert_eq!(
+            (mime, bytes),
+            (format!("image/{kind}"), image(kind)),
+            "{name}"
+        );
+        let params = &stand_in.methods("screenshot")[0]["params"];
+        assert_eq!(
+            (params["type"].as_str(), params["quality"].as_u64()),
+            (Some(kind), quality),
+            "{name}"
+        );
+    }
 
     // Only a CSV file: the error has nowhere to keep a screenshot.
     let csv = server(None);
@@ -1628,7 +1859,7 @@ fn a_failed_document_fails_its_transaction_only_through_the_flow() {
     let (message, _, protocol) = page.detail.clone().unwrap();
     assert!(message.contains("Timeout 1000ms exceeded."), "{message:?}");
     assert_eq!(protocol, "browser");
-    assert_eq!(page.screenshot.as_ref().unwrap().0, "image/png");
+    assert_eq!(page.screenshot.as_ref().unwrap().0, "image/webp");
 }
 
 /// A retry that reports its last attempt keeps the error and screenshot of that attempt;

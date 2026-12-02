@@ -27,6 +27,8 @@ export const SERVICE_WORKERS: readonly string[] = defs.BrowserServiceWorkers.enu
 export const SCREENSHOT_TYPES: readonly string[] = defs.BrowserScreenshotType.enum ?? [];
 /** What a headless browser identifies as (bt-plan's `HeadlessIdentity`): `chrome`, `headless`. */
 export const HEADLESS_IDENTITIES: readonly string[] = (defs.HeadlessIdentity.oneOf ?? []).map((v) => v.const).filter((v): v is string => !!v);
+/** What a new user gets of the browser (bt-plan's `NewUserContext`): `new`, `reset`. */
+export const NEW_USER_CONTEXTS: readonly string[] = (defs.NewUserContext.oneOf ?? []).map((v) => v.const).filter((v): v is string => !!v);
 /** Permissions Playwright grants by name (`browserContext.grantPermissions`). */
 export const PERMISSIONS: readonly string[] = ["geolocation", "notifications", "camera", "microphone", "clipboard-read", "clipboard-write", "midi", "midi-sysex", "background-sync", "accelerometer", "gyroscope", "magnetometer", "ambient-light-sensor", "accessibility-events", "payment-handler", "storage-access", "local-fonts"];
 
@@ -138,12 +140,13 @@ export function defaultText(path: Path, context: { baseUrl?: unknown; timeout?: 
     case "navigationTimeout": return typeof context.timeout === "string" && !isCode(context.timeout) ? `${context.timeout}, the action timeout` : "30s, Playwright's";
     case "capture": case "screenshots.onError": case "context.javaScriptEnabled": return "On";
     case "metrics": return DEFAULT_METRICS.join(", ");
-    case "screenshots.type": return "png";
-    case "screenshots.quality": return "Chromium's";
+    case "screenshots.type": return "webp";
+    case "screenshots.quality": return "80 for WebP, Chromium's for JPEG";
     case "context.locale": return "the browser's";
     case "context.timezoneId": return "the machine's";
     case "context.userAgent": return "Chromium's own";
     case "headlessIdentity": return "chrome";
+    case "newUserContext": return "new";
     case "context.ignoreHTTPSErrors": return "On (off when the profile verifies certificates)";
     case "context.deviceScaleFactor": return "1";
     case "context.isMobile": case "context.hasTouch": case "context.offline": case "context.bypassCSP": return "Off";
@@ -225,9 +228,9 @@ export function numberProblem(text: string, { min, max, above = false, whole = f
   if (max !== undefined && value > max) return min !== undefined ? `From ${min} to ${max}.` : `At most ${max}.`;
   return "";
 }
-/** The JPEG quality as `bt check` takes it: 1 to 100, and not with `type: "png"`. */
+/** The JPEG or WebP quality as `bt check` takes it: 1 to 100, and not with `type: "png"`. */
 export function qualityProblem(text: string, type: unknown): string {
-  return numberProblem(text, { min: 1, max: 100, whole: true }) || (type === "png" ? "Quality is for JPEG screenshots; PNG has none." : "");
+  return numberProblem(text, { min: 1, max: 100, whole: true }) || (type === "png" ? "Quality is for JPEG and WebP screenshots; PNG has none." : "");
 }
 /** One-line examples of the block and ignore patterns. */
 export const PATTERN_EXAMPLES = "google-analytics.com: that host and its subdomains · *.doubleclick.net: only its subdomains · https://cdn.example.com/**/*.woff2: a URL (* is any text but /, ** any text)";

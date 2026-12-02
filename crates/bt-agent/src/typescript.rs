@@ -201,10 +201,13 @@ configuration takes `--param NAME=VALUE` (validate's `params`); `secret("NAME")`
 take `--secret`. Studio's profile form edits the same object.
 
 ## Browser flows
-`await vu.page()` is this user's own Playwright `Page` in a real Chromium (Playwright 1.58 API:
+`await vu.page()` is this user's own Playwright `Page` in a real Chromium (Playwright 1.65 API:
 `goto`, locators, `fill`, `click`, `waitForURL`, `waitFor`); `vu.browserContext()` and `vu.browser()`
 give its context and browser. One context per user: a new user (default `newUserEachIteration:
-true`) starts with no cookies or storage, a returning user keeps them. Use them in the flow,
+true`) starts with no cookies or storage, a returning user keeps them. A new user takes over the
+context of a user that ended before it, reset (cookies, cache, storage cleared; connections to
+the site stay open); a flow that routes, adds init scripts, sets headers, permissions or the
+clock hands nothing on. Use them in the flow,
 `vu.parallel` branches, setup and teardown, never in `vu.background`. The context's `baseURL` is the
 profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser itself
 (`bt browser install` once); `--browser-endpoint`/`BT_BROWSER_ENDPOINT` uses a server elsewhere.
@@ -218,8 +221,9 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   sends it, not the page), cached resources, `data:`/`blob:` URLs, worker and service-worker requests.
 - Settings, in `profiles.<p>.browser` or a flow's `overrides.browser`: `{ viewport: { width, height },
   timeout: "30s" (actions), navigationTimeout: "30s", capture: true, metrics: true | ["FCP", "LCP",
-  "CLS", "INP", "DOMContentLoaded", "Load"] | false, screenshots: { onError: true, type: "png" | "jpeg",
+  "CLS", "INP", "DOMContentLoaded", "Load"] | false, screenshots: { onError: true, type: "webp" | "jpeg" | "png",
   quality }, block: [patterns], ignore: [patterns], headlessIdentity: "chrome" | "headless",
+  newUserContext: "new" | "reset" (a new context per new user, the default; or a reset context of a user before it, cheaper but its connections to the site stay open),
   context: { locale, timezoneId, userAgent, extraHTTPHeaders, ignoreHTTPSErrors, httpCredentials,
   isMobile, hasTouch, deviceScaleFactor, colorScheme, geolocation, permissions, baseURL, ... } }`.
   `block`: not sent; `ignore`: sent, not recorded. A pattern without `/` is a host and its

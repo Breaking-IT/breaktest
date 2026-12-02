@@ -8,7 +8,7 @@ import type { InstallEvent } from "./backend.ts";
 export const BROWSER_SUPPORT = new URLSearchParams(globalThis.location?.search ?? "").get("browserSupport");
 export const PREVIEW_BROWSER_USE: BrowserUse = { flows: ["flows/shop-browser.ts#shopBrowser"], tests: ["load"] };
 
-const ROOT = "~/.bt/browser", SHELL = `${ROOT}/ms-playwright/chromium_headless_shell-1208`, CHROMIUM = `${ROOT}/ms-playwright/chromium-1208`;
+const ROOT = "~/.bt/browser", SHELL = `${ROOT}/ms-playwright/chromium_headless_shell-1255`, CHROMIUM = `${ROOT}/ms-playwright/chromium-1255`;
 
 export function mockBrowserSupport(scenario: string) {
   let shell = scenario === "headless" || scenario === "installed", chromium = scenario === "installed";
@@ -16,14 +16,14 @@ export function mockBrowserSupport(scenario: string) {
   let finish: ((event: InstallEvent) => void) | null = null;
   const noNode = "Node.js was not found on PATH: browser flows run Playwright on Node. Install Node, or set BT_NODE to its executable";
   const status = (): BrowserStatus => ({
-    playwright: "1.58.2", ready: shell && scenario !== "no-node",
+    playwright: "1.65.1", ready: shell && scenario !== "no-node",
     missing: shell ? null : `Chromium's headless shell is not installed in ${ROOT}/ms-playwright or /Library/Application Support/BreakTest/browser/ms-playwright: run \`bt browser install\`, or \`sudo bt browser install --system\` for all users of this machine`,
     missingHeaded: chromium ? null : "--headed needs full Chromium, which is not installed: run `bt browser install` without --headless-only",
     root: ROOT, systemRoot: "/Library/Application Support/BreakTest/browser",
-    package: { installed: true, version: "1.58.2", path: "/Applications/BreakTest Studio.app/Contents/Resources/runtime/playwright-core", source: "bundled" },
-    node: scenario === "no-node" ? { error: noNode, required: ">=18" } : { path: "/Applications/BreakTest Studio.app/Contents/Resources/runtime/node/bin/node", version: "v24.11.1", source: "bundled", required: ">=18" },
-    headless: { installed: shell, browserVersion: "145.0.7632.6", revision: "1208", path: SHELL, folder: shell ? "user" : null, sizeMb: 190 },
-    chromium: { installed: chromium, browserVersion: "145.0.7632.6", revision: "1208", path: CHROMIUM, folder: chromium ? "user" : null, sizeMb: 330 },
+    package: { installed: true, version: "1.65.1", path: "/Applications/BreakTest Studio.app/Contents/Resources/runtime/playwright-core", source: "bundled" },
+    node: scenario === "no-node" ? { error: noNode, required: ">=20" } : { path: "/Applications/BreakTest Studio.app/Contents/Resources/runtime/node/bin/node", version: "v24.11.1", source: "bundled", required: ">=20" },
+    headless: { installed: shell, browserVersion: "159.0.8154.6", revision: "1255", path: SHELL, folder: shell ? "user" : null, sizeMb: 210 },
+    chromium: { installed: chromium, browserVersion: "159.0.8154.6", revision: "1255", path: CHROMIUM, folder: chromium ? "user" : null, sizeMb: 380 },
   });
   return {
     browserStatus: async () => status(),
@@ -35,14 +35,14 @@ export function mockBrowserSupport(scenario: string) {
         script.push({ type: "done", ok: false, cancelled: false, error: noNode });
       } else {
         line(`Installing browser support into ${ROOT}:`);
-        line("  playwright-core 1.58.2: bundled with bt, nothing to download");
+        line("  playwright-core 1.65.1: bundled with bt, nothing to download");
         const wanted: ["Headless shell" | "Chromium", number][] = [];
         if (!shell) wanted.push(["Headless shell", 110]);
-        else line("  Headless shell 145.0.7632.6: already there");
-        if (!headlessOnly) { if (!chromium) wanted.push(["Chromium", 170]); else line("  Chromium 145.0.7632.6: already there"); }
+        else line("  Headless shell 159.0.8154.6: already there");
+        if (!headlessOnly) { if (!chromium) wanted.push(["Chromium", 192]); else line("  Chromium 159.0.8154.6: already there"); }
         for (const [name, mib] of wanted) {
-          line(`  ${name} 145.0.7632.6: downloading, about ${name === "Chromium" ? 330 : 190} MB on disk…`);
-          line(`Downloading ${name === "Chromium" ? "Chrome for Testing" : "Chrome Headless Shell"} 145.0.7632.6 (playwright build v1208) from https://cdn.playwright.dev/…`);
+          line(`  ${name} 159.0.8154.6: downloading, about ${name === "Chromium" ? 380 : 210} MB on disk…`);
+          line(`Downloading ${name === "Chromium" ? "Chrome for Testing" : "Chrome Headless Shell"} 159.0.8154.6 (playwright build v1255) from https://cdn.playwright.dev/…`);
           for (let p = 10; p <= 100; p += 10) {
             if (scenario === "offline" && p === 30) {
               line("Error: getaddrinfo ENOTFOUND cdn.playwright.dev");
@@ -57,10 +57,10 @@ export function mockBrowserSupport(scenario: string) {
             line(`|${"■".repeat(p / 5).padEnd(20)}| ${p}% of ${mib} MiB`);
           }
           if (script.at(-1)?.type === "done") break;
-          line(`${name} 145.0.7632.6 (playwright build v1208) downloaded to ${name === "Chromium" ? CHROMIUM : SHELL}`);
+          line(`${name} 159.0.8154.6 (playwright build v1255) downloaded to ${name === "Chromium" ? CHROMIUM : SHELL}`);
         }
         if (script.at(-1)?.type !== "done") {
-          line(`Installed Playwright 1.58.2 for browser flows in ${ROOT}`);
+          line(`Installed Playwright 1.65.1 for browser flows in ${ROOT}`);
           script.push({ type: "done", ok: true, cancelled: false });
         }
       }

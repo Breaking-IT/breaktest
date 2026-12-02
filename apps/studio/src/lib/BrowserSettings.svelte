@@ -10,7 +10,7 @@
   import PatternList from "./PatternList.svelte";
   import { getIn, isObject, type Json, type Key } from "./form-value";
   import {
-    COLOR_SCHEMES, DEFAULT_METRICS, INP_REASON, PAGE_METRICS, PATTERN_EXAMPLES, PERMISSIONS, PLAYWRIGHT_VIEWPORT, REDUCED_MOTION, SCREENSHOT_TYPES, SERVICE_WORKERS, HEADLESS_IDENTITIES, VIEWPORT_NOTE, VIEWPORT_PRESETS,
+    COLOR_SCHEMES, DEFAULT_METRICS, INP_REASON, PAGE_METRICS, PATTERN_EXAMPLES, PERMISSIONS, PLAYWRIGHT_VIEWPORT, REDUCED_MOTION, SCREENSHOT_TYPES, SERVICE_WORKERS, HEADLESS_IDENTITIES, NEW_USER_CONTEXTS, VIEWPORT_NOTE, VIEWPORT_PRESETS,
     codeSource, countSet, defaultText, durationProblem, editList, editSetting, editSettings, effective, fromForm, isCode, keyName, lookup, metricsChosen, metricsValue, missingMobile, numberProblem, presetOf, qualityProblem, sizeProblem, toForm, valueText, viewportText,
     type ListEdit, type Path, type Viewport,
   } from "./browser-settings";
@@ -97,7 +97,7 @@
     // A profile's default set is no setting at all; a flow's says so, over the profile's list.
     put(["metrics"], value === true && mode === "profile" ? undefined : value);
   }
-  const shotType = $derived(eff(["screenshots", "type"]).value ?? "png");
+  const shotType = $derived(eff(["screenshots", "type"]).value ?? "webp");
 
   // ---- Device and locale
   const DEVICE: Path[] = [["context", "isMobile"], ["context", "hasTouch"], ["context", "deviceScaleFactor"], ["context", "userAgent"], ["headlessIdentity"], ["context", "locale"], ["context", "timezoneId"], ["context", "colorScheme"], ["context", "reducedMotion"], ["context", "geolocation"], ["context", "permissions"], ["context", "offline"], ["context", "javaScriptEnabled"]];
@@ -203,6 +203,11 @@
       {@render field(["navigationTimeout"], "Navigation timeout", { check: durationProblem })}
     </BrowserRow>
 
+    <h4>New users</h4>
+    <BrowserRow label="New user's context" {...rowProps(["newUserContext"])} hint="new: every new user gets a new context, as a browser that starts fresh, with its own connections to the site. reset: a new user takes over the context and page of a user that ended before it, with its cookies, cache and storage cleared, at about 11% less browser CPU; its connections to the site stay open, so the site sees far fewer new connections and TLS handshakes than its new users would make. A context the flow routed or gave headers, init scripts or permissions is never handed on.">
+      {@render choice(["newUserContext"], "New user's context", NEW_USER_CONTEXTS)}
+    </BrowserRow>
+
     <h4>Recording</h4>
     <BrowserRow label="Record requests" {...rowProps(["capture"])} hint="Every request the page sends is a request sample. Off, only transactions are recorded, and no page metrics.">
       {@render tri(["capture"], "Record requests")}
@@ -221,9 +226,9 @@
     <BrowserRow label="Screenshot type" {...rowProps(["screenshots", "type"])}>
       {@render choice(["screenshots", "type"], "Screenshot type", SCREENSHOT_TYPES)}
     </BrowserRow>
-    {#if shotType === "jpeg" || mine(["screenshots", "quality"]) !== undefined}
-      <BrowserRow label="JPEG quality" {...rowProps(["screenshots", "quality"])} hint="1 to 100.">
-        {@render field(["screenshots", "quality"], "JPEG quality", { number: true, check: (t) => qualityProblem(t, shotType) })}
+    {#if shotType === "jpeg" || shotType === "webp" || mine(["screenshots", "quality"]) !== undefined}
+      <BrowserRow label="Screenshot quality" {...rowProps(["screenshots", "quality"])} hint="1 to 100; WebP at 100 is lossless.">
+        {@render field(["screenshots", "quality"], "Screenshot quality", { number: true, check: (t) => qualityProblem(t, shotType) })}
       </BrowserRow>
     {/if}
 

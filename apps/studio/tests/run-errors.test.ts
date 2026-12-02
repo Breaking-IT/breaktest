@@ -39,6 +39,12 @@ test('a stored screenshot gets its size from its header', () => {
   // SOI, an APP0 segment, then SOF0 with height 600 and width 800.
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0x02, 0x58, 0x03, 0x20, 1, 1, 0x11, 0]);
   assert.deepEqual(imageSize(jpeg), [800, 600]);
+  // WebP, 1280 x 720: lossy (VP8), lossless (VP8L) and extended (VP8X).
+  const riff = (chunk: string, body: number[]) => new Uint8Array([...new TextEncoder().encode('RIFF'), 0, 0, 0, 0, ...new TextEncoder().encode('WEBP' + chunk), 0, 0, 0, 0, ...body]);
+  assert.deepEqual(imageSize(riff('VP8 ', [0x50, 0x02, 0, 0x9d, 0x01, 0x2a, 0x00, 0x05, 0xd0, 0x02])), [1280, 720]);
+  const bits = 1279 + 719 * 2 ** 14;
+  assert.deepEqual(imageSize(riff('VP8L', [0x2f, bits & 0xff, (bits >>> 8) & 0xff, (bits >>> 16) & 0xff, (bits >>> 24) & 0xff])), [1280, 720]);
+  assert.deepEqual(imageSize(riff('VP8X', [0, 0, 0, 0, 0xff, 0x04, 0, 0xcf, 0x02, 0])), [1280, 720]);
   assert.equal(imageSize(new TextEncoder().encode('GIF89a')), null);
   const base64 = btoa(String.fromCharCode(...jpeg));
   assert.deepEqual(storedScreenshot({ mimeType: 'image/jpeg', base64 }), { mimeType: 'image/jpeg', width: 800, height: 600, size: jpeg.length, base64 });

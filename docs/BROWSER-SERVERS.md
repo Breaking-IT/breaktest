@@ -6,7 +6,7 @@ is in [Browser flows](TYPESCRIPT.md#browser-flows); the engine's side is in the
 [execution contract](typescript/EXECUTION-CONTRACT.md) ("Browser sessions").
 
 A browser flow drives Chromium through Playwright: bt's flow isolate runs Playwright's client
-(version 1.58.2, built into bt), and each virtual user opens one WebSocket to a Playwright
+(version 1.65.1, built into bt), and each virtual user opens one WebSocket to a Playwright
 browser server and one browser context there. A run without a browser flow needs none of this.
 
 ## Two ways to supply the browser
@@ -55,9 +55,9 @@ load generator are scaled or placed separately.
   contexts, closed when the connection closes. A server without a pre-launched browser
   (`playwright run-server`) fails the user's first browser call with "the browser server has no
   browser; start it with chromium.launchServer()".
-- **The same Playwright major.minor as bt** (1.58). `bt browser status --format json` gives bt's
+- **The same Playwright major.minor as bt** (1.65). `bt browser status --format json` gives bt's
   version as `playwright` (printed also when nothing is installed, though the command then
-  exits 1). bt names its version in the handshake's `User-Agent` (`Playwright/1.58.2
+  exits 1). bt names its version in the handshake's `User-Agent` (`Playwright/1.65.1
   (breaktest)`), and a Playwright server refuses another major.minor with a "Playwright version
   mismatch" message naming both.
 - **Chromium only.** Request capture uses a Chrome DevTools session per page
@@ -95,31 +95,31 @@ Where bt manages the browser (or where `bt browser serve` runs):
 
 - **Node**: `BT_NODE`, else the Node shipped beside `bt` (the installers' `runtime/node`, see
   [Installing](INSTALL.md)), else `node` on `PATH`; at least the version `playwright-core`'s
-  `engines.node` names (`>=18` for 1.58.2). bt checks it before starting a browser. An image
+  `engines.node` names (`>=20` for 1.65.1). bt checks it before starting a browser. An image
   built from the Linux package (`.deb`, `.rpm`) has Node and the package in
   `/usr/lib/breaktest/runtime` and needs no Node of its own; one with a `bt` built from source
   needs Node installed.
 - **Where the browsers are**: `BT_BROWSER_DIR`, else `~/.bt/browser` when it has an install,
   else the machine-wide folder (`/opt/breaktest/browser` on Linux) that `bt browser install
   --system` writes; in an image the machine-wide folder keeps the browsers independent of the
-  user the container runs as. `BT_BROWSER_DIR` moves the install from `~/.bt/browser`: `playwright-1.58.2/package` (the
-  package), `playwright-1.58.2/installed.json`, and `ms-playwright` (the browsers, given to
+  user the container runs as. `BT_BROWSER_DIR` moves the install from `~/.bt/browser`: `playwright-1.65.1/package` (the
+  package), `playwright-1.65.1/installed.json`, and `ms-playwright` (the browsers, given to
   Playwright as `PLAYWRIGHT_BROWSERS_PATH`). Read-only at run time; bake it into the image.
-- **What `bt browser install` downloads**: `playwright-core` 1.58.2 from the npm registry
+- **What `bt browser install` downloads**: `playwright-core` 1.65.1 from the npm registry
   (`registry.npmjs.org`), refused unless its SHA-512 matches the one bt carries (not with an
   installed `bt`, which ships it as `runtime/playwright-core`); then Playwright's
   own installer fetches Chromium's headless shell and full Chromium (and Playwright's ffmpeg)
   from Playwright's download hosts (`cdn.playwright.dev` and its mirrors, or
   `PLAYWRIGHT_DOWNLOAD_HOST`, as Playwright documents). Run it at image build time.
-- **Size on disk**, measured on macOS arm64 for Chromium 145: headless shell about 187 MB, full
-  Chromium about 330 MB, the package about 10 MB, ffmpeg about 2.5 MB. Other platforms differ.
+- **Size on disk**, measured on macOS arm64 for Chromium 159: headless shell about 206 MB, full
+  Chromium about 377 MB, the package about 14 MB, ffmpeg about 3 MB. Other platforms differ.
   `--headless-only` leaves out full Chromium; headless runs need only the headless shell.
 - **Linux: glibc, with Chromium's system libraries.** Playwright's Chromium builds are for glibc
   distributions; musl (Alpine) is not supported. bt installs no system packages: a missing
   library makes the browser fail to start, and bt reports Playwright's message before any user
   starts. Install them in the image: the `.deb` and `.rpm` packages declare them as
   dependencies, so installing the package with apt or dnf brings them; otherwise
-  `npx playwright@1.58.2 install-deps chromium`, or Playwright's own images of the same
+  `npx playwright@1.65.1 install-deps chromium`, or Playwright's own images of the same
   version.
 - **Shared memory.** Playwright starts Chromium with `--disable-dev-shm-usage`, so Chromium keeps
   its shared memory in the temporary directory rather than `/dev/shm`; Docker's 64 MB default
@@ -204,7 +204,7 @@ memory, the page cache) that decide when a host runs out.
   of base64 is dropped and the error row kept with `null`. A batch carrying a screenshot may
   exceed the store's usual 4 MiB decoded bound, up to 8 MiB.
 - **Settings.** `browser.screenshots` in a profile or a flow's overrides: `onError` (default true;
-  false takes none), `type` (`png`, the default, or `jpeg`) and `quality` (JPEG, 1–100). A run
+  false takes none), `type` (`webp`, the default at quality 80, `jpeg` or `png`) and `quality` (WebP and JPEG, 1–100). A run
   takes a screenshot only when it has a place to store it. `browser.capture: false` records
   transactions only, no request samples and no page metrics. `browser.metrics`: a list of page
   metric names, `true` (the default set) or `false`.
@@ -248,7 +248,7 @@ These are for the integration to decide; bt does not:
   `browser: true`: in a packed project (`bt pack`, `.btz`) under `plan.json` → `flows.<id>.browser`,
   and described in `bt schema` as `$defs/Flow/properties/browser`. A test is a browser test when
   a workload, setup or teardown names such a flow.
-- **Which Chromium, and so which Playwright.** bt pins Playwright 1.58.2 (Chromium 145); a server
+- **Which Chromium, and so which Playwright.** bt pins Playwright 1.65.1 (Chromium 159); a server
   must match its major.minor. A newer Chromium should be benchmarked for memory before adoption.
 - **One image or two.** bt with its managed browser in one image, or bt and a separate browser
   image (`bt browser serve` or Playwright's) reached over the private network.

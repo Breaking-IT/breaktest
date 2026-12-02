@@ -1195,3 +1195,50 @@ fn a_request_aborted_after_its_response_is_marked_and_counts_its_body() {
     assert_eq!(done["received"], 1033);
     assert_eq!(out["held"], serde_json::json!([0, 0, 0, 0]));
 }
+
+/// A response whose body the page never read, as Chromium 159 reports it: no `loadingFinished`
+/// and, when the page navigates away, no `loadingFailed` either. The next main document's
+/// response ends it as cut off by the page, as Chromium 145's `net::ERR_ABORTED` did. A
+/// request still without its response is left to Chromium, and a main response that replaces
+/// no document (204) ends nothing.
+#[test]
+fn a_response_left_behind_by_the_next_document_ends_with_it() {
+    let events = r#"[
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "D1", "loaderId": "L1", "frameId": "MAIN", "type": "Document",
+            "timestamp": 1.0, "wallTime": 1000.0, "request": {"url": "https://shop.test/", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "D1", "loaderId": "L1", "frameId": "MAIN", "type": "Document", "timestamp": 1.05,
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "text/html"}, "protocol": "http/1.1", "encodedDataLength": 100}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "D1", "timestamp": 1.1, "encodedDataLength": 300}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "f", "loaderId": "L1", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.2, "wallTime": 1000.2, "request": {"url": "https://shop.test/schema", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "f", "loaderId": "L1", "frameId": "MAIN", "type": "Fetch", "timestamp": 1.25,
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "application/json"}, "protocol": "http/1.1", "encodedDataLength": 120}}},
+        {"method": "Network.dataReceived", "params": {"requestId": "f", "dataLength": 12, "encodedDataLength": 12}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "w", "loaderId": "L1", "frameId": "MAIN", "type": "Fetch",
+            "timestamp": 1.3, "wallTime": 1000.3, "request": {"url": "https://shop.test/wait", "method": "GET", "headers": {}}}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "N", "loaderId": "L2", "frameId": "MAIN", "type": "Document",
+            "timestamp": 2.0, "wallTime": 1001.0, "request": {"url": "https://shop.test/empty", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "N", "loaderId": "L2", "frameId": "MAIN", "type": "Document", "timestamp": 2.05,
+            "response": {"status": 204, "statusText": "", "headers": {}, "protocol": "http/1.1", "encodedDataLength": 80}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "N", "timestamp": 2.06, "encodedDataLength": 80}},
+        {"method": "Network.requestWillBeSent", "params": {"requestId": "D2", "loaderId": "L3", "frameId": "MAIN", "type": "Document",
+            "timestamp": 3.0, "wallTime": 1002.0, "request": {"url": "https://shop.test/next", "method": "GET", "headers": {}}}},
+        {"method": "Network.responseReceived", "params": {"requestId": "D2", "loaderId": "L3", "frameId": "MAIN", "type": "Document", "timestamp": 3.05,
+            "response": {"status": 200, "statusText": "", "headers": {"content-type": "text/html"}, "protocol": "http/1.1", "encodedDataLength": 100}}}
+    ]"#;
+    let out = filtered("", Some(events), &[], &[]);
+    let records = out["records"].as_array().unwrap();
+    let names: Vec<&str> = records
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    // The 204 ended nothing: the fetch ended with the document after it.
+    assert_eq!(names, ["GET /", "GET /empty", "GET /schema"], "{out:#}");
+    let left = &records[2];
+    assert_eq!(left["aborted"], true, "{left:#}");
+    assert!(left["error"].is_null(), "{left:#}");
+    assert_eq!(left["status"], 200);
+    assert_eq!(left["received"], 120 + 12);
+    // The new document and the request without a response are still open.
+    assert_eq!(out["held"], serde_json::json!([2, 0, 0, 0]));
+}
