@@ -1322,6 +1322,9 @@ fn a_failed_request_of_the_browser_fails_only_its_sample() {
     assert_eq!(summary.script_errors, 1, "{:#?}", reasons(&summary));
 }
 
+/// The metrics the next tests record: all but INP.
+const FIVE: [&str; 5] = ["FCP", "LCP", "CLS", "DOMContentLoaded", "Load"];
+
 #[test]
 fn a_retry_reporting_its_last_attempt_drops_the_browser_requests_of_earlier_ones() {
     let server = server(None);
@@ -2818,7 +2821,7 @@ fn page_metrics_are_named_after_the_transaction_their_page_load_or_interaction_s
         );
     }
 
-    // The default set: all but INP, without the script and the Runtime domain.
+    // The default set: LCP and Load, without the script and the Runtime domain.
     let server = crate::server(None);
     let loaded = plan(
         &dir,
@@ -2828,21 +2831,7 @@ fn page_metrics_are_named_after_the_transaction_their_page_load_or_interaction_s
     );
     let (_, rows) = custom_rows(&dir, &loaded, &server);
     let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Home › DOMContentLoaded",
-            "Home › Load",
-            "Home › FCP",
-            "Home › LCP",
-            "Home › CLS",
-            "Next › FCP",
-            "Next › CLS",
-            "/outside › FCP",
-            "/outside › CLS"
-        ],
-        "{rows:#?}"
-    );
+    assert_eq!(names, ["Home › Load", "Home › LCP"], "{rows:#?}");
     let sent = sent_methods(&server);
     assert!(
         !sent
@@ -2935,7 +2924,7 @@ fn a_retry_reporting_its_last_attempt_keeps_only_that_attempts_page_metrics() {
     let loaded = plan(
         &dir,
         &body,
-        json!({"browser": true}),
+        json!({"browser": true, "overrides": {"browser": {"metrics": FIVE}}}),
         json!({"flow": "main", "loops": 1}),
     );
     let (summary, rows) = custom_rows(&dir, &loaded, &server);
@@ -2968,7 +2957,7 @@ fn a_user_stopped_mid_iteration_keeps_the_page_metrics_measured_so_far() {
     let loaded = plan(
         &dir,
         &body,
-        json!({"browser": true}),
+        json!({"browser": true, "overrides": {"browser": {"metrics": FIVE}}}),
         json!({"flow": "main", "loops": 1}),
     );
     let (_, rows) = custom_rows(&dir, &loaded, &server);

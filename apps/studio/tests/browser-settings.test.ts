@@ -60,7 +60,7 @@ test("each kind of control writes what one would type and reads back the same", 
     [["timeout"], "15s", 'timeout: "15s"'],
     [["navigationTimeout"], "1m", 'navigationTimeout: "1m"'],
     [["capture"], false, "capture: false"],
-    [["metrics"], metricsValue([...DEFAULT_METRICS, "INP"]), 'metrics: ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"]'],
+    [["metrics"], metricsValue([...PAGE_METRICS]), 'metrics: ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"]'],
     [["screenshots", "type"], "jpeg", 'screenshots: { type: "jpeg" }'],
     [["context", "locale"], "nl-NL", 'context: { locale: "nl-NL" }'],
     [["context", "geolocation"], { latitude: 52.37, longitude: 4.9 }, "context: { geolocation: { latitude: 52.37, longitude: 4.9 } }"],
@@ -256,7 +256,7 @@ test("a flow's list replaces the profile's whole, and starts from it or from not
 
 test("page metrics: the default set is true, none is false, else the list in results order", () => {
   assert.deepEqual(PAGE_METRICS, ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"]);
-  assert.deepEqual(DEFAULT_METRICS, ["FCP", "LCP", "CLS", "DOMContentLoaded", "Load"]);
+  assert.deepEqual(DEFAULT_METRICS, ["LCP", "Load"]);
   assert.equal(metricsValue(DEFAULT_METRICS), true);
   assert.equal(metricsValue([]), false);
   assert.deepEqual(metricsValue(["Load", "INP", "FCP"]), ["FCP", "INP", "Load"]);

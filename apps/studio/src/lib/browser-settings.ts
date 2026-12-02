@@ -17,8 +17,8 @@ const defs = (schema as unknown as { $defs: Defs }).$defs;
 
 /** The page metrics, in the order results list them (bt-plan's `PAGE_METRICS`). */
 export const PAGE_METRICS: readonly string[] = defs.BrowserMetrics.anyOf?.find((v) => v.items)?.items?.enum ?? [];
-/** What `metrics: true`, and no setting, records: all but INP (bt-plan's `DEFAULT_PAGE_METRICS`). */
-export const DEFAULT_METRICS: readonly string[] = PAGE_METRICS.filter((m) => m !== "INP");
+/** What `metrics: true`, and no setting, records: LCP and Load (bt-plan's `DEFAULT_PAGE_METRICS`). */
+export const DEFAULT_METRICS: readonly string[] = ["LCP", "Load"];
 /** Why INP is not in the default set, in one line. */
 export const INP_REASON = "Off by default: it runs a script in every page, which costs bt CPU on each page load.";
 export const COLOR_SCHEMES: readonly string[] = defs.BrowserColorScheme.enum ?? [];

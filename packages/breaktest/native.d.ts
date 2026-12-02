@@ -206,7 +206,7 @@ declare module "breaktest/native" {
         "navigationTimeout"?: (Duration) | (null);
         /** Record every request the browser sends as a request sample, through a Chrome DevTools session per page (Chromium only). Default true; false records only transactions. */
         "capture"?: boolean | null;
-        /** Page metrics to record as custom samples under their transaction: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but `INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's override replaces the list whole. */
+        /** Page metrics to record as custom samples under their transaction: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (`LCP` and `Load`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's override replaces the list whole. */
         "metrics"?: (BrowserMetrics) | (null);
         /** Screenshots of the page: of a failed transaction in a run, for its error in the results store. */
         "screenshots"?: BrowserScreenshots;
