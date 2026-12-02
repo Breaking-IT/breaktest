@@ -3,7 +3,7 @@ use super::{SourceCall, bindings, diagnostic, hash, line_column, line_starts, so
 use crate::Diagnostic;
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
-use oxc_ast::ast::{Declaration, Statement};
+use oxc_ast::ast::{CallExpression, Declaration, Expression, Statement};
 use oxc_ast_visit::Visit;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
@@ -57,6 +57,7 @@ pub(super) fn transpile(
         sites: vec![],
         receivers,
         discarded_calls: std::collections::HashSet::new(),
+        parallel_requests: Default::default(),
         socket_bodies,
         source,
         module,
@@ -426,6 +427,7 @@ struct Scan<'s> {
     constants: std::collections::HashSet<String>,
     sites: Vec<String>,
     discarded_calls: std::collections::HashSet<(u32, u32)>,
+    parallel_requests: std::collections::HashSet<(u32, u32)>,
     socket_bodies: std::collections::HashMap<(u32, u32), SocketBodyUse>,
     receivers: bindings::Bindings<'s>,
     source: &'s str,
@@ -440,9 +442,94 @@ struct Scan<'s> {
     browser: bool,
     error: Option<String>,
 }
+/// An arrow whose entire value is its returned expression. A block with additional
+/// statements can expose the result elsewhere and stays on the ordinary path.
+fn arrow_result<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
+    let Expression::ArrowFunctionExpression(arrow) = expression.get_inner_expression() else {
+        return None;
+    };
+    if let Some(result) = arrow.get_expression() {
+        return Some(result.get_inner_expression());
+    }
+    let [Statement::ReturnStatement(ret)] = arrow.get_function_body()?.statements.as_slice() else {
+        return None;
+    };
+    ret.argument.as_ref().map(Expression::get_inner_expression)
+}
+
 impl Scan<'_> {
     fn insert(&mut self, offset: usize, text: String) {
         self.edits.push((offset, text));
+    }
+    /// Keep the ordinary callback available to custom array producers and callers
+    /// that inspect the result. Only the parallel runner may select the discard site.
+    fn parallel_branch(&mut self, branch: &Expression<'_>) -> bool {
+        let Some(result) = arrow_result(branch) else {
+            return false;
+        };
+        let request = match result {
+            Expression::AwaitExpression(a) => a.argument.get_inner_expression(),
+            other => other,
+        };
+        let Expression::CallExpression(request) = request else {
+            return false;
+        };
+        let Expression::StaticMemberExpression(method) = request.callee.get_inner_expression()
+        else {
+            return false;
+        };
+        if !self.receivers.is_vu(&method.object)
+            || !REQUEST_METHODS.contains(&method.property.name.as_str())
+        {
+            return false;
+        }
+        self.parallel_requests
+            .insert((request.span.start, request.span.end));
+        let span = branch.get_inner_expression().span();
+        self.insert(
+            span.start as usize,
+            "__btParallelBranch(__btDrop => ".into(),
+        );
+        self.insert(span.end as usize, ")".into());
+        true
+    }
+
+    fn discarded_parallel_branches(&mut self, call: &CallExpression<'_>) {
+        let (branches, last, extra) = match call.arguments.as_slice() {
+            [branches] => (branches, branches, ", undefined"),
+            [branches, options] if options.as_expression().is_some() => (branches, options, ""),
+            _ => return,
+        };
+        let mut specialized = false;
+        match branches
+            .as_expression()
+            .map(Expression::get_inner_expression)
+        {
+            Some(Expression::ArrayExpression(array)) => {
+                for branch in array.elements.iter().filter_map(|e| e.as_expression()) {
+                    specialized |= self.parallel_branch(branch);
+                }
+            }
+            Some(Expression::CallExpression(producer)) => {
+                // For example, Array.from(..., i => () => vu.get(...)) or items.map(...).
+                // Selection by callback identity also works for user-defined producers.
+                for branch in producer
+                    .arguments
+                    .iter()
+                    .filter_map(|a| a.as_expression())
+                    .filter_map(arrow_result)
+                {
+                    specialized |= self.parallel_branch(branch);
+                }
+            }
+            _ => {}
+        }
+        if specialized {
+            self.insert(
+                last.span().end as usize,
+                format!("{extra}, __btDiscardBranches"),
+            );
+        }
     }
 }
 impl<'a> Visit<'a> for Scan<'_> {
@@ -537,6 +624,12 @@ impl<'a> Visit<'a> for Scan<'_> {
                     {
                         self.error = Some("A reassigned VU receiver cannot be attributed safely; keep the flow parameter unchanged and use an immutable alias".into());
                     }
+                    if method == "parallel"
+                        && self.receivers.is_vu(&member.object)
+                        && self.discarded_calls.contains(&(span.start, span.end))
+                    {
+                        self.discarded_parallel_branches(call);
+                    }
                     // A request written directly in the array of `vu.parallel([...])` is a branch
                     // of that block: it is written as the deferred callback `() => vu.get(…)`, so
                     // the block starts it under its own concurrency, order and error policy, as
@@ -619,39 +712,47 @@ impl<'a> Visit<'a> for Scan<'_> {
                         // The call gets its site: where it is in the source, and whether its
                         // options are the same on every call, so the engine prepares them once.
                         // mode 1: the options never change. mode 2: only the listed options do.
-                        let site = |changing: Option<Vec<&'static str>>| match changing {
-                            Some(keys) if keys.is_empty() => {
-                                format!("__btSite({origin}, {discard}, 1, null)")
-                            }
-                            Some(keys) => format!(
-                                "__btSite({origin}, {discard}, 2, {})",
-                                serde_json::to_string(&keys).unwrap()
-                            ),
-                            None => format!("__btSite({origin}, {discard}, 0, null)"),
-                        };
+                        let site =
+                            |changing: &Option<Vec<&'static str>>, discard: bool| match changing {
+                                Some(keys) if keys.is_empty() => {
+                                    format!("__btSite({origin}, {discard}, 1, null)")
+                                }
+                                Some(keys) => format!(
+                                    "__btSite({origin}, {discard}, 2, {})",
+                                    serde_json::to_string(&keys).unwrap()
+                                ),
+                                None => format!("__btSite({origin}, {discard}, 0, null)"),
+                            };
                         let table = site_table(&self.source_hash);
-                        if let Some(argument) = call.arguments.get(index) {
-                            if let Some(options) = argument.as_expression() {
-                                let changing = if invariant(options, &self.constants, true) {
-                                    Some(vec![])
-                                } else {
-                                    changing_options(options, &self.constants)
-                                };
-                                self.insert(
-                                    argument.span().end as usize,
-                                    format!(", {table}[{}]", self.sites.len()),
-                                );
-                                self.sites.push(site(changing));
-                            }
-                        } else if let Some(argument) = call.arguments.get(index - 1)
-                            && !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_))
+                        let (argument, prefix, changing) = if let Some(options) =
+                            call.arguments.get(index).and_then(|a| a.as_expression())
                         {
-                            self.insert(
-                                argument.span().end as usize,
-                                format!(", undefined, {table}[{}]", self.sites.len()),
-                            );
-                            self.sites.push(site(Some(vec![])));
-                        }
+                            let changing = if invariant(options, &self.constants, true) {
+                                Some(vec![])
+                            } else {
+                                changing_options(options, &self.constants)
+                            };
+                            (options.span(), "", changing)
+                        } else if call.arguments.len() == index
+                            && let Some(argument) = call.arguments.last()
+                            && argument.as_expression().is_some()
+                        {
+                            (argument.span(), "undefined, ", Some(vec![]))
+                        } else {
+                            return;
+                        };
+                        let first = self.sites.len();
+                        self.sites.push(site(&changing, discard));
+                        let offset = if self.parallel_requests.contains(&(span.start, span.end)) {
+                            self.sites.push(site(&changing, true));
+                            " + __btDrop"
+                        } else {
+                            ""
+                        };
+                        self.insert(
+                            argument.end as usize,
+                            format!(", {prefix}{table}[{first}{offset}]"),
+                        );
                     }
                 }
                 if self.receivers.host(&call.callee, "csv")

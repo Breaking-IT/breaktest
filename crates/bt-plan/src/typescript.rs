@@ -265,6 +265,14 @@ const EXPECT: &str = include_str!("typescript/expect.js");
 const HOST: &str = r#"
 let __btSiteCount = 0;
 const __btSite = (source, discard, mode, changing) => ({id: ++__btSiteCount, source, discard, mode, changing});
+// A generated HTTP callback keeps its response when invoked normally. Only a parallel
+// batch whose result is unused receives the alternate callback and its discard site.
+const __btDiscardBranches = new WeakMap();
+const __btParallelBranch = make => {
+ const branch = make(0);
+ __btDiscardBranches.set(branch, make(1));
+ return branch;
+};
 const __btSecretReferences = new Set();
 const __host = Object.freeze({
  secret(name) { if(typeof name!=="string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid secret binding name"); __btSecretReferences.add(name); return "${param(__bt_secret_"+name+")}"; },

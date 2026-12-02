@@ -583,7 +583,7 @@ const FlowVu = freeze({
         }
         return value;
     },
-    async parallel(branches, options = {}) {
+    async parallel(branches, options = {}, discardBranches) {
         const c = flowScope(this);
         if (!Array.isArray(branches)) throw new TypeError("parallel takes an array of branches");
         // A branch is a callback. A request written directly in the array literal reaches here
@@ -598,13 +598,21 @@ const FlowVu = freeze({
         }
         const limit = options.concurrency === undefined ? Math.max(1, branches.length) : options.concurrency;
         if (!Number.isInteger(limit) || limit <= 0) throw new TypeError("concurrency must be a positive integer");
+        const discard = discardBranches instanceof WeakMap ? discardBranches : null;
         const results = new Array(branches.length); let next = 0, failed = false, first;
         const fail = e => { if (!failed) { failed = true; first = e; __flowDrain(true); } };
         const run = async () => {
             while (!failed && !c.root.closed && next < branches.length) {
                 const i = next++;
                 if (started && typeof branches[i] !== "function") continue;
-                try { results[i] = await branches[i](); }
+                try {
+                    if (discard) {
+                        const branch = branches[i], unused = discard.get(branch);
+                        results[i] = await (unused ? unused() : Reflect.apply(branch, branches, []));
+                    } else {
+                        results[i] = await branches[i]();
+                    }
+                }
                 catch(e) { fail(e); }
             }
         };
