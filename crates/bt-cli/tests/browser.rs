@@ -1305,15 +1305,27 @@ fn validating(dir: &TestDir, site: &HttpServer) -> (std::process::Child, Vec<(u3
     }
 }
 
+/// Waits until every process is gone, at most 10 s after bt. A launcher notices at once that
+/// bt is gone (its stdin closes; at worst its parent check a second later) and gives its browser
+/// 5 s to close before it kills it and exits: about 6 s in the worst case, with room for a busy
+/// machine. A process left behind outlives this by far: the flow's page waits 60 s.
 #[cfg(unix)]
 fn assert_all_gone(processes: &[(u32, String)]) {
     assert!(
         processes.iter().any(|(_, c)| c.contains("ms-playwright")),
         "no browser among {processes:?}"
     );
-    std::thread::sleep(Duration::from_secs(3));
-    let left: Vec<_> = processes.iter().filter(|(pid, _)| alive(*pid)).collect();
-    assert!(left.is_empty(), "still running 3 s after bt: {left:#?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left: Vec<_> = processes.iter().filter(|(pid, _)| alive(*pid)).collect();
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() > deadline {
+            panic!("still running 10 s after bt: {left:#?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(unix)]

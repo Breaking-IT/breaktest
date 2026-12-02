@@ -22,7 +22,18 @@ function shutdown(code) {
     try { if (server) server.kill(); } catch {}
     process.exit(code);
   }, 5000);
-  Promise.resolve(server && server.close()).catch(() => {}).then(() => process.exit(code));
+  // Without a server yet, Playwright's exit handler kills a browser it is starting.
+  if (!server) return process.exit(code);
+  server.close().catch(() => {}).then(() => closed(code));
+}
+
+// The browser is closed and its profile folder removed: nothing is left to do or flush. Node's
+// own exit would still wait for its background threads, which on a busy machine took seconds
+// (1 to 12 s with the real-browser tests running in parallel, against milliseconds alone), and
+// bt waits for the launcher to exit. On Unix it ends at once instead.
+function closed(code) {
+  if (process.platform !== 'win32') process.kill(process.pid, 'SIGKILL');
+  process.exit(code);
 }
 
 process.stdin.on('end', () => shutdown(0));
@@ -57,7 +68,7 @@ setInterval(() => {
   });
   // Stopped while the browser started: it closes now.
   if (closing) {
-    launched.close().catch(() => {}).then(() => process.exit(0));
+    launched.close().catch(() => {}).then(() => closed(0));
     return;
   }
   say({ endpoint: server.wsEndpoint() });
