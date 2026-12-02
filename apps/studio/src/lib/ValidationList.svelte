@@ -6,7 +6,6 @@
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
   import Filmstrip from "./Filmstrip.svelte";
-  import { filmSize, filmSizeOf, nextFilmSize, setFilmSize } from "./filmstrip-size";
   import { filmByFlow, frameAt, groupFilm, nextStart, offsetText, type FilmFrame } from "./filmstrip";
   import Dropdown from "./Dropdown.svelte";
   import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark, type WaterfallGroup } from "./result-timing";
@@ -81,38 +80,26 @@
   };
 
   // Pointing at a group's strip or at its waterfall: the line at that time across the group,
-  // and beside the pointer the frame the page showed then. Pointing at one of the frames
-  // (medium and large): that frame, and the line at its time. At the frame after the end:
-  // that frame, and no line.
-  const sized = $derived(filmSizeOf($filmSize));
+  // and beside the pointer the frame the page showed then. Pointing at the frame after the
+  // strip: that frame, after the group's end (no line).
+  const PREVIEW = 320;
   let vlist = $state<HTMLDivElement>();
-  let hover = $state.raw<{ group: string; ms: number; frame: FilmFrame | null; after: boolean; line: number | null; lineTop: number; left: number; top: number } | null>(null);
+  let hover = $state.raw<{ group: string; ms: number; frame: FilmFrame | null; after: boolean; line: number; lineTop: number; left: number; top: number } | null>(null);
   function pointAt(event: PointerEvent, group: WaterfallGroup, film: { frames: FilmFrame[]; after: FilmFrame | null } | null) {
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>(".waterfall-cell, .film-cell, .film-after, .film-frame") : null;
-    if (!film?.frames.length || !target || !vlist) { if (hover) hover = null; return; }
-    const here = event.currentTarget as HTMLElement, section = here.getBoundingClientRect(), list = vlist.getBoundingClientRect();
-    const onAxis = target.matches(".waterfall-cell, .film-cell");
-    const box = (onAxis ? target : here.querySelector(".waterfall-cell"))?.getBoundingClientRect();
-    let ms: number, frame: FilmFrame | null, after = false;
-    if (target.matches(".film-after") || target.dataset.after !== undefined) { frame = film.after; after = true; ms = (frame?.at ?? group.start) - group.start; }
-    else if (!onAxis) { frame = film.frames[Number(target.dataset.index)] ?? null; ms = Math.max(0, (frame?.at ?? group.start) - group.start); }
-    else { ms = Math.min(1, Math.max(0, (event.clientX - box!.left) / Math.max(1, box!.width))) * group.span; frame = frameAt(film.frames, group.start + ms); }
-    const line = after || !box ? null : box.left - section.left + Math.min(1, ms / Math.max(1, group.span)) * box.width;
-    const top = (here.querySelector(".film-cell") ?? here.querySelector(".waterfall-cell"))?.getBoundingClientRect().top;
+    const cell = event.target instanceof Element ? event.target.closest(".waterfall-cell, .film-cell, .film-after") : null;
+    if (!film?.frames.length || !cell || !vlist) { if (hover) hover = null; return; }
+    const box = cell.getBoundingClientRect(), section = (event.currentTarget as HTMLElement).getBoundingClientRect(), list = vlist.getBoundingClientRect();
+    const after = cell.classList.contains("film-after") ? film.after : null;
+    const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width)));
+    const ms = after ? after.at - group.start : fraction * group.span, frame = after ?? frameAt(film.frames, group.start + ms);
+    const strip = (event.currentTarget as HTMLElement).querySelector(".film-cell")?.getBoundingClientRect();
     // Beside the pointer, on the side with room, inside the list.
-    const preview = sized.preview;
-    const height = frame && frame.width > 0 ? (preview * frame.height) / frame.width + 22 : 120;
+    const height = frame && frame.width > 0 ? (PREVIEW * frame.height) / frame.width + 22 : 120;
     const x = event.clientX - list.left, y = event.clientY - list.top;
-    const left = x + 18 + preview <= list.width ? x + 18 : Math.max(0, x - 18 - preview);
-    hover = { group: group.id, ms, frame, after, line, lineTop: top !== undefined ? top - section.top : 0, left, top: Math.max(0, Math.min(y + 18, list.height - height - 4)) };
+    const left = x + 18 + PREVIEW <= list.width ? x + 18 : Math.max(0, x - 18 - PREVIEW);
+    const top = Math.max(0, Math.min(y + 18, list.height - height - 4));
+    hover = { group: group.id, ms, frame, after: !!after, line: box.left - section.left + fraction * box.width, lineTop: strip ? strip.top - section.top : 0, left, top };
   }
-  const stripTitle = (group: WaterfallGroup, strip: { dropped: boolean }) =>
-    (sized.layout === "axis"
-      ? `What the page showed during ${group.name}, on the time axis of its requests: each thumbnail is the page at the end of its part of the axis, outlined where it changed; a tick marks each frame. Point at the strip or a request's bar to see the page at that time.`
-      : `Each frame the page presented during ${group.name}, with its time from the transaction's start (the first: what it showed as it started), and, dashed, what it painted after the end. Point at a frame to see it and its time on the waterfall, or at a request's bar to see the page at that time.`) +
-    (strip.dropped ? "\nThe engine shows at most 600 frames of a flow: later ones are not shown." : "") +
-    (filmCut ? "\nThis window keeps at most 3000 frames (about 30 MB) of a validation: later ones are not shown." : "");
-  const AFTER_TITLE = "what the page painted once the transaction's last step was done, as its screenshot (taken after its end) shows it. A step that ends as an element is in the page ends a frame or two before the browser paints it.";
   // Browser requests can be shown by their resource type.
   let typeFilter = $state("");
   const types = $derived.by(() => {
@@ -277,29 +264,14 @@
           </button>
         </div>
         {#if !collapsed && strip?.frames.length}
-          {@const label = `Filmstrip${strip.dropped || filmCut ? " · cut" : ""}`}
-          {#snippet sizeButton()}<button class="ghost film-size" aria-label={`Filmstrip size: ${sized.label}`} title={`Filmstrip size: ${sized.label}. Click for ${filmSizeOf(nextFilmSize($filmSize)).label.toLowerCase()} (also in Studio settings)`} onclick={() => setFilmSize(nextFilmSize($filmSize))}>{sized.label[0]}</button>{/snippet}
-          {#if sized.layout === "axis"}
-            <div class="film-row" class:with-diff={hasDiff}>
-              <span></span>
-              <span class="film-label dim" title={stripTitle(group, strip)}>{label} {@render sizeButton()}</span>
-              <span class="film-cell"><Filmstrip frames={strip.frames} axis={{ flowId: group.flowId ?? null, start: group.start, span: group.span }} hover={hover?.group === group.id && !hover.after ? hover.ms : null} height={sized.strip} /></span>
-              {#if strip.after}<span class="film-after" style:height={`${sized.strip}px`} title={`After the end, ${offsetText(strip.after.at - group.start)}: ${AFTER_TITLE}`}><img src={strip.after.src} alt="The page after the end" draggable="false" /></span>{/if}
-            </div>
-          {:else}
-            {@const current = hover?.group === group.id && !hover.after ? frameAt(strip.frames, group.start + hover.ms) : null}
-            <div class="film-frames-row">
-              <span class="film-label dim" title={stripTitle(group, strip)}>{label} {@render sizeButton()}</span>
-              <div class="film-frames">
-                {#each strip.frames as frame, i (frame)}
-                  <figure class="film-frame" class:current={frame === current} data-index={i}><img src={frame.src} alt="" draggable="false" style:height={`${sized.strip}px`} /><figcaption>{frame.at < group.start ? "start" : offsetText(frame.at - group.start)}{#if frame.page && frame.page !== "p1"} · page {frame.page.slice(1)}{/if}</figcaption></figure>
-                {/each}
-                {#if strip.after}<figure class="film-frame after" class:current={hover?.group === group.id && hover.after} data-after="" title={`After the end, ${offsetText(strip.after.at - group.start)}: ${AFTER_TITLE}`}><img src={strip.after.src} alt="The page after the end" draggable="false" style:height={`${sized.strip}px`} /><figcaption>{offsetText(strip.after.at - group.start)} · after the end</figcaption></figure>{/if}
-              </div>
-            </div>
-          {/if}
+          <div class="film-row" class:with-diff={hasDiff}>
+            <span></span>
+            <span class="film-label dim" title={`What the page showed during ${group.name}, on the time axis of its requests: each thumbnail is the page at the end of its part of the axis, outlined where it changed; a tick marks each frame. Point at the strip or a request's bar to see the page at that time.${strip.dropped ? "\nThe engine shows at most 600 frames of a flow: later ones are not shown." : ""}${filmCut ? "\nThis window keeps at most 3000 frames (about 30 MB) of a validation: later ones are not shown." : ""}`}>Filmstrip{#if strip.dropped || filmCut} · cut{/if}</span>
+            <span class="film-cell"><Filmstrip frames={strip.frames} axis={{ flowId: group.flowId ?? null, start: group.start, span: group.span }} hover={hover?.group === group.id && !hover.after ? hover.ms : null} /></span>
+            {#if strip.after}<span class="film-after" title={`After the end, ${offsetText(strip.after.at - group.start)}: what the page painted once ${group.name}'s last step was done, as its screenshot (taken after its end) shows it. A step that ends as an element is in the page ends a frame or two before the browser paints it.`}><img src={strip.after.src} alt="The page after the end" draggable="false" /></span>{/if}
+          </div>
         {/if}
-        {#if hover?.group === group.id && hover.line !== null}<i class="film-line" style:left={`${hover.line}px`} style:top={`${hover.lineTop}px`}></i>{/if}
+        {#if hover?.group === group.id && !hover.after}<i class="film-line" style:left={`${hover.line}px`} style:top={`${hover.lineTop}px`}></i>{/if}
         {#if !collapsed}
           {#each shown(group.requests) as item (item)}
             {@const [method, head, tail] = splitName(item.name)}
@@ -324,7 +296,7 @@
     {/if}
   </div>
   {#if hover}
-    <div class="film-preview" style:left={`${hover.left}px`} style:top={`${hover.top}px`} style:width={`${sized.preview}px`} aria-hidden="true">
+    <div class="film-preview" style:left={`${hover.left}px`} style:top={`${hover.top}px`} style:width={`${PREVIEW}px`} aria-hidden="true">
       {#if hover.frame}<img src={hover.frame.src} alt="" />{:else}<div class="film-none dim">No frame yet</div>{/if}
       <div class="film-caption">{offsetText(hover.ms)}{#if hover.after} · after the end{/if}{#if hover.frame && hover.frame.page && hover.frame.page !== "p1"} · page {hover.frame.page.slice(1)}{/if}</div>
     </div>
@@ -344,15 +316,7 @@
   .film-row { display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%) 52px; gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 11px; }
   .film-row.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 52px 48px; }
   .film-cell { min-width: 0; }
-  .film-frames-row { padding: 4px 12px 6px 30px; font-size: 11px; }
-  .film-frames { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 2px; }
-  .film-frame { margin: 0; flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: crosshair; }
-  .film-frame img { display: block; width: auto; border: 1px solid var(--line); border-radius: 3px; background: #fff; -webkit-user-drag: none; }
-  .film-frame.after img { border-style: dashed; border-color: var(--accent); }
-  .film-frame.current img { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .film-frame figcaption { font: 500 10px/1.3 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .film-size { padding: 0 4px; font: 500 10px/16px var(--mono); border: 1px solid var(--line); border-radius: 3px; margin-left: 4px; }
-  .film-after { grid-column: 4 / -1; display: flex; align-items: center; justify-content: center; cursor: crosshair; }
+  .film-after { height: 40px; display: flex; align-items: center; justify-content: center; cursor: crosshair; }
   .film-after img { max-height: 100%; max-width: 100%; object-fit: contain; border: 1px dashed var(--accent); border-radius: 2px; box-sizing: border-box; background: #fff; -webkit-user-drag: none; }
   .film-line { position: absolute; bottom: 0; width: 1px; margin-left: -0.5px; background: var(--text); opacity: 0.6; pointer-events: none; z-index: 1; }
   .film-preview { position: absolute; z-index: 3; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px; box-shadow: 0 6px 20px #0006; box-sizing: content-box; }

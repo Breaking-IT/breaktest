@@ -1,7 +1,6 @@
 <script lang="ts">
   import { isFindShortcut, openLocalFind } from "./lib/local-find";
   import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
-  import { FILM_SIZES, filmSize, setFilmSize, type FilmSize } from "./lib/filmstrip-size";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -721,7 +720,6 @@
     localStorage.setItem("bt-theme", theme);
   });
   let shareChartCursor = $state(true);
-  let filmstripSize = $state<FilmSize>("small");
   let settingsOpen = $state(false);
   let directory = $state("");
   let proxy = $state("");
@@ -784,7 +782,6 @@
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
-    filmstripSize = $filmSize;
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
     void refreshSupport(true);
     try {
@@ -813,7 +810,6 @@
     defaultAgent = agentPreference;
     localStorage.setItem("bt-default-agent", defaultAgent);
     setSharedCrosshair(shareChartCursor);
-    setFilmSize(filmstripSize);
     theme = appearance; settingsOpen = false;
   }
   let runHistory = $state<ReturnType<typeof RunHistory>>();
@@ -3018,7 +3014,6 @@
     <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
     <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
     <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
-    <label title="How large validation results draw each transaction's filmstrip (the Filmstrip validation option), and the page shown when pointing at it">Filmstrip size <Dropdown aria-label="Filmstrip size" value={filmstripSize} onchange={v=>filmstripSize=v as FilmSize} options={FILM_SIZES.map(s=>({value:s.value,label:s.text}))} /></label>
     <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
     <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>

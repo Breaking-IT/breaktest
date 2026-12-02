@@ -1043,15 +1043,6 @@ line across the waterfall at that time. Expand a transaction to see its strip.
   "image", "width", "height", "startMs", "transactionId", "flowId", "flowName"}` (`image` the JPEG
   in base64), or `{"type": "filmstripFrame", "page", "dropped": true, …}` past the limit. A load
   run never captures frames, and `--filmstrip` has no effect without a browser flow.
-- **Size.** Studio settings has **Filmstrip size**, also switched with the small button beside
-  each strip's label (S, M, L), and kept between sessions. **Small** (the default) is the strip
-  on the waterfall's time axis described above. **Medium** and **Large** show each frame the page
-  presented, 80 or 140 pixels high, in a row across the list that scrolls sideways, each with
-  its time from the transaction's start (`start` for what the page showed as it began) and the
-  frame after the end last; at those sizes a strip on the time axis would fit only a few.
-  Pointing at a frame shows it larger (400 or 480 pixels wide, the size the frames are
-  captured at) and draws its time across the waterfall; pointing at a request's bar marks the
-  frame the page showed then.
 - **Studio.** The validation window keeps at most 3000 frames (about 30 MB) of a validation,
   and says so on a strip that was cut. The frames are images of the pages, as each transaction's
   screenshot is: the detached validation window gets them too.

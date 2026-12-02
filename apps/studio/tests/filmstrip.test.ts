@@ -133,19 +133,3 @@ test('the preview’s browser validation has frames only with the option', () =>
   assert.ok(frames.length >= 5, `${frames.length} frames`);
   assert.ok(frames.every((f) => f.type === 'filmstripFrame' && f.flowId && typeof f.image === 'string' && f.image.length > 100));
 });
-
-test('the filmstrip size: a stored value or the default, and the size button cycles them', async () => {
-  const { DEFAULT_FILM_SIZE, FILM_SIZES, filmSizeOf, nextFilmSize, parseFilmSize } = await import('../src/lib/filmstrip-size.ts');
-  assert.equal(parseFilmSize(null), DEFAULT_FILM_SIZE);
-  assert.equal(parseFilmSize('huge'), DEFAULT_FILM_SIZE);
-  assert.equal(parseFilmSize('large'), 'large');
-  assert.deepEqual(FILM_SIZES.map((s) => s.value), ['small', 'medium', 'large']);
-  assert.equal(filmSizeOf('small').strip, 40, 'small is the strip as it was');
-  assert.equal(filmSizeOf('small').layout, 'axis');
-  assert.deepEqual([filmSizeOf('medium').layout, filmSizeOf('large').layout], ['frames', 'frames'], 'larger: each frame, not a strip on the axis');
-  // The largest preview shows the engine's frames (at most 480 px) at their own size.
-  assert.equal(Math.max(...FILM_SIZES.map((s) => s.preview)), 480);
-  assert.ok(FILM_SIZES.every((s, i) => i === 0 || s.strip > FILM_SIZES[i - 1].strip));
-  assert.equal(nextFilmSize('small'), 'medium');
-  assert.equal(nextFilmSize('large'), 'small');
-});
