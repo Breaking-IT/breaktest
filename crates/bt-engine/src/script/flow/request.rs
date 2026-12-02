@@ -135,6 +135,7 @@ pub(in crate::script) fn send_callback(
         path,
         options,
         binary_body,
+        extracted_only: args.get(9).is_true(),
         after,
         tx,
         retry,

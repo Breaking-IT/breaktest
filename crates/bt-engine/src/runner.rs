@@ -744,6 +744,7 @@ pub fn run_controlled(
         }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker {
+            schedule_stop: crate::exec::RunStop::for_schedule(stop.clone(), script_stop.clone()),
             script_stop: script_stop.clone(),
             run_stop: crate::exec::RunStop::new(stop.clone()),
             pause: options.pause.clone().filter(|_| options.validate),
@@ -853,6 +854,10 @@ pub fn run_controlled(
                 };
                 let has_sinks = !recorder.borrow().sinks.is_empty();
                 let worker = Rc::new(Worker {
+                    schedule_stop: crate::exec::RunStop::for_schedule(
+                        stop.clone(),
+                        script_stop.clone(),
+                    ),
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
                     pause,

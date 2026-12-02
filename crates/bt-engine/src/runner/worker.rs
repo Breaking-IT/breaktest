@@ -97,6 +97,7 @@ impl Drop for ArrivalSlot {
 pub(super) struct Worker {
     pub(super) script_stop: Arc<AtomicBool>,
     pub(super) run_stop: crate::exec::RunStop,
+    pub(super) schedule_stop: crate::exec::RunStop,
     /// A validation's pause switch.
     pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
@@ -276,15 +277,15 @@ impl Worker {
 
     /// Scheduling delays must not hold up an externally requested stop.
     async fn wait_until(&self, deadline: tokio::time::Instant) -> bool {
-        loop {
-            if self.stopping() {
-                return false;
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return true;
-            }
-            tokio::time::sleep_until(deadline.min(now + Duration::from_millis(100))).await;
+        if self.stopping() {
+            return false;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return !self.stopping();
+        }
+        tokio::select! {
+            _ = self.schedule_stop.wait() => false,
+            _ = tokio::time::sleep_until(deadline) => !self.stopping(),
         }
     }
 

@@ -1476,6 +1476,32 @@ fn default_retention_leaves_an_oversized_body_unavailable_without_failing() {
 }
 
 #[test]
+fn extraction_only_handles_keep_per_response_values_and_full_after_hooks() {
+    let (f, code) = ts_flow_code(
+        "stop",
+        r#"
+        const options = {extract:{token:{jsonpath:"$.token"}}};
+        const first = await vu.post('/echo', {...options, json:{token:"first"}});
+        await vu.post('/echo', {...options, json:{token:"second"}});
+        if (first.extracted.token !== "first" || vu.vars.token !== "second") throw Error("snapshot");
+        if ((await vu.post('/echo', {...options, json:{token:"third"}})).extracted.token !== "third") throw Error("temporary");
+
+        let saved;
+        const hooked = await vu.post('/echo', {...options, json:{token:"hook"}, after(r){saved = r;}});
+        if (hooked.extracted.token !== "hook" || saved.json().token !== "hook" || !saved.request.text().includes("hook")) throw Error("after");
+
+        const mixed = await vu.get('/json', {extract:{id:{jsonpath:"$.order.id"}}});
+        if (mixed.extracted.id !== "42" || mixed.json().order.id !== 42) throw Error("mixed");
+        const escaped = await vu.get('/json');
+        const read = r => r.json().order.id;
+        if (read(escaped) !== 42) throw Error("escape");
+    "#,
+    );
+    assert!(code.contains(", true)"), "{code}");
+    assert_clean(&run(&f));
+}
+
+#[test]
 fn discarded_parallel_results_preserve_extraction_and_after_hooks() {
     let f = ts_flow(
         "stop",

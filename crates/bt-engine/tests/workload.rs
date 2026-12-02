@@ -528,6 +528,22 @@ fn pacing_is_not_waited_after_the_last_iteration() {
     );
 }
 
+#[test]
+fn script_stop_wakes_other_workers_during_pacing() {
+    let summary = run(
+        "stop-during-pacing",
+        &[(
+            "main",
+            common::flow(
+                "await vu.get('/api/home', {name:'Ping'}); if (vu.id === 1) { await vu.sleep('500ms'); vu.stop('test'); }",
+            ),
+        )],
+        json!({"duration":"30s", "flows":[{"flow":"main", "stages":[{"users":8}], "pacing":"20s"}]}),
+    );
+    assert_eq!(requests(&summary, "Ping"), 8);
+    assert!(summary.elapsed < Duration::from_secs(5), "{summary}");
+}
+
 /// The user counts a run reports to its results database, about once a second.
 #[derive(Clone, Default)]
 struct UserCounts(Arc<std::sync::Mutex<Vec<bt_sink::Users>>>);
