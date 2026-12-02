@@ -184,8 +184,12 @@ scripts() {
   install -m 644 "$MACOS/scripts/common.sh" "$dir/common.sh"
   echo "$dir"
 }
+# The payload xz-compressed (pbzx), as Apple's own packages are: pkgbuild picks it with
+# --compression latest for a --min-os-version that has it (10.10 and later). Without it the
+# payload is gzip, about half as large again (85 MB instead of 56 MB for 0.0.9).
 pkgbuild --quiet --root "$ROOT" --component-plist "$plist" --install-location /Applications \
   --scripts "$(scripts app)" --identifier io.breaktest.studio.pkg.app --version "$PKG_VERSION" \
+  --compression latest --min-os-version "$MIN_MACOS" \
   --ownership recommended "$WORK/pkgs/app.pkg"
 # The browser choices: scripts only, so they leave no receipt. Installer stops a script after
 # its package's timeout, 600 seconds unless the package says otherwise: too short for 520 MB
