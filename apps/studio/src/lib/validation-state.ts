@@ -13,6 +13,7 @@ import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary 
 import { bridgeSample } from "./bridge-sample.ts";
 import { isStream } from "./result-timing.ts";
 import { addTrailEvent, type Trail } from "./stream-trail.ts";
+import { addFilmFrame, emptyFilm, type Film } from "./filmstrip.ts";
 
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -30,6 +31,9 @@ export type ValidationOptions = {
   /** The page size of every browser flow, `WIDTHxHEIGHT` (`bt validate --viewport`), for the
    *  validation only; "" runs them as their settings say. */
   viewport: string;
+  /** Browser flows capture their pages' frames for a filmstrip on the waterfall (`bt validate
+   *  --filmstrip`). Missing in the options of a window from before it: off. */
+  filmstrip?: boolean;
 };
 export type ValidationItem = Sample | { flow: string };
 /** A line of the engine's log, in the order it came between the engine's events. */
@@ -107,6 +111,11 @@ export type ValidationState = {
   trailed: number;
   /** The characters of all the trails' messages, for their budget. */
   trailChars: number;
+  /** The frames of the filmstrip (`filmstripFrame` events), within a budget (filmstrip.ts). They
+   * are pixels of the pages, as a transaction's screenshot is: unlike `inputs` and `trails` they
+   * carry no value the flow was given as text, and go to the detached window, which shows the
+   * strip too. */
+  film: Film;
 };
 
 export type Action =
@@ -129,8 +138,8 @@ export const MAX_INPUTS = 20000;
  * sockets and streams do not push a secret out. */
 export const MAX_FRAMES = 20000;
 
-export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "" }): ValidationState {
-  return { viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
+export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "", filmstrip: false }): ValidationState {
+  return { film: emptyFilm(), viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -141,7 +150,7 @@ export function heldText(event: { at?: string; name?: string | null; flowName?: 
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.paused = false; state.held = "";
+  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.film = emptyFilm(); state.paused = false; state.held = "";
   state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.browserFailed = 0; state.notice = ""; state.stale = false;
 }
 
@@ -218,6 +227,7 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
       else state.inputsCut = true;
       break;
     }
+    case "filmstripFrame": addFilmFrame(state.film, event); break;
     case "summary": state.summary = event; state.seconds = event.seconds; break;
     case "log":
       state.logs.push(event.line);
@@ -256,7 +266,7 @@ export function applyAction(state: ValidationState, action: Action): void {
       if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
       state.agent = true; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
       // The chat's results come without the flow's inputs: those of the run before are not theirs.
-      state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0;
+      state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.film = emptyFilm();
       state.metrics = []; state.marks = state.marks.filter(m => m.name !== "FCP" && m.name !== "LCP");
       state.samples = action.samples.filter(item => {
         if (!("kind" in item) || !item.pageMetric) return true;
@@ -815,6 +825,7 @@ export class PendingEdits {
 
 export function isOptions(value: unknown): value is ValidationOptions {
   return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean" && typeof value.headed === "boolean"
+    && (value.filmstrip === undefined || typeof value.filmstrip === "boolean")
     && (value.viewport === undefined || value.viewport === "" || (typeof value.viewport === "string" && parseViewport(value.viewport) !== null));
 }
 
@@ -846,17 +857,17 @@ export function onErrorPolicy(options: ValidationOptions): ValidationOptions["on
 
 type Store = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
-export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed", viewport: "bt-validate-viewport" };
-/** Continue on error, no think time, a headless browser and the flows' own page size, unless chosen otherwise before. */
+export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed", viewport: "bt-validate-viewport", filmstrip: "bt-validate-filmstrip" };
+/** Continue on error, no think time, a headless browser, the flows' own page size and no filmstrip, unless chosen otherwise before. */
 export function readOptions(store: Store): ValidationOptions {
   const size = parseViewport(store.getItem(OPTION_KEYS.viewport) ?? "");
-  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "" };
+  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "", filmstrip: store.getItem(OPTION_KEYS.filmstrip) === "on" };
 }
 /** The options a validation runs with: those chosen, or, when no flow it runs drives a browser,
- * none of the browser ones (no `--headed`, no `--viewport`). What is chosen stays for the next
- * validation of a browser flow. */
+ * none of the browser ones (no `--headed`, `--viewport` or `--filmstrip`). What is chosen stays
+ * for the next validation of a browser flow. */
 export function runOptions(options: ValidationOptions, browser: boolean): ValidationOptions {
-  return browser ? options : { ...options, headed: false, viewport: "" };
+  return browser ? options : { ...options, headed: false, viewport: "", filmstrip: false };
 }
 /** The `--viewport` of a validation with these options, or null for the flows' own page size. */
 export function viewportArgument(options: ValidationOptions): string | null {
@@ -868,6 +879,7 @@ export function storeOptions(store: Store, options: ValidationOptions): void {
   store.setItem(OPTION_KEYS.thinkTime, options.thinkTime ? "on" : "off");
   store.setItem(OPTION_KEYS.headed, options.headed ? "on" : "off");
   store.setItem(OPTION_KEYS.viewport, viewportArgument(options) ?? "");
+  store.setItem(OPTION_KEYS.filmstrip, options.filmstrip ? "on" : "off");
 }
 
 /** How the window shows the results: the list beside the details or above them, and whether

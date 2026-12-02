@@ -60,6 +60,9 @@ pub struct Options {
     /// The page size of every browser flow's context, instead of its `viewport` setting
     /// (`--viewport`). Contexts a flow makes itself (`newContext`) are not changed.
     pub viewport: Option<bt_plan::model::BrowserViewport>,
+    /// A validation's browser flows capture their pages' frames for a filmstrip
+    /// (`--filmstrip`); a load run never does.
+    pub filmstrip: bool,
 }
 
 impl Options {
@@ -159,6 +162,7 @@ fn browser_config(
     )
     .map_err(EngineError::Setup)?;
     config.viewport = options.viewport;
+    config.filmstrip = options.filmstrip && options.validate;
     // The flows' `http.hosts`: switches of the browser bt starts; one started elsewhere has
     // its own.
     let (host_rules, warnings) = crate::browser::host_rules(program, test);

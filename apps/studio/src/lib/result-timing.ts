@@ -17,7 +17,7 @@ export function phases(sample: Sample): Phase[] {
 
 /** The requests of one transaction (or the requests outside any) on a shared time axis.
  * `flowStart` marks the first group of a flow. */
-export type WaterfallGroup = { id: string; flow: string; flowOrder?:number; flowStart?: boolean; name: string; transactionId?: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
+export type WaterfallGroup = { id: string; flow: string; /** The engine's id of the flow, when its results carry it. */ flowId?: string; flowOrder?:number; flowStart?: boolean; name: string; transactionId?: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
 
 /** Orders a group's requests and works out its time axis. */
 function settle(group: WaterfallGroup) {
@@ -69,7 +69,7 @@ export class WaterfallBuilder {
       let index = this.active.get(key) ?? (item.kind !== 'transaction' && item.transactionId != null ? this.ended.get(key) : undefined);
       if (index === undefined) {
         index = groups.length;
-        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? (item.kind === 'custom' ? 'Custom samples' : 'Requests'), transactionId: item.transactionId ?? undefined, requests: [], start: 0, span: 1, timed: true });
+        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowId: item.flowId ?? undefined, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? (item.kind === 'custom' ? 'Custom samples' : 'Requests'), transactionId: item.transactionId ?? undefined, requests: [], start: 0, span: 1, timed: true });
         if (!this.order.has(flowKey)) this.order.set(flowKey,this.order.size);
         this.active.set(key, index);
         touched.add(index);

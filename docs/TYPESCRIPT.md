@@ -1005,6 +1005,42 @@ and **Resume** goes on from there.
   the named browser call (Playwright's method, or the DevTools method).
 - **Stop** while paused stops the validation as at any other time.
 
+### Filmstrip
+
+`bt validate --filmstrip` (Studio's **Filmstrip** option in the validation toolbar, off by
+default) also captures what each page of a browser flow shows as the flow runs. Studio draws it
+as a filmstrip along each transaction's waterfall, on the same time axis as its requests:
+pointing at the strip, or at any request's bar, shows the page as it was at that moment, with a
+line across the waterfall at that time. Expand a transaction to see its strip.
+
+- **What is captured.** Chromium's screencast of the page (`Page.startScreencast` on the page's
+  own DevTools session) sends a frame each time the page presents a new one, and nothing while
+  it shows the same. Frames are JPEGs (quality 60) scaled to fit 480 × 480 pixels. At most one is
+  kept per 100 ms: the first that comes, then the last of those that came meanwhile, so what a
+  page settles on is always there. A frame identical to the one before is left out. A flow's
+  pages give at most 600 frames in all; after that one marker says the rest are not shown.
+- **Time.** Each frame carries when the browser presented it, on the browser's wall clock, the
+  clock its requests' times are taken on: it is placed on the waterfall where it happened, not
+  where bt received it. The capture does not pause the flow; the browser does the work
+  between its other tasks. The flow's end waits 250 ms for the frames its last step made the
+  pages present, which are still on their way.
+- **Pages.** Every page bt records the requests of has its frames: the flow's page, pages of
+  contexts the flow makes, and pages a page opens itself (a popup), from when Playwright reports
+  them. A page's screencast follows it across navigations, also to another site's process.
+  Pointing at the strip shows the frame the flow's pages presented last at that time; one of a
+  popup says so (`page 2`).
+- **Events.** With `--format json` each frame is `{"type": "filmstripFrame", "page": "p1",
+  "image", "width", "height", "startMs", "transactionId", "flowId", "flowName"}` (`image` the JPEG
+  in base64), or `{"type": "filmstripFrame", "page", "dropped": true, …}` past the limit. A load
+  run never captures frames, and `--filmstrip` has no effect without a browser flow.
+- **Studio.** The validation window keeps at most 3000 frames (about 30 MB) of a validation,
+  and says so on a strip that was cut. The frames are images of the pages, as each transaction's
+  screenshot is: the detached validation window gets them too.
+- **Cost.** A frame costs about 15 ms of CPU in all (the browser encodes it, the browser server
+  and bt pass it on). Validating a Wikipedia article, a search and a scroll (about 15 frames, 190
+  KB in all) used 0.2 s more CPU, bt, Node and Chromium together (+16%), and took 0.2 s longer,
+  mostly the wait at the flow's end. The transactions' own times did not change measurably.
+
 ### Users and state
 
 bt opens one connection and one browser context per virtual user, with a page in it on the

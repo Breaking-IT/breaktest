@@ -60,6 +60,8 @@
     onRequestEdit,
     details,
     marks = [],
+    film = [],
+    filmCut = false,
     pageMetrics = [],
     consoleEntries = [],
     trails = {},
@@ -88,6 +90,8 @@
     details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
     /** Validation: page-load marks of browser transactions. */
     marks?: import("./result-timing").Mark[];
+    /** Validation: the filmstrip's frames (`--filmstrip`), and whether the window kept no more. */
+    film?: import("./filmstrip").FilmFrame[]; filmCut?: boolean;
     /** Validation: page metrics of browser transactions (FCP, LCP, CLS, INP, …). */
     pageMetrics?: PageMetric[];
     /** Validation: the browser console of browser flows. */
@@ -503,7 +507,7 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {film} {filmCut} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">

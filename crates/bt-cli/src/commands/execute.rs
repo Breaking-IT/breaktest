@@ -25,6 +25,11 @@ pub struct Validate {
     /// Start all selected flows concurrently.
     #[arg(long)]
     parallel: bool,
+    /// Browser flows: capture the page's frames as the flow runs, for a filmstrip along the
+    /// request waterfall (`filmstripFrame` events with --events). Small JPEGs of the frames
+    /// that changed, at most 10 a second and 600 per flow.
+    #[arg(long)]
+    filmstrip: bool,
 }
 
 impl Validate {
@@ -36,8 +41,10 @@ impl Validate {
             secret_inputs,
             flow,
             parallel,
+            filmstrip,
         } = self;
         target.events |= matches!(format, Format::Json);
+        target.filmstrip = filmstrip;
         execute(
             &project,
             target,
@@ -219,6 +226,9 @@ struct Target {
     /// changed.
     #[arg(long, value_name = "WxH", value_parser = viewport)]
     viewport: Option<bt_plan::model::BrowserViewport>,
+    /// `bt validate --filmstrip`.
+    #[arg(skip)]
+    filmstrip: bool,
     /// Playwright browser server for browser flows, as the ws:// endpoint its `launchServer`
     /// prints; repeat it or give a comma list for several, which users share in turn. Without
     /// it bt starts the browsers itself, from `bt browser install`.
@@ -625,8 +635,15 @@ fn execute(
                 "warning: --headed has no effect with --browser-endpoint: the browser server decides"
             );
         }
-    } else if let Some(size) = target.viewport {
-        eprintln!("warning: --viewport {size} has no effect: no flow of this run drives a browser");
+    } else {
+        if let Some(size) = target.viewport {
+            eprintln!(
+                "warning: --viewport {size} has no effect: no flow of this run drives a browser"
+            );
+        }
+        if target.filmstrip {
+            eprintln!("warning: --filmstrip has no effect: no flow of this run drives a browser");
+        }
     }
     let (writer, local_run) = match store
         .map(|store| writer(store, plan, target.test.as_deref(), target.events))
@@ -767,6 +784,7 @@ fn execute(
     options.browser_endpoints = browser_endpoints;
     options.browser_launch = browser_launch;
     options.viewport = target.viewport;
+    options.filmstrip = target.filmstrip;
     options.pause = pause;
     if let Some(config) = writer {
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));

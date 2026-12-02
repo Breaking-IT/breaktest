@@ -5,8 +5,10 @@
   import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import TimingBar from "./TimingBar.svelte";
+  import Filmstrip from "./Filmstrip.svelte";
+  import { filmByFlow, frameAt, groupFilm, offsetText, type FilmFrame } from "./filmstrip";
   import Dropdown from "./Dropdown.svelte";
-  import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark } from "./result-timing";
+  import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark, type WaterfallGroup } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
@@ -30,6 +32,8 @@
     consoleEntries = [],
     paused = false,
     held = "",
+    film = [],
+    filmCut = false,
   }: {
     samples: (Sample | { flow: string })[];
     picked: Sample | null;
@@ -54,6 +58,10 @@
     /** The validation is paused; `held`: where its flow holds. */
     paused?: boolean;
     held?: string;
+    /** The filmstrip's frames (`--filmstrip`): a strip on each transaction's time axis. */
+    film?: FilmFrame[];
+    /** The window kept no more frames. */
+    filmCut?: boolean;
   } = $props();
 
   const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
@@ -64,6 +72,28 @@
   const hasDiff = $derived(samples.some(s => "kind" in s && s.responseDiff !== undefined));
   const completed = $derived(groups.reduce((sum, group) => sum + group.requests.length, 0));
   const marksBy = $derived(marksByTransaction(marks));
+  const filmFlows = $derived(filmByFlow(film));
+  const stripOf = (group: WaterfallGroup) => (group.timed ? groupFilm(filmFlows.get(group.flowId ?? null), { flowId: group.flowId ?? null, start: group.start, span: group.span }) : null);
+
+  // Pointing at a group's strip or at its waterfall: the line at that time across the group,
+  // and beside the pointer the frame the page showed then.
+  const PREVIEW = 320;
+  let vlist = $state<HTMLDivElement>();
+  let hover = $state.raw<{ group: string; ms: number; frame: FilmFrame | null; line: number; lineTop: number; left: number; top: number } | null>(null);
+  function pointAt(event: PointerEvent, group: WaterfallGroup, frames: FilmFrame[] | undefined) {
+    const cell = event.target instanceof Element ? event.target.closest(".waterfall-cell, .film-cell") : null;
+    if (!frames?.length || !cell || !vlist) { if (hover) hover = null; return; }
+    const box = cell.getBoundingClientRect(), section = (event.currentTarget as HTMLElement).getBoundingClientRect(), list = vlist.getBoundingClientRect();
+    const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width)));
+    const ms = fraction * group.span, frame = frameAt(frames, group.start + ms);
+    const strip = (event.currentTarget as HTMLElement).querySelector(".film-cell")?.getBoundingClientRect();
+    // Beside the pointer, on the side with room, inside the list.
+    const height = frame && frame.width > 0 ? (PREVIEW * frame.height) / frame.width + 22 : 120;
+    const x = event.clientX - list.left, y = event.clientY - list.top;
+    const left = x + 18 + PREVIEW <= list.width ? x + 18 : Math.max(0, x - 18 - PREVIEW);
+    const top = Math.max(0, Math.min(y + 18, list.height - height - 4));
+    hover = { group: group.id, ms, frame, line: box.left - section.left + fraction * box.width, lineTop: strip ? strip.top - section.top : 0, left, top };
+  }
   // Browser requests can be shown by their resource type.
   let typeFilter = $state("");
   const types = $derived.by(() => {
@@ -196,7 +226,7 @@
 
 <svelte:window onkeydown={navigateRows} />
 
-<div class="vlist">
+<div class="vlist" bind:this={vlist}>
   {#if groups.length}
     <div class="tools">
       <span class="dim">{groups.length} {groups.length === 1 ? "group" : "groups"} · {completed} {completed === 1 ? "sample" : "samples"}</span>
@@ -214,7 +244,8 @@
       {@const lines = groupMarks(group, marksBy, metrics)}
       {@const values = transactionMetrics(metrics, group.transactionId)}
       {@const logged = consoleCounts(transactionConsole(consoleEntries, group.transactionId))}
-      <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`}>
+      {@const strip = collapsed ? null : stripOf(group)}
+      <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`} onpointermove={(event) => pointAt(event, group, strip?.frames)} onpointerleave={() => { if (hover?.group === group.id) hover = null; }}>
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
         <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
           <button class="ghost twist" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name}`} title={collapsed ? "Show the requests" : "Hide the requests"} onclick={() => manual.set(group.id, !collapsed)}>{collapsed ? "▸" : "▾"}</button>
@@ -226,6 +257,14 @@
             <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)} · <span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
           </button>
         </div>
+        {#if !collapsed && strip?.frames.length}
+          <div class="film-row" class:with-diff={hasDiff}>
+            <span></span>
+            <span class="film-label dim" title={`What the page showed during ${group.name}, on the time axis of its requests: each thumbnail is the page at the end of its part of the axis, outlined where it changed; a tick marks each frame. Point at the strip or a request's bar to see the page at that time.${strip.dropped ? "\nThe engine shows at most 600 frames of a flow: later ones are not shown." : ""}${filmCut ? "\nThis window keeps at most 3000 frames (about 30 MB) of a validation: later ones are not shown." : ""}`}>Filmstrip{#if strip.dropped || filmCut} · cut{/if}</span>
+            <span class="film-cell"><Filmstrip frames={strip.frames} axis={{ flowId: group.flowId ?? null, start: group.start, span: group.span }} hover={hover?.group === group.id ? hover.ms : null} /></span>
+          </div>
+        {/if}
+        {#if hover?.group === group.id}<i class="film-line" style:left={`${hover.line}px`} style:top={`${hover.lineTop}px`}></i>{/if}
         {#if !collapsed}
           {#each shown(group.requests) as item (item)}
             {@const [method, head, tail] = splitName(item.name)}
@@ -249,6 +288,12 @@
       {#if samples.length === 0}<div class="dim pad">Nothing ran. See the engine log for details.</div>{/if}
     {/if}
   </div>
+  {#if hover}
+    <div class="film-preview" style:left={`${hover.left}px`} style:top={`${hover.top}px`} style:width={`${PREVIEW}px`} aria-hidden="true">
+      {#if hover.frame}<img src={hover.frame.src} alt="" />{:else}<div class="film-none dim">No frame yet</div>{/if}
+      <div class="film-caption">{offsetText(hover.ms)}{#if hover.frame && hover.frame.page && hover.frame.page !== "p1"} · page {hover.frame.page.slice(1)}{/if}</div>
+    </div>
+  {/if}
   {#if away}<button class="latest" onclick={toBottom} title="Follow the newest result again">↓ Newest</button>{/if}
 </div>
 
@@ -260,7 +305,15 @@
   .rows { flex: 1; min-height: 0; overflow: auto; }
   .pad { padding: 14px; }
   .sample, .group-name { -webkit-user-select: text; user-select: text; }
-  .waterfall-group { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .waterfall-group { position: relative; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .film-row { display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%) 52px; gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 11px; }
+  .film-row.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 52px 48px; }
+  .film-cell { min-width: 0; }
+  .film-line { position: absolute; bottom: 0; width: 1px; margin-left: -0.5px; background: var(--text); opacity: 0.6; pointer-events: none; z-index: 1; }
+  .film-preview { position: absolute; z-index: 3; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px; box-shadow: 0 6px 20px #0006; box-sizing: content-box; }
+  .film-preview img { display: block; width: 100%; height: auto; border-radius: 3px; background: #fff; }
+  .film-none { height: 90px; display: flex; align-items: center; justify-content: center; }
+  .film-caption { padding: 3px 2px 0; font: 500 11px/1.3 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
   .waterfall-group.collapsed { padding-bottom: 0; }
   .flow { padding: 8px 12px; background: var(--raised); border-left: 3px solid var(--accent); font-weight: 600; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
   .group-heading { display: flex; align-items: stretch; }

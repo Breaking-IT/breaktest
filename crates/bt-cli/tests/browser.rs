@@ -245,6 +245,13 @@ fn site() -> HttpServer {
             ("GET", "/cors/mapped") => {
                 Response::ok("mapped").header("Access-Control-Allow-Origin", "*")
             }
+            // A page that changes colour every 150 ms, six times, then shows the same.
+            ("GET", "/film") => html(
+                "<h1 id=step>0</h1><script>let n = 0; const colours = ['#e11d48', '#f59e0b', '#10b981', '#0ea5e9', '#6366f1', '#111827'];\
+                 const t = setInterval(() => { document.body.style.background = colours[n]; document.getElementById('step').textContent = ++n;\
+                 if (n === colours.length) clearInterval(t); }, 150);</script>",
+            ),
+            ("GET", "/still") => html("<h1>Still</h1>"),
             _ => Response::ok("not here").status(404),
         }
     })
@@ -2320,6 +2327,152 @@ fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
         ready >= start - 5.0 && load <= start + ms + 5.0,
         "{ready} {load} outside {start} + {ms}"
     );
+}
+
+/// `--filmstrip` shows each frame a page presented that differs from the one before, once per
+/// 100 ms at most, on the clock of the samples, in the transaction open then: across a
+/// navigation to another site and in a popup too. Without it there are none.
+#[test]
+fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
+    if !browser_installed("a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-validate-filmstrip");
+    // Another site than the page's (`127.0.0.1`): Chromium renders it in another process.
+    let other = site.base_url().replace("127.0.0.1", "localhost");
+    let body = format!(
+        r#"  const page = await vu.page();
+  await vu.transaction('Animate', async () => {{
+    await page.goto('/film');
+    await page.getByRole('heading', {{ name: '6' }}).waitFor();
+    await page.waitForTimeout(300);
+  }});
+  await vu.transaction('Other site', async () => {{
+    await page.goto('{other}/still');
+    await page.waitForTimeout(200);
+  }});
+  await vu.transaction('Popup', async () => {{
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => window.open('/film'))]);
+    await popup.getByRole('heading', {{ name: '6' }}).waitFor();
+    await popup.waitForTimeout(200);
+    await popup.close();
+  }});
+  // Two changes a few frames apart, and the flow ends: the second, held back as it came
+  // within 100 ms of the first, still shows.
+  await vu.transaction('Last', async () => {{
+    await page.goto('/');
+    await page.waitForTimeout(200);
+    await page.evaluate(() => new Promise(done => {{
+      const paint = (colour, then) => requestAnimationFrame(() => {{
+        document.body.style.background = colour;
+        requestAnimationFrame(() => requestAnimationFrame(then));
+      }});
+      paint('red', () => paint('black', done));
+    }}));
+  }});"#
+    );
+    let plan = project(&dir, &site, &body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        !lines(&output).iter().any(|e| e["type"] == "filmstripFrame"),
+        "frames without --filmstrip"
+    );
+
+    let output = validate(&plan, &["--filmstrip"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "filmstripFrame")
+        .collect();
+    let tx = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    use base64::Engine;
+    let mut images = std::collections::HashSet::new();
+    for frame in &frames {
+        let image = base64::engine::general_purpose::STANDARD
+            .decode(frame["image"].as_str().expect("an image"))
+            .unwrap();
+        let (width, height) = jpeg_size(&image);
+        assert!(
+            width <= 480 && height <= 480 && width > 0,
+            "{width}x{height}"
+        );
+        assert_eq!(frame["flowName"], "main");
+        assert!(frame["startMs"].as_f64().is_some(), "{frame}");
+        images.insert(image);
+    }
+    let summary: Vec<String> = frames
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {:.0} {}",
+                f["page"],
+                f["startMs"].as_f64().unwrap(),
+                f["image"].as_str().unwrap().len()
+            )
+        })
+        .collect();
+    eprintln!("{} frames: {summary:#?}", frames.len());
+    // Consecutive frames of a page differ.
+    for page in ["p1", "p2"] {
+        let of: Vec<&&Value> = frames.iter().filter(|f| f["page"] == page).collect();
+        assert!(
+            of.windows(2).all(|w| w[0]["image"] != w[1]["image"]),
+            "{page} repeats a frame"
+        );
+    }
+    let during = |name: &str| {
+        let t = tx(name);
+        let (start, ms) = (t["startMs"].as_f64().unwrap(), t["ms"].as_f64().unwrap());
+        frames
+            .iter()
+            .filter(|f| f["transactionId"] == t["transactionId"])
+            .map(|f| {
+                let at = f["startMs"].as_f64().unwrap();
+                // On the samples' clock: inside the transaction, give or take the clocks' grain.
+                assert!(
+                    at >= start - 20.0 && at <= start + ms + 20.0,
+                    "{name}: a frame at {at} outside {start} + {ms}"
+                );
+                (f["page"].as_str().unwrap().to_owned(), at)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Six colours 150 ms apart, then the same: each change is a frame, and no more than 10 a
+    // second come.
+    let animate = during("Animate");
+    assert!(
+        (6..=16).contains(&animate.len()),
+        "Animate: {} frames {animate:?}",
+        animate.len()
+    );
+    let other_site = during("Other site");
+    assert!(!other_site.is_empty(), "no frame after the navigation");
+    let popup = during("Popup");
+    assert!(
+        popup.iter().filter(|(page, _)| page == "p2").count() >= 3,
+        "the popup's frames: {popup:?}"
+    );
+    let last = tx("Last");
+    let (start, end) = (
+        last["startMs"].as_f64().unwrap(),
+        last["startMs"].as_f64().unwrap() + last["ms"].as_f64().unwrap(),
+    );
+    // Home, red and black; black may be presented just after the transaction's end.
+    let at_last = frames
+        .iter()
+        .filter(|f| f["startMs"].as_f64().unwrap() >= start - 20.0)
+        .count();
+    assert!(at_last >= 3, "Last ({start} to {end}): {at_last} frames");
+    // The popup shows the same page as the first: its frames may be the same images.
+    assert!(images.len() >= 8, "{} different frames", images.len());
 }
 
 /// The ticks of a run's events.

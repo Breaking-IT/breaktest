@@ -14,10 +14,11 @@ mod sockets;
 pub(super) use browser::{
     browser_adopt_callback, browser_capture_callback, browser_closed_callback,
     browser_connect_callback, browser_console_callback, browser_deadline_callback,
-    browser_drain_callback, browser_mark_callback, browser_metrics_callback, browser_now_callback,
-    browser_options_callback, browser_read_file_callback, browser_samples_callback,
-    browser_send_callback, browser_shots_callback, browser_socket_callback,
-    browser_tx_end_callback, browser_tx_mark_callback, browser_wait_callback,
+    browser_drain_callback, browser_frame_callback, browser_mark_callback,
+    browser_metrics_callback, browser_now_callback, browser_options_callback,
+    browser_read_file_callback, browser_samples_callback, browser_send_callback,
+    browser_shots_callback, browser_socket_callback, browser_tx_end_callback,
+    browser_tx_mark_callback, browser_wait_callback,
 };
 pub(super) use control::{
     background_callback, background_control_callback, custom_metric_callback, drain_callback,
@@ -190,6 +191,12 @@ pub enum Op {
     /// A validation's WebSocket frame or close, or server-sent event (`script/browser.js`, as
     /// JSON), of what was open in transaction `index` when it came, or of none (-1).
     BrowserSocket {
+        index: i32,
+        record: String,
+    },
+    /// A validation's filmstrip frame of a page (`script/browser.js`, as JSON), of what was
+    /// open in transaction `index` when the page showed it, or of none (-1).
+    BrowserFrame {
         index: i32,
         record: String,
     },

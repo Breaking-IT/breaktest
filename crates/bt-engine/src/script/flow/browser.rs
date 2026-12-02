@@ -302,6 +302,23 @@ pub(in crate::script) fn browser_socket_callback(
     }
 }
 
+/// `__browserFrame(index, json)`: a validation's filmstrip frame of a page, `{ page, image,
+/// width, height, epochMs }` (`image`: a JPEG in base64) or `{ page, dropped: true, epochMs }`
+/// past the flow's limit, of transaction `index` (-1 for none).
+pub(in crate::script) fn browser_frame_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    if let Some(ops) = ops(scope) {
+        let index = args.get(0).int32_value(scope).unwrap_or(-1);
+        let record = host::arg(scope, &args, 1);
+        ops.ops
+            .borrow_mut()
+            .push(Op::BrowserFrame { index, record });
+    }
+}
+
 /// `__browserConsole(index, json)`: a validation's console entry of the page, `{ level,
 /// source, text, url?, line?, epochMs }`, of transaction `index` (-1 for none).
 pub(in crate::script) fn browser_console_callback(
