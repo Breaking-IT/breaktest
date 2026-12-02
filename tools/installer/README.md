@@ -22,6 +22,10 @@ chosen. The layout is the one `bt` looks for, documented on `Runtime` in
 - `windows/`: the setup's NSIS hooks (`hooks.nsh`), the helper they run (`setup.ps1`) and
   `test-install.ps1`.
 - `macos/test-install.sh`: installs the `.pkg` on a throwaway Mac, checks it and removes it.
+- `cli-archive.sh`: the standalone `bt` archive (no Studio), packed by `build-macos.sh` and
+  `build-linux.sh` from what they staged; see "Standalone bt archives".
+- `../release/publish.sh` and `../release/install.sh`: publishing to the website, and the
+  `curl | sh` installer of the standalone `bt`; see "Publishing a release".
 - `.github/workflows/release.yml` (at the repository's top): builds and tests all of them on
   GitHub's runners; see "The release workflow".
 
@@ -49,7 +53,7 @@ from the package) and `breaktest/LICENSE`.
 
 ## macOS
 
-    tools/installer/build-macos.sh [--version 0.1.0] [--arch arm64|x86_64|universal] [--no-build]
+    tools/installer/build-macos.sh [--version 0.1.0] [--arch arm64|x86_64|universal] [--cli-out <dir>] [--no-build]
 
 Builds release `bt` (`cargo build --release -p bt-cli`) and Studio's `.app` (`tauri build
 --bundles app`, needs `pnpm install` in `apps/studio`), then stages the app in
@@ -61,8 +65,9 @@ Builds release `bt` (`cargo build --release -p bt-cli`) and Studio's `.app` (`ta
     BreakTest Studio.app/Contents/Resources/licenses/
     BreakTest Studio.app/Contents/Resources/uninstall.sh
 
-and writes `target/installer/macos/BreakTest-<version>-macos-<arch>.pkg` (see "Versions"). The
-version defaults to the workspace version; the architecture to `universal` when both Rust targets
+and writes `target/installer/macos/BreakTest-<version>-macos-<arch>.pkg` (see "Versions") and
+`target/installer/cli/bt-<version>-macos-<arm64|x86_64>.tar.gz` (see "Standalone bt archives";
+a universal build gives both). The version defaults to the workspace version; the architecture to `universal` when both Rust targets
 (`aarch64-apple-darwin`, `x86_64-apple-darwin`) are installed, else this Mac's. A universal
 build also needs bt's V8 for x86_64, which the `v8` crate downloads on its first build.
 
@@ -155,7 +160,7 @@ app, all with a Developer ID Application identity after every file is in place; 
 
 ## Linux
 
-    tools/installer/build-linux.sh [--version 0.1.0] [--arch arm64|x86_64] [--no-build] [--no-pacman]
+    tools/installer/build-linux.sh [--version 0.1.0] [--arch arm64|x86_64] [--cli-out <dir>] [--no-build] [--no-pacman]
 
 Needs only Docker. Everything is built in containers named `bt-installer-*`:
 
@@ -166,7 +171,8 @@ Needs only Docker. Everything is built in containers named `bt-installer-*`:
   (which also keeps Cargo's target folder, the pnpm store and the build's Node, so a rebuild
   downloads nothing), stages the runtime with `fetch-runtime.sh`, builds release `bt` and
   Studio (`tauri build --bundles deb`, used for Studio's executable, desktop entry and icons),
-  stages the installation tree and runs `linux/package.sh` (`dpkg-deb`, `rpmbuild`).
+  stages the installation tree and runs `linux/package.sh` (`dpkg-deb`, `rpmbuild`) and
+  `cli-archive.sh` (into `target/installer/cli/`, mounted as `/out-cli`).
 - For x86_64, `linux/arch/` (image `bt-installer-arch:x86_64`) runs `makepkg` with
   `arch/PKGBUILD` over the same tree.
 
@@ -181,6 +187,7 @@ see "Versions"; the packages inside carry `0.1.0~rc.1` or `0.1.0rc.1` for `0.1.0
 | `breaktest-<version>-1.<aarch64\|x86_64>.rpm` | Fedora, and other rpm systems with glibc 2.34+ and WebKitGTK 4.1 |
 | `breaktest-<version>-1-x86_64.pkg.tar.zst` | Arch Linux and distributions built on it (Omarchy, ...) |
 | `dependencies-<arch>.txt` | what the deb and rpm declare |
+| `../cli/bt-<version>-linux-<x86_64\|arm64>.tar.gz` | `bt` alone, any glibc 2.34+ distribution; see "Standalone bt archives" |
 
 ### What is installed
 
@@ -430,6 +437,105 @@ Unsigned: SmartScreen warns. `SIGNING GOES HERE` in `build-windows.ps1`: `signto
 before the setup is built (Node keeps its own signature), and Tauri's
 `bundle.windows.certificateThumbprint` (or `signCommand`), `digestAlgorithm` and `timestampUrl`
 in the overlay for Studio, the uninstaller and the setup.
+
+## Standalone bt archives
+
+    tools/installer/cli-archive.sh <bt> <runtime-dir> <licenses-dir> <linux|macos> <x86_64|arm64> <version> <out>
+
+`bt` without Studio, for servers, CI and anyone who wants only the command line, packed from
+the same staged `bt`, runtime and licences as the installers (no extra build). The build
+scripts call it; output in `target/installer/cli/`:
+
+| File | Built by |
+| --- | --- |
+| `bt-<version>-linux-x86_64.tar.gz`, `bt-<version>-linux-arm64.tar.gz` | `build-linux.sh`, from `/usr/lib/breaktest` of the staged tree |
+| `bt-<version>-macos-arm64.tar.gz`, `bt-<version>-macos-x86_64.tar.gz` | `build-macos.sh`, from the signed app's `Contents/MacOS/bt` and `Contents/Resources` |
+
+One top folder, named as the archive:
+
+    bt-<version>-<os>-<arch>/bt
+    bt-<version>-<os>-<arch>/runtime/{node,playwright-core}
+    bt-<version>-<os>-<arch>/licenses/
+    bt-<version>-<os>-<arch>/LICENSE.txt
+
+`bt` finds `runtime/` beside its real path, so the folder works wherever it is unpacked, also
+through a link such as `~/.local/bin/bt` (what `tools/release/install.sh` sets up). From a
+universal macOS build, each archive gets its architecture's slice of `bt` and Node
+(`lipo -thin`; each slice keeps its signature, checked with `codesign --verify`). The entries
+are in a fixed order and owned by `0:0`, without extended attributes or AppleDouble files; the
+same with GNU tar and bsdtar. The archives are no more signed than the installers: on macOS a
+file downloaded with `curl` gets no quarantine attribute, so Gatekeeper does not stop it; one
+downloaded with a browser does (`xattr -dr com.apple.quarantine <folder>`).
+
+## Publishing a release
+
+The website serves `release-files/` of its deployment as `/downloads/` (and
+`release-files/install.sh` as `/install.sh`):
+
+    release-files/<version>/            the version's files, LICENSE.txt, SHA256SUMS.txt, release.json
+    release-files/latest.json           a copy of the latest version's release.json
+    release-files/latest.txt            the latest version, one line
+    release-files/install.sh            tools/release/install.sh
+
+1. Build on each platform with the same `--version`: `build-macos.sh --arch arm64` and
+   `--arch x86_64` (the `.pkg`s are published per architecture, not universal),
+   `build-linux.sh --arch x86_64` and `--arch arm64`, the Windows setup. Collect everything in
+   `target/installer/{macos,linux,windows,cli}/` of one checkout.
+2. `tools/release/publish.sh <version> --site acc`, then check https://acc.breaktest.io/download
+   and the standalone installer against acc:
+   `curl -fsSL https://acc.breaktest.io/install.sh | BT_DOWNLOAD_URL=https://acc.breaktest.io/downloads sh`.
+3. `tools/release/publish.sh <version> --promote --site prod`: copies acc's `<version>/` to prod
+   on the server itself (one ssh; nothing uploaded again), then prod's `latest.json`,
+   `latest.txt` and `install.sh` from acc's.
+
+`publish.sh --help` has the rest. What it does:
+
+- Collects the 12 files of the version (`--allow-missing` publishes without the missing ones,
+  each a warning and a key left out of `release.json`; otherwise any missing one stops it),
+  adds `LICENSE.txt` (the repository's `LICENSE`), `SHA256SUMS.txt` (`<sha256>  <name>`, as
+  `sha256sum` prints, of every file but itself and `release.json`, which lists its checksum)
+  and `release.json`, the file the download page reads:
+
+  ```json
+  {
+    "version": "0.1.0",
+    "published": "2026-12-02T21:00:00Z",
+    "base": "/downloads/0.1.0/",
+    "files": {
+      "macos-arm64": {"name": "BreakTest-0.1.0-macos-arm64.pkg", "size": 123, "sha256": "..."},
+      ...
+    }
+  }
+  ```
+
+  Keys: `macos-arm64`, `macos-x86_64`, `windows-x64`, `linux-x86_64-deb`, `linux-x86_64-rpm`,
+  `linux-x86_64-arch`, `linux-arm64-deb`, `linux-arm64-rpm`, `cli-linux-x86_64`,
+  `cli-linux-arm64`, `cli-macos-arm64`, `cli-macos-x86_64`, `checksums`, `license`.
+- Uploads into `<dest>/.<version>.partial/` (rsync over ssh with `BatchMode=yes` when both
+  ends have rsync, else tar over ssh; `cp` for a local `--dest`) and renames it to
+  `<dest>/<version>/`. Then, for a release (not a prerelease, unless `--latest`; never with
+  `--no-latest`), writes `latest.json`, `latest.txt` and `install.sh`, each through a
+  temporary name and a rename. A failed run leaves only `.*.partial` names, which the next run
+  removes.
+- **Never overwrites a published version.** Cloudflare caches the installers' extensions
+  (`.exe`, `.gz`, `.zst`, ...) at its edge for a long time, so a changed file under the same URL
+  would reach some users and not others. A fix gets a new version, published as the latest;
+  a broken version's folder can then be deleted on the server by hand.
+- `--dry-run` stages everything, prints `release.json` and the steps, and touches nothing at
+  the destination. `--dest <user@host:/path | folder>` and `--from` take any other destination;
+  `--site` and `--from-site` are the two known ones.
+
+The standalone installer, for users:
+
+    curl -fsSL https://breaktest.io/install.sh | sh
+    curl -fsSL https://breaktest.io/install.sh | sh -s -- --version 0.1.0
+
+POSIX `sh` (dash, busybox, macOS). It picks `bt-<version>-<linux|macos>-<x86_64|arm64>.tar.gz`
+(arm64 under Rosetta; refuses musl and glibc older than 2.34), checks it against the release's
+`SHA256SUMS.txt`, unpacks it into `~/.breaktest/versions/<version>/`, points
+`~/.breaktest/current` at it and links `~/.local/bin/bt` to `~/.breaktest/current/bt`. No sudo.
+`BT_DOWNLOAD_URL` (default `https://breaktest.io/downloads`), `BT_VERSION`, `BT_INSTALL_DIR`
+and `BT_BIN_DIR` change that.
 
 ## Versions
 
