@@ -35,6 +35,9 @@ pub struct Config {
     /// `--viewport`: the page size of every browser flow of the run, instead of what its
     /// settings say.
     pub viewport: Option<BrowserViewport>,
+    /// `--filmstrip`: a validation that shows every exchange also captures the frames of its
+    /// pages.
+    pub filmstrip: bool,
 }
 
 impl Config {
@@ -60,6 +63,7 @@ impl Config {
             endpoints,
             ignore_https_errors,
             viewport: None,
+            filmstrip: false,
         })
     }
 

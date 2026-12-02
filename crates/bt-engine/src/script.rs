@@ -274,6 +274,7 @@ impl Engine {
                 native!("__browserMetrics", flow::browser_metrics_callback);
                 native!("__browserConsole", flow::browser_console_callback);
                 native!("__browserSocket", flow::browser_socket_callback);
+                native!("__browserFrame", flow::browser_frame_callback);
             }
             let context = v8::Context::new(
                 scope,

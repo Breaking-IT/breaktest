@@ -72,7 +72,9 @@
             if (ps.sockets) ps.sockets.clear();
             if (ps.streams) { ps.streams.clear(); ps.early.clear(); }
             if (ps.metrics) { ps.metrics.current = undefined; ps.metrics.loads.clear(); }
+            if (ps.film) { ps.film.pending = undefined; ps.film.image = ""; }
         }
+        s.filmed = 0;
     };
     const background = what => new TypeError(`${what} is not available in vu.background: drive the browser from the flow, a vu.parallel branch, setup or teardown`);
     // Playwright's text as results and diagnostics carry it: without ANSI colour codes.
@@ -241,7 +243,7 @@
     const metrics = globalThis.__btPageMetrics;
     delete globalThis.__btPageMetrics;
     // `__browserCapture()` flags.
-    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024;
+    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024, FILMSTRIP = 2048;
     // The page metrics, one flag each from METRICS on, in this order.
     const METRIC_NAMES = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
     const LIFECYCLE_METRICS = ["FCP", "DOMContentLoaded", "Load"];
@@ -608,6 +610,7 @@
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
+        if (flags & FILMSTRIP) await filmstrip(s, ps);
         page.once("close", () => {
             s.captures.delete(ps);
             // Its sockets close with it.
@@ -616,7 +619,87 @@
             if (ps.streams) { ps.streams.clear(); ps.early.clear(); }
             capture.clear(ps.page);
             if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
+            if (ps.film) filmEnds(s, ps);
         });
+    };
+
+    // ---- the filmstrip, in a validation with `--filmstrip` ----
+    // What each page shows as the flow runs, as `filmstripFrame` validation events of what is
+    // open when the page shows it (`__browserFrame`). Chromium's screencast on the page's own
+    // DevTools session (`Page.startScreencast`) sends a JPEG each time the page presents a new
+    // frame, and nothing while it shows the same; it waits for each to be acknowledged, which
+    // is done at once. Each frame carries when it was presented, on the browser's wall clock,
+    // which its requests' times are on too. The screencast follows the page across its
+    // navigations, also to another site's process. Frames are scaled to fit FILM_SIZE pixels;
+    // at most one is shown per FILM_INTERVAL ms: the first that comes, then the last of those
+    // that came meanwhile, so what a page settles on is always shown. A frame like the one
+    // shown before is left out. A user shows at most FILM_FRAMES, then one `dropped` marker.
+    const FILM_SIZE = 480, FILM_QUALITY = 60, FILM_INTERVAL = 100, FILM_FRAMES = 600;
+    const filmstrip = async (s, ps) => {
+        const film = ps.film = {pending: undefined, timer: undefined, image: ""};
+        ps.cdp.on("Page.screencastFrame", e => {
+            ps.cdp.send("Page.screencastFrameAck", {sessionId: e.sessionId}).catch(() => {});
+            try { filmFrame(s, ps, film, e); } catch (error) { log.error("browser: Page.screencastFrame: " + (error && error.stack || error)); }
+        });
+        await ps.cdp.send("Page.startScreencast", {format: "jpeg", quality: FILM_QUALITY, maxWidth: FILM_SIZE, maxHeight: FILM_SIZE});
+    };
+    const filmFrame = (s, ps, film, e) => {
+        // What the page shows while it is reset for a new user is no one's.
+        if (s.resetting || !e.data || (s.filmed || 0) > FILM_FRAMES) return;
+        const m = e.metadata || {};
+        const frame = {image: e.data, width: m.deviceWidth, height: m.deviceHeight,
+            epochMs: m.timestamp > 0 ? m.timestamp * 1000 : Date.now()};
+        if (film.timer !== undefined && s.timers.has(film.timer)) { film.pending = frame; return; }
+        // The flow scope the wait was in closed, and its timers with it: the frame held back
+        // still shows, at its own time.
+        if (film.pending) showFrame(s, ps, film, film.pending);
+        film.pending = undefined;
+        showFrame(s, ps, film, frame);
+        filmWait(s, ps, film);
+    };
+    const filmWait = (s, ps, film) => {
+        film.timer = undefined;
+        try {
+            film.timer = timers.setTimeout(() => {
+                film.timer = undefined;
+                const frame = film.pending;
+                film.pending = undefined;
+                if (!frame || s.resetting) return;
+                showFrame(s, ps, film, frame);
+                filmWait(s, ps, film);
+            }, FILM_INTERVAL);
+        } catch (_) { /* Outside a flow scope: the next frame shows at once. */ }
+    };
+    const showFrame = (s, ps, film, frame) => {
+        if (frame.image === film.image) return;
+        const n = s.filmed = (s.filmed || 0) + 1;
+        if (n > FILM_FRAMES) frame = {dropped: true, epochMs: frame.epochMs};
+        else film.image = frame.image;
+        const owned = owner(s);
+        try { __browserFrame(owned ? owned.tx : -1, JSON.stringify({page: ps.page.prefix.slice(0, -1), ...frame})); }
+        catch (e) { log.warn("browser: a filmstrip frame is not shown: " + firstLine(e)); }
+    };
+    // The flow's end waits FILM_SETTLE ms for the frames its last step made the pages present:
+    // they are still on their way, and one that comes after the scope closed is never seen.
+    // Then the frames held back show.
+    const FILM_SETTLE = 250;
+    const settleFilm = s => new Promise(resolve => {
+        const done = () => { for (const ps of s.captures) if (ps.film) filmEnds(s, ps); resolve(); };
+        try { timers.setTimeout(done, FILM_SETTLE); } catch (_) { done(); }
+    });
+    // The iteration ends: the frames held back show, as the scope's timers go with it.
+    const finishFilm = vu => {
+        const s = sessions.get(vu);
+        if (!s) return;
+        for (const ps of s.captures) if (ps.film) filmEnds(s, ps);
+    };
+    // A page that closes shows the frame it held back.
+    const filmEnds = (s, ps) => {
+        const film = ps.film;
+        if (film.timer !== undefined) timers.clearTimeout(film.timer);
+        film.timer = undefined;
+        if (film.pending && !s.resetting) showFrame(s, ps, film, film.pending);
+        film.pending = undefined;
     };
 
     // ---- identity: a headless browser reports the regular Chrome it is ----
@@ -1063,6 +1146,7 @@
         const wait = async () => {
             if (s.metricPages.size && pendingMetrics(s)) await settleMetrics(s, METRICS_WAIT, true);
             if (s.fetching.size) { await Promise.allSettled([...s.fetching]); flush(s); }
+            if ([...s.captures].some(ps => ps.film)) await settleFilm(s);
         };
         return run.then(async value => { await wait(); return value; }, async error => { await wait(); throw error; });
     };
@@ -1383,7 +1467,7 @@
         frameOpen: open,
         frameClose: close,
         settle,
-        finish: finishMetrics,
+        finish(vu) { finishMetrics(vu); finishFilm(vu); },
         // The user ended: its session for the next new user when it can be reset to a new
         // user's state, else undefined (the engine then closes its connection).
         release(vu) {

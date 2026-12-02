@@ -800,11 +800,11 @@ test('only well-formed messages and commands are taken from the wire', () => {
 
 test('validation continues on error and runs without think time and headless unless chosen otherwise', () => {
   const store = memory();
-  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '' });
+  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '', filmstrip: false });
   storeOptions(store, { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
   assert.equal(store.getItem('bt-validate-headed'), 'on');
-  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
+  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '', filmstrip: false });
   storeOptions(store, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
   assert.equal(readOptions(store).headed, false);
   assert.equal(emptyValidation().options.headed, false, 'a new window is headless');
@@ -936,7 +936,7 @@ test('a validation without a browser flow runs without the browser options, whic
   const chosen = { onError: 'stop' as const, thinkTime: true, headed: true, viewport: '1280x720' };
   assert.deepEqual(runOptions(chosen, true), chosen, 'a browser flow gets them as chosen');
   const plain = runOptions(chosen, false);
-  assert.deepEqual(plain, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
+  assert.deepEqual(plain, { onError: 'stop', thinkTime: true, headed: false, viewport: '', filmstrip: false });
   assert.equal(viewportArgument(plain), null, 'no --viewport');
   assert.deepEqual(chosen, { onError: 'stop', thinkTime: true, headed: true, viewport: '1280x720' }, 'the choice itself is kept');
   // The view learns whether its target drives a browser from the main window, as other fields.

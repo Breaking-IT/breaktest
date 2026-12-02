@@ -675,6 +675,7 @@ fn start(
     description: Option<String>,
     headed: Option<bool>,
     viewport: Option<String>,
+    filmstrip: Option<bool>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -737,6 +738,9 @@ fn start(
     // The validation toolbar's resolution: for this run only, never a load run's.
     if validate && let Some(size) = viewport.filter(|size| !size.is_empty()) {
         command.arg(format!("--viewport={size}"));
+    }
+    if validate && filmstrip == Some(true) {
+        command.arg("--filmstrip");
     }
     let mut child = command
         .stdin(Stdio::piped())

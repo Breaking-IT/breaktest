@@ -410,6 +410,16 @@ impl<'p> User<'p> {
                             .flatten();
                         self.show_browser_socket(&record, tx.as_deref().or(outer));
                     }
+                    Op::BrowserFrame { index, record } => {
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        self.show_browser_frame(&record, tx.as_deref().or(outer));
+                    }
                     Op::Inputs { index, event } => {
                         if event.get("source").is_some_and(|s| s == "secret")
                             && let Some(name) = event.get("name").and_then(|n| n.as_str())
@@ -1086,8 +1096,8 @@ impl<'p> User<'p> {
         outcome
     }
     /// Finalises the page metrics of a browser flow's iteration (`__flowBrowserFinish`) and
-    /// hands each batch the glue records then to `record`; the other operations it may queue
-    /// are of a scope that is over.
+    /// hands each batch the glue records then to `record`, and shows the filmstrip frames it
+    /// held back; the other operations it may queue are of a scope that is over.
     fn finish_browser(
         &self,
         engine: &Rc<RefCell<crate::script::Engine>>,
@@ -1106,8 +1116,12 @@ impl<'p> User<'p> {
             .borrow_mut()
             .flow_browser_finish(&vu, &self.script_call(), ops);
         for op in std::mem::take(&mut *ops.ops.borrow_mut()) {
-            if let Op::BrowserMetrics { records } = op {
-                record(self, &records);
+            match op {
+                Op::BrowserMetrics { records } => record(self, &records),
+                // A filmstrip frame held back until the iteration's end: of no transaction, on
+                // the time axis all the same.
+                Op::BrowserFrame { record, .. } => self.show_browser_frame(&record, None),
+                _ => {}
             }
         }
     }
@@ -1180,6 +1194,17 @@ impl<'p> User<'p> {
             }
         }
         self.show_flow_event(&kind, event, at, tx);
+    }
+
+    /// Shows a validation's filmstrip frame (`script/browser.js`) as a `filmstripFrame` event:
+    /// `{ page, image, width, height, … }` or `{ page, dropped: true, … }`, with `startMs` on the
+    /// clock of the samples' (the browser's wall clock, when the frame was presented).
+    fn show_browser_frame(&self, record: &str, tx: Option<&Tx>) {
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
+            return;
+        };
+        let at = browser_instant(event.remove("epochMs").and_then(|v| v.as_f64()));
+        self.show_flow_event("filmstripFrame", event, at, tx);
     }
 
     /// Shows a validation event of the flow, `inputs` (its input data) or `pause` (a sleep):

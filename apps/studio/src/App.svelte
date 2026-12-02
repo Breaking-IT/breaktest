@@ -1909,7 +1909,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {

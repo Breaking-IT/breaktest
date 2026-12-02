@@ -151,7 +151,11 @@ export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:numb
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
    * Chromium said about it (a CORS refusal's explanation), in the transaction open then. */
-  | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent;
+  | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent | FilmstripEvent;
+/** A frame a page of a browser flow presented, in a validation with `--filmstrip`: a JPEG in
+ * base64 (`image`), scaled to fit 480 pixels, at `startMs` on the samples' clock; or, past the
+ * flow's limit, a `dropped` marker. `page`: `p1`, `p2`, … as the request ids name them. */
+export type FilmstripEvent = { type: "filmstripFrame"; page?: string; image?: string; width?: number; height?: number; dropped?: boolean; startMs: number; transactionId?: string; flowId?: string; flowName?: string };
 /** The events a validation keeps for "Save as HTTP flow" and shows nowhere. */
 export type ConverterEvent = InputsEvent | PauseEvent | WebSocketEvent;
 /** A frame a page's WebSocket sent or received, or its close, or an event a page's event stream
@@ -359,8 +363,9 @@ export interface Backend {
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
   /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
-   *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one. */
-  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null): Promise<void>;
+   *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one.
+   *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`). */
+  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null, filmstrip?: boolean): Promise<void>;
   /** Pauses the running validation at its next step, or resumes it. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
@@ -509,7 +514,7 @@ async function tauriBackend(): Promise<Transport> {
     },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null }),
+    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
     resultLibrary: () => invoke("result_library"),
@@ -808,11 +813,11 @@ function previewBackend(): Transport {
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { files.set(path, text); },
-    start: async (_path, _test, validate, _onError, _thinkTime = false) => {
+    start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);
       stopStream?.();
       if (validate && STREAM > 0) {
-        const stream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, browser: BROWSER_STREAM, bigMb: BIG_MB });
+        const stream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, browser: BROWSER_STREAM, bigMb: BIG_MB, filmstrip });
         stopStream = stream.stop; pauseStream = stream.pause;
         return;
       }

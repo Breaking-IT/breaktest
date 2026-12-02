@@ -5,13 +5,31 @@
 // types, a 304 revalidation, requests that finish after their transaction, page-load marks, page
 // metrics (FCP, LCP, DOMContentLoaded, Load, CLS of each page load, the INP of a click without
 // a navigation), a screenshot of each transaction, requests blocked and ignored by the browser
-// settings (counted on their transaction, no rows) and a failed one.
+// settings (counted on their transaction, no rows) and a failed one. With `filmstrip` (the
+// validation's Filmstrip option) the pages' frames as the engine sends them with `--filmstrip`.
 // `&big=<MB>` the first flow starts with responses of about that size: JSON on one line, a
 // script on one line, and a binary file as the engine hands it over (decoded as text).
 
 import type { EngineEvent, Sample, Screenshot } from "./backend.ts";
 
-export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime: boolean; browser?: boolean; bigMb?: number };
+export type StreamOptions = { requests: number; stopOnError: boolean; thinkTime: boolean; browser?: boolean; bigMb?: number; filmstrip?: boolean };
+
+/** What a page of the shop shows as it loads, step by step (0 blank … 4 complete, 5 with an item
+ * in the cart, 6 the gallery): drawn on a canvas where there is one, else the same small JPEG. */
+function shopFrame(step: number): { image: string; width: number; height: number } {
+  const width = 480, height = 270;
+  const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  const g = canvas?.getContext("2d");
+  if (!canvas || !g) return { image: PAGE_JPEG, width: 160, height: 90 };
+  canvas.width = width; canvas.height = height;
+  g.fillStyle = "#fff"; g.fillRect(0, 0, width, height);
+  if (step >= 1) { g.fillStyle = "#1e293b"; g.fillRect(0, 0, width, 34); g.fillStyle = "#fff"; g.font = "bold 15px sans-serif"; g.fillText("Shop", 14, 22); }
+  if (step >= 2) { g.fillStyle = "#0f172a"; g.font = "bold 22px sans-serif"; g.fillText(step >= 6 ? "Gallery" : "Products", 14, 70); g.fillStyle = "#64748b"; g.font = "13px sans-serif"; g.fillText("Autumn sale until 30 November", 14, 92); }
+  if (step >= 3 && step < 6) { const hero = g.createLinearGradient(14, 104, 466, 190); hero.addColorStop(0, "#f59e0b"); hero.addColorStop(1, "#ec4899"); g.fillStyle = hero; g.fillRect(14, 104, 452, 86); }
+  if (step >= 4) for (let i = 0; i < (step >= 6 ? 8 : 4); i++) { g.fillStyle = ["#38bdf8", "#34d399", "#a78bfa", "#f472b6"][i % 4]; g.fillRect(14 + (i % 4) * 116, step >= 6 ? 104 + Math.floor(i / 4) * 80 : 200, 104, step >= 6 ? 72 : 56); }
+  if (step === 5) { g.fillStyle = "#ef4444"; g.beginPath(); g.arc(452, 17, 10, 0, Math.PI * 2); g.fill(); g.fillStyle = "#fff"; g.font = "bold 12px sans-serif"; g.fillText("1", 448, 21); }
+  return { image: canvas.toDataURL("image/jpeg", 0.6).split(",")[1], width, height };
+}
 
 /** The events of a validation of about `requests` requests, in order. Every seventh
  * transaction has a failing request; with `stopOnError` the first failure ends that flow. */
@@ -150,12 +168,17 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
   const frame = (tx: { id: string }, requestId: string, direction: "sent" | "received", data: string, at: number, opcode = 1, extra: Record<string, unknown> = {}): EngineEvent =>
     ({ type: "webSocketFrame", requestId, direction, opcode, data, size: opcode === 2 ? Math.floor(data.length * 3 / 4) : new TextEncoder().encode(data).length, startMs: at, transactionId: tx.id, flowId, flowName, ...extra });
   const closed = (tx: { id: string }, requestId: string, at: number): EngineEvent => ({ type: "webSocketClosed", requestId, startMs: at, transactionId: tx.id, flowId, flowName });
+  // A frame the page presented, with --filmstrip.
+  const film = (tx: { id: string }, step: number, at: number): EngineEvent[] =>
+    options.filmstrip ? [{ type: "filmstripFrame", page: "p1", ...shopFrame(step), startMs: at, transactionId: tx.id, flowId, flowName }] : [];
 
   // A page load, with what it embeds, and two images that are still loading as it ends.
   const shop = { id: "b-shop", name: "Open shop", start: clock };
   const s = shop.start;
   events.push(
+    ...film(shop, 0, s - 12),
     request(shop, "GET", "/", "document", s, 48),
+    ...film(shop, 1, s + 55),
     request(shop, "GET", "/assets/shop.css", "stylesheet", s + 50, 14),
     request(shop, "GET", "/assets/app.js?v=8f3e1c", "script", s + 51, 31),
     request(shop, "GET", "fonts.example.net/inter/inter-var-latin-ext-wght-normal.woff2", "font", s + 66, 22),
@@ -165,6 +188,7 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     say(shop, "info", "console", "app 8f3e1c started", s + 85, `${origin}/assets/app.js?v=8f3e1c`, 12),
     metric(shop, "DOMContentLoaded", 84, s),
     metric(shop, "FCP", 62, s),
+    ...film(shop, 2, s + 62),
     request(shop, "GET", "/api/cart", "xhr", s + 86, 19),
     // Two event streams, an EventSource's and a fetch's: each record ends at its response,
     // and the events that come after are kept for "Save as HTTP flow".
@@ -184,6 +208,8 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     sse(shop, "p1:prices", "price", "1", '{"sku":"tee-42","eur":19.5}', s + 102),
     sse(shop, "p1:assistant", "message", "", '{"delta":"Hello"}', s + 104),
     metric(shop, "LCP", 96, s, { url: `${origin}/img/hero.jpg`, element: "img.hero" }),
+    ...film(shop, 3, s + 96),
+    ...film(shop, 4, s + 124),
     mark(shop, "load", s + 131),
     metric(shop, "Load", 131, s),
     // Its analytics beacon is ignored and two ad requests are blocked: counts, not rows.
@@ -201,6 +227,7 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
   const api = "https://api.example.net/v1/recommendations";
   events.push(
     request(cart, "POST", "/api/cart", "fetch", clock + 20, 26),
+    ...film(cart, 5, clock + 47),
     request(cart, "OPTIONS", "api.example.net/v1/recommendations", "preflight", clock + 21, 12, { status: 204, responseBody: null }),
     request(cart, "GET", "api.example.net/v1/recommendations", "fetch", clock + 34, 15, {
       ok: false, status: 403, responseBody: null, responseBodyUnavailable: "the browser refused this response (see the error) and keeps no body of it",
@@ -218,7 +245,7 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
   const gallery = { id: "b-gallery", name: "Product gallery", start: clock };
   const many = Math.max(1, options.requests);
   // The shop's page load ends as the gallery's commits: its CLS is final.
-  events.push(request(gallery, "GET", "/gallery?page=1&sort=popular", "document", clock, 40), metric(shop, "CLS", 0.042, s), metric(gallery, "FCP", 58, clock));
+  events.push(request(gallery, "GET", "/gallery?page=1&sort=popular", "document", clock, 40), metric(shop, "CLS", 0.042, s), metric(gallery, "FCP", 58, clock), ...film(gallery, 2, clock + 58), ...film(gallery, 6, clock + 90));
   for (let i = 0; i < many; i++) {
     const at = clock + 45 + i * 1.5;
     events.push(request(gallery, "GET", `${i % 5 === 4 ? "cdn.example.net" : ""}/img/products/${1000 + i}/thumbnail-400x400.jpg`, "image", at, 8 + (i * 7) % 30, i === 17 ? { status: 404 } : {}));

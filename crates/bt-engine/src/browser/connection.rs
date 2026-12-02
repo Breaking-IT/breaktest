@@ -198,6 +198,9 @@ pub const METRICS: u16 = 16;
 /// `__browserCapture()`: the flow has `block` or `ignore` patterns; with `capture: false` the
 /// only flag.
 pub const FILTER: u16 = 1024;
+/// `__browserCapture()`: a validation that shows every exchange ([`INSPECT`]) with
+/// `--filmstrip` captures its pages' frames.
+pub const FILMSTRIP: u16 = 2048;
 /// JPEG quality of the screenshot of each transaction in a validation run.
 const SHOW_QUALITY: u8 = 70;
 /// WebP quality of the screenshot of a failed transaction in a run, unless the settings say
@@ -376,7 +379,8 @@ impl Session {
     }
 
     /// What the glue records of the browser's requests: [`CAPTURE`], [`INSPECT`] and
-    /// [`ERROR_DETAILS`] flags, a flag per page metric from [`METRICS`] on, and [`FILTER`]; with
+    /// [`ERROR_DETAILS`] flags, a flag per page metric from [`METRICS`] on, [`FILTER`] and
+    /// [`FILMSTRIP`]; with
     /// `capture: false`, whose pages have no DevTools session to measure them with, only
     /// [`FILTER`] when there are `block` patterns.
     pub fn capture_flags(&self) -> u16 {
@@ -404,7 +408,15 @@ impl Session {
             .enumerate()
             .filter(|(_, name)| selected.contains(name))
             .fold(0, |flags, (bit, _)| flags | METRICS << bit);
-        u16::from(CAPTURE | (self.details.get() & (INSPECT | ERROR_DETAILS))) | metrics | filter
+        let filmstrip = if self.config.filmstrip && self.details.get() & INSPECT != 0 {
+            FILMSTRIP
+        } else {
+            0
+        };
+        u16::from(CAPTURE | (self.details.get() & (INSPECT | ERROR_DETAILS)))
+            | metrics
+            | filter
+            | filmstrip
     }
 
     /// What the user's context starts with, as JSON.
