@@ -588,6 +588,33 @@ fn initial_path() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// File › Open Project…: a project folder or a packed project (`.btz`). macOS's open panel
+/// picks either; the Windows and Linux pickers take folders or files, not both, so there the
+/// project's configuration (which opens its folder) or a pack is picked.
+#[tauri::command]
+async fn pick_project(
+    window: tauri::WebviewWindow,
+    default_path: Option<String>,
+) -> Option<String> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Open Project");
+    if let Some(path) = default_path.filter(|path| !path.is_empty()) {
+        dialog = dialog.set_directory(path);
+    }
+    #[cfg(target_os = "macos")]
+    let picked = dialog
+        .add_filter("Projects and packs", &["btz"])
+        .pick_file_or_folder()
+        .await;
+    #[cfg(not(target_os = "macos"))]
+    let picked = dialog
+        .add_filter("Projects and packs", &["config.ts", "config.js", "btz"])
+        .pick_file()
+        .await;
+    picked.map(|file| file.path().to_string_lossy().into_owned())
+}
+
 /// On an explicit desktop restart, transfer editor buffers from the still-running window.
 #[tauri::command]
 fn initial_editor() -> Result<Option<serde_json::Value>, String> {
@@ -1099,6 +1126,7 @@ fn main() {
             project_files::rename_project_entry,
             save_plan,
             initial_path,
+            pick_project,
             initial_editor,
             start,
             stop,

@@ -632,6 +632,7 @@ dependencies = [
  "bt-test-support",
  "chrono",
  "libc",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",

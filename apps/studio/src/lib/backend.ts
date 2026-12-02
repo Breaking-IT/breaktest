@@ -333,6 +333,8 @@ export interface Backend {
   browserInstallCancel?(): Promise<void>;
   initialPath(): Promise<string | null>;
   pickPlan(defaultPath?:string): Promise<string | null>;
+  /** A project folder or a packed project (`.btz`) to open. */
+  pickProject(defaultPath?:string): Promise<string | null>;
   /** A project folder (one with a breaktest.config.ts). */
   pickFolder(defaultPath?:string, title?:string): Promise<string | null>;
   createProject(parent: string, name: string): Promise<string>;
@@ -408,6 +410,7 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ defaultPath, multiple: false, filters: [{ name: "Projects and packs", extensions: ["ts", "js", "jmx", "btz"] }, { name: "Packed projects", extensions: ["btz"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickProject: (defaultPath) => invoke("pick_project", { defaultPath: defaultPath ?? null }),
     pickFolder: async (defaultPath, title) => {
       const picked = await dialog.open({ defaultPath, title, multiple: false, directory: true });
       return typeof picked === "string" ? picked : null;
@@ -711,6 +714,7 @@ function previewBackend(): Transport {
     chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),
     initialPath: async () => PREVIEW_CONFIG,
     pickPlan: async () => PREVIEW_CONFIG,
+    pickProject: async () => PREVIEW,
     pickFolder: async () => PREVIEW,
     createProject: async (parent, name) => {
       const folder = `${parent}/${name}`;
