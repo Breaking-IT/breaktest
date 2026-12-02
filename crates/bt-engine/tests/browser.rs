@@ -1247,6 +1247,41 @@ fn a_browser_request_belongs_to_the_transaction_open_when_it_started() {
     .map(|(a, b)| (a.to_string(), b.to_string()))
     .collect();
     assert_eq!(owners, expected, "{rows:#?}");
+    // A transaction's bytes: its own requests' and its nested transactions', each once.
+    let bytes: Vec<(String, String, u64, u64)> = std::fs::read_to_string(dir.join("results-0.csv"))
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let f: Vec<&str> = line.split(',').collect();
+            (
+                f[1].into(),
+                f[2].into(),
+                f[9].parse().unwrap(),
+                f[10].parse().unwrap(),
+            )
+        })
+        .collect();
+    let of = |kind: &str, name: &str| {
+        let row = bytes.iter().find(|r| r.0 == kind && r.1 == name).unwrap();
+        (row.2, row.3)
+    };
+    let request = of("request", "GET /inner");
+    assert!(request.0 > 0 && request.1 == 80, "{bytes:#?}");
+    let sum = |a: (u64, u64), b: (u64, u64)| (a.0 + b.0, a.1 + b.1);
+    assert_eq!(of("transaction", "inner"), request);
+    assert_eq!(
+        of("transaction", "outer"),
+        sum(request, of("request", "GET /outer"))
+    );
+    for (tx, path) in [("single", "/single"), ("block", "/common")] {
+        assert_eq!(of("transaction", tx), of("request", &format!("GET {path}")));
+    }
+    assert_eq!(of("transaction", "left"), (0, 0));
+    // A request that finished after its transaction ended keeps its name and adds to it
+    // neither time nor bytes: the transaction's row was written when it ended.
+    assert!(of("request", "GET /late").1 > 0);
+    assert_eq!(of("transaction", "late"), (0, 0));
     // Request samples count in the summary as protocol requests do.
     assert_eq!(count(&summary, "GET /single"), 1);
     assert_eq!(server.methods("newCDPSession").len(), 1);
