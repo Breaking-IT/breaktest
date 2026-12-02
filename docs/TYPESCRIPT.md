@@ -1558,8 +1558,8 @@ threshold on one names it whole (`Log in › LCP`).
 
 `browser.metrics` chooses them: a list of names (`["FCP", "LCP", "CLS"]`), `true` for the default
 set, `false` or `[]` for none. Unknown names are rejected by `bt check`, with the valid ones. A
-flow's override replaces the profile's list whole. The default set is `FCP`, `LCP`, `CLS`,
-`DOMContentLoaded` and `Load`; `INP` is opt-in, as the only one that runs a script in the page
+flow's override replaces the profile's list whole. The default set is `LCP` and `Load`; the
+others are opt-in, `INP` above all, as the only one that runs a script in the page
 (in an isolated world the page's own scripts cannot see) and turns on the DevTools `Runtime`
 domain. Only what the selected metrics need is switched on: FCP, DOMContentLoaded and Load come
 from the same lifecycle events (one costs the same as all three), LCP and CLS each from their
@@ -1590,7 +1590,7 @@ profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 | `timeout` | default limit of page actions such as `click` and `fill` (Playwright's 30 s) |
 | `navigationTimeout` | default limit of `goto`, `reload` and similar (`timeout` when unset) |
 | `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
-| `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (all but `INP`) or `false` (see [Page metrics](#page-metrics)) |
+| `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (`LCP` and `Load`) or `false` (see [Page metrics](#page-metrics)) |
 | `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"webp"` (default, lossy at quality 80), `"jpeg"` or `"png"`, `quality` (1 to 100) is for `"webp"` and `"jpeg"` only (`"webp"` at 100 is lossless: about three times the size of 80 and slow to take) |
 | `block` | patterns of requests the browser does not send (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `ignore` | patterns of requests sent but not recorded (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |

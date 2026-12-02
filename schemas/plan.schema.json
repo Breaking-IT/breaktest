@@ -838,7 +838,7 @@
           ]
         },
         "metrics": {
-          "description": "Page metrics to record as custom samples under their transaction: a list of `FCP`,\n`LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but\n`INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's\noverride replaces the list whole.",
+          "description": "Page metrics to record as custom samples under their transaction: a list of `FCP`,\n`LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (`LCP`\nand `Load`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's\noverride replaces the list whole.",
           "anyOf": [
             {
               "$ref": "#/$defs/BrowserMetrics"

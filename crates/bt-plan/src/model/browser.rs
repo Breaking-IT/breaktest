@@ -21,8 +21,8 @@ pub struct BrowserSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<bool>,
     /// Page metrics to record as custom samples under their transaction: a list of `FCP`,
-    /// `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but
-    /// `INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's
+    /// `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (`LCP`
+    /// and `Load`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's
     /// override replaces the list whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<BrowserMetrics>,
@@ -276,10 +276,10 @@ pub enum NewUserContext {
 
 /// The page metrics a browser flow can record, in the order results list them.
 pub const PAGE_METRICS: [&str; 6] = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
-/// What `metrics: true` (and no setting) records: all but INP, the only one that runs a script
-/// in the page and turns on the DevTools `Runtime` domain (measured: about 0.2 ms of bt's CPU
-/// per page load on its own).
-pub const DEFAULT_PAGE_METRICS: [&str; 5] = ["FCP", "LCP", "CLS", "DOMContentLoaded", "Load"];
+/// What `metrics: true` (and no setting) records: LCP and Load, the two most runs report on.
+/// INP is never in it: it is the only one that runs a script in the page and turns on the
+/// DevTools `Runtime` domain (measured: about 0.2 ms of bt's CPU per page load on its own).
+pub const DEFAULT_PAGE_METRICS: [&str; 2] = ["LCP", "Load"];
 
 /// Which page metrics to record: `true` (the default set), `false`, or a list of names.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
