@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,6 +28,22 @@ done
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 mkdir -p .cargo
 cp -n "$common/breaktest-cache/config.toml" "$config"
+"""
+
+
+# Cargo's rustc wrapper for every generated config. It starts the total disk budget check
+# (cargo_budget.py) in the background at most every ten minutes, so the check runs while
+# someone builds and never during a quiet benchmark run, then compiles through cargo-autoprune.
+WRAPPER = """#!/bin/sh
+# BreakTest rustc wrapper, written by tools/setup_worktree_cache.py.
+cache={cache}
+if [ "${{BREAKTEST_CARGO_BUDGET-}}" != off ] &&
+    [ -z "$(find "$cache/budget.stamp" -mmin -10 2>/dev/null)" ]; then
+    touch "$cache/budget.stamp"
+    nohup nice -n 10 {python} "$cache/cargo_budget.py" --common {common} enforce --auto \\
+        </dev/null >>"$cache/budget.log" 2>&1 &
+fi
+exec "$cache/bin/cargo-autoprune" "$@"
 """
 
 
@@ -61,10 +78,18 @@ def main():
         ["cargo", "install", "--locked", "--version", "=0.1.2", "--root", cache, "cargo-autoprune"],
         check=True,
     )
+    budget = Path(__file__).with_name("cargo_budget.py")
+    replace(cache / "cargo_budget.py", budget.read_text())
+    wrapper = cache / "bin/breaktest-rustc-wrapper"
+    wrapper.parent.mkdir(exist_ok=True)
+    replace(wrapper, WRAPPER.format(
+        cache=shlex.quote(str(cache)), common=shlex.quote(str(common)), python=shlex.quote(sys.executable),
+    ))
+    wrapper.chmod(0o755)
     config = cache / "config.toml"
     body = (
         "[build]\n"
-        f"rustc-wrapper = {json.dumps(str(cache / 'bin/cargo-autoprune'), ensure_ascii=False)}\n"
+        f"rustc-wrapper = {json.dumps(str(wrapper), ensure_ascii=False)}\n"
         "incremental = false\n\n"
         "[env]\n"
         f"CARGO_AUTOPRUNE_WRAPPER = {json.dumps(sccache, ensure_ascii=False)}\n"
@@ -107,11 +132,16 @@ def main():
     # Keep the old template available until all legacy copies have migrated, so a retry
     # can still identify them if an update fails partway through the loop.
     replace(config, settings)
-    for root in roots:
-        subprocess.run([hook, "", "", "1"], cwd=root, check=True)
-        local = root / ".cargo/config.toml"
-        if not local.is_file() or local.read_bytes() != settings.encode():
-            print(f"Kept existing Cargo configuration in {root}")
+    # Claude desktop and Codex create worktrees with hooks disabled, so add the config the
+    # hook would have added, unless the worktree has or inherits a config of its own.
+    sys.path.insert(0, str(budget.parent))
+    import cargo_budget
+
+    trees = cargo_budget.worktrees(common)
+    cargo_budget.heal(common, trees, True, sys.stdout)
+    for tree in trees:
+        if not tree.config.startswith("generated") and not tree.config.startswith("inherits generated"):
+            print(f"Kept existing Cargo configuration in {tree.root} ({tree.config})")
     print(f"Worktree cache configured for {common}")
 
 
