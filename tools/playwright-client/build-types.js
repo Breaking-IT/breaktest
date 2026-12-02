@@ -2,7 +2,7 @@
 // Builds packages/breaktest/playwright.d.ts, the Playwright types of bt's browser flows, from
 // playwright-core's own declarations at the pinned release:
 //
-//   node tools/playwright-client/build-types.js <playwright-core 1.58.2 folder> [--docs=summary]
+//   node tools/playwright-client/build-types.js <playwright-core 1.65.1 folder> [--docs=summary]
 //
 // The folder is an installed playwright-core package (it has types/types.d.ts and
 // types/structs.d.ts). --docs picks what is kept of Playwright's documentation comments: `full`,
@@ -131,6 +131,8 @@ const DROPPED = new Set([
   'Android', 'AndroidDevice', 'AndroidInput', 'AndroidSocket', 'AndroidWebView', 'AndroidElementInfo',
   'AndroidSelector', 'AndroidKey',
   'FirefoxBrowser', 'WebKitBrowser',
+  // Zod schemas (from the `zod` package), which nothing kept refers to.
+  'ZodSchema', 'InferZodSchema',
 ]);
 /** Members left out, by interface (`*`: of every interface). */
 const DROPPED_MEMBERS = {
@@ -205,6 +207,8 @@ export type Document = typeof globalThis extends { Document: { prototype: infer 
 export type URL = typeof globalThis extends { URL: { prototype: infer T } } ? T : LooseURL;
 /** Query parameters: the global \`URLSearchParams\` when the project's library declares one. */
 export type URLSearchParams = typeof globalThis extends { URLSearchParams: { prototype: infer T } } ? T : LooseURL['searchParams'];
+/** An abort signal (the \`signal\` option): the global \`AbortSignal\` when the project's library declares one, otherwise a loose stand-in. */
+export type AbortSignal = typeof globalThis extends { AbortSignal: { prototype: infer T } } ? T : LooseAbortSignal;
 /** Element types by tag name. Empty here: a tag selector types its element as any HTML or SVG element. */
 export interface HTMLElementTagNameMap {}
 /** SVG element types by tag name. Empty here, as \`HTMLElementTagNameMap\`. */
@@ -214,6 +218,12 @@ interface LooseNode {
   readonly nodeName: string;
   readonly nodeType: number;
   textContent: string | null;
+  [key: string]: any;
+}
+/** What an abort signal has in every library; its other members are \`any\`. */
+interface LooseAbortSignal {
+  readonly aborted: boolean;
+  readonly reason: any;
   [key: string]: any;
 }
 /** The members of a WHATWG URL. */

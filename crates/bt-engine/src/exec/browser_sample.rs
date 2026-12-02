@@ -210,12 +210,15 @@ impl BrowserTxEnd {
     }
 }
 
-/// Width and height of a PNG or JPEG image, from its header.
+/// Width and height of a PNG, JPEG or WebP image, from its header.
 pub(super) fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
         let be32 = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
         return Some((be32(16)?, be32(20)?));
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return webp_size(bytes);
     }
     if !bytes.starts_with(&[0xff, 0xd8]) {
         return None;
@@ -231,6 +234,26 @@ pub(super) fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
         at += 2 + usize::from(be16(at + 2)?);
     }
     None
+}
+
+/// Width and height of a WebP image: its first chunk is a lossy frame (`VP8 `), a lossless one
+/// (`VP8L`) or the extended header (`VP8X`).
+fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let at = |from: usize, len: usize| bytes.get(from..from + len);
+    let le = |from: usize, len: usize| {
+        at(from, len).map(|b| b.iter().rev().fold(0u32, |n, &x| n << 8 | u32::from(x)))
+    };
+    match at(12, 4)? {
+        b"VP8 " if at(23, 3)? == [0x9d, 0x01, 0x2a] => {
+            Some((le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff))
+        }
+        b"VP8L" if *bytes.get(20)? == 0x2f => {
+            let bits = le(21, 4)?;
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        b"VP8X" => Some((le(24, 3)? + 1, le(27, 3)? + 1)),
+        _ => None,
+    }
 }
 
 fn millis(ms: f64) -> Duration {
@@ -528,7 +551,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_sizes_come_from_png_and_jpeg_headers() {
+    fn image_sizes_come_from_png_jpeg_and_webp_headers() {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend_from_slice(&1280u32.to_be_bytes());
         png.extend_from_slice(&720u32.to_be_bytes());
@@ -539,6 +562,26 @@ mod tests {
             0x11, 0,
         ];
         assert_eq!(image_size(&jpeg), Some((800, 600)));
+        // WebP: a lossy frame (width 1280, height 720), a lossless one and the extended header.
+        let riff = |chunk: &[u8], body: &[u8]| {
+            let mut v = b"RIFF\0\0\0\0WEBP".to_vec();
+            v.extend_from_slice(chunk);
+            v.extend_from_slice(&[0; 4]);
+            v.extend_from_slice(body);
+            v
+        };
+        let lossy = riff(
+            b"VP8 ",
+            &[0x50, 0x02, 0, 0x9d, 0x01, 0x2a, 0x00, 0x05, 0xd0, 0x02],
+        );
+        assert_eq!(image_size(&lossy), Some((1280, 720)));
+        let bits = 1279u32 | 719 << 14;
+        let mut body = vec![0x2f];
+        body.extend_from_slice(&bits.to_le_bytes());
+        assert_eq!(image_size(&riff(b"VP8L", &body)), Some((1280, 720)));
+        let extended = riff(b"VP8X", &[0, 0, 0, 0, 0xff, 0x04, 0, 0xcf, 0x02, 0]);
+        assert_eq!(image_size(&extended), Some((1280, 720)));
+        assert_eq!(image_size(&lossy[..20]), None);
         assert_eq!(image_size(b"GIF89a"), None);
         assert_eq!(image_size(&jpeg[..12]), None);
     }

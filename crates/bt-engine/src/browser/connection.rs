@@ -10,6 +10,10 @@
 //! A queue under its limit still takes one more message of any size, so one large upload or
 //! screenshot fits. A server that sends no frame for [`Heartbeat::timeout`] (it answers the
 //! pings sent every [`Heartbeat::interval`]) is taken as gone, and the session closes.
+//!
+//! A user that ends can hand its socket to the next new user ([`Session::hand_over`], with the
+//! glue's state of the connection, context and page); a [`Pool`] keeps it in between, its
+//! heartbeat going on, and [`Session::adopt`] gives it to the next user of the same settings.
 
 use bt_plan::model::BrowserSettings;
 use futures_util::{SinkExt, StreamExt};
@@ -107,6 +111,75 @@ pub struct Session {
     held: RefCell<Vec<String>>,
     held_since: Cell<Option<std::time::Instant>>,
     held_call: RefCell<Option<String>>,
+    /// The glue's state of a session the user took over and the glue has not taken yet
+    /// (`__browserAdopt()`): the previous user's Playwright connection, context and page.
+    glue: RefCell<Option<v8::Global<v8::Value>>>,
+}
+
+/// A user's browser session after the user ended, for the next new user: its socket, and the
+/// glue's state of the Playwright connection, context and page over it. Dropping it closes the
+/// socket; the browser server then closes the context.
+pub struct Idle {
+    link: Link,
+    glue: v8::Global<v8::Value>,
+    /// The settings the context was made with ([`Session::reuse_key`]).
+    key: String,
+}
+
+impl Idle {
+    fn open(&self) -> bool {
+        self.link.shared.closed.borrow().is_none()
+    }
+}
+
+/// The idle sessions of a worker's users, at most one per slot that can still start a user
+/// (a closed-model user slot, an open workload's arrivals and each arrival running, the setup
+/// or teardown sequence): a slot that ends takes the oldest idle session with it.
+#[derive(Default)]
+pub struct Pool {
+    idle: RefCell<Vec<Idle>>,
+    slots: Cell<usize>,
+}
+
+/// A slot of a [`Pool`], held for as long as it may start a user.
+pub struct Slot<'a>(&'a Pool);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.slots.set(self.0.slots.get().saturating_sub(1));
+        self.0.trim();
+    }
+}
+
+impl Pool {
+    pub fn slot(&self) -> Slot<'_> {
+        self.slots.set(self.slots.get() + 1);
+        Slot(self)
+    }
+
+    /// Keeps `idle` for the next new user; the oldest goes when there are more than slots.
+    pub fn put(&self, idle: Idle) {
+        self.idle.borrow_mut().push(idle);
+        self.trim();
+    }
+
+    /// The idle session most recently put whose context has these settings and whose socket
+    /// is still open. Closed ones go.
+    pub fn take(&self, key: &str) -> Option<Idle> {
+        let mut idle = self.idle.borrow_mut();
+        idle.retain(Idle::open);
+        let at = idle.iter().rposition(|i| i.key == key)?;
+        Some(idle.remove(at))
+    }
+
+    fn trim(&self) {
+        let excess = {
+            let mut idle = self.idle.borrow_mut();
+            let over = idle.len().saturating_sub(self.slots.get());
+            idle.drain(..over).collect::<Vec<_>>()
+        };
+        drop(excess);
+    }
 }
 
 /// `__browserCapture()`: the browser's requests are recorded (`capture` is not false).
@@ -127,6 +200,9 @@ pub const METRICS: u16 = 16;
 pub const FILTER: u16 = 1024;
 /// JPEG quality of the screenshot of each transaction in a validation run.
 const SHOW_QUALITY: u8 = 70;
+/// WebP quality of the screenshot of a failed transaction in a run, unless the settings say
+/// otherwise: text stays readable at about a tenth of the size of a PNG.
+const ERROR_QUALITY: u8 = 80;
 
 impl Session {
     pub fn new(config: Arc<super::Config>) -> Session {
@@ -145,7 +221,58 @@ impl Session {
             held: RefCell::new(Vec::new()),
             held_since: Cell::new(None),
             held_call: RefCell::new(None),
+            glue: RefCell::new(None),
         }
+    }
+
+    /// What a context made for the user's current flow is made with, as the glue sets it up:
+    /// its options and what is recorded of its pages. A session is handed only to a user whose
+    /// flow has the same. None when the flow's `newUserContext` is `new`.
+    pub fn reuse_key(&self) -> Option<String> {
+        if !self.settings.borrow().reuses_context() {
+            return None;
+        }
+        Some(format!(
+            "{}\n{}",
+            self.context_options(),
+            self.capture_flags()
+        ))
+    }
+
+    /// The user ended: its open socket and the glue's state of its connection, context and page
+    /// (`glue`, from the glue's `release`), for the next new user. With none given, the state
+    /// the user took over and never used. None when the socket is closed, there is no such
+    /// state, or the user's flow does not hand on its context.
+    pub(crate) fn hand_over(&self, glue: Option<v8::Global<v8::Value>>) -> Option<Idle> {
+        let key = self.reuse_key()?;
+        let glue = glue.or_else(|| self.glue.borrow_mut().take())?;
+        let link = self.link.borrow_mut().take()?;
+        if link.shared.closed.borrow().is_some() {
+            return None;
+        }
+        self.discard_held();
+        Some(Idle { link, glue, key })
+    }
+
+    /// Whether the user took over a session the glue has not taken yet.
+    pub(crate) fn unused_glue(&self) -> bool {
+        self.glue.borrow().is_some()
+    }
+
+    /// The user takes over a session a user before it ended with.
+    pub fn adopt(&self, idle: Idle) {
+        *self.link.borrow_mut() = Some(idle.link);
+        *self.glue.borrow_mut() = Some(idle.glue);
+    }
+
+    /// `__browserAdopt()`: the glue's state of the session the user took over, once.
+    pub(crate) fn take_glue(&self) -> Option<v8::Global<v8::Value>> {
+        self.glue.borrow_mut().take()
+    }
+
+    /// Whether the user has a socket, open or closed.
+    pub(crate) fn connected(&self) -> bool {
+        self.link.borrow().is_some()
     }
 
     /// The validation's pause switch the user's flows follow.
@@ -219,7 +346,8 @@ impl Session {
     /// `page.screenshot()` options in JSON; `failed`: its error is recorded. A validation run
     /// that shows every exchange takes a JPEG of each such transaction, which its event shows
     /// (`show`). A run takes one of a failed transaction only for a sink that stores error
-    /// details, and not with `screenshots.onError: false`.
+    /// details, and not with `screenshots.onError: false`; a WebP unless the settings choose
+    /// another format.
     pub fn screenshot(&self, failed: bool) -> Option<String> {
         use bt_plan::model::BrowserScreenshotType;
         let details = self.details.get();
@@ -234,11 +362,16 @@ impl Session {
             return None;
         }
         Some(match (shots.image_type, shots.quality) {
+            (Some(BrowserScreenshotType::Png), _) => r#"{"type":"png"}"#.into(),
             (Some(BrowserScreenshotType::Jpeg), Some(quality)) => {
                 format!(r#"{{"type":"jpeg","quality":{quality}}}"#)
             }
             (Some(BrowserScreenshotType::Jpeg), None) => r#"{"type":"jpeg"}"#.into(),
-            _ => r#"{"type":"png"}"#.into(),
+            // Playwright's own WebP default is lossless, which captures slowly and is large.
+            (Some(BrowserScreenshotType::Webp) | None, quality) => format!(
+                r#"{{"type":"webp","quality":{}}}"#,
+                quality.unwrap_or(ERROR_QUALITY)
+            ),
         })
     }
 

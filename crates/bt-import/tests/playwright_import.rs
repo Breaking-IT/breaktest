@@ -409,3 +409,74 @@ fn focused_tests_alone_run() {
         [false, true]
     );
 }
+
+/// Playwright 1.65's description-only `test.skip('why')`, `test.fixme('why')` and
+/// `test.fail('why')`: a description is no condition, and no test is declared. In a test,
+/// skip and fixme end the iteration; in a file or describe block, they skip every test there.
+#[test]
+fn a_description_alone_skips_and_is_no_condition() {
+    let dir = bt_test_support::TestDir::new("playwright-describe-skip");
+    std::fs::write(
+        dir.join("skips.spec.ts"),
+        "import { test } from '@playwright/test';\n\
+         test('plain', async ({ page }) => {\n\
+           test.skip('not ready');\n\
+           await page.goto('/a');\n\
+         });\n\
+         test('later', async ({ page }) => {\n\
+           test.fixme(`broken on staging`);\n\
+           test.fail('known bug');\n\
+           test.slow('big page');\n\
+           await page.goto('/b');\n\
+         });\n\
+         test('checked', async ({ page, browserName }) => {\n\
+           test.skip(browserName === 'webkit', 'not on webkit');\n\
+           await page.goto('/c');\n\
+         });\n\
+         test.describe('Parked', () => {\n\
+           test.skip('waiting for the new checkout');\n\
+           test('pay', async ({ page }) => { await page.goto('/pay'); });\n\
+         });\n",
+    )
+    .unwrap();
+    let project = playwright::convert_path(&dir.join("skips.spec.ts")).unwrap();
+    let flows = module(&project, "skips.spec.ts");
+    for line in [
+        "  vu.stop(\"iteration\");\n  await page.goto('/a');",
+        "  vu.stop(\"iteration\");\n  await page.goto('/b');",
+        "if (browserName === 'webkit') vu.stop(\"iteration\");",
+    ] {
+        assert!(flows.contains(line), "{line}\n{flows}");
+    }
+    for gone in ["test.fail", "test.slow", "test.skip('waiting", "TODO"] {
+        assert!(!flows.contains(gone), "{gone}\n{flows}");
+    }
+    let runs: Vec<(&str, bool)> = project
+        .flows
+        .iter()
+        .map(|f| (f.flow.name.as_str(), f.flow.run))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("plain", true),
+            ("later", true),
+            ("checked", true),
+            ("Parked › pay", false)
+        ]
+    );
+    let notes = project.notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("warning") && n.contains("test.fail() in a test")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("test.skip('…') skips every test of its scope")),
+        "{notes:?}"
+    );
+    check(&project);
+}

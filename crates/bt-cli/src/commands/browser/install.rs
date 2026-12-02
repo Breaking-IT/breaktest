@@ -8,8 +8,8 @@
 //! ```text
 //! ~/.bt/browser/                       the user's; BT_BROWSER_DIR, if set, instead of both
 //! <machine-wide folder>/               `--system`, for all users (see `system_root`)
-//!   playwright-1.58.2/package/         the pinned playwright-core, unless bt has one bundled
-//!   playwright-1.58.2/installed.json   what `bt browser install` installed, and with which Node
+//!   playwright-1.65.1/package/         the pinned playwright-core, unless bt has one bundled
+//!   playwright-1.65.1/installed.json   what `bt browser install` installed, and with which Node
 //!   ms-playwright/                     the browsers (PLAYWRIGHT_BROWSERS_PATH)
 //! ```
 //!
@@ -26,9 +26,9 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const HEADLESS_SHELL: &str = "chromium-headless-shell";
 pub(crate) const CHROMIUM: &str = "chromium";
 
-/// What each browser takes on disk once installed, in MB (Playwright 1.58 on macOS, about
+/// What each browser takes on disk once installed, in MB (Playwright 1.65 on macOS, about
 /// the same elsewhere): what `bt browser install` and Studio say before they download.
-pub(crate) const BROWSER_MB: [(&str, u32); 2] = [(HEADLESS_SHELL, 190), (CHROMIUM, 330)];
+pub(crate) const BROWSER_MB: [(&str, u32); 2] = [(HEADLESS_SHELL, 210), (CHROMIUM, 380)];
 
 pub(crate) fn browser_mb(name: &str) -> u32 {
     BROWSER_MB
@@ -846,7 +846,7 @@ mod tests {
         node
     }
 
-    /// A playwright-core folder of `version` whose browsers are of revision 1208.
+    /// A playwright-core folder of `version` whose browsers are of revision 1255.
     fn fake_package(dir: &Path, version: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
@@ -856,13 +856,13 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("browsers.json"),
-            r#"{"browsers":[{"name":"chromium","revision":"1208","browserVersion":"145.0"},{"name":"chromium-headless-shell","revision":"1208","browserVersion":"145.0"},{"name":"firefox","revision":"1"}]}"#,
+            r#"{"browsers":[{"name":"chromium","revision":"1255","browserVersion":"159.0"},{"name":"chromium-headless-shell","revision":"1255","browserVersion":"159.0"},{"name":"firefox","revision":"1"}]}"#,
         )
         .unwrap();
     }
 
     fn fake_browser(layout: &Layout, name: &str) {
-        let dir = layout.browser(name, "1208");
+        let dir = layout.browser(name, "1255");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("INSTALLATION_COMPLETE"), "").unwrap();
     }
@@ -1128,9 +1128,9 @@ mod tests {
         assert_eq!(state.browsers_path(true), Some(system_layout.browsers()));
         let chromium = state.browser(CHROMIUM).unwrap();
         assert_eq!(chromium.folder, Some(Folder::System));
-        assert_eq!(chromium.dir, system_layout.browser(CHROMIUM, "1208"));
+        assert_eq!(chromium.dir, system_layout.browser(CHROMIUM, "1255"));
         // Neither has full Chromium: headed is refused, naming both folders.
-        std::fs::remove_dir_all(system_layout.browser(CHROMIUM, "1208")).unwrap();
+        std::fs::remove_dir_all(system_layout.browser(CHROMIUM, "1255")).unwrap();
         let state = State::read(None, folders());
         assert_eq!(state.missing(false), None);
         let headed = state.missing(true).unwrap();
@@ -1202,7 +1202,7 @@ mod tests {
         let length = record.len() + 4;
         pax.extend_from_slice(format!("{length} {record}").as_bytes());
         let archive = tgz(&[
-            entry("package/package.json", b'0', br#"{"version":"1.58.2"}"#),
+            entry("package/package.json", b'0', br#"{"version":"1.65.1"}"#),
             entry("package/lib", b'5', b""),
             entry("PaxHeader", b'x', &pax),
             entry("ignored-name", b'0', b"long"),
@@ -1210,7 +1210,7 @@ mod tests {
         unpack(&archive, &dir.join("out")).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("out/package.json")).unwrap(),
-            r#"{"version":"1.58.2"}"#
+            r#"{"version":"1.65.1"}"#
         );
         assert_eq!(
             std::fs::read_to_string(dir.join("out").join(&long["package/".len()..])).unwrap(),
@@ -1290,7 +1290,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             layout.package().join("browsers.json"),
-            r#"{"browsers":[{"name":"chromium","revision":"1208"},{"name":"chromium-headless-shell","revision":"1208","browserVersion":"145.0"},{"name":"firefox","revision":"1"}]}"#,
+            r#"{"browsers":[{"name":"chromium","revision":"1255"},{"name":"chromium-headless-shell","revision":"1255","browserVersion":"159.0"},{"name":"firefox","revision":"1"}]}"#,
         )
         .unwrap();
         let state = read(&layout);
@@ -1300,7 +1300,7 @@ mod tests {
             shell.contains("headless shell") && shell.contains("bt browser install"),
             "{shell}"
         );
-        let marker = layout.browsers().join("chromium_headless_shell-1208");
+        let marker = layout.browsers().join("chromium_headless_shell-1255");
         std::fs::create_dir_all(&marker).unwrap();
         std::fs::write(marker.join("INSTALLATION_COMPLETE"), "").unwrap();
         let state = read(&layout);
@@ -1310,7 +1310,7 @@ mod tests {
             headed.contains("--headed needs full Chromium") && headed.contains("--headless-only"),
             "{headed}"
         );
-        let chromium = layout.browsers().join("chromium-1208");
+        let chromium = layout.browsers().join("chromium-1255");
         std::fs::create_dir_all(&chromium).unwrap();
         std::fs::write(chromium.join("INSTALLATION_COMPLETE"), "").unwrap();
         assert_eq!(read(&layout).missing(true), None);

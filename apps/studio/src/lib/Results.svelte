@@ -33,6 +33,8 @@
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
+  import StreamMessages from "./StreamMessages.svelte";
+  import { trailKey, type Trail } from "./stream-trail";
   import { tabOf, type SearchField, type SearchQuery } from "./validation-search";
 
   const chartCursor = createChartCursor();
@@ -60,6 +62,7 @@
     marks = [],
     pageMetrics = [],
     consoleEntries = [],
+    trails = {},
     paused = false,
     held = "",
   }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
@@ -88,7 +91,7 @@
     /** Validation: page metrics of browser transactions (FCP, LCP, CLS, INP, …). */
     pageMetrics?: PageMetric[];
     /** Validation: the browser console of browser flows. */
-    consoleEntries?: import("./backend").BrowserConsoleEvent[];
+    consoleEntries?: import("./backend").BrowserConsoleEvent[]; trails?: Record<string, Trail>;
     /** Validation: paused by hand, and where its flow holds. */
     paused?: boolean;
     held?: string;
@@ -111,7 +114,7 @@
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
   });
-  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata' | 'screenshot' | 'console';
+  type InspectorTab = 'request' | 'response' | 'messages' | 'variables' | 'metadata' | 'screenshot' | 'console';
   const savedTab = localStorage.getItem("bt-sampler-tab");
   let samplerTab = $state<InspectorTab>(savedTab === "request" || savedTab === "variables" || savedTab === "metadata" ? savedTab : "response");
   /** The tab chosen for transactions; none chosen: a screenshot first, else the timing. */
@@ -126,22 +129,25 @@
   const hasShot = $derived(picked?.kind === "transaction" && (!!picked.screenshot || (picked as { shot?: boolean }).shot === true));
   const txConsole = $derived(picked?.kind === "transaction" ? transactionConsole(consoleEntries, picked.transactionId) : []);
   const txCounts = $derived(consoleCounts(txConsole));
-  const tabs = $derived<readonly InspectorTab[]>(hasShot ? (txConsole.length ? shotConsoleTabs : shotTabs) : txConsole.length ? consoleTabs : sampleTabs);
+  // A WebSocket's handshake, or an event stream's request, has what the socket carried as its messages.
+  const trail = $derived(detail?.kind === "request" && detail.requestId ? trails[trailKey(detail.flowId, detail.requestId)] ?? null : null);
+  const baseTabs = $derived<readonly InspectorTab[]>(hasShot ? (txConsole.length ? shotConsoleTabs : shotTabs) : txConsole.length ? consoleTabs : sampleTabs);
+  const tabs = $derived<readonly InspectorTab[]>(trail && baseTabs === sampleTabs ? ['request', 'response', 'messages', 'variables', 'metadata'] : baseTabs);
   // A failed request of the browser: the console lines that explain it, beside its error.
   const related = $derived(detail?.kind === "request" && detail.resourceType && !detail.ok ? relatedConsole(consoleEntries, detail) : []);
   const tab = $derived.by((): InspectorTab => {
-    if (picked?.kind !== "transaction") return samplerTab;
+    if (picked?.kind !== "transaction") return samplerTab === 'messages' && !trail ? 'response' : samplerTab;
     const chosen = transactionTab ?? (hasShot ? "screenshot" : "metadata");
     return tabs.includes(chosen) ? chosen : "metadata";
   });
   function selectTab(next:InspectorTab) {
     if (picked?.kind === "transaction") transactionTab = next;
-    else { samplerTab = next; localStorage.setItem("bt-sampler-tab", next); }
+    else { samplerTab = next; if (next !== 'messages') localStorage.setItem("bt-sampler-tab", next); }
   }
   // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
   let recordedView = $state<'response' | null>(null);
   let compareSide = $state<'request' | 'response' | null>(null);
-  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot', console: 'Console' };
+  const tabNames = { request: 'Request', response: 'Response', messages: 'Messages', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot', console: 'Console' };
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
@@ -532,13 +538,15 @@
             </div>
           {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
-            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => selectTab(name)} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}{#if name === 'console' && txCounts.errors}<span class="changed-count console-errors" title={`${txCounts.errors} console ${txCounts.errors === 1 ? "error" : "errors"}`}>{txCounts.errors}</span>{/if}</button>{/each}
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => selectTab(name)} onkeydown={tabKey}>{tabNames[name]}{#if name === 'messages' && trail}<span class="changed-count" title={trail.kind === 'sse' ? 'Server-sent events' : 'WebSocket messages'}>{trail.messages.filter((m) => !m.dropped).length}</span>{/if}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}{#if name === 'console' && txCounts.errors}<span class="changed-count console-errors" title={`${txCounts.errors} console ${txCounts.errors === 1 ? "error" : "errors"}`}>{txCounts.errors}</span>{/if}</button>{/each}
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
               {#if tab === 'console'}
                 <ConsoleList entries={txConsole} start={detail.startMs ?? null} />
                 <p class="timing-note dim">What the transaction's pages logged, their uncaught errors and what the browser said about them (a CORS refusal is explained only here), as it came; at most 200 lines per transaction.</p>
+              {:else if tab === 'messages' && trail}
+                <StreamMessages {trail} start={detail.startMs ?? null} />
               {:else if tab === 'screenshot'}
                 {#if detail.screenshot}<ScreenshotView screenshot={detail.screenshot} error={detail.error} url={detail.url} failed={!detail.ok} />
                 {:else}<p class="dim">This transaction has no screenshot.</p>{/if}

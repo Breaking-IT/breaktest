@@ -393,6 +393,37 @@ fn a_headless_browser_identifies_as_chrome_unless_a_profile_or_flow_says_headles
 }
 
 #[test]
+fn a_new_user_gets_a_new_context_unless_a_profile_or_flow_says_reset() {
+    use bt_plan::model::NewUserContext;
+    let dir = bt_test_support::TestDir::new("check-browser-new-user");
+    let effective = |profile: Value, overrides: Value| {
+        let loaded = from_json(&dir.join("plan.json"), &browser_plan(profile, overrides));
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        let plan = loaded.plan.unwrap();
+        let flow = &plan.flows["main"];
+        plan.effective(Some("p"), Some(flow)).browser
+    };
+    assert!(!effective(json!({}), json!({})).reuses_context());
+    let reset = effective(json!({"newUserContext": "reset"}), json!({}));
+    assert_eq!(reset.new_user_context, Some(NewUserContext::Reset));
+    assert!(reset.reuses_context());
+    assert!(
+        !effective(
+            json!({"newUserContext": "reset"}),
+            json!({"newUserContext": "new"})
+        )
+        .reuses_context()
+    );
+    assert!(effective(json!({}), json!({"newUserContext": "reset"})).reuses_context());
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(json!({"newUserContext": "keep"}), json!({})),
+    );
+    assert!(loaded.has_errors(), "neither reset nor new");
+    assert!(bt_plan::schema().to_string().contains("\"newUserContext\""));
+}
+
+#[test]
 fn screenshot_settings_merge_by_field_and_check_their_quality() {
     use bt_plan::model::{BrowserScreenshotType, BrowserScreenshots};
     let dir = bt_test_support::TestDir::new("check-browser-screenshots");
@@ -441,13 +472,41 @@ fn screenshot_settings_merge_by_field_and_check_their_quality() {
         ],
         "{found:?}"
     );
+    // WebP takes a quality like JPEG, with or without its type (the default is WebP).
+    for screenshots in [
+        json!({"type": "webp", "quality": 85}),
+        json!({"quality": 85}),
+    ] {
+        let loaded = from_json(
+            &dir.join("plan.json"),
+            &browser_plan(json!({"screenshots": screenshots}), json!({})),
+        );
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    }
+    let loaded = from_json(
+        &dir.join("plan.json"),
+        &browser_plan(
+            json!({"screenshots": {"type": "webp", "quality": 101}}),
+            json!({"screenshots": {"type": "png", "quality": 50}}),
+        ),
+    );
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "screenshot-quality")
+            .count(),
+        2,
+        "{:?}",
+        loaded.diagnostics
+    );
     let loaded = from_json(
         &dir.join("plan.json"),
         &browser_plan(json!({"screenshots": {"type": "gif"}}), json!({})),
     );
     assert!(
         loaded.has_errors(),
-        "a screenshot type that is neither png nor jpeg"
+        "a screenshot type that is none of png, jpeg and webp"
     );
 }
 

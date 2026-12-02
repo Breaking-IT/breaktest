@@ -30,8 +30,8 @@ export type BrowserStatus = {
 export type BrowserUse = { flows: string[]; tests: string[] };
 
 /** What each browser takes on disk once installed, when status does not say. */
-export const HEADLESS_MB = 190;
-export const CHROMIUM_MB = 330;
+export const HEADLESS_MB = 210;
+export const CHROMIUM_MB = 380;
 export const sizes = (status: BrowserStatus | null) => ({ headless: status?.headless?.sizeMb ?? HEADLESS_MB, chromium: status?.chromium?.sizeMb ?? CHROMIUM_MB });
 
 /** Whether a validation of `target` (a flow id, or all flows) or a load run of `test` starts a browser. */

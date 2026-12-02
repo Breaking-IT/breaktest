@@ -54,6 +54,19 @@ pub struct BrowserSettings {
     /// hints are Playwright's for it. A headed browser identifies as regular Chrome anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headless_identity: Option<HeadlessIdentity>,
+    /// What a new user (`newUserEachIteration`) gets of the browser. `new` (the default): a new
+    /// connection to the browser and a new context, as a browser started for the user would
+    /// have, with its own connections to the site. `reset`: the browser context and page of a
+    /// user that ended before it on the same worker, reset to a new user's state: its other
+    /// pages closed, its page at `about:blank` with an empty history, cookies, HTTP cache, and
+    /// every origin's storage cleared (local and session storage, IndexedDB, Cache Storage,
+    /// service workers). Its connections to the site stay open, so the site sees fewer
+    /// connections and TLS handshakes than its new users would make (measured: about 11% less
+    /// browser CPU, 0.25 instead of 1.2 new connections per user). A context the reset cannot
+    /// restore (one the flow routed, gave init scripts, permissions or headers, and the like) is
+    /// never handed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_user_context: Option<NewUserContext>,
     /// Not a setting of its own: the flow's `http.proxy`, which the engine gives its browser
     /// contexts too.
     #[serde(skip)]
@@ -71,6 +84,18 @@ pub enum HeadlessIdentity {
     /// Its own headless identity, `HeadlessChrome` in the user agent and client hints.
     #[serde(rename = "headless")]
     Headless,
+}
+
+/// What a new user gets of the browser: a reset context of a user before it, or a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum NewUserContext {
+    /// A new connection to the browser and a new context (the default).
+    #[serde(rename = "new")]
+    New,
+    /// The context and page of a user that ended, reset to a new user's state; its
+    /// connections to the site stay open.
+    #[serde(rename = "reset")]
+    Reset,
 }
 
 /// The page metrics a browser flow can record, in the order results list them.
@@ -149,10 +174,12 @@ pub struct BrowserScreenshots {
     /// store. Default true. Taken only when the run stores error details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_error: Option<bool>,
-    /// Image format. Default `png`.
+    /// Image format: `webp` (lossy, quality 80 unless `quality` says otherwise), `jpeg` or
+    /// `png`. Default `webp`.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub image_type: Option<BrowserScreenshotType>,
-    /// JPEG quality, from 1 to 100. Only for `jpeg`.
+    /// Quality of a `jpeg` or `webp` screenshot, from 1 to 100; `webp` at 100 is lossless.
+    /// Not for `png`. Default 80 for `webp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<u8>,
 }
@@ -163,6 +190,8 @@ pub enum BrowserScreenshotType {
     Png,
     #[serde(rename = "jpeg")]
     Jpeg,
+    #[serde(rename = "webp")]
+    Webp,
 }
 
 impl BrowserScreenshots {
@@ -409,6 +438,7 @@ impl BrowserSettings {
             block: self.block.clone().or_else(|| base.block.clone()),
             ignore: self.ignore.clone().or_else(|| base.ignore.clone()),
             headless_identity: self.headless_identity.or(base.headless_identity),
+            new_user_context: self.new_user_context.or(base.new_user_context),
             proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
         }
     }
@@ -421,6 +451,12 @@ impl BrowserSettings {
     /// Whether a headless browser identifies as the regular Chrome it is (the default).
     pub fn chrome_identity(&self) -> bool {
         self.headless_identity != Some(HeadlessIdentity::Headless)
+    }
+
+    /// Whether a new user may take over the reset context of a user before it (`reset`; not
+    /// the default).
+    pub fn reuses_context(&self) -> bool {
+        self.new_user_context == Some(NewUserContext::Reset)
     }
 
     /// The `ignore` patterns in force.

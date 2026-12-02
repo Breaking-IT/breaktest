@@ -26,6 +26,19 @@ pub(in crate::script) fn browser_connect_callback(
     }
 }
 
+/// `__browserAdopt()`: the glue's state of the browser session the user took over from a user
+/// before it, once; undefined for a user that did not take one over.
+pub(in crate::script) fn browser_adopt_callback(
+    scope: &mut v8::PinScope,
+    _: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    if let Some(state) = session(scope).and_then(|s| s.take_glue()) {
+        let state = v8::Local::new(scope, &state);
+        rv.set(state);
+    }
+}
+
 /// `__browserWait(delayMs)`: the pump's wait; resolves with "messages", "deadline" or
 /// "closed". Not counted in any transaction: it belongs to the scope.
 pub(in crate::script) fn browser_wait_callback(

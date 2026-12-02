@@ -292,6 +292,34 @@ impl<'p> User<'p> {
         }
     }
 
+    /// The user ended normally: its browser session for the next new user, when the glue finds
+    /// that its context and page can be reset to a new user's state (`script/browser.js`,
+    /// `release`). None otherwise, and with `newUserContext: "new"`: the session then closes
+    /// with the user, as does its context in the browser.
+    pub(crate) fn browser_handover(&self) -> Option<crate::browser::Idle> {
+        let session = self.browser.as_deref()?;
+        session.reuse_key()?;
+        if session.closed().is_some() {
+            return None;
+        }
+        // A session the user took over and never used goes on as it came.
+        if session.unused_glue() {
+            return session.hand_over(None);
+        }
+        if !session.connected() {
+            return None;
+        }
+        let engine = self.scripts.clone()?;
+        let vu = self.js_vu.borrow().clone()?;
+        let ops = crate::script::FlowOps::default();
+        let state =
+            engine
+                .try_borrow_mut()
+                .ok()?
+                .flow_browser_release(&vu, &self.script_call(), &ops);
+        session.hand_over(Some(state?))
+    }
+
     /// A `stop.*()` a script asked for, once.
     fn script_stop(&self) -> Option<Abort> {
         self.script.as_ref()?.stop.take().map(|stop| match stop {

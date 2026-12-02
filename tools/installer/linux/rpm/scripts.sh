@@ -5,7 +5,7 @@
 # BEGIN post
 if [ "$1" -eq 1 ]; then
   echo "BreakTest Studio and bt are installed. For browser flows, add browser support:"
-  echo "  sudo bt browser install --system --headless-only   (headless shell, about 190 MB)"
+  echo "  sudo bt browser install --system --headless-only   (headless shell, about 210 MB)"
   echo "  sudo bt browser install --system                   (also full Chromium, about 520 MB)"
   echo "or use \"Install browser support\" in BreakTest Studio."
 fi

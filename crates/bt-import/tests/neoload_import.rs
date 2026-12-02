@@ -150,6 +150,7 @@ fn sources(dir: &Path) -> Vec<(String, String)> {
                 walk(root, &path, out);
             } else if path.extension().is_some_and(|e| e == "ts")
                 && !path.ends_with("breaktest.d.ts")
+                && !path.ends_with("playwright.d.ts")
             {
                 let relative = path
                     .strip_prefix(root)

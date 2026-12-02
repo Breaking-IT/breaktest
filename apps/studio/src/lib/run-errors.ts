@@ -42,12 +42,21 @@ export function millisText(ms: number | null | undefined): string {
   return typeof ms === "number" && Number.isFinite(ms) ? `${ms.toLocaleString()} ms` : "—";
 }
 
-/** Width and height of a PNG or JPEG image from its first bytes. */
+/** Width and height of a PNG, JPEG or WebP image from its first bytes. */
 export function imageSize(bytes: Uint8Array): [number, number] | null {
   const be16 = (at: number) => at + 1 < bytes.length ? (bytes[at] << 8) | bytes[at + 1] : NaN;
   if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[12] === 0x49 && bytes[13] === 0x48) {
     const be32 = (at: number) => ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
     return [be32(16), be32(20)];
+  }
+  const ascii = (at: number, text: string) => [...text].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+  if (bytes.length >= 25 && ascii(0, "RIFF") && ascii(8, "WEBP")) {
+    // WebP: a lossy (VP8), lossless (VP8L) or extended (VP8X) first chunk.
+    const le = (at: number, n: number) => bytes.slice(at, at + n).reduce((sum, b, i) => sum + b * 2 ** (8 * i), 0);
+    if (ascii(12, "VP8 ")) return bytes.length < 30 ? null : [le(26, 2) & 0x3fff, le(28, 2) & 0x3fff];
+    if (ascii(12, "VP8L")) { const bits = le(21, 4); return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1]; }
+    if (ascii(12, "VP8X")) return [le(24, 3) + 1, le(27, 3) + 1];
+    return null;
   }
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   // JPEG: the segments up to the first start of frame, whose header holds height and width.

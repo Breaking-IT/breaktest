@@ -536,6 +536,9 @@ impl<'s, 'a> Cx<'s, 'a> {
 
     fn items(&mut self, statements: &'a [Statement<'a>], nested: bool) -> Vec<Item<'a>> {
         let mut items = Vec::new();
+        // `test.skip('why')` or `test.fixme('why')` in a file or describe block (Playwright
+        // 1.65's description-only form): every test of the scope is skipped.
+        let mut skip_scope = false;
         for statement in statements {
             let span = statement.span();
             let call = match statement {
@@ -589,6 +592,24 @@ impl<'s, 'a> Cx<'s, 'a> {
                         run,
                         only: path == ["only"],
                     });
+                }
+                ["skip" | "fixme"]
+                    if function.is_none()
+                        && call.arguments.len() == 1
+                        && call.arguments[0]
+                            .as_expression()
+                            .is_some_and(is_description) =>
+                {
+                    self.report(
+                        Level::Info,
+                        span,
+                        format!(
+                            "test.{}('…') skips every test of its scope: they are converted into flows that no test runs",
+                            path[0]
+                        ),
+                    );
+                    self.remove_statement(span);
+                    skip_scope = true;
                 }
                 ["describe", "configure"] | ["setTimeout"] | ["slow"] => {
                     self.report(
@@ -678,6 +699,13 @@ impl<'s, 'a> Cx<'s, 'a> {
                         span,
                         format!("{what} is a TODO: it has no counterpart in bt"),
                     );
+                }
+            }
+        }
+        if skip_scope {
+            for item in &mut items {
+                if let Item::Test { run, .. } | Item::Describe { run, .. } = item {
+                    *run = false;
                 }
             }
         }
@@ -1124,8 +1152,9 @@ impl<'s, 'a> Cx<'s, 'a> {
     fn test_call(&mut self, span: Span, call: &CallExpression<'a>, path: &[&str]) {
         match path {
             ["skip" | "fixme"] if self.in_vu(span.start) => {
+                // `test.skip('why')` (a description, no condition) skips the test as it stands.
                 let condition = match call.arguments.first().and_then(Argument::as_expression) {
-                    Some(c) if !matches!(c, Expression::StringLiteral(_)) => Some(
+                    Some(c) if !is_description(c) => Some(
                         self.render(c.span())
                             .unwrap_or_else(|_| self.text(c.span()).to_owned()),
                     ),
@@ -1147,6 +1176,12 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             ["slow"] | ["setTimeout"] => {
                 self.report(Level::Info, span, format!("test.{}() is left out", path[0]));
+                self.remove_statement(span);
+            }
+            // `test.fail()`, `test.fail(condition, 'why')` or `test.fail('why')`: the test is
+            // expected to fail. No test is made here.
+            ["fail"] if self.in_vu(span.start) => {
+                self.report(Level::Warning, span, "test.fail() in a test expects it to fail; the flow fails as the test does: review whether it belongs in a load test");
                 self.remove_statement(span);
             }
             ["step"] => {}
@@ -1791,4 +1826,14 @@ fn list_cut(src: &str, start: usize, end: usize) -> (usize, usize) {
         return (trimmed.len() - 1, end);
     }
     (start, end)
+}
+
+/// A text with no expression in it: the description of `test.skip('why')` and its relatives,
+/// as opposed to a condition.
+fn is_description(e: &Expression) -> bool {
+    match e {
+        Expression::StringLiteral(_) => true,
+        Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        _ => false,
+    }
 }

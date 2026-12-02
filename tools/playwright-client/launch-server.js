@@ -1,7 +1,7 @@
 'use strict';
 // Starts Playwright browser servers for `bt run --browser-endpoint` and prints their WebSocket
 // endpoints as one JSON line: {"endpoints": [...], "cdpPorts": [...]}. A local check tool, not
-// part of bt; the Playwright it loads must be the version bt pins (1.58.2).
+// part of bt; the Playwright it loads must be the version bt pins (1.65.1).
 //
 //   node launch-server.js [--playwright <playwright-core dir>] [--count N]
 //                         [--channel shell|chromium] [--headed] [--cdp-port-base P]

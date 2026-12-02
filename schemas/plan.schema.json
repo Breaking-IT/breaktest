@@ -886,6 +886,17 @@
               "type": "null"
             }
           ]
+        },
+        "newUserContext": {
+          "description": "What a new user (`newUserEachIteration`) gets of the browser. `new` (the default): a new\nconnection to the browser and a new context, as a browser started for the user would\nhave, with its own connections to the site. `reset`: the browser context and page of a\nuser that ended before it on the same worker, reset to a new user's state: its other\npages closed, its page at `about:blank` with an empty history, cookies, HTTP cache, and\nevery origin's storage cleared (local and session storage, IndexedDB, Cache Storage,\nservice workers). Its connections to the site stay open, so the site sees fewer\nconnections and TLS handshakes than its new users would make (measured: about 11% less\nbrowser CPU, 0.25 instead of 1.2 new connections per user). A context the reset cannot\nrestore (one the flow routed, gave init scripts, permissions or headers, and the like) is\nnever handed on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewUserContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -947,7 +958,7 @@
           ]
         },
         "type": {
-          "description": "Image format. Default `png`.",
+          "description": "Image format: `webp` (lossy, quality 80 unless `quality` says otherwise), `jpeg` or\n`png`. Default `webp`.",
           "anyOf": [
             {
               "$ref": "#/$defs/BrowserScreenshotType"
@@ -958,7 +969,7 @@
           ]
         },
         "quality": {
-          "description": "JPEG quality, from 1 to 100. Only for `jpeg`.",
+          "description": "Quality of a `jpeg` or `webp` screenshot, from 1 to 100; `webp` at 100 is lossless.\nNot for `png`. Default 80 for `webp`.",
           "type": [
             "integer",
             "null"
@@ -974,7 +985,8 @@
       "type": "string",
       "enum": [
         "png",
-        "jpeg"
+        "jpeg",
+        "webp"
       ]
     },
     "ContextSettings": {
@@ -1213,6 +1225,21 @@
           "description": "Its own headless identity, `HeadlessChrome` in the user agent and client hints.",
           "type": "string",
           "const": "headless"
+        }
+      ]
+    },
+    "NewUserContext": {
+      "description": "What a new user gets of the browser: a reset context of a user before it, or a new one.",
+      "oneOf": [
+        {
+          "description": "A new connection to the browser and a new context (the default).",
+          "type": "string",
+          "const": "new"
+        },
+        {
+          "description": "The context and page of a user that ended, reset to a new user's state; its\nconnections to the site stay open.",
+          "type": "string",
+          "const": "reset"
         }
       ]
     },

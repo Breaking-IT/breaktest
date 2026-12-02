@@ -287,7 +287,7 @@ impl Checker<'_> {
                     0,
                     &path,
                     "screenshot-quality",
-                    "quality is for jpeg screenshots; png has none",
+                    "quality is for jpeg and webp screenshots; png has none",
                 );
             }
         }

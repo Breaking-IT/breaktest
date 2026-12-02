@@ -8,7 +8,7 @@ if [ "$1" = configure ]; then
     echo "  If this version needs newer ones: sudo bt browser install --system [--headless-only]"
   else
     echo "BreakTest Studio and bt are installed. For browser flows, add browser support:"
-    echo "  sudo bt browser install --system --headless-only   (headless shell, about 190 MB)"
+    echo "  sudo bt browser install --system --headless-only   (headless shell, about 210 MB)"
     echo "  sudo bt browser install --system                   (also full Chromium, about 520 MB)"
     echo "or use \"Install browser support\" in BreakTest Studio."
   fi

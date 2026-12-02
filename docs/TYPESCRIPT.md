@@ -739,7 +739,7 @@ transaction, like `login` above.
 
 Requests sent with `vu.get` and its relatives have no browser behind them: no cache, no
 JavaScript, no embedded resources. A **browser flow** drives a real browser instead. `await vu.page()`
-returns the user's own Playwright `Page` (the Playwright 1.58.2 API), and the flow uses it as it
+returns the user's own Playwright `Page` (the Playwright 1.65.1 API), and the flow uses it as it
 would in a Playwright script: `goto`, locators, `fill`, `click`, `waitForURL`. Around it,
 `vu.transaction` times a step and `vu.sleep` is the think time. Playwright's own waits are
 never skipped in a validation; `vu.sleep` is.
@@ -785,7 +785,7 @@ export default defineProject({
       browser: {
         viewport: { width: 1280, height: 720 },
         navigationTimeout: "30s",
-        screenshots: { type: "jpeg", quality: 80 },
+        screenshots: { type: "webp", quality: 85 },
         context: { locale: "en-US" },
       },
     },
@@ -937,11 +937,11 @@ A `bt` built from source has no runtime beside it. Its `bt browser install` need
 [Node.js](https://nodejs.org) (the version `playwright-core` asks for, 18 or later): bt finds
 it through `BT_NODE`, else as `node` on `PATH` (an installed `bt` prefers the Node beside it
 to `PATH`). It downloads
-`playwright-core` 1.58.2 from the npm registry, checks it against the checksum bt carries, and
+`playwright-core` 1.65.1 from the npm registry, checks it against the checksum bt carries, and
 runs Playwright's own installer for Chromium's headless shell and full Chromium. Everything goes
-into `~/.bt/browser` (`BT_BROWSER_DIR` points elsewhere): `playwright-1.58.2/package` with
-`installed.json`, and the browsers in `ms-playwright`, about 530 MB on macOS.
-`--headless-only` leaves out full Chromium, which is about 330 MB of that. Running it again repairs a
+into `~/.bt/browser` (`BT_BROWSER_DIR` points elsewhere): `playwright-1.65.1/package` with
+`installed.json`, and the browsers in `ms-playwright`, about 600 MB on macOS.
+`--headless-only` leaves out full Chromium, which is about 380 MB of that. Running it again repairs a
 partial install; to remove it, delete the folder. `bt browser status` shows what is installed,
 the Node found and where each part comes from (`bundled`, `user`, `system`), and starts a
 browser once to check that a run would work.
@@ -961,7 +961,7 @@ A browser server elsewhere, on another machine or in a container, is given with
 `--browser-endpoint` or `BT_BROWSER_ENDPOINT`; bt then starts nothing. `bt browser serve`
 runs the same browser servers there and prints their endpoints (`--count`, `--headed`,
 `--host 0.0.0.0` to accept other machines, `--port`), until Ctrl+C or the end of its standard
-input. Any Playwright browser server of the same major and minor version (1.58) works too.
+input. Any Playwright browser server of the same major and minor version (1.65) works too.
 
 ```sh
 bt browser serve --host 0.0.0.0 --port 9300 --count 2     # on the browser machine
@@ -1010,7 +1010,46 @@ and **Resume** goes on from there.
 bt opens one connection and one browser context per virtual user, with a page in it on the
 first `vu.page()`. With the default `newUserEachIteration: true` each iteration is a new user, so
 it starts with empty cookies, cache and storage. With `false` the user keeps its context and
-page across iterations. `vu.browserContext()` returns the user's context and `vu.browser()`
+page across iterations.
+
+Every new user gets its own context, as a browser that starts fresh, with its own connections
+to the site (the browser setting `newUserContext: "new"`, the default). With
+`newUserContext: "reset"` a new user instead takes over the connection, context and page of a
+user that ended before it on the same worker, reset to a new user's state before its first
+browser call. That costs the browser less (measured on a shop journey of five pages: about 11%
+less CPU per journey), but the site sees far fewer connections: the reset cannot close the
+context's connections to the site, so a new user reuses them (measured: 0.25 instead of 1.2
+new connections and TLS handshakes per journey). Use it when the browser's cost matters more
+than the server's connection and TLS load. The reset closes the other pages of the context, takes the page to
+`about:blank` with an empty history, and clears the context's cookies, its HTTP cache and the
+storage of every origin a frame of its pages visited: local and session storage, IndexedDB,
+Cache Storage, service workers and file systems. Default timeouts and event listeners the
+previous user set on the page and context are gone, and none of that user's requests, page
+loads or console messages count for the new user. What the reset does not clear:
+
+- **Connections.** The browser keeps its connections to the site open (and its TLS sessions,
+  DNS answers and HTTP/3 discoveries): the new user's first requests can reuse them instead of
+  connecting, so connect and TLS times, and the connections the site sees, differ from those of a
+  browser that starts fresh.
+- **Storage of embedded sites.** A third-party frame's storage that the browser partitions by
+  the top-level site is cleared only where it is the frame's own origin's.
+
+Only a user that ended normally (its iteration and teardown ran to their end, not stopped by
+the test's end) hands its context on, only to a user whose flow has the same browser settings
+(context options, timeouts, `block`, `ignore`, capture and metrics), and only when the reset
+can restore it: its connection, context and page are open, the page did not crash, no browser
+call is still under way, and the flow did nothing to the context or page that persists past a
+reset. That is: `route`, `routeFromHAR`, `routeWebSocket`, `addInitScript`, `exposeBinding`,
+`exposeFunction`, `grantPermissions`, `setGeolocation`, `setExtraHTTPHeaders`, `setOffline`,
+`setHTTPCredentials` and `newCDPSession` on the context; `addInitScript`, `addLocatorHandler`,
+`exposeBinding`, `exposeFunction`, the routes, `setExtraHTTPHeaders`, `setViewportSize`,
+`emulateMedia` and `pickLocator` on the page; `clock.*`, `credentials.*`, `tracing.start`,
+`debugger.*`, `coverage.*`, `screencast.*` and `request.dispose()`; a `setStorageState` with
+credentials; and on `vu.browser()` a context of the flow's own (`newContext`, `newPage`),
+`newBrowserCDPSession` or `startTracing`. Such a user's connection closes with it, and the next
+user gets a new connection and context. A context that nobody takes over closes when the user
+slot, open workload or setup sequence it could go to ends, and at the end of the run: a worker
+keeps at most one per such slot. `vu.browserContext()` returns the user's context and `vu.browser()`
 the browser it runs in, for more pages (`context.newPage()`) or contexts
 (`browser.newContext()`); a context the flow makes itself is the flow's to close.
 
@@ -1054,8 +1093,9 @@ export default flow({ name: "Account" }, async (vu) => {
   without `Secure`, which Chromium refuses, goes without its `SameSite`). A cookie set with
   `cookies.set()` is a domain cookie. A cookie already in the context with the same name, domain
   and path is replaced.
-- **Users.** Per virtual user. A new user has an empty client and a new context; a returning user
-  (`newUserEachIteration: false`) keeps both, and a call in a later iteration copies again.
+- **Users.** Per virtual user. A new user has an empty client and a new or reset context (see
+  [Users and state](#users-and-state)); a returning user (`newUserEachIteration: false`) keeps
+  both, and a call in a later iteration copies again.
 
 `await vu.cookiesFromBrowser()` copies the other way: the cookies of the user's context (all its
 pages) into its HTTP client, for requests after a sign-in in the page. A domain cookie stays one,
@@ -1355,7 +1395,9 @@ the URL of the page and a screenshot of the page:
   and BreakTest DB store it as an error row of the transaction, whose screenshot is stored beside
   it. The screenshot is taken only when it has a place to go: a run without such a store, or
   with `screenshots: { onError: false }`, takes none and keeps the error without one. A
-  screenshot larger than 7 MiB (as base64) is left out; the error is kept.
+  screenshot larger than 7 MiB (as base64) is left out; the error is kept. It is a lossy WebP
+  (quality 80) unless `screenshots.type` says otherwise: text stays readable at about an eighth
+  of the size of a PNG, and the store keeps its `image/webp` MIME type.
 - **Time.** The screenshot is taken after the transaction's end: it is no part of the
   transaction's duration, nor of the transactions around it. It may take 5 s (4 s while the
   error policy ends the iteration); one that fails or takes longer is left out, with a warning
@@ -1472,10 +1514,11 @@ profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 | `navigationTimeout` | default limit of `goto`, `reload` and similar (`timeout` when unset) |
 | `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
 | `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (all but `INP`) or `false` (see [Page metrics](#page-metrics)) |
-| `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"png"` (default) or `"jpeg"`, `quality` (1 to 100) is for `"jpeg"` only |
+| `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"webp"` (default, lossy at quality 80), `"jpeg"` or `"png"`, `quality` (1 to 100) is for `"webp"` and `"jpeg"` only (`"webp"` at 100 is lossless: about three times the size of 80 and slow to take) |
 | `block` | patterns of requests the browser does not send (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `ignore` | patterns of requests sent but not recorded (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `headlessIdentity` | `"chrome"` (default): a headless browser identifies as the regular Chrome it is; `"headless"`: its own headless identity (see [Browser identity](#browser-identity)) |
+| `newUserContext` | `"new"` (default): a new connection and context for every new user; `"reset"`: a new user takes over the context and page of a user that ended before it, reset to a new user's state, at less browser CPU, but its connections to the site stay open (see [Users and state](#users-and-state)) |
 | `context` | options of the user's context, named as in Playwright's `newContext`: `locale`, `timezoneId`, `userAgent`, `extraHTTPHeaders`, `ignoreHTTPSErrors`, `javaScriptEnabled`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `colorScheme`, `reducedMotion`, `geolocation`, `permissions`, `offline`, `httpCredentials`, `bypassCSP`, `serviceWorkers`, `baseURL` |
 
 Of the profile's connection settings (`http`), browser flows follow `proxy` (Playwright's
@@ -1545,7 +1588,7 @@ load run, and the results say when a validation ran at a chosen size.
 `setInputFiles` takes a path relative to the project folder (inside it, up to 50 MB), or
 `{ name, mimeType?, buffer }` with a `Uint8Array` or `ArrayBuffer`. `vu.page()` is typed without
 an import. To name a type, import it: `import type { Playwright } from "breaktest"` gives
-`Playwright.Page`, `Playwright.Locator` and the rest of Playwright 1.58.2's types, without
+`Playwright.Page`, `Playwright.Locator` and the rest of Playwright 1.65.1's types, without
 launching, Electron and Android. A timeout is an error whose `name` is `"TimeoutError"`.
 
 ```ts
@@ -1610,7 +1653,9 @@ runs in the next iteration.
 
 Nearly all CPU and memory of a browser test is the browser, not bt. A smaller `viewport`
 lowers both. Returning users (`newUserEachIteration: false`) cost less CPU per iteration,
-because the context and its cache are reused. Chromium's headless shell, which headless runs use, is cheaper than full
+because the context and its cache are reused. `newUserContext: "reset"` lets new users take
+over the reset context of a user before them, which costs the browser less than a new one but
+keeps that context's connections to the site open (see [Users and state](#users-and-state)). Chromium's headless shell, which headless runs use, is cheaper than full
 Chromium (`--headed`). `--users-per-browser` sets how many users share one browser; 50, the
 default, is the measured case.
 

@@ -67,7 +67,7 @@ test('validate runs a target with the options for this run only', () => {
 });
 
 test('missing browser support is said, not offered in a dialog', () => {
-  const status = (fields: Partial<BrowserStatus>): BrowserStatus => ({ playwright: '1.58', ready: true, missing: null, missingHeaded: null, root: '/r', systemRoot: null, package: { installed: true }, node: {}, headless: null, chromium: null, ...fields });
+  const status = (fields: Partial<BrowserStatus>): BrowserStatus => ({ playwright: '1.65', ready: true, missing: null, missingHeaded: null, root: '/r', systemRoot: null, package: { installed: true }, node: {}, headless: null, chromium: null, ...fields });
   assert.equal(browserMissing(status({}), true), '');
   assert.match(browserMissing(status({ ready: false, missing: 'no browser' }), false), /Browser support is not installed \(no browser\)/);
   assert.match(browserMissing(status({ missingHeaded: 'no Chromium' }), true), /full Chromium.*validate without `headed`/);

@@ -1,7 +1,7 @@
 'use strict';
 // The system libraries Playwright's Chromium needs, read from the pinned playwright-core's own
-// tables (lib/server/registry/nativeDeps.js, what `playwright install-deps` installs) and
-// turned into package dependencies:
+// tables (`server/registry/nativeDeps.ts`, what `playwright install-deps` installs) and turned
+// into package dependencies:
 //
 //   node playwright-deps.js <playwright-core dir> <deb-depends|deb-recommends|deb-suggests|sonames>
 //
@@ -19,14 +19,35 @@
 //   sonames         the shared libraries behind the chromium list (lib2package), one per line:
 //                   the rpm requires them by soname, and the Arch package maps them to its
 //                   package names (see arch/PKGBUILD).
+const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const [dir, what] = process.argv.slice(2);
 if (!dir || !what) {
   console.error('usage: node playwright-deps.js <playwright-core dir> <deb-depends|deb-recommends|deb-suggests|sonames>');
   process.exit(2);
 }
-const { deps } = require(path.resolve(dir, 'lib/server/registry/nativeDeps.js'));
+// Since Playwright 1.59 the tables are a module inside lib/coreBundle.js, which does not export
+// them: that module's source is taken out of the bundle and run on its own. Earlier releases
+// have them as lib/server/registry/nativeDeps.js.
+function nativeDeps() {
+  const own = path.resolve(dir, 'lib/server/registry/nativeDeps.js');
+  if (fs.existsSync(own)) return require(own).deps;
+  const bundle = fs.readFileSync(path.resolve(dir, 'lib/coreBundle.js'), 'utf8');
+  const marker = '// packages/playwright-core/src/server/registry/nativeDeps.ts\n';
+  const start = bundle.indexOf(marker);
+  const end = start < 0 ? -1 : bundle.indexOf('\n// packages/', start + marker.length);
+  if (end < 0) {
+    console.error(`no nativeDeps module in ${dir}/lib/coreBundle.js`);
+    process.exit(1);
+  }
+  // The bundle's lazy module initialiser, `__esm({ name() { ... } })`.
+  const sandbox = { __esm: (module) => () => Object.values(module)[0]() };
+  vm.runInNewContext(`${bundle.slice(start + marker.length, end)}\ninit_nativeDeps();`, sandbox);
+  return sandbox.deps;
+}
+const deps = nativeDeps();
 
 // The oldest releases the packages support (the build's glibc 2.35 and WebKitGTK 4.1 rule out
 // older ones): their tables and newer ones count.

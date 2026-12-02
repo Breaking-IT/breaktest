@@ -80,9 +80,9 @@ Function BtWelcomeShow
     ; SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
     System::Call "user32::SetWindowPos(p $R1, p 0, i 0, i 0, i $R4, i $R5, i 0x16)"
   bt_text_done:
-  ${NSD_CreateCheckbox} 120u 170u 195u 10u "Browser support (headless Chromium, about 190 MB)"
+  ${NSD_CreateCheckbox} 120u 170u 195u 10u "Browser support (headless Chromium, about 210 MB)"
   Pop $BtSupportBox
-  ${NSD_CreateCheckbox} 132u 181u 183u 10u "Full Chromium (visible browser, about 330 MB more)"
+  ${NSD_CreateCheckbox} 132u 181u 183u 10u "Full Chromium (visible browser, about 380 MB more)"
   Pop $BtFullBox
   ; The page's own colours (MUI2's defaults; its defines are not set yet where this file is).
   SetCtlColors $BtSupportBox "000000" "FFFFFF"
@@ -204,11 +204,11 @@ Function BtPostInstall
     Return
   ${EndIf}
   ${If} $BtBrowser == "full"
-    StrCpy $R1 "Browser support with full Chromium (about 520 MB)"
+    StrCpy $R1 "Browser support with full Chromium (about 590 MB)"
     StrCpy $R2 "full"
     StrCpy $R3 ""
   ${Else}
-    StrCpy $R1 "Browser support (Chromium headless shell, about 190 MB)"
+    StrCpy $R1 "Browser support (Chromium headless shell, about 210 MB)"
     StrCpy $R2 "headless"
     StrCpy $R3 " --headless-only"
   ${EndIf}

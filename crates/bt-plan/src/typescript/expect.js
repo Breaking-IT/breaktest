@@ -8,6 +8,8 @@
 const __btExpect = (() => {
     "use strict";
     const DEFAULT_TIMEOUT = 5000;
+    // What Playwright reports when a web-first assertion found no element.
+    const NOT_FOUND = "Error: element(s) not found";
     const isRegExp = (v) => Object.prototype.toString.call(v) === "[object RegExp]";
     const isLocator = (v) => v !== null && typeof v === "object" && typeof v._expect === "function" && typeof v.locator === "function" && typeof v.waitFor === "function";
     const isPage = (v) => v !== null && typeof v === "object" && typeof v.mainFrame === "function" && typeof v.goto === "function";
@@ -148,11 +150,14 @@ const __btExpect = (() => {
                 : params.expectedNumber !== undefined ? String(params.expectedNumber)
                 : params.expectedValue !== undefined ? show(params.expectedValue)
                 : undefined;
+            // What the page had is `received.value`; an element that is not there comes as the
+            // error `Error: element(s) not found`, already prefixed, like any other.
+            const missing = result.received === undefined && result.errorMessage === NOT_FOUND;
             const extra = [];
-            if (result.errorMessage) extra.push(`Error: ${result.errorMessage}`);
+            if (result.errorMessage && !missing) extra.push(result.errorMessage);
             if (result.timedOut) extra.push(`Timeout: ${timeout}ms`);
             if (result.log && result.log.length) extra.push("", "Call log:", ...result.log.map((l) => `  - ${l}`));
-            const received = result.received === undefined ? (result.missingReceived ? "<element(s) not found>" : undefined) : show(result.received);
+            const received = missing ? "<element(s) not found>" : result.received === undefined || result.received.value === undefined ? undefined : show(result.received.value);
             throw this._error(matcher, expected, received, extra);
         }
 

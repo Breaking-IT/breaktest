@@ -23,8 +23,8 @@
 // failed request's `error` says why (`failure`): a CORS refusal, a policy that blocked it, no
 // connection; one whose response arrived and was refused keeps that response's status and
 // headers. One the page cancelled after its response (aborted, or left behind by a
-// navigation) is pushed with that response and the body bytes that came, marked `aborted`:
-// no failure, but its body may be incomplete.
+// navigation: ended when the next main document's response comes) is pushed with that response
+// and the body bytes that came, marked `aborted`: no failure, but its body may be incomplete.
 //
 // A page can have a filter, the flow's `block` and `ignore` patterns compiled by the engine
 // (bt-plan's url_pattern.rs) as `{pattern, regex}` lists. A request whose URL an `ignore`
@@ -167,7 +167,7 @@ globalThis.__btCapture = (() => {
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
             decoded: 0, wire: 0, aborted: false, sample: undefined, start: undefined, stream: false,
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
-            initiator: e.initiator, serves: undefined, cookies: undefined,
+            initiator: e.initiator, serves: undefined, cookies: undefined, loader: e.loaderId,
         };
         const extra = p.early.get(e.requestId);
         if (extra) { r.extra = extra.headers; r.cookies = extra.associatedCookies; p.early.delete(e.requestId); }
@@ -361,6 +361,27 @@ globalThis.__btCapture = (() => {
         forget(p, id);
         return true;
     };
+    // A main document's response replaces the page's document: the requests of the documents
+    // before it that have their response and are still open end here, cut off by the page
+    // (`aborted`), as `loadingFailed` with `net::ERR_ABORTED` would end them. Chromium 145 sent
+    // that itself right after the new document's response; Chromium 159 sends nothing for a
+    // response whose body the page never read, so it would stay open for good. A response that
+    // replaces nothing (204, 205, a download) leaves them be.
+    const leftBehind = (p, doc, e, done) => {
+        const resp = e.response;
+        if (!e.loaderId || !resp || resp.status === 204 || resp.status === 205) return;
+        for (const k in resp.headers || {}) {
+            if (k.toLowerCase() === "content-disposition" && /^\s*attachment/i.test(String(resp.headers[k]))) return;
+        }
+        for (const r of [...p.requests.values()]) {
+            if (r === doc || !r.response || !r.loader || r.loader === e.loaderId || r.type === "websocket") continue;
+            r.aborted = true;
+            r.awaiting = false;
+            const atResponse = r.response.encodedDataLength > 0 ? r.response.encodedDataLength : 0;
+            finish(p, r, e.timestamp, atResponse + r.wire, undefined, done);
+            forget(p, r.id);
+        }
+    };
     // The last hop of a request has ended: nothing more is matched to it.
     const forget = (p, id) => {
         if (p.requests.has(id) || (p.waiting.get(id) || []).length) return;
@@ -418,6 +439,7 @@ globalThis.__btCapture = (() => {
             const r = p.requests.get(e.requestId);
             if (!r) return;
             respond(p, r, e.response, e.hasExtraInfo);
+            if (r.document && e.timestamp > 0) leftBehind(p, r, e, done);
             // An event stream: its record ends at its response, as a WebSocket's handshake does.
             // Only its headers are part of it.
             if (e.response && eventStreaming(e.response) && e.timestamp > 0) {

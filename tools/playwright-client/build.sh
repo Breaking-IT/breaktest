@@ -2,15 +2,15 @@
 # Builds crates/bt-engine/src/browser/playwright-client.js, the Playwright client bt embeds
 # for browser flows, from a checkout of Playwright's source at the pinned release:
 #
-#   git clone --depth 1 --branch v1.58.2 https://github.com/microsoft/playwright.git <dir>
+#   git clone --depth 1 --branch v1.65.1 https://github.com/microsoft/playwright.git <dir>
 #   tools/playwright-client/build.sh <dir>
 #
 # ESBUILD names the esbuild binary (default: esbuild on PATH). The output is committed, so
 # building bt needs neither Node nor this script.
 set -euo pipefail
 
-PLAYWRIGHT_VERSION=1.58.2
-PLAYWRIGHT_COMMIT=ce480a952553175eae75342aad2c5e86cdf2cbba
+PLAYWRIGHT_VERSION=1.65.1
+PLAYWRIGHT_COMMIT=bbd948344ea9a60bf1e6f125c02ca99b2b51593b
 ESBUILD_VERSION=0.28.1
 
 PW="$(cd "${1:?usage: build.sh <playwright checkout at v$PLAYWRIGHT_VERSION>}" && pwd)"
@@ -59,6 +59,12 @@ cp -R "$HERE/entry.ts" "$HERE/shims" "$WORK/"
     --alias:util=./.bt-playwright-client/shims/empty.js \
     --alias:os=./.bt-playwright-client/shims/empty.js \
     --alias:child_process=./.bt-playwright-client/shims/empty.js \
+    --alias:inspector=./.bt-playwright-client/shims/empty.js \
+    --alias:colors/safe=./.bt-playwright-client/shims/colors.js \
+    --alias:@utils/crypto=./.bt-playwright-client/shims/utils.js \
+    --alias:@utils/debugLogger=./.bt-playwright-client/shims/utils.js \
+    --alias:@utils/zones=./.bt-playwright-client/shims/utils.js \
+    --define:process.env={} \
     --inject:./.bt-playwright-client/shims/buffer.js \
     --legal-comments=eof \
     --log-level=warning \

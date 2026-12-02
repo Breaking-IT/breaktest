@@ -720,6 +720,8 @@ globalThis.__flowStart = (vu, main, iteration, phase) => {
 };
 // The iteration's end, before its scope closes: the browser's page metrics are final.
 globalThis.__flowBrowserFinish = vu => { if (browserFlows) browserFlows.finish(vu); };
+// The user ended: what of its browser session a new user can take over, if anything.
+globalThis.__flowBrowserRelease = vu => browserFlows ? browserFlows.release(vu) : undefined;
 globalThis.__flowClose = vu => {
     const root=vu.__scope;
     if (!root) return;

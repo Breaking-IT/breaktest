@@ -256,6 +256,7 @@ impl Engine {
             native!("__txWait", flow::tx_wait_callback);
             if runtime.browser.is_some() {
                 native!("__browserConnect", flow::browser_connect_callback);
+                native!("__browserAdopt", flow::browser_adopt_callback);
                 native!("__browserWait", flow::browser_wait_callback);
                 native!("__browserDeadline", flow::browser_deadline_callback);
                 native!("__browserSend", flow::browser_send_callback);

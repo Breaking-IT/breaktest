@@ -118,6 +118,8 @@ pub(super) struct Worker {
     pub(super) limits: Arc<[UserLimits]>,
     /// The first virtual user that failed (panicked) on this worker.
     pub(super) failure: RefCell<Option<String>>,
+    /// Browser sessions of users that ended, for the next new users of this worker.
+    pub(super) browsers: crate::browser::Pool,
 }
 
 impl Worker {
@@ -194,7 +196,23 @@ impl Worker {
             user.run_stop = Some(&self.run_stop);
         }
         if let Some(config) = &self.browser {
-            user.browser = Some(Box::new(crate::browser::Session::new(config.clone())));
+            let session = Box::new(crate::browser::Session::new(config.clone()));
+            // A browser flow's user takes over the session of a user that ended before it on
+            // this worker, when that one's context was made with the same settings.
+            if flow.browser {
+                session.use_settings(&flow.steps.browser);
+                let recorder = self.recorder.borrow();
+                session.set_details(
+                    self.validate && recorder.json,
+                    recorder.studio_details || recorder.wants.error_details,
+                    recorder.wants.error_details,
+                );
+                drop(recorder);
+                if let Some(idle) = session.reuse_key().and_then(|key| self.browsers.take(&key)) {
+                    session.adopt(idle);
+                }
+            }
+            user.browser = Some(session);
         }
         if self.validate {
             user.validation_flow = Some((flow_id, &flow.name));
@@ -221,6 +239,8 @@ impl Worker {
     }
 
     pub(super) async fn lifecycle(&self, flows: &[String], teardown: bool) {
+        // One flow after the other: each can take over the browser session of the one before.
+        let _browsers = self.browsers.slot();
         for (i, name) in flows.iter().enumerate() {
             if (self.validate || !teardown) && self.stopping() {
                 break;
@@ -247,6 +267,10 @@ impl Worker {
             if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
+            if result.is_ok() && cleanup.is_ok() && !self.stopping() {
+                self.hand_over_browser(&user);
+            }
+            drop(user);
             progress.change_users(-1, 0, 1);
         }
     }
@@ -405,6 +429,7 @@ impl Worker {
         // between the new users of `newUserEachIteration`; each of those users is counted as
         // started and finished.
         progress.start_user();
+        let _browsers = self.browsers.slot();
         let mut first = true;
         loop {
             let user = crate::exec::Held::new(self.user(workload, index));
@@ -478,11 +503,14 @@ impl Worker {
             let stopped = self.stopping();
             let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
             end_background(&user, self.validate && stopped, ending).await;
-            if matches!(
-                self.iteration(&user, &flow.teardown).await,
-                Err(Abort::StopTest)
-            ) {
+            let cleanup = self.iteration(&user, &flow.teardown).await;
+            if matches!(cleanup, Err(Abort::StopTest)) {
                 self.script_stop.store(true, Ordering::Relaxed);
+            }
+            // A user that ended normally hands its browser session to the slot's next user, or
+            // another's of this worker.
+            if next_user_at.is_some() && outcome.is_ok() && cleanup.is_ok() && !ending {
+                self.hand_over_browser(&user);
             }
             drop(user);
             progress.change_users(0, 0, 1);
@@ -492,6 +520,14 @@ impl Worker {
             }
         }
         progress.change_users(-1, 0, 0);
+    }
+
+    /// The user ended normally: its browser session waits for the next new user of this worker,
+    /// when it can be reset to a new user's state.
+    fn hand_over_browser(&self, user: &User<'_>) {
+        if let Some(idle) = user.browser_handover() {
+            self.browsers.put(idle);
+        }
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.
@@ -521,6 +557,8 @@ impl Worker {
         };
         let mut cursor = 0;
         let mut running = tokio::task::JoinSet::new();
+        // The arrivals to come, and each one running, can take over a browser session.
+        let _browsers = self.browsers.slot();
         while !self.stopping() {
             let Some(at) = rate.time_of(due, &mut cursor) else {
                 break;
@@ -545,6 +583,7 @@ impl Worker {
             let worker = self.clone();
             running.spawn_local(async move {
                 let _slot = slot;
+                let _browsers = worker.browsers.slot();
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
                 let user = crate::exec::Held::new(worker.user(workload, index));
@@ -568,6 +607,9 @@ impl Worker {
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest))
                 {
                     worker.script_stop.store(true, Ordering::Relaxed);
+                }
+                if result.is_ok() && cleanup.is_ok() && !ending {
+                    worker.hand_over_browser(&user);
                 }
             });
         }

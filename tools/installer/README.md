@@ -242,8 +242,8 @@ An x86_64 build on Apple silicon under Rosetta took about 15 minutes from a cold
   `libwebkit2gtk-4.1-0 (>= 2.41.90)`, `libgtk-3-0`, `libsoup-3.0-0`, ...), rpm's own soname
   requirements for the rpm (`libwebkit2gtk-4.1.so.0()(64bit)`, ...).
 - **Playwright's Chromium**: from the pinned playwright-core's own tables
-  (`lib/server/registry/nativeDeps.js`, what `playwright install-deps` installs), read by
-  `linux/playwright-deps.js`. Playwright keeps one list for the headless shell and full
+  (`server/registry/nativeDeps.ts`, what `playwright install-deps` installs; since 1.59 a
+  module inside `lib/coreBundle.js`), read by `linux/playwright-deps.js`. Playwright keeps one list for the headless shell and full
   Chromium alike, so all of it is a hard dependency; its "tools" list (fonts, Xvfb) is weak.
   - deb `Depends`: the chromium list of every Debian (12+) and Ubuntu (22.04+) release
     Playwright knows, merged, with the newer name first where releases differ
@@ -372,8 +372,8 @@ the hooks file would come before the Welcome page), so the choice is two checkbo
 the **Welcome page** through its `MUI_PAGE_CUSTOMFUNCTION_SHOW` and `_LEAVE` (Tauri sets only
 `_PRE` there), at x 120u and y 170u to 191u of the page's 193u, below MUI2's text (its label,
 found by its text, is cut from 130u to 120u tall to make room):
-**Browser support (headless Chromium, about 190 MB)**, on, and **Full Chromium (visible
-browser, about 330 MB more)**, off and enabled only while the first is on. The Welcome text is
+**Browser support (headless Chromium, about 210 MB)**, on, and **Full Chromium (visible
+browser, about 380 MB more)**, off and enabled only while the first is on. The Welcome text is
 replaced by one that says where the browsers go.
 
 After the files are copied:

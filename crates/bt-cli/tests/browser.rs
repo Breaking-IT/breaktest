@@ -260,6 +260,17 @@ const PIXEL: &[u8] = &[
 ];
 
 /// A project in `dir` on `site`: `flows/main.ts` runs `body`, test `load` runs `workload`.
+/// Sets the project's profile to hand reset contexts on to new users (`newUserContext: "reset"`).
+fn reset_contexts(plan: &Path) {
+    let config = std::fs::read_to_string(plan).unwrap();
+    let reset = config.replace(
+        "default: true, http:",
+        "default: true, browser: { newUserContext: 'reset' }, http:",
+    );
+    assert_ne!(reset, config);
+    std::fs::write(plan, reset).unwrap();
+}
+
 fn project(dir: &Path, site: &HttpServer, body: &str, workload: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("flows")).unwrap();
     let plan = dir.join("breaktest.config.ts");
@@ -913,6 +924,252 @@ fn a_returning_user_keeps_its_cookies_and_a_new_one_does_not() {
     let fresh = summary(&output);
     assert_eq!(row(&fresh, "First visit"), (3, 0), "{}", describe(&output));
     assert_eq!(row(&fresh, "Returning"), (0, 0), "{}", describe(&output));
+}
+
+/// A new user takes over the context and page of the user before it, reset: it finds none of
+/// that user's cookies, local or session storage or Cache Storage, and fetches the cacheable
+/// files of the shop again.
+#[test]
+fn a_new_user_takes_over_a_context_with_nothing_of_the_user_before() {
+    if !browser_installed("a_new_user_takes_over_a_context_with_nothing_of_the_user_before") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-handover");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  // Users of a worker share its isolate: the contexts seen so far.
+  const seen = globalThis.btSeenContexts || (globalThis.btSeenContexts = new WeakSet());
+  if (seen.has(page.context())) await vu.transaction('Taken over', async () => {});
+  seen.add(page.context());
+  await vu.transaction('Check', async () => {
+    await page.goto('/whoami');
+    const who = await page.locator('#who').textContent();
+    const left = await page.evaluate(async () => [localStorage.getItem('u'), sessionStorage.getItem('s'),
+      (await caches.keys()).join(','), (await navigator.serviceWorker.getRegistrations()).length]);
+    if (who !== 'none' || left[0] !== null || left[1] !== null || left[2] !== '' || left[3] !== 0)
+      throw new Error(`user ${vu.id} finds ${who} ${JSON.stringify(left)}`);
+  });
+  await vu.transaction('Sign in', async () => {
+    await page.goto(`/login?u=${vu.id}`);
+    await page.evaluate(async id => {
+      sessionStorage.setItem('s', id);
+      await (await caches.open('bt')).put('/kept', new Response(id));
+    }, String(vu.id));
+  });
+  await vu.transaction('Shop', async () => {
+    await page.goto('/shop');
+    await page.waitForFunction(() => document.title === 'items');
+  });"#,
+        "{ flow: main, loops: 3 }",
+    );
+    reset_contexts(&plan);
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Check"), (3, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Taken over"), (2, 0), "{}", describe(&output));
+    let requests = site.requests();
+    let fetched = |path: &str| requests.iter().filter(|r| r.target == path).count();
+    for path in ["/shop.css", "/shop.js", "/pixel.png"] {
+        assert_eq!(fetched(path), 3, "{path}");
+    }
+    // Every request the site saw is a sample, and none of the reset is.
+    let rows = request_rows(&summary);
+    let samples: u64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(samples as usize, requests.len(), "{rows:?}");
+}
+
+/// A route the first user sets up is gone for the next: that user's context is not handed on.
+#[test]
+fn a_routed_context_is_not_handed_to_the_next_user() {
+    if !browser_installed("a_routed_context_is_not_handed_to_the_next_user") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-handover-route");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  if (vu.id === 1) await page.route('**/whoami', route => route.fulfill({ contentType: 'text/html', body: '<p id=who>routed</p>' }));
+  await vu.transaction('Who', async () => {
+    await page.goto('/whoami');
+    const who = await page.locator('#who').textContent();
+    if (who !== (vu.id === 1 ? 'routed' : 'none')) throw new Error(`user ${vu.id} finds ${who}`);
+  });"#,
+        "{ flow: main, loops: 3 }",
+    );
+    reset_contexts(&plan);
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        row(&summary(&output), "Who"),
+        (3, 0),
+        "{}",
+        describe(&output)
+    );
+    let whoami = site
+        .requests()
+        .iter()
+        .filter(|r| r.target == "/whoami")
+        .count();
+    assert_eq!(whoami, 2);
+}
+
+/// A TCP relay to `target` that counts the connections it relays: how many it took, and how
+/// many are open, sampled every 50 ms.
+struct Relay {
+    port: u16,
+    accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    open: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Relay {
+    fn start(target: std::net::SocketAddr) -> Relay {
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, live) = (accepted.clone(), open.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let Ok(server) = std::net::TcpStream::connect(target) else {
+                    continue;
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
+                live.fetch_add(1, Ordering::SeqCst);
+                let live = live.clone();
+                std::thread::spawn(move || {
+                    let pipe = |mut from: std::net::TcpStream, mut to: std::net::TcpStream| {
+                        std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut from, &mut to);
+                            let _ = to.shutdown(std::net::Shutdown::Both);
+                            let _ = from.shutdown(std::net::Shutdown::Both);
+                        })
+                    };
+                    let up = pipe(client.try_clone().unwrap(), server.try_clone().unwrap());
+                    let down = pipe(server, client);
+                    let _ = up.join();
+                    let _ = down.join();
+                    live.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        Relay {
+            port,
+            accepted,
+            open,
+        }
+    }
+
+    fn open(&self) -> usize {
+        self.open.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Sessions of users that ended go when nobody takes them over: a user slot that ends closes
+/// its socket while the run goes on, and none is left after the run. Two slots of new users
+/// open two sockets for all their users.
+#[test]
+fn sessions_nobody_takes_over_are_closed() {
+    if !browser_installed("sessions_nobody_takes_over_are_closed") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-handover-leak");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', () => page.goto('/'));"#,
+        "{ flow: main, stages: [{ users: 2, ramp: '0s', hold: '3s' }, { users: 1, ramp: '0s', hold: '4s' }], pacing: '200ms' }",
+    );
+    reset_contexts(&plan);
+    // The run as long as its stages.
+    let config = std::fs::read_to_string(&plan)
+        .unwrap()
+        .replace("duration: '1m'", "duration: '7s'");
+    std::fs::write(&plan, config).unwrap();
+    let mut serve = bt()
+        .args(["browser", "serve", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(serve.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    let served: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    // `ws://host:port/path`, relayed.
+    let endpoint = served["endpoints"][0].as_str().unwrap();
+    let rest = endpoint.strip_prefix("ws://").unwrap();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let target = std::net::ToSocketAddrs::to_socket_addrs(authority)
+        .unwrap()
+        .next()
+        .unwrap();
+    let relay = Relay::start(target);
+    let relayed = format!("ws://127.0.0.1:{}{path}", relay.port);
+    let mut child = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--no-db", "--format", "json"])
+        .args(["--browser-endpoint", &relayed])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Open sockets, every 50 ms while the run goes on; its output is read meanwhile.
+    let (mut stdout, mut stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let read_out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut stdout, &mut bytes).unwrap();
+        bytes
+    });
+    let read_err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut stderr, &mut bytes).unwrap();
+        bytes
+    });
+    let mut samples = Vec::new();
+    while child.try_wait().unwrap().is_none() {
+        samples.push(relay.open());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = Output {
+        status: child.wait().unwrap(),
+        stdout: read_out.join().unwrap(),
+        stderr: read_err.join().unwrap(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while relay.open() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = relay.open();
+    drop(serve.stdin.take());
+    let _ = serve.wait();
+    assert!(output.status.success(), "{}", describe(&output));
+    let opens = row(&summary(&output), "Open");
+    assert!(opens.0 >= 10 && opens.1 == 0, "{opens:?}");
+    // The probe and one socket per user slot.
+    assert_eq!(
+        relay.accepted.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "{samples:?}"
+    );
+    // The slot that ended closed its socket during the run: one open for at least a second.
+    let first_two = samples.iter().position(|&n| n == 2).expect("two open");
+    let one = samples[first_two..].iter().filter(|&&n| n == 1).count();
+    assert!(one >= 20, "{samples:?}");
+    assert_eq!(left, 0, "sockets left open after the run");
 }
 
 #[test]
@@ -1600,7 +1857,7 @@ fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
     let at = |name: &str| columns.iter().position(|c| c == name).unwrap();
     let data = shot[at("data")].as_str().unwrap();
     assert_eq!(shot[at("screenshot_hash")], hash);
-    assert_eq!(shot[at("mime_type")], "image/png");
+    assert_eq!(shot[at("mime_type")], "image/webp");
     use sha2::Digest;
     let digest: String = sha2::Sha256::digest(data.as_bytes())
         .iter()
@@ -1634,17 +1891,13 @@ fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
         .expect("the screenshot");
     assert_eq!(
         (shown["mimeType"].as_str(), shown["base64"].as_str()),
-        (Some("image/png"), Some(data))
+        (Some("image/webp"), Some(data))
     );
     use base64::Engine;
     let image = base64::engine::general_purpose::STANDARD
         .decode(data)
         .unwrap();
-    let decoder = png::Decoder::new(std::io::Cursor::new(image));
-    let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut pixels).unwrap();
-    assert_eq!((frame.width, frame.height), (1280, 720));
+    assert_eq!(webp_size(&image), (1280, 720));
     // The transaction's own row: failed, about the one-second step, the screenshot after it.
     let (columns, transactions) = stored(&plan, "transactions");
     let home: Vec<_> = transactions
@@ -1693,6 +1946,17 @@ fn screenshots_on_error_false_stores_the_error_without_one() {
     assert_eq!(errors.len(), 1, "{errors:#?}");
     assert_eq!(errors[0][14], "null");
     assert!(stored(&plan, "browser_screenshots").1.is_empty());
+}
+
+/// Width and height of a WebP from its extended header (`VP8X`, which Chromium writes),
+/// after checking that the RIFF container is whole.
+fn webp_size(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..16], b"WEBPVP8X", "the extended header");
+    let riff = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    assert_eq!(riff + 8, bytes.len(), "the container's length");
+    let le = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], 0]) + 1;
+    (le(24), le(27))
 }
 
 /// Width and height of a JPEG from its start of frame, after checking it starts and ends as
@@ -3744,9 +4008,10 @@ fn echo_server() -> u16 {
     port
 }
 
-/// An event stream server on its own port, for any origin: a `big` event of two 40 000-byte
-/// data lines, two `price` events (`10`, then `11` 100 ms later), then only comments, until
-/// the client goes.
+/// An event stream server on its own port, for any origin: 300 ms after the request, a `big`
+/// event of two 40 000-byte data lines and a `price` event `10` with the response's headers,
+/// `11` 100 ms later, then only comments, until the client goes. The wait leaves bt the time
+/// to stream a fetch's body from its request on: on Chromium 159 what came before that is lost.
 fn event_stream_server() -> u16 {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3763,6 +4028,7 @@ fn event_stream_server() -> u16 {
                     }
                     request.push(byte[0]);
                 }
+                std::thread::sleep(std::time::Duration::from_millis(300));
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n: hello\n\nevent: big\ndata: {}\ndata: {}\n\nid: 1\nevent: price\ndata: 10\n\n",
