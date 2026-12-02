@@ -876,6 +876,17 @@
             "type": "string"
           }
         },
+        "network": {
+          "description": "Throttling of the user's pages, as Chrome DevTools throttles them: one of DevTools'\npresets (`3g`, `slow4g`, `fast4g`), `none`, or `{ latency, downloadKbps, uploadKbps }`.\nEvery page of the user gets it, popups and the service workers, shared workers and\nout-of-process frames of its pages included; `vu.browserNetwork()` sets other\nconditions for one user. The latency delays each response at the browser (the server\ngets the request at once) and the upload limit slows what reaches the server; the\ndownload limit reaches the server only as TCP backpressure. Request samples show the\ntimes the throttled page sees. A flow's override replaces it whole; `none` turns a\nprofile's off. Default `none`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserNetwork"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "headlessIdentity": {
           "description": "What a headless browser identifies as. `chrome` (the default): the regular Chrome it\nis, as the same build reports when headed, in its user agent and client hints, without\nthe headless marker. `headless`: its own headless identity (`HeadlessChrome`). A\n`context.userAgent` replaces either: the page then sends that user agent, and the client\nhints are Playwright's for it. A headed browser identifies as regular Chrome anyway.",
           "anyOf": [
@@ -1212,6 +1223,62 @@
         "allow",
         "block"
       ]
+    },
+    "BrowserNetwork": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BrowserNetworkPreset"
+        },
+        {
+          "$ref": "#/$defs/BrowserNetworkConditions"
+        }
+      ]
+    },
+    "BrowserNetworkPreset": {
+      "description": "A throttling preset: Chrome DevTools' own, by the name its menu gives it.",
+      "oneOf": [
+        {
+          "description": "No throttling; turns off a profile's for a flow or user.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "DevTools' \"3G\": 2000 ms latency, 400 kbit/s down and up.",
+          "type": "string",
+          "const": "3g"
+        },
+        {
+          "description": "DevTools' \"Slow 4G\": 562.5 ms latency, 1440 kbit/s down, 675 kbit/s up.",
+          "type": "string",
+          "const": "slow4g"
+        },
+        {
+          "description": "DevTools' \"Fast 4G\": 165 ms latency, 8100 kbit/s down, 1350 kbit/s up.",
+          "type": "string",
+          "const": "fast4g"
+        }
+      ]
+    },
+    "BrowserNetworkConditions": {
+      "description": "Throttling of its own, in DevTools' units for a custom profile. What is left out is not\nthrottled.",
+      "type": "object",
+      "properties": {
+        "latency": {
+          "description": "Added to each request's round trip, for example `150ms`. Default none.",
+          "$ref": "#/$defs/Duration"
+        },
+        "downloadKbps": {
+          "description": "Download throughput in kbit/s, above 0. Default unlimited.",
+          "type": "number",
+          "format": "double"
+        },
+        "uploadKbps": {
+          "description": "Upload throughput in kbit/s, above 0. Default unlimited.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
     },
     "HeadlessIdentity": {
       "description": "What a headless browser identifies as: the regular Chrome it is, or its own headless identity.",

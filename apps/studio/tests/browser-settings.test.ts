@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 import {
-  DEFAULT_METRICS, HEADLESS_IDENTITIES, NEW_USER_CONTEXTS, PAGE_METRICS, VIEWPORT_PRESETS, codeSource, defaultText, durationProblem, editList, editSetting, editSettings, effective, isCode, lookup,
+  DEFAULT_METRICS, HEADLESS_IDENTITIES, NETWORK_PRESETS, networkChoice, networkDrafts, networkProblem, networkValue, NEW_USER_CONTEXTS, PAGE_METRICS, VIEWPORT_PRESETS, codeSource, defaultText, durationProblem, editList, editSetting, editSettings, effective, isCode, lookup,
   metricsChosen, metricsValue, missingMobile, numberProblem, parseViewport, presetOf, qualityProblem, sizeProblem, valueText,
 } from "../src/lib/browser-settings.ts";
 
@@ -292,4 +292,31 @@ test("fields are checked as bt check checks them before anything is written", ()
   assert.equal(numberProblem("2", { min: 0, above: true }), "");
   assert.match(numberProblem("0", { min: 0, above: true }), /Above 0/);
   assert.match(numberProblem("91", { min: -90, max: 90 }), /From -90 to 90/);
+});
+
+test("network throttling: presets, the custom fields as typed, and what is written", () => {
+  assert.deepEqual(NETWORK_PRESETS.map((p) => [p.id, p.latencyMs, p.downloadKbps, p.uploadKbps]), [["3g", 2000, 400, 400], ["slow4g", 562.5, 1440, 675], ["fast4g", 165, 8100, 1350]]);
+  assert.equal(defaultText(["network"]), "No throttling");
+  assert.deepEqual([undefined, "none", "3g", "fast4g", { latency: "150ms" }].map(networkChoice), ["", "none", "3g", "fast4g", "custom"]);
+  assert.deepEqual(networkDrafts("slow4g"), { latency: "562.5", down: "1440", up: "675" });
+  assert.deepEqual(networkDrafts({ latency: "1s", downloadKbps: 500 }), { latency: "1000", down: "500", up: "" });
+  assert.deepEqual(networkValue({ latency: "150", down: "", up: "" }), { latency: "150ms" });
+  assert.deepEqual(networkValue({ latency: "562.5", down: "1440", up: "675" }), { latency: "562.5ms", downloadKbps: 1440, uploadKbps: 675 });
+  assert.equal(networkValue({ latency: " ", down: "", up: "" }), undefined);
+  assert.equal(networkProblem({ latency: "150", down: "", up: "" }), "");
+  assert.match(networkProblem({ latency: "-1", down: "", up: "" }), /^Latency/);
+  assert.match(networkProblem({ latency: "", down: "0", up: "" }), /^Download: Above 0/);
+  assert.match(networkProblem({ latency: "", down: "", up: "fast" }), /^Upload/);
+  assert.equal(valueText(["network"], "slow4g"), "Slow 4G");
+  assert.equal(valueText(["network"], "none"), "None");
+  assert.equal(valueText(["network"], { latency: "150ms", downloadKbps: 1000 }), "Custom: 150 ms latency, 1000 kbit/s down");
+  // A flow's value replaces the profile's whole, and "none" turns a profile's throttle off.
+  const profile = { network: "3g" };
+  assert.deepEqual(effective(profile, undefined, ["network"]), { origin: "profile", value: "3g" });
+  assert.deepEqual(effective(profile, { network: "none" }, ["network"]), { origin: "flow", value: "none" });
+  assert.deepEqual(effective(profile, { network: { downloadKbps: 900 } }, ["network"]), { origin: "flow", value: { downloadKbps: 900 } });
+  let data: any = editSetting({ profiles: { dev: {} } } as any, ["profiles", "dev", "browser"], ["network"], "3g");
+  assert.deepEqual(data.profiles.dev.browser, { network: "3g" });
+  data = editSetting(data, ["profiles", "dev", "browser"], ["network"], undefined);
+  assert.deepEqual(data.profiles.dev, {}, "clearing takes the browser object out");
 });

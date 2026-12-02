@@ -47,6 +47,17 @@ pub struct BrowserSettings {
     /// nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore: Option<Vec<String>>,
+    /// Throttling of the user's pages, as Chrome DevTools throttles them: one of DevTools'
+    /// presets (`3g`, `slow4g`, `fast4g`), `none`, or `{ latency, downloadKbps, uploadKbps }`.
+    /// Every page of the user gets it, popups and the service workers, shared workers and
+    /// out-of-process frames of its pages included; `vu.browserNetwork()` sets other
+    /// conditions for one user. The latency delays each response at the browser (the server
+    /// gets the request at once) and the upload limit slows what reaches the server; the
+    /// download limit reaches the server only as TCP backpressure. Request samples show the
+    /// times the throttled page sees. A flow's override replaces it whole; `none` turns a
+    /// profile's off. Default `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<BrowserNetwork>,
     /// What a headless browser identifies as. `chrome` (the default): the regular Chrome it
     /// is, as the same build reports when headed, in its user agent and client hints, without
     /// the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A
@@ -72,6 +83,171 @@ pub struct BrowserSettings {
     #[serde(skip)]
     #[schemars(skip)]
     pub proxy: Option<Proxy>,
+}
+
+/// Throttling of a user's pages: a preset of Chrome DevTools, `none`, or conditions of its
+/// own. The same shapes as `vu.browserNetwork()` takes; both are read here, so a setting and a
+/// script agree on what is valid.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(untagged, try_from = "serde_json::Value")]
+pub enum BrowserNetwork {
+    Preset(BrowserNetworkPreset),
+    Custom(BrowserNetworkConditions),
+}
+
+/// A throttling preset: Chrome DevTools' own, by the name its menu gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum BrowserNetworkPreset {
+    /// No throttling; turns off a profile's for a flow or user.
+    #[serde(rename = "none")]
+    None,
+    /// DevTools' "3G": 2000 ms latency, 400 kbit/s down and up.
+    #[serde(rename = "3g")]
+    ThreeG,
+    /// DevTools' "Slow 4G": 562.5 ms latency, 1440 kbit/s down, 675 kbit/s up.
+    #[serde(rename = "slow4g")]
+    Slow4g,
+    /// DevTools' "Fast 4G": 165 ms latency, 8100 kbit/s down, 1350 kbit/s up.
+    #[serde(rename = "fast4g")]
+    Fast4g,
+}
+
+/// Throttling of its own, in DevTools' units for a custom profile. What is left out is not
+/// throttled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserNetworkConditions {
+    /// Added to each request's round trip, for example `150ms`. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Dur")]
+    pub latency: Option<Dur>,
+    /// Download throughput in kbit/s, above 0. Default unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64")]
+    pub download_kbps: Option<f64>,
+    /// Upload throughput in kbit/s, above 0. Default unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64")]
+    pub upload_kbps: Option<f64>,
+}
+
+/// Network conditions as Chrome DevTools takes them (`Network.emulateNetworkConditionsByRule`):
+/// latency in milliseconds, throughput in bytes per second, -1 for unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkConditions {
+    pub latency: f64,
+    pub download_throughput: f64,
+    pub upload_throughput: f64,
+}
+
+impl BrowserNetworkPreset {
+    /// Every preset, in the order messages list them.
+    pub const ALL: [BrowserNetworkPreset; 4] = [
+        BrowserNetworkPreset::None,
+        BrowserNetworkPreset::ThreeG,
+        BrowserNetworkPreset::Slow4g,
+        BrowserNetworkPreset::Fast4g,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BrowserNetworkPreset::None => "none",
+            BrowserNetworkPreset::ThreeG => "3g",
+            BrowserNetworkPreset::Slow4g => "slow4g",
+            BrowserNetworkPreset::Fast4g => "fast4g",
+        }
+    }
+
+    /// The preset as latency in milliseconds and download and upload in kbit/s: Chrome
+    /// DevTools' values, which include its request-level correction factors. The one table of
+    /// them.
+    fn values(self) -> Option<(f64, f64, f64)> {
+        match self {
+            BrowserNetworkPreset::None => None,
+            BrowserNetworkPreset::ThreeG => Some((2000.0, 400.0, 400.0)),
+            BrowserNetworkPreset::Slow4g => Some((562.5, 1440.0, 675.0)),
+            BrowserNetworkPreset::Fast4g => Some((165.0, 8100.0, 1350.0)),
+        }
+    }
+}
+
+/// kbit/s, as DevTools' custom profiles take them, in bytes per second.
+fn kbps_to_bytes(kbps: f64) -> f64 {
+    kbps * 1000.0 / 8.0
+}
+
+impl BrowserNetwork {
+    /// The conditions the browser is given; None for no throttling (`none`, or an object that
+    /// sets nothing).
+    pub fn conditions(&self) -> Option<NetworkConditions> {
+        let (latency, download, upload) = match self {
+            BrowserNetwork::Preset(preset) => {
+                let (latency, download, upload) = preset.values()?;
+                (latency, Some(download), Some(upload))
+            }
+            BrowserNetwork::Custom(custom) => (
+                custom.latency.map_or(0.0, |d| d.0.as_secs_f64() * 1000.0),
+                custom.download_kbps,
+                custom.upload_kbps,
+            ),
+        };
+        if latency == 0.0 && download.is_none() && upload.is_none() {
+            return None;
+        }
+        Some(NetworkConditions {
+            latency,
+            download_throughput: download.map_or(-1.0, kbps_to_bytes),
+            upload_throughput: upload.map_or(-1.0, kbps_to_bytes),
+        })
+    }
+}
+
+impl TryFrom<serde_json::Value> for BrowserNetwork {
+    type Error = String;
+    fn try_from(value: serde_json::Value) -> Result<Self, String> {
+        let shapes = || {
+            let names: Vec<_> = BrowserNetworkPreset::ALL.iter().map(|p| p.name()).collect();
+            format!(
+                "a preset ({}) or an object {{ latency, downloadKbps, uploadKbps }}",
+                names.join(", ")
+            )
+        };
+        match value {
+            serde_json::Value::String(name) => BrowserNetworkPreset::ALL
+                .into_iter()
+                .find(|p| p.name() == name)
+                .map(BrowserNetwork::Preset)
+                .ok_or_else(|| format!("unknown network preset `{name}`; write {}", shapes())),
+            value @ serde_json::Value::Object(_) => {
+                let custom: BrowserNetworkConditions =
+                    serde_json::from_value(value).map_err(|e| e.to_string())?;
+                for (key, kbps) in [
+                    ("downloadKbps", custom.download_kbps),
+                    ("uploadKbps", custom.upload_kbps),
+                ] {
+                    if kbps.is_some_and(|k| !(k > 0.0 && k.is_finite())) {
+                        return Err(format!(
+                            "{key} must be above 0 kbit/s; leave it out for no limit"
+                        ));
+                    }
+                }
+                Ok(BrowserNetwork::Custom(custom))
+            }
+            other => Err(format!("the network is {}, not `{other}`", shapes())),
+        }
+    }
+}
+
+impl JsonSchema for BrowserNetwork {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BrowserNetwork".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let preset = generator.subschema_for::<BrowserNetworkPreset>();
+        let custom = generator.subschema_for::<BrowserNetworkConditions>();
+        schemars::json_schema!({ "anyOf": [preset, custom] })
+    }
 }
 
 /// What a headless browser identifies as: the regular Chrome it is, or its own headless identity.
@@ -437,6 +613,7 @@ impl BrowserSettings {
             context: self.context.over(&base.context),
             block: self.block.clone().or_else(|| base.block.clone()),
             ignore: self.ignore.clone().or_else(|| base.ignore.clone()),
+            network: self.network.or(base.network),
             headless_identity: self.headless_identity.or(base.headless_identity),
             new_user_context: self.new_user_context.or(base.new_user_context),
             proxy: self.proxy.clone().or_else(|| base.proxy.clone()),

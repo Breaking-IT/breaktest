@@ -29,6 +29,49 @@ export const SCREENSHOT_TYPES: readonly string[] = defs.BrowserScreenshotType.en
 export const HEADLESS_IDENTITIES: readonly string[] = (defs.HeadlessIdentity.oneOf ?? []).map((v) => v.const).filter((v): v is string => !!v);
 /** What a new user gets of the browser (bt-plan's `NewUserContext`): `new`, `reset`. */
 export const NEW_USER_CONTEXTS: readonly string[] = (defs.NewUserContext.oneOf ?? []).map((v) => v.const).filter((v): v is string => !!v);
+/** Network throttling presets (`browser.network`), Chrome DevTools' values: latency in ms and
+ *  throughput in kbit/s. */
+export type NetworkPreset = { id: string; label: string; latencyMs: number; downloadKbps: number; uploadKbps: number };
+export const NETWORK_PRESETS: readonly NetworkPreset[] = [
+  { id: "3g", label: "3G", latencyMs: 2000, downloadKbps: 400, uploadKbps: 400 },
+  { id: "slow4g", label: "Slow 4G", latencyMs: 562.5, downloadKbps: 1440, uploadKbps: 675 },
+  { id: "fast4g", label: "Fast 4G", latencyMs: 165, downloadKbps: 8100, uploadKbps: 1350 },
+];
+export const NETWORK_NOTE = "Throttling is per user: each user's pages get it. It delays responses in the browser; the server still receives the requests immediately. A flow can change it per user with vu.browserNetwork(...).";
+/** A preset's numbers in one line: `2000 ms latency, 400 kbit/s down, 400 kbit/s up`. */
+export const networkPresetText = (p: NetworkPreset) => `${p.latencyMs} ms latency, ${p.downloadKbps} kbit/s down, ${p.uploadKbps} kbit/s up`;
+/** What a `network` value shows as in the select: "" (unset), `none`, a preset id or `custom`. */
+export function networkChoice(value: unknown): string {
+  if (value === undefined) return "";
+  if (typeof value === "string") return value === "none" || NETWORK_PRESETS.some((p) => p.id === value) ? value : "custom";
+  return "custom";
+}
+/** The three fields of a custom `network` as typed: latency in ms, kbit/s down and up. A preset
+ *  gives its numbers to start from; unset fields are empty (unlimited). */
+export function networkDrafts(value: unknown): { latency: string; down: string; up: string } {
+  const preset = typeof value === "string" ? NETWORK_PRESETS.find((p) => p.id === value) : undefined;
+  if (preset) return { latency: String(preset.latencyMs), down: String(preset.downloadKbps), up: String(preset.uploadKbps) };
+  if (!isObject(value)) return { latency: "", down: "", up: "" };
+  const ms = typeof value.latency === "string" ? durationSeconds(fromForm(value.latency)) : null;
+  return {
+    latency: ms === null ? "" : String(Math.round(ms * 1e6) / 1e3),
+    down: typeof value.downloadKbps === "number" ? String(value.downloadKbps) : "",
+    up: typeof value.uploadKbps === "number" ? String(value.uploadKbps) : "",
+  };
+}
+/** The first problem of the custom fields as typed (latency from 0 ms, rates above 0; empty is fine), or "". */
+export function networkProblem(fields: { latency: string; down: string; up: string }): string {
+  const one = (name: string, text: string, opts: { min: number; above?: boolean }) => text.trim() ? (numberProblem(text, opts) && `${name}: ${numberProblem(text, opts)}`) : "";
+  return one("Latency", fields.latency, { min: 0 }) || one("Download", fields.down, { min: 0, above: true }) || one("Upload", fields.up, { min: 0, above: true });
+}
+/** The custom `network` object for the fields as typed, or undefined when all are empty. */
+export function networkValue(fields: { latency: string; down: string; up: string }): Json | undefined {
+  const out: Record<string, Json> = {};
+  if (fields.latency.trim()) out.latency = `${Number(fields.latency)}ms`;
+  if (fields.down.trim()) out.downloadKbps = Number(fields.down);
+  if (fields.up.trim()) out.uploadKbps = Number(fields.up);
+  return Object.keys(out).length ? out : undefined;
+}
 /** Permissions Playwright grants by name (`browserContext.grantPermissions`). */
 export const PERMISSIONS: readonly string[] = ["geolocation", "notifications", "camera", "microphone", "clipboard-read", "clipboard-write", "midi", "midi-sysex", "background-sync", "accelerometer", "gyroscope", "magnetometer", "ambient-light-sensor", "accessibility-events", "payment-handler", "storage-access", "local-fonts"];
 
@@ -147,6 +190,7 @@ export function defaultText(path: Path, context: { baseUrl?: unknown; timeout?: 
     case "context.userAgent": return "Chromium's own";
     case "headlessIdentity": return "chrome";
     case "newUserContext": return "new";
+    case "network": return "No throttling";
     case "context.ignoreHTTPSErrors": return "On (off when the profile verifies certificates)";
     case "context.deviceScaleFactor": return "1";
     case "context.isMobile": case "context.hasTouch": case "context.offline": case "context.bypassCSP": return "Off";
@@ -246,6 +290,16 @@ export function valueText(path: Path, value: unknown): string {
   if (value === true) return "On";
   if (value === false) return keyName(path) === "metrics" ? "None" : "Off";
   if (keyName(path) === "viewport" && isObject(value)) return viewportText(value as Viewport);
+  if (keyName(path) === "network") {
+    if (value === "none") return "None";
+    const preset = NETWORK_PRESETS.find((p) => p.id === value);
+    if (preset) return preset.label;
+    if (isObject(value)) {
+      const d = networkDrafts(value);
+      const parts = [d.latency && `${d.latency} ms latency`, d.down && `${d.down} kbit/s down`, d.up && `${d.up} kbit/s up`].filter(Boolean);
+      return parts.length ? `Custom: ${parts.join(", ")}` : "Custom";
+    }
+  }
   if (keyName(path) === "context.geolocation" && isObject(value)) return `${value.latitude}, ${value.longitude}`;
   if (keyName(path) === "context.httpCredentials" && isObject(value)) return `user ${typeof value.username === "string" ? fromForm(value.username) : "?"}`;
   if (Array.isArray(value)) return value.length ? value.map((v) => typeof v === "string" ? fromForm(v) : String(v)).join(", ") : "None";
