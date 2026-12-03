@@ -271,8 +271,13 @@ export default flow({ name: "Signup" }, async (vu) => {
 Some data belongs to a user for its whole life rather than to one iteration: an account to log
 in or register with, such as a SIP phone account (JMeter's CSV Data Set inside a Once Only
 Controller). `advance: "user"` on a profile file gives the user its row as it starts and keeps
-it for all its iterations; the row is still drawn by the file's `sharing`, `order` and `onEnd`,
-so with the default shared cursor every user holds a different row. In a flow, `rows.user(vu)`
+it for all its iterations; the row is still drawn by the file's `sharing`, `order` and `onEnd`.
+A user does not hand its row back when it ends: the cursor only moves on, and with the default
+`onEnd: "recycle"` it starts over at the first row. So users hold different rows only while no
+more users have started, replacements in a ramp included, than the file has rows; after that two
+users running at the same time can hold the same account. `onEnd: "stopUser"` stops a user
+rather than reuse a row. For one row per user running at the same time, whatever came before,
+pick the row by slot instead: `rows[vu.slot - 1]` (see `vu.slot` below). In a flow, `rows.user(vu)`
 does the same: the user's first call takes the next row, every later call of that user, in any
 iteration or background branch, returns that row (`advance: "user"` in `csv()`'s options makes
 `next(vu)` behave the same way):
