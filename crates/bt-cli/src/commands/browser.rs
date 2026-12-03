@@ -244,67 +244,44 @@ fn install(
         }
     }
     if !browsers.is_empty() {
-        let mut installer = std::process::Command::new(&node.path);
-        installer
-            .arg(state.package_dir.join("cli.js"))
-            .arg("install")
-            .args(&browsers)
-            .env("PLAYWRIGHT_BROWSERS_PATH", layout.browsers())
-            .stdin(std::process::Stdio::null());
-        // Its progress is shown; with JSON output on standard error, so standard output stays JSON.
-        let json = format == Format::Json;
-        let terminal = if json {
-            std::io::IsTerminal::is_terminal(&std::io::stderr())
-        } else {
-            std::io::IsTerminal::is_terminal(&std::io::stdout())
+        let installer = Installer {
+            node: &node,
+            cli: state.package_dir.join("cli.js"),
+            browsers: layout.browsers(),
+            json: format == Format::Json,
         };
-        let cannot_run = |e: std::io::Error| {
-            format!(
-                "cannot run Playwright's installer with {}: {e}",
-                node.path.display()
-            )
-        };
-        let status = if terminal {
-            if json {
-                installer.stdout(std::io::stderr());
-            }
-            installer.status().map_err(cannot_run)?
-        } else {
-            // Off a terminal (an installer's details pane, a log) Playwright prints a whole `■`
-            // bar every 10%, which a Windows setup shows as `â– â– …`: pass its lines on with
-            // each bar cut to its `NN% of SIZE`.
-            let mut child = installer
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .map_err(cannot_run)?;
-            if let Some(out) = child.stdout.take() {
-                use std::io::BufRead;
-                for line in std::io::BufReader::new(out).split(b'\n') {
-                    let Ok(line) = line else { break };
-                    let line = String::from_utf8_lossy(&line);
-                    let line = line.trim_end_matches('\r');
-                    let shown = match download_progress(line) {
-                        Some(progress) => format!("    {progress}"),
-                        None => line.to_owned(),
-                    };
-                    if json {
-                        eprintln!("{shown}");
-                    } else {
-                        println!("{shown}");
-                    }
-                }
-            }
-            child.wait().map_err(cannot_run)?
-        };
-        if !status.success() {
-            return Err(format!(
-                "Playwright's installer failed ({status}); its output above says why. Run `bt browser install{}` again to resume",
-                if folder == Folder::System {
-                    " --system"
-                } else {
-                    ""
-                }
-            ));
+        let mut run = installer.run(&browsers, false)?;
+        // Behind a proxy that inspects TLS (such as Zscaler) the downloads fail on the proxy's
+        // certificate, which the machine trusts and Node does not: once more with the machine's.
+        let system_ca = node.has_system_ca();
+        if !run.status.success() && run.certificate && system_ca && !system_ca_in_node_options() {
+            eprintln!(
+                "  The download failed on a certificate Node does not trust, as behind a proxy that inspects TLS: trying again with this machine's certificates (Node --use-system-ca)…"
+            );
+            run = installer.run(&browsers, true)?;
+        }
+        if !run.status.success() {
+            let again = if folder == Folder::System {
+                "bt browser install --system"
+            } else {
+                "bt browser install"
+            };
+            return Err(if !run.certificate {
+                format!(
+                    "Playwright's installer failed ({}); its output above says why. Run `{again}` again to resume",
+                    run.status
+                )
+            } else if system_ca {
+                format!(
+                    "Playwright's installer could not download Chromium: neither Node nor this machine trusts a certificate on the way. Behind a proxy that inspects TLS, set NODE_EXTRA_CA_CERTS to the proxy's CA certificate (a PEM file) and run `{again}` again"
+                )
+            } else {
+                format!(
+                    "Playwright's installer could not download Chromium: Node {} ({}) does not trust a certificate on the way, as behind a proxy that inspects TLS. Node 22.15 or later can use this machine's certificates: set BT_NODE to one, or set NODE_EXTRA_CA_CERTS to the proxy's CA certificate (a PEM file), and run `{again}` again",
+                    node.version,
+                    node.path.display()
+                )
+            });
         }
     }
     let state = read();
@@ -331,6 +308,127 @@ fn install(
     std::fs::create_dir_all(layout.version_dir()).map_err(made)?;
     std::fs::write(layout.record(), text + "\n").map_err(made)?;
     Ok(record)
+}
+
+/// Playwright's installer (`node cli.js install`) for some browsers.
+struct Installer<'a> {
+    node: &'a install::Node,
+    cli: std::path::PathBuf,
+    browsers: std::path::PathBuf,
+    /// JSON output: its progress goes to standard error, so standard output stays JSON.
+    json: bool,
+}
+
+/// How a run of Playwright's installer ended.
+struct Installed {
+    status: std::process::ExitStatus,
+    /// A download failed on a TLS certificate Node does not trust.
+    certificate: bool,
+}
+
+impl Installer<'_> {
+    /// Runs it, its progress shown; with `system_ca`, Node also trusts the machine's
+    /// certificates. Its standard error is passed on line by line and read for certificate
+    /// errors: a failed download prints the reason there, and only `Download failure` on
+    /// standard output.
+    fn run(&self, browsers: &[&str], system_ca: bool) -> Result<Installed, String> {
+        let mut installer = std::process::Command::new(&self.node.path);
+        if system_ca {
+            installer.arg("--use-system-ca");
+        }
+        installer
+            .arg(&self.cli)
+            .arg("install")
+            .args(browsers)
+            .env("PLAYWRIGHT_BROWSERS_PATH", &self.browsers)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let json = self.json;
+        let terminal = if json {
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+        } else {
+            std::io::IsTerminal::is_terminal(&std::io::stdout())
+        };
+        let cannot_run = |e: std::io::Error| {
+            format!(
+                "cannot run Playwright's installer with {}: {e}",
+                self.node.path.display()
+            )
+        };
+        if terminal {
+            if json {
+                installer.stdout(std::io::stderr());
+            }
+        } else {
+            installer.stdout(std::process::Stdio::piped());
+        }
+        let mut child = installer.spawn().map_err(cannot_run)?;
+        let errors = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let mut certificate = false;
+                for line in std::io::BufReader::new(err).split(b'\n') {
+                    let Ok(line) = line else { break };
+                    let line = String::from_utf8_lossy(&line);
+                    let line = line.trim_end_matches('\r');
+                    certificate |= certificate_error(line);
+                    eprintln!("{line}");
+                }
+                certificate
+            })
+        });
+        // Off a terminal (an installer's details pane, a log) Playwright prints a whole `■`
+        // bar every 10%, which a Windows setup shows as `â– â– …`: pass its lines on with
+        // each bar cut to its `NN% of SIZE`.
+        if let Some(out) = child.stdout.take() {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end_matches('\r');
+                let shown = match download_progress(line) {
+                    Some(progress) => format!("    {progress}"),
+                    None => line.to_owned(),
+                };
+                if json {
+                    eprintln!("{shown}");
+                } else {
+                    println!("{shown}");
+                }
+            }
+        }
+        let status = child.wait().map_err(cannot_run)?;
+        let certificate = errors.is_some_and(|errors| errors.join().unwrap_or(false));
+        Ok(Installed {
+            status,
+            certificate,
+        })
+    }
+}
+
+/// Whether a line of output is Node refusing a TLS certificate as it does behind a proxy that
+/// inspects TLS: one whose issuer it does not know, or a self-signed one. By message, as a
+/// failed download prints it, or by OpenSSL's code.
+fn certificate_error(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    [
+        "unable to get local issuer certificate",
+        "unable to get issuer certificate",
+        "unable to verify the first certificate",
+        "self-signed certificate",
+        "self signed certificate",
+        "unable_to_get_issuer_cert",
+        "unable_to_verify_leaf_signature",
+        "self_signed_cert",
+    ]
+    .iter()
+    .any(|known| line.contains(known))
+}
+
+/// Whether `NODE_OPTIONS` has Node use the machine's certificates already.
+fn system_ca_in_node_options() -> bool {
+    std::env::var("NODE_OPTIONS")
+        .is_ok_and(|options| options.split_whitespace().any(|o| o == "--use-system-ca"))
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
@@ -675,7 +773,27 @@ fn stdin_ends() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::download_progress;
+    use super::{certificate_error, download_progress};
+
+    #[test]
+    fn certificate_errors_read_from_download_failures() {
+        for line in [
+            "Error: Download failed: unable to get local issuer certificate. URL: https://cdn.playwright.dev/x.zip",
+            "Error: Download failed: self-signed certificate in certificate chain. URL: https://cdn.playwright.dev/x.zip",
+            "Error: Download failed: unable to verify the first certificate. URL: https://cdn.playwright.dev/x.zip",
+            "  code: 'SELF_SIGNED_CERT_IN_CHAIN'",
+        ] {
+            assert!(certificate_error(line), "{line}");
+        }
+        for line in [
+            "Error: Download failed: server returned code 404 body ''. URL: https://cdn.playwright.dev/x.zip",
+            "Error: Download failed: certificate has expired. URL: https://cdn.playwright.dev/x.zip",
+            "Failed to install browsers",
+            "Error: Download failure, code=1",
+        ] {
+            assert!(!certificate_error(line), "{line}");
+        }
+    }
 
     #[test]
     fn download_bars_read_as_their_percentage() {

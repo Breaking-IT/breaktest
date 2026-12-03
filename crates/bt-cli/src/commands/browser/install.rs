@@ -664,6 +664,14 @@ fn parse_version(text: &str) -> Option<[u64; 3]> {
 }
 
 impl Node {
+    /// Whether it has `--use-system-ca`, which trusts the machine's certificates too: from
+    /// 23.8, and 22.15 on the 22 line. An older Node does not start with it.
+    pub fn has_system_ca(&self) -> bool {
+        parse_version(&self.version).is_some_and(|[major, minor, _]| {
+            major >= 24 || (major == 23 && minor >= 8) || (major == 22 && minor >= 15)
+        })
+    }
+
     /// Refuses a Node older than `required`, the package's `engines.node` (`>=18`, or a
     /// list such as `^18.12 || >=20`: the lowest version named counts).
     pub fn check(&self, required: Option<&str>) -> Result<(), String> {
@@ -1168,6 +1176,21 @@ mod tests {
         assert!(node("v18.0.0").check(Some(">=18")).is_ok());
         assert!(node("v17.9.1").check(Some(">=18")).is_err());
         assert!(node("v18.11.0").check(Some("^18.12 || >=20")).is_err());
+    }
+
+    #[test]
+    fn system_ca_from_node_22_15_and_23_8() {
+        let node = |version: &str| Node {
+            path: "node".into(),
+            version: version.into(),
+            source: NodeSource::Path,
+        };
+        for has in ["v22.15.0", "v22.22.3", "v23.8.0", "v24.22.3", "v26.1.0"] {
+            assert!(node(has).has_system_ca(), "{has}");
+        }
+        for lacks in ["v20.19.0", "v22.14.0", "v23.7.0", "x"] {
+            assert!(!node(lacks).has_system_ca(), "{lacks}");
+        }
     }
 
     /// A tar entry: header plus data, padded.
