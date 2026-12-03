@@ -64,7 +64,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -651,7 +651,8 @@
     // a response's image nor a browser transaction's screenshot.
     // The inputs a validation kept (with real secrets) are not part of what the bridge gets.
     const samples = bridgeSamples(validation.samples);
-    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
+    const pageStats = runMode === "validate" ? bridgePageStats(validation.stats, validation.longFrames) : { stats: [], longFrames: [] };
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;

@@ -434,6 +434,25 @@ export function bridgeIndices(all: ValidationItem[]): number[] {
   return [...earlier.slice(-100), ...Array.from({ length: all.length - from }, (_, i) => from + i)];
 }
 
+/** Most long frames, and most transactions' page stats, the chat bridge gets. */
+export const BRIDGE_LONG_FRAMES = 200;
+export const BRIDGE_STATS = 300;
+
+/** What the chat bridge gets of a validation's page stats, bounded so that the snapshot stays
+ * small: the last `BRIDGE_STATS` transactions' `browserStats` with only their first page, and
+ * the `BRIDGE_LONG_FRAMES` long frames with the most blocking time (in run order), each with only
+ * its first (longest) script. */
+export function bridgePageStats(stats: Record<string, BrowserStatsEvent>, longFrames: BrowserLongFrameEvent[]): { stats: BrowserStatsEvent[]; longFrames: BrowserLongFrameEvent[] } {
+  const kept = Object.values(stats).slice(-BRIDGE_STATS).map((event) => ({ ...event, pages: event.pages.slice(0, 1) }));
+  const worst = longFrames
+    .map((frame, index) => ({ frame, index }))
+    .sort((a, b) => b.frame.blockingMs - a.frame.blockingMs || a.index - b.index)
+    .slice(0, BRIDGE_LONG_FRAMES)
+    .sort((a, b) => a.index - b.index)
+    .map(({ frame }) => (frame.scripts && frame.scripts.length > 1 ? { ...frame, scripts: frame.scripts.slice(0, 1) } : frame));
+  return { stats: kept, longFrames: worst };
+}
+
 const lightItem = (item: ValidationItem): ValidationItem => ("flow" in item ? { flow: item.flow } : lightSample(item));
 /** Plain data of what may be a reactive object. */
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));

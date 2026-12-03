@@ -24,6 +24,18 @@ export function blockingMs(frames: readonly Pick<BrowserLongFrameEvent, "blockin
   return frames.reduce((sum, frame) => sum + (Number.isFinite(frame.blockingMs) ? frame.blockingMs : 0), 0);
 }
 
+/** What a transaction's heading says of its page stats, and its tooltip: the main thread's
+ * time, or without stats the blocking time of its long frames; null when it has neither. */
+export function pageBadge(stats: BrowserStatsEvent | null, frames: readonly Pick<BrowserLongFrameEvent, "blockingMs">[]): { text: string; title: string } | null {
+  if (!stats && !frames.length) return null;
+  const blocked = blockingMs(frames);
+  const blocking = frames.length ? `${formatMs(blocked)} blocking in ${frames.length} long ${frames.length === 1 ? "frame" : "frames"}` : "no long frames";
+  const task = stats && Number.isFinite(stats.cpu?.taskMs) ? Math.max(0, stats.cpu.taskMs) : null;
+  const text = task !== null ? `CPU ${formatMs(task)}` : `Blocked ${formatMs(blocked)}`;
+  const title = `${task !== null ? `The page's main thread worked ${formatMs(task)} in this transaction, ${blocking}` : `The page's main thread: ${blocking}`}. Select the transaction and open its Page tab`;
+  return { text, title };
+}
+
 // ---- The main thread's time -----------------------------------------------------------------
 
 export type CpuPart = { key: "script" | "layout" | "style" | "other"; label: string; ms: number; /** Of the task time, 0 to 100. */ percent: number; color: string; title?: string };
