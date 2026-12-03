@@ -242,6 +242,27 @@ EOF
   # --dry-run neither locks nor changes anything.
   check "dry run works" to "$WORK/$n.pd" pub 0.3.0 --dry-run
   check "  no lock, no folder" test ! -e "$dest/.publish.lock" -a ! -e "$dest/0.3.0"
+  # Staging setup failing after the lock was taken must release the lock, and a retry works.
+  echo "not a folder" >"$dest/.publish-staging"
+  check "publish with .publish-staging as a file is an error" refused to "$WORK/$n.pg" pub 0.3.0
+  check "  says what is wrong" contains "$WORK/$n.pg" ".publish-staging exists and is not a folder"
+  check "  no lock left, nothing published" test ! -e "$dest/.publish.lock" -a ! -e "$dest/0.3.0"
+  check "  the file is untouched" test "$(cat "$dest/.publish-staging")" = "not a folder"
+  rm -f "$dest/.publish-staging"
+  check "  after removing it a retry publishes" to "$WORK/$n.ph" pub 0.3.0
+  check "  published, lock removed" test -f "$dest/0.3.0/release.json" -a ! -e "$dest/.publish.lock"
+  # The run's own staging folder cannot be created (a read-only .publish-staging).
+  if [ "$(id -u)" != 0 ]; then
+    mkdir "$dest/.publish-staging"
+    chmod 555 "$dest/.publish-staging"
+    for v in 0.4.0; do echo "archive $v" >"$art/cli/bt-$v-linux-x86_64.tar.gz"; done
+    check "publish with a read-only .publish-staging is an error" refused to "$WORK/$n.pi" pub 0.4.0
+    check "  says what is wrong" contains "$WORK/$n.pi" "cannot create the staging folder"
+    check "  no lock left" test ! -e "$dest/.publish.lock"
+    chmod 755 "$dest/.publish-staging"
+    check "  after fixing it a retry publishes" to "$WORK/$n.pj" pub 0.4.0
+    check "  published, lock removed" test -f "$dest/0.4.0/release.json" -a ! -e "$dest/.publish.lock"
+  fi
   # Promote takes the lock too.
   mkdir -p "$WORK/$n/prod"
   mkdir "$WORK/$n/prod/.unrelated.partial"
@@ -251,6 +272,11 @@ EOF
   check "promote while the destination is locked is an error" \
     refused to "$WORK/$n.pe" promote "$dest" "$WORK/$n/prod"
   rm -rf "$WORK/$n/prod/.publish.lock"
+  echo "not a folder" >"$WORK/$n/prod/.publish-staging"
+  check "promote with .publish-staging as a file is an error" refused to "$WORK/$n.pk" promote "$dest" "$WORK/$n/prod"
+  check "  says what is wrong" contains "$WORK/$n.pk" ".publish-staging exists and is not a folder"
+  check "  no lock left, nothing promoted" test ! -e "$WORK/$n/prod/.publish.lock" -a ! -e "$WORK/$n/prod/0.2.0"
+  rm -f "$WORK/$n/prod/.publish-staging"
   check "promote works" to "$WORK/$n.pf" promote "$dest" "$WORK/$n/prod"
   check "  unrelated .partial entries survived the promote" test "$(cat "$WORK/$n/prod/.unrelated.partial/keep")" = keep -a "$(cat "$WORK/$n/prod/.foo.partial")" = keep
   check "  promoted, lock removed, no staging" test -f "$WORK/$n/prod/0.2.0/release.json" -a ! -e "$WORK/$n/prod/.publish.lock" -a ! -e "$WORK/$n/prod/.publish-staging"

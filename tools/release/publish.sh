@@ -220,16 +220,26 @@ if ! mkdir "$L" 2>/dev/null; then
   echo "    rm -rf '$D/$L'" >&2
   exit 1
 fi
-printf '%s\n%s\n%s\n' "$ID" "$WHO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$L/owner"
+# From here this script owns the lock: any failure below removes it again (nothing else
+# would: the caller only knows the lock once this script has succeeded).
+ok=false
+trap '[ "$ok" = true ] || rm -rf "$L"' EXIT
+printf '%s\n%s\n%s\n' "$ID" "$WHO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$L/owner" ||
+  { echo "error: cannot write $D/$L/owner" >&2; exit 1; }
 # Leftovers of killed runs: the staging folders of the publisher, nothing else.
-if [ -d "$R" ] && [ ! -L "$R" ]; then
+if [ -L "$R" ] || { [ -e "$R" ] && [ ! -d "$R" ]; }; then
+  echo "error: $D/$R exists and is not a folder (publish.sh keeps its staging in it): move it away and run again" >&2
+  exit 1
+fi
+if [ -d "$R" ]; then
   for f in "$R"/* "$R"/.[!.]*; do
     [ -e "$f" ] && rm -rf "$f"
   done
 else
-  mkdir "$R" || exit 1
+  mkdir "$R" || { echo "error: cannot create the staging folder $D/$R" >&2; exit 1; }
 fi
-mkdir "$R/$ID" || exit 1
+mkdir "$R/$ID" || { echo "error: cannot create the staging folder $D/$R/$ID" >&2; exit 1; }
+ok=true
 exit 0
 EOF
   } >"$TMP/lock.sh"
