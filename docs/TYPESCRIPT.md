@@ -608,7 +608,7 @@ A user also knows where it runs, read-only:
 |---|---|
 | `vu.id` | The user, from 1, unique in the bt process. With `newUserEachIteration` (the default) each iteration is a new user with a new id. |
 | `vu.iteration` | The iterations this user ran before, from 0; always 0 with `newUserEachIteration`. |
-| `vu.slot` | The user's slot in its workload, from 1 (JMeter's `__threadNum`, k6's `__VU`). It stays the same for every user the slot runs, also with `newUserEachIteration`. A slot that ends frees its number for the next, so numbers stay low and dense. |
+| `vu.slot` | The user's slot in its workload, from 1 (JMeter's `__threadNum`, k6's `__VU`). It stays the same for every user the slot runs, also with `newUserEachIteration`. Slots running at the same time never share a number, on any worker thread; a slot that ends (after its last user's teardown) frees its number for the next, so numbers stay low and dense. |
 | `vu.slotIteration` | The iterations run under this slot number before, from 0, across its new users (k6's `__ITER`). `vu.slot` and `vu.slotIteration` together are unique per iteration of a workload. |
 | `vu.testStartedAt` | When the run started, before the test's setup flows: epoch milliseconds, the same for every user. |
 | `vu.userStartedAt` | When this user was made. |

@@ -559,8 +559,9 @@ declare module "breaktest" {
          *  JMeter's `__threadNum` and k6's `__VU`. A slot is one of the workload's users: it runs
          *  iteration after iteration, and keeps its number when `newUserEachIteration` makes each
          *  iteration a new user. A slot that starts takes the lowest free number of its workload
-         *  and frees it when it ends, so numbers stay dense and no higher than the workload's most
-         *  users at once: pick a row or a port by it.
+         *  and frees it when it ends (after its last user's teardown), so numbers stay dense and
+         *  no higher than the workload's most users at once. Slots running at the same time never
+         *  share a number, on any worker thread: pick a row or a port by it.
          *  In an open workload each arrival is a slot of one iteration, numbered among the
          *  arrivals running with it. The test's setup and teardown flows and a validation's users
          *  are slot 1. A `vu.background` branch has its user's.
