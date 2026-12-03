@@ -511,12 +511,18 @@ The website serves `release-files/` of its deployment as `/downloads/` (and
   Keys: `macos-arm64`, `macos-x86_64`, `windows-x64`, `linux-x86_64-deb`, `linux-x86_64-rpm`,
   `linux-x86_64-arch`, `linux-arm64-deb`, `linux-arm64-rpm`, `cli-linux-x86_64`,
   `cli-linux-arm64`, `cli-macos-arm64`, `cli-macos-x86_64`, `checksums`, `license`.
-- Uploads into `<dest>/.<version>.partial/` (rsync over ssh with `BatchMode=yes` when both
+- Uploads into `<dest>/.<version>.<id>.partial/` (rsync over ssh with `BatchMode=yes` when both
   ends have rsync, else tar over ssh; `cp` for a local `--dest`) and renames it to
   `<dest>/<version>/`. Then, for a release (not a prerelease, unless `--latest`; never with
   `--no-latest`), writes `latest.json`, `latest.txt` and `install.sh`, each through a
-  temporary name and a rename. A failed run leaves only `.*.partial` names, which the next run
-  removes.
+  temporary name and a rename. A failed run removes its own `.*.partial`
+  names; a killed run's leftovers are removed by the next run.
+- **One publish at a time per destination.** A run holds the folder `<dest>/.publish.lock` (made
+  with `mkdir` on the host where the files are) until it ends, however it ends. A second run
+  fails at once and names the lock; if no publish is running (the first was killed, or its ssh
+  connection dropped), clear it with the `rm -rf` command the error prints. Each run also stages
+  under names with its own id. `tools/release/test-release.sh` tests this and `install.sh`
+  against local folders and stand-in tools.
 - **Never overwrites a published version.** Cloudflare caches the installers' extensions
   (`.exe`, `.gz`, `.zst`, ...) at its edge for a long time, so a changed file under the same URL
   would reach some users and not others. A fix gets a new version, published as the latest;

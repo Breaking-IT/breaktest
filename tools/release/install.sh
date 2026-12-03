@@ -194,8 +194,10 @@ install_files() {
   mkdir -p "$install_dir/versions" || err "cannot create $install_dir/versions"
   target="$install_dir/versions/$version"
   if [ -e "$target" ]; then
-    # A reinstall: the old copy goes aside first, then away.
+    # A reinstall: the working copy goes aside, and stays there until the new one is fully in
+    # place (current and the bin link set): finish() puts it back if anything fails before.
     mv "$target" "$tmp/previous" || err "cannot move $target aside"
+    backup="$tmp/previous"
   fi
   mv "$tmp/unpack/$name" "$target" || err "cannot move the new version to $target"
 
@@ -217,6 +219,27 @@ install_files() {
     fi
   fi
   ln -sfn "$current/bt" "$link" || err "cannot link $link"
+  # Fully in place: the set-aside copy is no longer needed (finish() deletes it with $tmp).
+  backup=""
+}
+
+# Runs on every exit. When a reinstall failed after the working copy was set aside, puts it
+# back (replacing what is at the target, a new copy that did not make it), so the user keeps a
+# working bt; the temporary folder, with the backup in it, is only deleted when that worked.
+finish() {
+  status=$?
+  trap - EXIT
+  if [ -n "${backup:-}" ] && [ -d "$backup" ]; then
+    rm -rf "$target"
+    if mv "$backup" "$target"; then
+      printf 'The installation failed; the bt %s that was installed is back in %s\n' "$version" "$target" >&2
+    else
+      printf 'error: the installation failed and the previous bt could not be put back; it is in %s (move it to %s)\n' "$backup" "$target" >&2
+      exit "$status"
+    fi
+  fi
+  [ -z "${tmp:-}" ] || rm -rf "$tmp"
+  exit "$status"
 }
 
 report() {
@@ -266,6 +289,8 @@ report() {
 }
 
 main() {
+  tmp=""
+  backup=""
   version="${BT_VERSION:-}"
   parse_args "$@"
   [ -n "${HOME:-}" ] || err "HOME is not set"
@@ -284,8 +309,8 @@ main() {
   # into place: one file system, so the moves are renames.
   mkdir -p "$install_dir" || err "cannot create $install_dir"
   tmp="$(mktemp -d "$install_dir/.install.XXXXXX")" || err "cannot create a temporary folder in $install_dir"
-  trap 'rm -rf "$tmp"' EXIT
-  trap 'rm -rf "$tmp"; exit 130' INT TERM
+  trap finish EXIT
+  trap 'exit 130' INT TERM
   resolve_version
   fetch_and_verify
   install_files

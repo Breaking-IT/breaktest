@@ -28,7 +28,7 @@
 #
 # Publishing collects the 13 files of the version (below), the repository's LICENSE as
 # LICENSE.txt, SHA256SUMS.txt (`<sha256>  <name>` of every file but itself and release.json,
-# which lists its checksum) and release.json, uploads them as <dest>/.<version>.partial/ and
+# which lists its checksum) and release.json, uploads them as <dest>/.<version>.<id>.partial/ and
 # renames that to <dest>/<version>/. A version already there is refused: published folders are
 # never changed (Cloudflare caches .exe, .gz, .zst, ... for a long time), so a fix gets a new
 # version. Then, unless --no-latest (default for prereleases), latest.json (release.json's
@@ -52,9 +52,16 @@
 #   cli-macos-x86_64    cli/bt-<v>-macos-x86_64.tar.gz
 #   checksums, license  SHA256SUMS.txt, LICENSE.txt (made here)
 #
-# Uses rsync when both ends have it, else tar over ssh. A failed run leaves at most
-# .<version>.partial and .*.partial files in <dest>, removed by the next run. The ssh command is
-# BT_PUBLISH_SSH (default ssh; split on spaces, e.g. "ssh -p 2222").
+# Uses rsync when both ends have it, else tar over ssh. The ssh command is BT_PUBLISH_SSH
+# (default ssh; split on spaces, e.g. "ssh -p 2222").
+#
+# One publish (or promote) at a time per destination: the run takes the lock folder
+# <dest>/.publish.lock (mkdir, on the host where the files are) for its whole length and
+# removes it on every way out. A second run fails at once, naming the lock and the command that
+# clears it when no publish is running (a killed run, or a lost ssh connection, can leave one).
+# Every run also stages under names of its own (.<version>.<id>.partial, .latest.json.<id>.partial,
+# ...), so runs never touch each other's files. A failed run removes its own staging; leftovers
+# of a killed run are removed by the next run, once it holds the lock.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -182,7 +189,73 @@ WHERE="${HOST:+$HOST:}$DPATH"
 INSTALL_SH="$HERE/install.sh"
 [ -f "$INSTALL_SH" ] || fail "$INSTALL_SH is missing"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/bt-publish.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+# This run's id: in every staging name at the destination and in the lock's owner file.
+ID="$$.$(date +%s).$RANDOM"
+LOCKED=false
+LOCK=".publish.lock"
+# This run's staging names at the destination (the remote scripts get them as PV, PJ, PT, PI).
+PV=".$V.$ID.partial"
+PJ=".latest.json.$ID.partial"
+PT=".latest.txt.$ID.partial"
+PI=".install.sh.$ID.partial"
+
+# The destination's lock: a folder, taken by mkdir (atomic, on the host where the files are),
+# with this run's id in <lock>/owner. Taken when the destination is going to change (not for
+# --dry-run). As the lock holder, this also removes the staging leftovers of killed runs.
+acquire_lock() {
+  step "Locking $WHERE/$LOCK"
+  {
+    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID"); WHO=$(q "${USER:-?}@$(hostname)")"
+    cat <<'EOF'
+[ -d "$D" ] || { echo "error: $D is not a folder (create it first)" >&2; exit 1; }
+cd "$D" || exit 1
+if ! mkdir "$L" 2>/dev/null; then
+  echo "error: $D/$L exists: another publish to this destination is running ($(tr '\n' ' ' <"$L/owner" 2>/dev/null))." >&2
+  echo "  Wait for it. If none is running (it was killed, or its connection was lost), remove the lock and run again:" >&2
+  echo "    rm -rf '$D/$L'" >&2
+  exit 1
+fi
+printf '%s\n%s\n%s\n' "$ID" "$WHO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$L/owner"
+for f in .*.partial; do
+  [ -e "$f" ] && rm -rf "$f"
+done
+exit 0
+EOF
+  } >"$TMP/lock.sh"
+  at "$HOST" <"$TMP/lock.sh" || fail "cannot lock $WHERE (see above); nothing was changed"
+  LOCKED=true
+}
+# Removes this run's staging and the lock (when its owner file is this run's).
+release_lock() {
+  [ "$LOCKED" = true ] || return 0
+  LOCKED=false
+  {
+    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID")"
+    cat <<'EOF'
+cd "$D" || exit 1
+for f in .*."$ID".partial; do
+  [ -e "$f" ] && rm -rf "$f"
+done
+if [ "$(sed -n 1p "$L/owner" 2>/dev/null)" = "$ID" ]; then
+  rm -rf "$L"
+else
+  echo "warning: $D/$L is not this run's any more; left as it is" >&2
+fi
+exit 0
+EOF
+  } >"$TMP/unlock.sh"
+  at "$HOST" <"$TMP/unlock.sh" ||
+    warn "cannot remove the lock $WHERE/$LOCK; if no publish is running, remove it: ${HOST:+$SSH $HOST }rm -rf '$DPATH/$LOCK'"
+}
+cleanup() {
+  status=$?
+  trap - EXIT
+  release_lock
+  rm -rf "$TMP"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # Messages from the scripts run at the destination: "error: ..." lines go to stderr as they are.
 report_url() {
@@ -206,35 +279,35 @@ if [ "$PROMOTE" = true ]; then
   step "Promoting $V: ${FHOST:+$FHOST:}$FPATH/$V/ -> $WHERE/$V/ (latest: $LATEST)"
   {
     echo "set -e"
-    echo "F=$(q "$FPATH"); D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST"
+    echo "F=$(q "$FPATH"); D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
     cat <<'EOF'
 [ -d "$F/$V" ] && [ -f "$F/$V/release.json" ] || { echo "error: $F/$V/ is not a published version (no release.json)" >&2; exit 1; }
 [ -d "$D" ] || { echo "error: $D is not a folder (create it first)" >&2; exit 1; }
 cd "$D" || exit 1
 [ ! -e "$V" ] || { echo "error: $D/$V already exists; a published version is never changed (bump the version)" >&2; exit 1; }
-rm -rf ".$V.partial" .latest.json.partial .latest.txt.partial .install.sh.partial
-trap 'rm -rf ".$V.partial" .latest.json.partial .latest.txt.partial .install.sh.partial' EXIT
-cp -pR "$F/$V" ".$V.partial"
+rm -rf "$PV" "$PJ" "$PT" "$PI"
+trap 'rm -rf "$PV" "$PJ" "$PT" "$PI"' EXIT
+cp -pR "$F/$V" "$PV"
 if [ "$LATEST" = true ]; then
-  cp "$F/$V/release.json" .latest.json.partial
-  printf '%s\n' "$V" >.latest.txt.partial
+  cp "$F/$V/release.json" "$PJ"
+  printf '%s\n' "$V" >"$PT"
   if [ -f "$F/install.sh" ]; then
-    cp "$F/install.sh" .install.sh.partial
+    cp "$F/install.sh" "$PI"
     echo "  install.sh from $F" >&2
   else
-    cat >.install.sh.partial <<'BT_INSTALL_SH_END'
+    cat >"$PI" <<'BT_INSTALL_SH_END'
 @INSTALL_SH@
 BT_INSTALL_SH_END
     echo "  install.sh from the repository ($F has none)" >&2
   fi
-  chmod 644 .latest.json.partial .latest.txt.partial .install.sh.partial
+  chmod 644 "$PJ" "$PT" "$PI"
 fi
 [ ! -e "$V" ] || { echo "error: $D/$V appeared meanwhile" >&2; exit 1; }
-mv ".$V.partial" "$V"
+mv "$PV" "$V"
 if [ "$LATEST" = true ]; then
-  mv -f .latest.json.partial latest.json
-  mv -f .latest.txt.partial latest.txt
-  mv -f .install.sh.partial install.sh
+  mv -f "$PJ" latest.json
+  mv -f "$PT" latest.txt
+  mv -f "$PI" install.sh
 fi
 trap - EXIT
 EOF
@@ -247,6 +320,7 @@ EOF
   # The repository's install.sh, inline, for a <from> without one.
   ! grep -qx 'BT_INSTALL_SH_END' "$INSTALL_SH" || fail "install.sh contains the line BT_INSTALL_SH_END"
   sed -e "/^@INSTALL_SH@\$/r $INSTALL_SH" -e '/^@INSTALL_SH@$/d' "$TMP/promote.sh.in" >"$TMP/promote.sh"
+  acquire_lock
   at "$HOST" <"$TMP/promote.sh" || fail "promoting failed (nothing changed at $WHERE/$V; see above)"
   echo "Promoted $V to $WHERE/$V/" >&2
   report_url
@@ -268,7 +342,7 @@ cli-linux-arm64 cli bt-$V-linux-arm64.tar.gz
 cli-macos-arm64 cli bt-$V-macos-arm64.tar.gz
 cli-macos-x86_64 cli bt-$V-macos-x86_64.tar.gz"
 UP="$TMP/up"
-VD="$UP/.$V.partial"
+VD="$UP/$PV"
 mkdir -p "$VD"
 : >"$TMP/keys"
 missing=0
@@ -339,9 +413,9 @@ for k, f in r["files"].items():
 ' "$VD/release.json" || fail "release.json does not parse (a bug in publish.sh)"
 fi
 if [ "$LATEST" = true ]; then
-  cp "$VD/release.json" "$UP/.latest.json.partial"
-  printf '%s\n' "$V" >"$UP/.latest.txt.partial"
-  cp "$INSTALL_SH" "$UP/.install.sh.partial"
+  cp "$VD/release.json" "$UP/$PJ"
+  printf '%s\n' "$V" >"$UP/$PT"
+  cp "$INSTALL_SH" "$UP/$PI"
 fi
 # What the web server reads: files 644, folders 755 (mktemp's 700 must not reach <dest>).
 chmod 755 "$UP" "$VD"
@@ -358,14 +432,15 @@ if [ "$DRY_RUN" = true ]; then
   cat "$VD/release.json" >&2
   echo >&2
   echo "Dry run: would" >&2
-  echo "  check that $WHERE/$V does not exist; remove leftover .$V.partial and .*.partial there" >&2
+  echo "  take the lock $WHERE/$LOCK; check that $WHERE/$V does not exist" >&2
   echo "  upload $(echo "$UPLOAD" | tr '\n' ' ')to $WHERE/" >&2
-  echo "  rename .$V.partial to $V" >&2
-  [ "$LATEST" = true ] && echo "  rename .latest.json.partial, .latest.txt.partial, .install.sh.partial to latest.json, latest.txt ($V), install.sh" >&2
+  echo "  rename $PV to $V" >&2
+  [ "$LATEST" = true ] && echo "  rename $PJ, $PT, $PI to latest.json, latest.txt ($V), install.sh" >&2
   exit 0
 fi
 
 # ---------- publish: upload ----------
+acquire_lock
 step "Checking $WHERE"
 {
   echo "D=$(q "$DPATH"); V=$(q "$V")"
@@ -373,13 +448,12 @@ step "Checking $WHERE"
 [ -d "$D" ] || { echo "error: $D is not a folder (create it first)" >&2; exit 1; }
 cd "$D" || exit 1
 [ ! -e "$V" ] || { echo "error: $D/$V already exists; a published version is never changed (bump the version)" >&2; exit 1; }
-rm -rf ".$V.partial" .latest.json.partial .latest.txt.partial .install.sh.partial
 if command -v rsync >/dev/null; then echo rsync; else echo tar; fi
 EOF
 } >"$TMP/check.sh"
 REMOTE_TOOL="$(at "$HOST" <"$TMP/check.sh")" || fail "the check at $WHERE failed (see above)"
 
-step "Uploading to $WHERE/.$V.partial"
+step "Uploading to $WHERE/$PV"
 # Each entry by name: a trailing-slash source would give <dest> itself the staging folder's mode.
 set -f
 # shellcheck disable=SC2086 # the entries have no spaces (version and fixed names)
@@ -397,18 +471,18 @@ set +f
 
 step "Putting $V in place (latest: $LATEST)"
 {
-  echo "D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST"
+  echo "D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
   cat <<'EOF'
 cd "$D" || exit 1
 if [ -e "$V" ]; then
-  rm -rf ".$V.partial" .latest.json.partial .latest.txt.partial .install.sh.partial
+  rm -rf "$PV" "$PJ" "$PT" "$PI"
   echo "error: $D/$V appeared meanwhile; nothing changed" >&2
   exit 1
 fi
-mv ".$V.partial" "$V" || exit 1
+mv "$PV" "$V" || exit 1
 if [ "$LATEST" = true ]; then
-  mv -f .latest.json.partial latest.json && mv -f .latest.txt.partial latest.txt &&
-    mv -f .install.sh.partial install.sh || { echo "error: $V is published, but latest.json, latest.txt or install.sh was not replaced" >&2; exit 1; }
+  mv -f "$PJ" latest.json && mv -f "$PT" latest.txt &&
+    mv -f "$PI" install.sh || { echo "error: $V is published, but latest.json, latest.txt or install.sh was not replaced" >&2; exit 1; }
 fi
 EOF
 } >"$TMP/finish.sh"
