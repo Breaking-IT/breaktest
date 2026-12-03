@@ -175,6 +175,7 @@ const DONE: &[&str] = &[
     "setExtraHTTPHeaders",
     "emulateMedia",
     "grantPermissions",
+    "setOffline",
 ];
 
 /// The stand-in's answers that are not recorded ones: a screenshot, and a failing click whose
@@ -1321,6 +1322,9 @@ fn a_failed_request_of_the_browser_fails_only_its_sample() {
     assert_eq!((summary.errors(), summary.browser_errors), (3, 3));
     assert_eq!(summary.script_errors, 1, "{:#?}", reasons(&summary));
 }
+
+/// The metrics the next tests record: all but INP.
+const FIVE: [&str; 5] = ["FCP", "LCP", "CLS", "DOMContentLoaded", "Load"];
 
 #[test]
 fn a_retry_reporting_its_last_attempt_drops_the_browser_requests_of_earlier_ones() {
@@ -2818,7 +2822,7 @@ fn page_metrics_are_named_after_the_transaction_their_page_load_or_interaction_s
         );
     }
 
-    // The default set: all but INP, without the script and the Runtime domain.
+    // The default set: LCP and Load, without the script and the Runtime domain.
     let server = crate::server(None);
     let loaded = plan(
         &dir,
@@ -2828,21 +2832,7 @@ fn page_metrics_are_named_after_the_transaction_their_page_load_or_interaction_s
     );
     let (_, rows) = custom_rows(&dir, &loaded, &server);
     let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Home › DOMContentLoaded",
-            "Home › Load",
-            "Home › FCP",
-            "Home › LCP",
-            "Home › CLS",
-            "Next › FCP",
-            "Next › CLS",
-            "/outside › FCP",
-            "/outside › CLS"
-        ],
-        "{rows:#?}"
-    );
+    assert_eq!(names, ["Home › Load", "Home › LCP"], "{rows:#?}");
     let sent = sent_methods(&server);
     assert!(
         !sent
@@ -2935,7 +2925,7 @@ fn a_retry_reporting_its_last_attempt_keeps_only_that_attempts_page_metrics() {
     let loaded = plan(
         &dir,
         &body,
-        json!({"browser": true}),
+        json!({"browser": true, "overrides": {"browser": {"metrics": FIVE}}}),
         json!({"flow": "main", "loops": 1}),
     );
     let (summary, rows) = custom_rows(&dir, &loaded, &server);
@@ -2968,7 +2958,7 @@ fn a_user_stopped_mid_iteration_keeps_the_page_metrics_measured_so_far() {
     let loaded = plan(
         &dir,
         &body,
-        json!({"browser": true}),
+        json!({"browser": true, "overrides": {"browser": {"metrics": FIVE}}}),
         json!({"flow": "main", "loops": 1}),
     );
     let (_, rows) = custom_rows(&dir, &loaded, &server);
@@ -2994,6 +2984,105 @@ fn sent_params(server: &Server, method: &str) -> Vec<Value> {
         .filter(|m| m["params"]["method"] == method)
         .map(|m| m["params"]["params"].clone())
         .collect()
+}
+
+/// The `Network.emulateNetworkConditionsByRule` calls the engine sent, each as its one rule's
+/// offline state, latency, download and upload (bytes per second), or `None` for no rule.
+fn throttles(server: &Server) -> Vec<Option<(bool, f64, f64, f64)>> {
+    sent_params(server, "Network.emulateNetworkConditionsByRule")
+        .iter()
+        .map(|p| {
+            let rule = p["matchedNetworkConditions"].get(0)?;
+            assert_eq!(rule["urlPattern"], "", "{p}");
+            assert_eq!(rule["offline"], p["offline"], "{p}");
+            Some((
+                rule["offline"].as_bool().unwrap(),
+                rule["latency"].as_f64().unwrap(),
+                rule["downloadThroughput"].as_f64().unwrap(),
+                rule["uploadThroughput"].as_f64().unwrap(),
+            ))
+        })
+        .collect()
+}
+
+/// The `browser.network` setting throttles each page through its own DevTools session;
+/// `vu.browserNetwork()` replaces it for every open page and the pages opened after, and rejects
+/// what the setting would. Playwright's offline state goes with bt's conditions, and a new user
+/// that takes over a context gets the setting's again.
+#[test]
+fn the_network_setting_and_vu_browser_network_throttle_every_page() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-network");
+    let body = r#"
+        const rejects = async (value, says) => {
+            const error = await vu.browserNetwork(value).then(() => undefined, e => e);
+            if (!error || !String(error.message).includes(says)) throw new Error(`${JSON.stringify(value)}: ${error && error.message}`);
+        };
+        await rejects("4g", "unknown network preset `4g`; write a preset (none, 3g, slow4g, fast4g)");
+        await rejects({downloadKbps: 0}, "downloadKbps must be above 0 kbit/s");
+        await rejects({latency: "fast"}, "is not a duration");
+        await rejects(undefined, "takes a preset");
+        const page = await vu.page();
+        await vu.browserNetwork({latency: "150ms", uploadKbps: 800});
+        const context = await vu.browserContext();
+        await context.newPage();
+        await context.setOffline(true);
+        await vu.browserNetwork("none");
+        await vu.transaction("done", async () => {});
+    "#;
+    // Only throttling needs a DevTools session here.
+    let loaded = plan(
+        &dir,
+        body,
+        json!({"browser": true, "overrides": {"browser": {"network": "3g", "capture": false, "headlessIdentity": "headless"}}}),
+        json!({"flow": "main", "loops": 1}),
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(count(&summary, "done"), 1);
+    assert_eq!(server.methods("newCDPSession").len(), 2);
+    assert_eq!(
+        throttles(&server),
+        [
+            // The setting on the user's page: DevTools' 3G.
+            Some((false, 2000.0, 50_000.0, 50_000.0)),
+            // The user's own, on its page and the page it opened after.
+            Some((false, 150.0, -1.0, 100_000.0)),
+            Some((false, 150.0, -1.0, 100_000.0)),
+            // Offline as Playwright was told, on both.
+            Some((true, 150.0, -1.0, 100_000.0)),
+            Some((true, 150.0, -1.0, 100_000.0)),
+            // No throttling, still offline.
+            Some((true, 0.0, -1.0, -1.0)),
+            Some((true, 0.0, -1.0, -1.0)),
+        ]
+    );
+    // What the page reads of its connection agrees.
+    let states = sent_params(&server, "Network.overrideNetworkState");
+    assert_eq!(states.len(), 7);
+    assert_eq!(
+        states[0],
+        json!({"offline": false, "latency": 2000, "downloadThroughput": 50_000, "uploadThroughput": 50_000})
+    );
+    // Each page's service workers and frames are reached through it.
+    assert_eq!(sent_params(&server, "Target.setAutoAttach").len(), 2);
+
+    // A new user that takes over the context starts from the setting again.
+    let server = self::server(None);
+    let loaded = plan(
+        &dir,
+        r#"const page = await vu.page();
+        await vu.browserNetwork("none");
+        await vu.transaction("done", async () => {});"#,
+        json!({"browser": true, "overrides": {"browser": {"network": "fast4g", "newUserContext": "reset", "capture": false, "headlessIdentity": "headless"}}}),
+        json!({"flow": "main", "loops": 2}),
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+    assert_clean(&summary);
+    assert_eq!(count(&summary, "done"), 2);
+    assert_eq!(server.methods("newContext").len(), 1);
+    let fast4g = Some((false, 165.0, 1_012_500.0, 168_750.0));
+    assert_eq!(throttles(&server), [fast4g, None, fast4g, None]);
 }
 
 /// A request the browser blocked (`Network.setBlockedURLs` or `Fetch.failRequest`), as the

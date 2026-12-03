@@ -252,6 +252,14 @@ fn site() -> HttpServer {
                  if (n === colours.length) clearInterval(t); }, 150);</script>",
             ),
             ("GET", "/still") => html("<h1>Still</h1>"),
+            // A service worker that answers `/via-sw` with a fetch of its own.
+            ("GET", "/sw.js") => Response::ok(
+                "self.addEventListener('install', e => self.skipWaiting());\
+                 self.addEventListener('activate', e => e.waitUntil(clients.claim()));\
+                 self.addEventListener('fetch', e => { if (new URL(e.request.url).pathname === '/via-sw')\
+                 e.respondWith(fetch('/id/api?from=sw', {cache: 'no-store'})); });",
+            )
+            .header("Content-Type", "text/javascript"),
             _ => Response::ok("not here").status(404),
         }
     })
@@ -4639,4 +4647,239 @@ fn a_fetch_the_page_aborts_after_its_response_is_shown_as_aborted() {
             .filter(|e| e["type"] == "sample" && e["name"] == "GET /aborts")
             .all(|e| e["aborted"].is_null())
     );
+}
+
+/// The profile's `browser` settings of a project made by [`project`].
+fn browser_settings(plan: &Path, settings: &str) {
+    let config = std::fs::read_to_string(plan).unwrap();
+    let set = config.replace(
+        "default: true, http:",
+        &format!("default: true, browser: {settings}, http:"),
+    );
+    assert_ne!(set, config);
+    std::fs::write(plan, set).unwrap();
+}
+
+/// `timed(page, path)`: how many milliseconds a fetch of `path` takes the page, body included.
+const TIMED: &str = r#"  const timed = (page, path) => page.evaluate(async path => {
+    const start = performance.now();
+    await (await fetch(path, {cache: 'no-store'})).text();
+    return performance.now() - start;
+  }, path);
+  const slow = async (page, path, what) => {
+    const ms = await timed(page, path);
+    if (ms < 390) throw new Error(`${what}: the fetch took ${ms.toFixed(0)} ms, under the 400 ms latency`);
+  };
+  const fast = async (page, path, what) => {
+    const ms = await timed(page, path);
+    if (ms > 300) throw new Error(`${what}: the fetch took ${ms.toFixed(0)} ms unthrottled`);
+  };"#;
+
+/// The `browser.network` setting throttles the user's page and a popup it opens; Playwright's
+/// `setOffline` still takes the page offline and back; `vu.browserNetwork('none')` turns the
+/// throttling off. A request sample shows the latency.
+#[test]
+fn the_network_setting_throttles_the_users_pages() {
+    if !browser_installed("the_network_setting_throttles_the_users_pages") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-network");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"{TIMED}
+  const page = await vu.page();
+  await page.goto('/');
+  await vu.transaction('Throttled', () => slow(page, '/id/api?n=1', 'the page'));
+  await vu.transaction('Popup', async () => {{
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => window.open('/still'))]);
+    await popup.waitForLoadState();
+    await slow(popup, '/id/api?n=2', 'the popup');
+    await popup.close();
+  }});
+  await vu.transaction('Offline', async () => {{
+    const context = page.context();
+    await context.setOffline(true);
+    const state = await page.evaluate(() => fetch('/id/api?n=3', {{cache: 'no-store'}}).then(() => 'online', () => 'offline'));
+    if (state !== 'offline') throw new Error(`setOffline(true) left the page ${{state}}`);
+    await context.setOffline(false);
+    await slow(page, '/id/api?n=4', 'back online');
+  }});
+  await vu.transaction('Off', async () => {{
+    await vu.browserNetwork('none');
+    await fast(page, '/id/api?n=5', 'none');
+  }});"#
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    browser_settings(&plan, "{ network: { latency: '400ms' } }");
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    for name in ["Throttled", "Popup", "Offline", "Off"] {
+        assert_eq!(row(&summary, name), (1, 0), "{name}: {}", describe(&output));
+    }
+    // The offline fetch never reached the site.
+    let asked = asked(&site);
+    assert!(!asked.iter().any(|t| t == "/id/api?n=3"), "{asked:?}");
+    // The samples show what the throttled page waited: the latency, then nothing of it.
+    let samples = rows_of(&summary, "request", "GET /id/api");
+    let average = |tx: &str| samples.iter().find(|r| r.0 == tx).map(|r| r.2);
+    assert!(
+        average("Throttled").is_some_and(|ms| ms >= 390.0),
+        "{samples:?}"
+    );
+    assert!(average("Off").is_some_and(|ms| ms < 300.0), "{samples:?}");
+}
+
+/// `vu.browserNetwork()` throttles one user and not the other in the same browser, from before
+/// its page opens and across its iterations.
+#[test]
+fn vu_browser_network_throttles_one_user_and_not_another() {
+    if !browser_installed("vu_browser_network_throttles_one_user_and_not_another") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-network-users");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"{TIMED}
+  const throttled = vu.id % 2 === 0;
+  if (!vu.state.started && throttled) await vu.browserNetwork({{ latency: '400ms', downloadKbps: 5000 }});
+  vu.state.started = true;
+  const page = await vu.page();
+  await page.goto('/');
+  // The other user measures meanwhile.
+  await page.waitForTimeout(200);
+  if (throttled) await vu.transaction('Throttled user', () => slow(page, `/id/api?u=${{vu.id}}`, `user ${{vu.id}}`));
+  else await vu.transaction('Other user', () => fast(page, `/id/api?u=${{vu.id}}`, `user ${{vu.id}}`));"#
+        ),
+        "{ flow: main, stages: [{ users: 2 }], loops: 2, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(
+        row(&summary, "Throttled user"),
+        (2, 0),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(row(&summary, "Other user"), (2, 0), "{}", describe(&output));
+}
+
+/// A new user that takes over the context of a user that turned the throttling off gets the
+/// setting's again.
+#[test]
+fn a_new_user_taking_over_a_context_gets_the_network_setting_again() {
+    if !browser_installed("a_new_user_taking_over_a_context_gets_the_network_setting_again") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-network-reset");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"{TIMED}
+  const page = await vu.page();
+  const seen = globalThis.btSeenContexts || (globalThis.btSeenContexts = new WeakSet());
+  if (seen.has(page.context())) await vu.transaction('Taken over', async () => {{}});
+  seen.add(page.context());
+  await page.goto('/');
+  await vu.transaction('Setting', () => slow(page, `/id/api?u=${{vu.id}}`, `user ${{vu.id}}`));
+  await vu.browserNetwork('none');
+  await vu.transaction('Off', () => fast(page, `/id/api?u=${{vu.id}}&off`, `user ${{vu.id}}`));"#
+        ),
+        "{ flow: main, loops: 3 }",
+    );
+    browser_settings(
+        &plan,
+        "{ newUserContext: 'reset', network: { latency: '400ms' } }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Taken over"), (2, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Setting"), (3, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Off"), (3, 0), "{}", describe(&output));
+}
+
+/// A service worker's own fetches are throttled with its page, and follow a later
+/// `vu.browserNetwork()`.
+#[test]
+fn a_service_workers_fetches_are_throttled_with_its_page() {
+    if !browser_installed("a_service_workers_fetches_are_throttled_with_its_page") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-network-worker");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"{TIMED}
+  const page = await vu.page();
+  await page.goto('/still');
+  await page.evaluate(async () => {{ await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; }});
+  await page.reload();
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await vu.transaction('Worker', () => slow(page, '/via-sw', 'through the worker'));
+  await vu.browserNetwork('none');
+  await vu.transaction('Worker off', () => fast(page, '/via-sw', 'through the worker, unthrottled'));"#
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    browser_settings(&plan, "{ network: { latency: '400ms' } }");
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Worker"), (1, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Worker off"), (1, 0), "{}", describe(&output));
+    assert_eq!(
+        asked(&site)
+            .iter()
+            .filter(|t| *t == "/id/api?from=sw")
+            .count(),
+        2
+    );
+}
+
+/// `--network` throttles every browser flow of the run instead of its setting: `none` turns a
+/// profile's throttling off, and conditions of its own throttle a flow the profile leaves
+/// alone. A flow's `vu.browserNetwork()` still wins over it.
+#[test]
+fn the_network_option_replaces_the_setting_for_one_run() {
+    if !browser_installed("the_network_option_replaces_the_setting_for_one_run") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-network-option");
+    let flow = |check: &str| {
+        format!(
+            r#"{TIMED}
+  const page = await vu.page();
+  await page.goto('/');
+  await vu.transaction('Option', () => {check}(page, '/id/api?n=1', 'with --network'));
+  await vu.transaction('Script', async () => {{
+    await vu.browserNetwork('none');
+    await fast(page, '/id/api?n=2', 'the flow\'s own');
+  }});"#
+        )
+    };
+    // The profile throttles; `--network none` turns it off for this run.
+    let plan = project(&dir, &site, &flow("fast"), "{ flow: main, loops: 1 }");
+    browser_settings(&plan, "{ network: { latency: '400ms' } }");
+    let output = validate(&plan, &["--network", "none"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    // The profile does not throttle; `--network` with conditions does, and the flow's own call
+    // still turns it off.
+    let dir = TestDir::new("browser-network-option-on");
+    let plan = project(&dir, &site, &flow("slow"), "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &["--network", r#"{"latency":"400ms"}"#]);
+    assert!(output.status.success(), "{}", describe(&output));
 }

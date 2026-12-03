@@ -677,6 +677,7 @@ fn start(
     headed: Option<bool>,
     viewport: Option<String>,
     filmstrip: Option<bool>,
+    network: Option<String>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -739,6 +740,10 @@ fn start(
     // The validation toolbar's resolution: for this run only, never a load run's.
     if validate && let Some(size) = viewport.filter(|size| !size.is_empty()) {
         command.arg(format!("--viewport={size}"));
+    }
+    // The validation toolbar's network throttling: for this run only, as the resolution.
+    if validate && let Some(network) = network.filter(|network| !network.is_empty()) {
+        command.arg(format!("--network={network}"));
     }
     if validate && filmstrip == Some(true) {
         command.arg("--filmstrip");

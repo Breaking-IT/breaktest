@@ -13,8 +13,8 @@ export const convertedFlow = flow({
   // page.on('metric', (metric) => {
   //   metric.tag({ name: 'product', matches: [{ url: /\/product\/\d+/ }] });
   // });
-  // TODO(bt import): k6's page.throttleNetwork() has no Playwright equivalent
-  // await page.throttleNetwork({ latency: 750, download: 250000, upload: 250000 });
+  // TODO(bt import): k6's page.throttleCPU() has no Playwright equivalent
+  // await page.throttleCPU({ rate: 4 });
   await page.goto('https://shop.example.test/');
   // TODO(bt import): k6-testing's expect() has no bt equivalent: write it as a Playwright wait or a check that throws
   // await expect(page.locator('h1')).toHaveText('Shop');

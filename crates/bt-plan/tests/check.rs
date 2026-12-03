@@ -424,6 +424,125 @@ fn a_new_user_gets_a_new_context_unless_a_profile_or_flow_says_reset() {
 }
 
 #[test]
+fn network_throttling_is_a_devtools_preset_or_conditions_a_flow_overrides_whole() {
+    use bt_plan::model::{BrowserNetwork, NetworkConditions};
+    let dir = bt_test_support::TestDir::new("check-browser-network");
+    let effective = |profile: Value, overrides: Value| {
+        let loaded = from_json(&dir.join("plan.json"), &browser_plan(profile, overrides));
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        let plan = loaded.plan.unwrap();
+        let flow = &plan.flows["main"];
+        plan.effective(Some("p"), Some(flow))
+            .browser
+            .network
+            .and_then(|n| n.conditions())
+    };
+    assert_eq!(effective(json!({}), json!({})), None);
+    // DevTools' own presets, in bytes per second.
+    assert_eq!(
+        effective(json!({"network": "3g"}), json!({})),
+        Some(NetworkConditions {
+            latency: 2000.0,
+            download_throughput: 50_000.0,
+            upload_throughput: 50_000.0
+        })
+    );
+    assert_eq!(
+        effective(json!({"network": "slow4g"}), json!({})),
+        Some(NetworkConditions {
+            latency: 562.5,
+            download_throughput: 180_000.0,
+            upload_throughput: 84_375.0
+        })
+    );
+    assert_eq!(
+        effective(json!({"network": "fast4g"}), json!({})),
+        Some(NetworkConditions {
+            latency: 165.0,
+            download_throughput: 1_012_500.0,
+            upload_throughput: 168_750.0
+        })
+    );
+    // A flow's override replaces the profile's whole: `none` turns it off, and an object
+    // leaves unthrottled what it does not set.
+    assert_eq!(
+        effective(json!({"network": "3g"}), json!({"network": "none"})),
+        None
+    );
+    assert_eq!(
+        effective(
+            json!({"network": "3g"}),
+            json!({"network": {"latency": "150ms"}})
+        ),
+        Some(NetworkConditions {
+            latency: 150.0,
+            download_throughput: -1.0,
+            upload_throughput: -1.0
+        })
+    );
+    assert_eq!(
+        effective(
+            json!({}),
+            json!({"network": {"downloadKbps": 1600, "uploadKbps": 750.5}})
+        ),
+        Some(NetworkConditions {
+            latency: 0.0,
+            download_throughput: 200_000.0,
+            upload_throughput: 93_812.5
+        })
+    );
+    assert_eq!(effective(json!({"network": {}}), json!({})), None);
+    // What is not valid says why, with where it is.
+    for (network, says) in [
+        (
+            json!("4g"),
+            "unknown network preset `4g`; write a preset (none, 3g, slow4g, fast4g)",
+        ),
+        (
+            json!({"downloadKbps": 0}),
+            "downloadKbps must be above 0 kbit/s",
+        ),
+        (
+            json!({"uploadKbps": -5}),
+            "uploadKbps must be above 0 kbit/s",
+        ),
+        (json!({"latency": "-5ms"}), "is not a duration"),
+        (json!({"latency": "150"}), "has no unit"),
+        (json!({"latency": "1s", "loss": 1}), "unknown key `loss`"),
+        (json!(true), "the network is a preset"),
+    ] {
+        let loaded = from_json(
+            &dir.join("plan.json"),
+            &browser_plan(json!({"network": network}), json!({})),
+        );
+        let message = loaded
+            .diagnostics
+            .iter()
+            .map(|d| format!("{}: {}", d.path, d.message))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            message.contains("profiles.p.browser.network") && message.contains(says),
+            "{network}: {message}"
+        );
+    }
+    // The same parsing serves `vu.browserNetwork()`; what it was given reads back the same.
+    let custom: BrowserNetwork =
+        serde_json::from_value(json!({"latency": "150ms", "uploadKbps": 750})).unwrap();
+    assert_eq!(
+        serde_json::to_value(custom).unwrap(),
+        json!({"latency": "150ms", "uploadKbps": 750.0})
+    );
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<BrowserNetwork>(json!("slow4g")).unwrap())
+            .unwrap(),
+        json!("slow4g")
+    );
+    let schema = bt_plan::schema().to_string();
+    assert!(schema.contains("\"BrowserNetwork\""), "the schema lacks it");
+}
+
+#[test]
 fn screenshot_settings_merge_by_field_and_check_their_quality() {
     use bt_plan::model::{BrowserScreenshotType, BrowserScreenshots};
     let dir = bt_test_support::TestDir::new("check-browser-screenshots");
