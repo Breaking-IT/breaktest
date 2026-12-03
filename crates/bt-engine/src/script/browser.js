@@ -33,8 +33,9 @@
             vu, conn: null, browser: null, context: null, page: null, closed: undefined,
             pending: Object.create(null), timers: new Map(), pumpRoot: null, waiting: false,
             // Request capture: open transactions and attempts, pages with a CDP session,
-            // finished records not yet handed to the engine, body fetches under way.
-            frames: new Set(), pages: new WeakMap(), out: [], fetching: new Set(),
+            // finished records not yet handed to the engine, body fetches under way, and the
+            // recent changes of what owns its requests (`changed`).
+            frames: new Set(), pages: new WeakMap(), out: [], fetching: new Set(), owners: [],
             // Transaction ends: the errors reported in this scope.
             reported: undefined,
             // Page metrics: the pages measured, and per flow scope the frame of what runs
@@ -68,6 +69,7 @@
         s.pumpRoot = null;
         s.waiting = false;
         s.frames.clear();
+        s.owners = [];
         s.fetching.clear();
         s.out = [];
         s.reported = s.outside = s.announced = s.unowned = s.unownedConsole = s.blockedDocument = undefined;
@@ -272,6 +274,7 @@
         };
         if (parent) parent.children++;
         s.frames.add(f);
+        changed(s);
         return f;
     };
     // Closes a frame: `failed` with `error` when its transaction's body threw. When bodies of
@@ -287,6 +290,7 @@
         const s = f.session;
         s.frames.delete(f);
         if (f.parent) f.parent.children--;
+        changed(s);
         const bodies = f.pending && f.pending.size ? [...f.pending] : undefined;
         const report = f.own && !f.reported && f.used;
         if (f.own) consoleDropped(f, f.tx);
@@ -320,6 +324,26 @@
             first = false;
         }
         return found;
+    };
+
+    // A request belongs to what was open when it started, by Chromium's wall clock (bt's own:
+    // the browser runs on this machine), not to what is open when its start is read: that
+    // event can come after its transaction ended, or after the next one began. Each change of
+    // owner is kept OWNERS_KEPT milliseconds, with the one before them.
+    const OWNERS_KEPT = 10000;
+    const changed = s => {
+        const at = Date.now(), list = s.owners;
+        list.push({at, frame: owner(s), root: s.vu.__scope});
+        while (list.length > 1 && list[1].at <= at - OWNERS_KEPT) list.shift();
+    };
+    // The owner at `wallMs`: the current one for a request that started after the last change,
+    // or before the changes kept (or without a wall time).
+    const ownerAt = (s, wallMs) => {
+        const list = s.owners, last = list[list.length - 1];
+        if (last && wallMs < last.at && wallMs >= list[0].at) {
+            for (let i = list.length - 2; i >= 0; i--) if (list[i].at <= wallMs) return list[i];
+        }
+        return {frame: owner(s), root: s.vu.__scope};
     };
 
     // Request samples never fail the flow, its transactions or its retry attempts, a failed
@@ -393,7 +417,8 @@
         const started = capture.feed(ps.page, method, params, done);
         if (started) {
             // While the session is reset for a new user its requests are no one's.
-            started.start = s.resetting ? {frame: undefined, root: undefined, vu: undefined} : {frame: owner(s), root: s.vu.__scope, vu: s.vu};
+            const at = s.resetting ? undefined : ownerAt(s, started.wall * 1000);
+            started.start = at ? {frame: at.frame, root: at.root, vu: s.vu} : {frame: undefined, root: undefined, vu: undefined};
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
@@ -1661,6 +1686,7 @@
             consoleDropped(s.unownedConsole, -1);
             s.unownedConsole = undefined;
             s.frames.clear();
+            s.owners = [];
             s.fetching.clear();
             s.reported = undefined;
         },
