@@ -7,7 +7,7 @@
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
-  import { addEntry, addStage, entryProfileOptions, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, testProfileOf, type Limit, type PacingMode, type Path } from './load-model';
+  import { addEntry, addStage, entryProfileOptions, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, showsEntryProfile, stagesOf, testProfileOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
   import { confirmInApp } from './confirm';
 
@@ -171,10 +171,12 @@
       <button class="ghost add" onclick={() => act(() => addStage(data, at), i)}>+ Add stage</button>
 
       <div class="settings">
-        <label><span>Profile</span>
-          <Dropdown unset={entry.profile == null} value={show(entry.profile)} onchange={v => act(() => setValue(data, [...at, 'profile'], v), i)} options={entryProfileOptions(entry, testProfile, profiles.map(p => p.id))}
-            title="The profile this flow runs with in this test; the test's profile when not set" />
-        </label>
+        {#if showsEntryProfile(entries, entry)}
+          <label><span>Profile</span>
+            <Dropdown unset={entry.profile == null} value={show(entry.profile)} onchange={v => act(() => setValue(data, [...at, 'profile'], v), i)} options={entryProfileOptions(entry, testProfile, profiles.map(p => p.id))}
+              title="The profile this flow runs with in this test; the test's profile when not set" />
+          </label>
+        {/if}
         {#if model === 'closed'}
           <label><span>Each user</span>
             <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />

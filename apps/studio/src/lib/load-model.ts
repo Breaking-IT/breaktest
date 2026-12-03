@@ -126,6 +126,12 @@ export function testProfileOf(test: any, defaultProfile: string | null): string 
   return typeof test?.profile === "string" && test.profile ? test.profile : defaultProfile;
 }
 
+/** Whether the test screen offers a flow entry its own profile: in a test of two or more
+ * entries, or when the entry names one already. One entry runs with the test's profile. */
+export function showsEntryProfile(entries: readonly unknown[], entry: any): boolean {
+  return entries.length >= 2 || (typeof entry?.profile === "string" && entry.profile !== "");
+}
+
 /** The choices of a flow entry's profile: first the test's (written as no `profile`), then the
  * project's profiles, and a profile the entry names that the project lacks, marked missing. */
 export function entryProfileOptions(entry: any, testProfile: string | null, profiles: readonly string[]): { value: string; label: string }[] {

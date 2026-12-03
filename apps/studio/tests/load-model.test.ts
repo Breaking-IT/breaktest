@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setValue, addEntry, addStage, entryProfileOptions, limitOf, loadSeries, plannedPeaks, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, testProfileOf, valueAt } from '../src/lib/load-model.ts';
+import { setValue, addEntry, addStage, entryProfileOptions, limitOf, showsEntryProfile, loadSeries, plannedPeaks, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, testProfileOf, valueAt } from '../src/lib/load-model.ts';
 
 // A test's form model (typescript-forms.ts), as the test screen edits it.
 const plan: any = { version: 3, name: 'Shop', tests: { load: { duration: '10m', flows: [{ flow: 'browse' }] } } };
@@ -191,6 +191,10 @@ test("a flow entry runs with the test's profile unless it picks its own", () => 
   const picked = setValue({ tests: { load: { duration: '1m', flows: [{ flow: 'a', name: 'A', stages: [{ users: 2 }] }] } } }, [...entry, 'profile'], 'prod');
   assert.deepEqual(Object.keys(at(picked)), ['flow', 'name', 'profile', 'stages']);
   assert.equal('profile' in at(setValue(picked, [...entry, 'profile'], '')), false);
+  // Offered from two entries on, whatever the number of profiles; one entry only when it sets one.
+  assert.equal(showsEntryProfile([{ flow: 'a' }], { flow: 'a' }), false);
+  assert.equal(showsEntryProfile([{ flow: 'a', profile: 'prod' }], { flow: 'a', profile: 'prod' }), true);
+  assert.equal(showsEntryProfile([{ flow: 'a' }, { flow: 'a', name: 'A 2' }], { flow: 'a' }), true);
   // Switching the model keeps the entry's profile.
   assert.equal(at(setModel(picked, entry, 'open')).profile, 'prod');
 });
