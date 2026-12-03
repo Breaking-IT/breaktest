@@ -361,8 +361,11 @@
         else if (!r.response && r.responseExtra) sample.bodyError = "the browser refused this response (see the error) and keeps no body of it";
         // An event stream's body is still arriving: a validation shows its events instead.
         else if (r.stream) sample.bodyError = "an event stream: its body is its server-sent events, shown as they arrived";
+        // Chromium reads a CORS preflight's headers only and keeps no body of it to ask for.
+        const preflight = r.type === "preflight" || (r.initiator && r.initiator.type === "preflight");
+        if (preflight && !sample.bodyError) sample.bodyError = "a CORS preflight: the browser reads only its headers and keeps no body";
         const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
-            || r.type === "websocket" || r.stream;
+            || r.type === "websocket" || r.stream || preflight;
         if (bodyless) { s.out.push(sample); return; }
         // Asked for after the request finished, on the pump: the flow does not wait for it,
         // but the transaction's end and the flow's end do, up to BODY_TIMEOUT.

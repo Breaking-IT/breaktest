@@ -3805,6 +3805,12 @@ fn a_refused_request_names_its_cause_and_the_console_explains_it() {
         serde_json::json!({"type": "preflight", "requestId": request("/cors/custom")["requestId"]}),
         "{preflight:#}"
     );
+    // Chromium keeps no body of a preflight: said plainly, not as a failed DevTools call.
+    assert_eq!(
+        preflight["responseBodyUnavailable"],
+        "a CORS preflight: the browser reads only its headers and keeps no body",
+        "{preflight:#}"
+    );
     assert_eq!(
         error("/closed"),
         format!("net::ERR_CONNECTION_REFUSED · no connection to 127.0.0.1:{closed} (IPv4)")
