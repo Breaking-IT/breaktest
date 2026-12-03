@@ -60,6 +60,9 @@ pub struct Options {
     /// The page size of every browser flow's context, instead of its `viewport` setting
     /// (`--viewport`). Contexts a flow makes itself (`newContext`) are not changed.
     pub viewport: Option<bt_plan::model::BrowserViewport>,
+    /// The throttling of every browser flow, instead of its `network` setting (`--network`).
+    /// A flow's `vu.browserNetwork()` still sets its own.
+    pub network: Option<bt_plan::model::BrowserNetwork>,
     /// A validation's browser flows capture their pages' frames for a filmstrip
     /// (`--filmstrip`); a load run never does.
     pub filmstrip: bool,
@@ -162,6 +165,7 @@ fn browser_config(
     )
     .map_err(EngineError::Setup)?;
     config.viewport = options.viewport;
+    config.network = options.network;
     config.filmstrip = options.filmstrip && options.validate;
     // The flows' `http.hosts`: switches of the browser bt starts; one started elsewhere has
     // its own.
@@ -1023,7 +1027,9 @@ pub fn run_controlled(
     });
     // Every user has ended, and the last tick has measured the browsers: they can go.
     if let Some(managed) = &mut managed {
-        managed.servers.stop();
+        // How they stop does not change the run's results; one that ended during the run is in
+        // `died`.
+        let _ = managed.servers.stop();
         failures.extend(managed.died.lock().unwrap().take());
     }
     let mut written = None;

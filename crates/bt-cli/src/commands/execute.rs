@@ -226,6 +226,12 @@ struct Target {
     /// changed.
     #[arg(long, value_name = "WxH", value_parser = viewport)]
     viewport: Option<bt_plan::model::BrowserViewport>,
+    /// Browser flows: the network throttling of every browser flow in this run, instead of
+    /// its `network` setting: a preset (`none`, `3g`, `slow4g`, `fast4g`) or the setting's
+    /// object as JSON, for example '{"latency":"150ms","downloadKbps":1600}'. A flow's
+    /// `vu.browserNetwork()` still sets its own. The project is not changed.
+    #[arg(long, value_name = "PRESET|JSON", value_parser = network)]
+    network: Option<bt_plan::model::BrowserNetwork>,
     /// `bt validate --filmstrip`.
     #[arg(skip)]
     filmstrip: bool,
@@ -257,6 +263,17 @@ struct Target {
 /// `--viewport`: `WIDTHxHEIGHT`, each at least 1.
 fn viewport(text: &str) -> Result<bt_plan::model::BrowserViewport, String> {
     text.parse()
+}
+
+/// `--network`: a preset name, or the `network` setting's object as JSON.
+fn network(text: &str) -> Result<bt_plan::model::BrowserNetwork, String> {
+    let text = text.trim();
+    let value = if text.starts_with('{') {
+        serde_json::from_str(text).map_err(|e| format!("not a JSON object: {e}"))?
+    } else {
+        serde_json::Value::String(text.to_string())
+    };
+    bt_plan::model::BrowserNetwork::try_from(value)
 }
 
 /// Sets `flag` on Ctrl+C (and on SIGTERM on Unix); a second one exits at once.
@@ -641,6 +658,9 @@ fn execute(
                 "warning: --viewport {size} has no effect: no flow of this run drives a browser"
             );
         }
+        if target.network.is_some() {
+            eprintln!("warning: --network has no effect: no flow of this run drives a browser");
+        }
         if target.filmstrip {
             eprintln!("warning: --filmstrip has no effect: no flow of this run drives a browser");
         }
@@ -784,6 +804,7 @@ fn execute(
     options.browser_endpoints = browser_endpoints;
     options.browser_launch = browser_launch;
     options.viewport = target.viewport;
+    options.network = target.network;
     options.filmstrip = target.filmstrip;
     options.pause = pause;
     if let Some(config) = writer {

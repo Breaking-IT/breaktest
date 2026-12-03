@@ -8,8 +8,10 @@
 // {"error": "…"} when it cannot start (then exits 1). Should the browser close by itself
 // later, it prints {"closed": "…"} and exits 2. It closes the browser and exits when its stdin
 // closes (bt has gone or is done), on SIGINT, SIGTERM or SIGHUP, and when bt's process is gone.
+// On Unix it ends that way with SIGKILL, right after printing {"exiting": <exit code>}: the code
+// the kill stands for.
 const config = JSON.parse(process.argv[process.argv.length - 1]);
-const say = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+const say = (message, then) => process.stdout.write(JSON.stringify(message) + '\n', then);
 const plain = (error) => String((error && error.message) || error).replace(/\x1b\[[0-9;]*m/g, '');
 
 let server = null;
@@ -22,7 +24,22 @@ function shutdown(code) {
     try { if (server) server.kill(); } catch {}
     process.exit(code);
   }, 5000);
-  Promise.resolve(server && server.close()).catch(() => {}).then(() => process.exit(code));
+  // Without a server yet, Playwright's exit handler kills a browser it is starting.
+  if (!server) return process.exit(code);
+  server.close().catch(() => {}).then(() => closed(code));
+}
+
+// The browser is closed and its profile folder removed: nothing is left to do or flush. Node's
+// own exit would still wait for its background threads, which on a busy machine took seconds
+// (1 to 12 s with the real-browser tests running in parallel, against milliseconds alone), and
+// bt waits for the launcher to exit. On Unix it ends at once instead, with SIGKILL, after telling
+// bt the exit code that kill stands for. bt takes a SIGKILL after that line as an exit with that
+// code; a SIGKILL without it stays a kill.
+function closed(code) {
+  if (process.platform === 'win32') return process.exit(code);
+  // Called once the line is written, or could not be (bt is gone): Node calls it before it
+  // raises the write's error.
+  say({ exiting: code }, () => process.kill(process.pid, 'SIGKILL'));
 }
 
 process.stdin.on('end', () => shutdown(0));
@@ -57,7 +74,7 @@ setInterval(() => {
   });
   // Stopped while the browser started: it closes now.
   if (closing) {
-    launched.close().catch(() => {}).then(() => process.exit(0));
+    launched.close().catch(() => {}).then(() => closed(0));
     return;
   }
   say({ endpoint: server.wsEndpoint() });

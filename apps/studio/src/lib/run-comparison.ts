@@ -16,6 +16,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"transaction-duration"}, {key:"transaction-rate"},
   {key:"request-duration"}, {key:"request-rate"},
   {key:"custom-duration"}, {key:"custom-score"}, {key:"custom-rate"},
+  {key:"network"},
 ];
 
 export async function refineComparisonRun(run:RunDetail, width:number, query:(end:number)=>Promise<{ticks:Tick[];width:number}>) {
@@ -47,6 +48,8 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     const byName = panels.map((panel, index) => new Map(
       (graphs[index].times.length ? panel?.series ?? [] : [])
         .filter(series => unit === undefined || series.unit === unit)
+        // A run that recorded no transferred bytes has no throughput line, not an empty one.
+        .filter(series => key !== "network" || series.values.some(value => value != null))
         .map(series => [series.name, series] as const),
     ));
     const names = [...new Set(byName.flatMap(map => [...map.keys()]))].sort();

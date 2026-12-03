@@ -12,11 +12,17 @@
 //!
 //! A launcher that exits while it is not being stopped is reported once to the callback given
 //! to [`Servers::start`]; the run takes that as a run error and stops.
+//!
+//! On Unix a launcher that has closed its browser ends itself with SIGKILL, to skip Node's own
+//! exit, which on a busy machine took seconds. It first prints the exit code that kill stands
+//! for (`{"exiting": 0}`), and bt takes a SIGKILL after that line as an exit with that code: a
+//! normal stop ends successfully. A SIGKILL without that line, a crash or a kill by anyone
+//! else, stays a failure.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -74,12 +80,16 @@ pub struct Servers {
 }
 
 struct Server {
+    /// "browser server 2 of 3", for messages.
+    name: String,
     child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
     endpoint: Option<url::Url>,
     stopping: Arc<AtomicBool>,
-    /// Disconnects when the launcher has exited.
+    /// Disconnects when the launcher has exited, once [`Server::ended`] is set.
     exited: mpsc::Receiver<()>,
+    /// How the launcher ended: `Err` with why, unless it exited successfully.
+    ended: Arc<Mutex<Option<Result<(), String>>>>,
     #[cfg(windows)]
     _job: Option<job::Job>,
 }
@@ -163,27 +173,58 @@ impl Servers {
 
     /// Stops every server: closes its stdin, so it closes its browser and exits, and kills
     /// one that has not exited after [`STOP_TIMEOUT`]. Nothing is reported to `on_exit`.
-    pub fn stop(&mut self) {
+    /// `Err` says which launchers did not exit successfully, one line each: one that was
+    /// killed, crashed or had already ended.
+    pub fn stop(&mut self) -> Result<(), String> {
         for server in &mut self.servers {
             server.stopping.store(true, Ordering::Release);
             drop(server.stdin.take());
         }
         let deadline = Instant::now() + STOP_TIMEOUT;
+        let mut failed = Vec::new();
         for server in self.servers.drain(..) {
             let left = deadline.saturating_duration_since(Instant::now());
             if let Err(mpsc::RecvTimeoutError::Timeout) = server.exited.recv_timeout(left) {
                 let mut child = server.child.lock().unwrap();
                 let _ = child.kill();
                 let _ = child.wait();
+                failed.push(format!(
+                    "{} did not stop within {}s and was killed",
+                    server.name,
+                    STOP_TIMEOUT.as_secs()
+                ));
+            } else if let Some(Err(reason)) = server.ended.lock().unwrap().take() {
+                failed.push(format!("{} did not stop cleanly: {reason}", server.name));
             }
+        }
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("\n")),
         }
     }
 }
 
 impl Drop for Servers {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
+}
+
+/// The status a launcher ended with, `exiting` being the exit code it printed last. On Unix a
+/// SIGKILL after that line is the launcher ending itself (see the module's documentation):
+/// an exit with that code. Anything else is what it is.
+fn ended(status: ExitStatus, exiting: Option<i64>) -> ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let (Some(libc::SIGKILL), Some(code)) = (status.signal(), exiting) {
+            // A wait status: the exit code in the second byte.
+            return ExitStatus::from_raw(((code & 0xff) as i32) << 8);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = exiting;
+    status
 }
 
 /// "browser server 2 of 3", or "the browser server" for the only one.
@@ -251,9 +292,12 @@ fn spawn(
     let stopping = Arc::new(AtomicBool::new(false));
     let (supervised, stopped) = (child.clone(), stopping.clone());
     let prefix = name(index, count);
+    let ended_in = Arc::new(Mutex::new(None));
+    let ended_to = ended_in.clone();
     std::thread::spawn(move || {
         let mut started = false;
         let mut reason = None;
+        let mut exiting = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
@@ -272,6 +316,8 @@ fn spawn(
                 reason = Some(error.to_owned());
             } else if let Some(closed) = message["closed"].as_str() {
                 reason = Some(closed.to_owned());
+            } else if let Some(code) = message["exiting"].as_i64() {
+                exiting = Some(code);
             }
         }
         // Standard output is closed: the launcher is exiting.
@@ -282,7 +328,9 @@ fn spawn(
                 Err(_) => break None,
             }
             std::thread::sleep(Duration::from_millis(20));
-        };
+        }
+        .map(|status| ended(status, exiting));
+        let success = status.is_some_and(|s| s.success());
         // Standard error closes with the launcher too.
         let _ = stderr_read.join();
         let reason = reason.unwrap_or_else(|| {
@@ -303,14 +351,17 @@ fn spawn(
         } else if !stopped.load(Ordering::Acquire) {
             on_exit(format!("{prefix} stopped during the run: {reason}"));
         }
+        *ended_to.lock().unwrap() = Some(if success { Ok(()) } else { Err(reason) });
         drop(exited_to);
     });
     let server = Server {
+        name: name(index, count),
         child,
         stdin: Some(stdin),
         endpoint: None,
         stopping,
         exited,
+        ended: ended_in,
         #[cfg(windows)]
         _job: job,
     };
