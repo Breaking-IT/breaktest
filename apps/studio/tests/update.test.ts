@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AUTO_KEY, CHECK_EVERY_MS, OFFERED_KEY, automatic, blocker, busy, checkMessage, downloaded, dueOnFocus, footerLabel, initial, offerOnce, reduce, setAutomatic, unsavedNote, type UpdateAction, type UpdateCheck, type UpdateEvent, type UpdateState } from "../src/lib/update.ts";
+import { AUTO_KEY, CHECK_EVERY_MS, OFFERED_KEY, STARTING_TEXT, automatic, blocker, busy, checkMessage, dialogTitle, downloaded, dueOnFocus, footerLabel, initial, installingText, offerOnce, reduce, setAutomatic, unsavedNote, type UpdateAction, type UpdateCheck, type UpdateEvent, type UpdateReport, type UpdateState } from "../src/lib/update.ts";
 import { mockUpdate } from "../src/lib/mock-update.ts";
 
 const store = (values: Record<string, string> = {}) => ({
@@ -125,4 +125,72 @@ test("the preview's stand-in reports a download, the installer and the restart",
   await cancelling.updateInstallCancel();
   state = reduce(run([{ type: "checked", check, offer: true }, { type: "install" }]), await cancelled);
   assert.equal(state.phase, "offer");
+});
+
+test("on Windows the dialog says the installer is starting, not that it installed", () => {
+  let state = run([{ type: "checked", check: available, offer: true }, { type: "install" }, { type: "progress", phase: "download", done: 10, total: 10 }, { type: "progress", phase: "install" }]);
+  assert.equal(installingText(true), "Starting the installer…");
+  assert.match(installingText(false), /password/);
+  state = reduce(state, { type: "done", ok: true, cancelled: false, restarting: true, handedOff: true });
+  assert.equal(state.phase, "starting");
+  assert.equal(dialogTitle(state), "Updating to BreakTest 0.2.0");
+  assert.doesNotMatch(dialogTitle(state), /Installed/);
+  assert.match(STARTING_TEXT, /^Starting the installer… Studio will close and reopen\./);
+  // Studio is closing: the dialog stays, and nothing turns it into a failure or a new install.
+  assert.equal(busy(state), true);
+  assert.equal(reduce(state, { type: "close" }), state);
+  assert.equal(reduce(state, { type: "refused", error: "x" }).phase, "starting");
+  assert.equal(reduce(state, { type: "install" }), state);
+  // macOS and Linux waited for their installer: that one did install.
+  const restarting = reduce(run([{ type: "checked", check: available, offer: true }, { type: "install" }, { type: "progress", phase: "install" }]), { type: "done", ok: true, restarting: true });
+  assert.equal(dialogTitle(restarting), "Installed BreakTest 0.2.0");
+  assert.equal(dialogTitle(run([{ type: "checked", check: available, offer: true }])), "BreakTest 0.2.0 is available (you have 0.1.0)");
+});
+
+const reportOf = (kind: UpdateReport["kind"], message: string, retry: boolean): UpdateReport =>
+  ({ kind, message, version: "0.2.0", current: retry ? "0.1.0" : "0.2.0", retry, installable: true, reason: null });
+
+test("at the start Studio says how the last install ended", () => {
+  const updated = reduce(initial(), { type: "reported", report: reportOf("updated", "Updated to 0.2.0.", false) });
+  assert.deepEqual([updated.open, updated.phase, updated.check], [true, "reported", null]);
+  assert.equal(dialogTitle(updated), "BreakTest Studio was updated");
+  assert.equal(footerLabel(updated), "", "nothing left to install");
+  const closed = reduce(updated, { type: "close" });
+  assert.deepEqual([closed.open, closed.report], [false, null]);
+
+  const cancelled = reduce(initial(), { type: "reported", report: reportOf("cancelled", "The update to 0.2.0 was cancelled: the administrator prompt was declined.", true) });
+  assert.equal(dialogTitle(cancelled), "Update cancelled");
+  const failed = reduce(initial(), { type: "reported", report: reportOf("failed", "The update to 0.2.0 failed: the setup ended with exit code 5.", true) });
+  assert.equal(dialogTitle(failed), "Update failed");
+  // Try again installs the version of the report; after Close the footer still offers it.
+  assert.deepEqual(failed.check, { current: "0.1.0", latest: "0.2.0", newer: true, installable: true, reason: null });
+  const again = reduce(failed, { type: "install" });
+  assert.deepEqual([again.phase, again.report], ["downloading", null]);
+  assert.equal(footerLabel(reduce(failed, { type: "close" })), "Update to 0.2.0");
+  // The footer's button turns the report into the offer.
+  const offered = reduce(reduce(failed, { type: "close" }), { type: "open" });
+  assert.deepEqual([offered.phase, offered.report], ["offer", null]);
+  // A check made before wins; an install under way is not interrupted.
+  const checked = run([{ type: "checked", check: { ...available, latest: "0.3.0" }, offer: false }]);
+  assert.equal(reduce(checked, { type: "reported", report: reportOf("failed", "x", true) }).check?.latest, "0.3.0");
+  const installing = run([{ type: "checked", check: available, offer: true }, { type: "install" }]);
+  assert.equal(reduce(installing, { type: "reported", report: reportOf("failed", "x", true) }), installing);
+});
+
+test("the preview's stand-in hands over to the Windows setup and reports the last install once", async () => {
+  const preview = mockUpdate("windows");
+  const check = await preview.updateCheck();
+  const events: UpdateEvent[] = [];
+  await new Promise<void>((resolve) => { void preview.updateInstall("0.2.0", (event) => { events.push(event); if (event.type === "done") resolve(); }); });
+  assert.equal(run([{ type: "checked", check, offer: true }, { type: "install" }, ...events]).phase, "starting");
+  assert.equal(await preview.updateReported(), null);
+
+  for (const [scenario, kind, retry] of [["updated", "updated", false], ["cancelled", "cancelled", true], ["install-failed", "failed", true], ["not-installed", "failed", true]] as const) {
+    const told = mockUpdate(scenario);
+    const report = await told.updateReported();
+    assert.deepEqual([report?.kind, report?.retry], [kind, retry], scenario);
+    assert.equal(await told.updateReported(), null, "once");
+    // The check agrees with the report: nothing newer after an update that took.
+    assert.equal((await told.updateCheck()).newer, retry, scenario);
+  }
 });

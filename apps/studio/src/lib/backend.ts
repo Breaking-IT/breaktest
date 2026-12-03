@@ -12,7 +12,7 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
-import type { UpdateCheck, UpdateEvent } from "./update.ts";
+import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
 import { UPDATE, mockUpdate } from "./mock-update.ts";
 import { createIn, renameIn, renamedPath } from "./file-actions.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
@@ -345,6 +345,8 @@ export interface Backend {
   updateInstallCancel?(): Promise<void>;
   /** Opens the site's download page or its list of changes in the browser. */
   updateOpenPage?(page: "download" | "changes"): Promise<void>;
+  /** How the last install ended, once (its record is removed); null when there is none. */
+  updateReported?(): Promise<UpdateReport | null>;
   initialPath(): Promise<string | null>;
   pickPlan(defaultPath?:string): Promise<string | null>;
   /** A project folder or a packed project (`.btz`) to open. */
@@ -510,6 +512,7 @@ async function tauriBackend(): Promise<Transport> {
     },
     updateInstallCancel: () => invoke("update_install_cancel"),
     updateOpenPage: (page) => invoke("update_open_page", { page }),
+    updateReported: () => invoke("update_reported"),
     readFile,
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),

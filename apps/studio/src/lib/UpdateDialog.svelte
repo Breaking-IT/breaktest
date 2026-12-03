@@ -1,7 +1,8 @@
 <script lang="ts">
   /** The offer of a newer Studio and its install: the download's progress, the installer
-   * (which asks for administrator rights), how it failed, and the restart (update.ts). */
-  import { busy, downloaded, headline, type UpdateState } from "./update";
+   * (which asks for administrator rights), how it failed, and the restart (update.ts); at the
+   * next start, how the last install ended. */
+  import { STARTING_TEXT, busy, dialogTitle, downloaded, installingText, type UpdateState } from "./update";
 
   let { state, blocked = "", unsaved = "", onInstall, onCancel, onClose, onPage }: {
     state: UpdateState;
@@ -15,16 +16,32 @@
     onPage: (page: "download" | "changes") => void;
   } = $props();
 
+  // Every phase but `reported` has a check (App opens the dialog with one or with a report).
   const check = $derived(state.check!);
+  const windows = navigator.userAgent.includes("Windows");
   const percent = $derived(state.total > 0 ? Math.min(100, (state.done / state.total) * 100) : undefined);
   function show(el: HTMLDialogElement) { el.showModal(); }
 </script>
 
 <dialog use:show aria-labelledby="update-title" oncancel={(e) => { e.preventDefault(); if (!busy(state)) onClose(); }}>
-  <h2 id="update-title">{state.phase === "restarting" ? `Installed BreakTest ${check.latest}` : headline(check)}</h2>
-  {#if state.phase === "offer"}
+  <h2 id="update-title">{dialogTitle(state)}</h2>
+  {#if state.phase === "reported" && state.report}
+    {@const report = state.report}
+    <p class={report.kind === "updated" ? "" : "bad"} role={report.kind === "updated" ? "status" : "alert"}>{report.message}</p>
+    {#if report.kind === "updated"}
+      <p><button class="link" onclick={() => onPage("changes")}>What's new</button></p>
+      <footer><button class="primary" onclick={onClose}>OK</button></footer>
+    {:else}
+      {#if report.retry && blocked}<p class="dim">{blocked}</p>{:else if report.retry && unsaved}<p class="dim">{unsaved}</p>{/if}
+      <footer>
+        {#if report.kind === "failed" || (report.retry && !report.installable)}<button onclick={() => onPage("download")}>Open download page</button>{/if}
+        <button onclick={onClose}>Close</button>
+        {#if report.retry && report.installable}<button class="primary" disabled={!!blocked} onclick={onInstall}>Try again</button>{/if}
+      </footer>
+    {/if}
+  {:else if state.phase === "offer"}
     {#if check.installable}
-      <p>The installer needs administrator rights: {navigator.userAgent.includes("Windows") ? "Windows asks for permission" : "enter your password when asked"}. Studio closes and starts again when it is done.</p>
+      <p>The installer needs administrator rights: {windows ? "Windows asks for permission" : "enter your password when asked"}. Studio closes and starts again when it is done.</p>
     {:else}
       <p>This Studio cannot install updates itself{check.reason ? ` (${check.reason})` : ""}. Download the installer from the download page.</p>
     {/if}
@@ -44,7 +61,7 @@
     <p class="dim">{downloaded(state.done, state.total)}</p>
     <footer><button onclick={onCancel}>Cancel</button></footer>
   {:else if state.phase === "installing"}
-    <p>Installing… (enter your password when asked)</p>
+    <p>{installingText(windows)}</p>
     <progress aria-label="Installing"></progress>
   {:else if state.phase === "failed"}
     <p class="bad" role="alert">{state.error}</p>
@@ -55,6 +72,9 @@
     </footer>
   {:else if state.phase === "restarting"}
     <p>Restarting…</p>
+  {:else if state.phase === "starting"}
+    <p role="status">{STARTING_TEXT}</p>
+    <progress aria-label="Starting the installer"></progress>
   {/if}
 </dialog>
 

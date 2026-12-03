@@ -492,8 +492,19 @@ deletes it and fails), then runs:
 | Platform | What Studio runs |
 | --- | --- |
 | macOS | `osascript -e 'do shell script "/usr/sbin/installer -pkg <pkg> -target / -applyChoiceChangesXML <choices.plist>" with administrator privileges with prompt "BreakTest Studio wants to install version <v>."'`, which asks for the password (Cancel there returns to the offer); then Studio starts again through LaunchServices |
-| Windows | a hidden, detached `powershell -EncodedCommand` script; Studio then exits. The script waits for Studio to end, runs `Start-Process <setup> -ArgumentList '/P','/BROWSER=<x>' -Verb RunAs -Wait` (UAC asks; `/P` shows only the progress) and starts Studio again, also when UAC was declined or the setup failed, then deletes the download |
+| Windows | a hidden, detached `powershell -EncodedCommand` script; Studio says "Starting the installer… Studio will close and reopen" and exits. The script waits for Studio to end, runs `<setup> /P /BROWSER=<x>` with the `runas` verb (UAC asks; `/P` shows only the progress), writes how it ended to the result file (below) and starts Studio again, also when UAC was declined or the setup failed, then deletes the download. NSIS's exit code 0 is installed, 1 cancelled (the user), 2 failed (aborted by the script), others failed with the code; `ERROR_CANCELLED` (1223) from starting it is the declined UAC prompt |
 | Linux | `pkexec` with `apt-get install -y --allow-downgrades <deb>` (else `dpkg -i`), `dnf install -y <rpm>` (else `zypper --non-interactive install --allow-unsigned-rpm`, else `rpm -U`) or `pacman -U --noconfirm <pkg>`; pkexec's 126 and 127 (dismissed, not authorised) return to the offer. Then Studio starts again from `/usr/bin/bt-studio` |
+
+**How it ended** is told at Studio's next start from `update-result.json` in its local data
+folder (`%LOCALAPPDATA%\io.breaktest.studio`, `~/Library/Application Support/io.breaktest.studio`,
+`~/.local/share/io.breaktest.studio`), which Studio removes once read:
+`{"version", "from", "outcome": "installed" | "cancelled" | "failed", "code", "detail"}`. The
+Windows script writes it after the setup; macOS and Linux, whose installer Studio waits for,
+write `installed` before the restart (a cancel or failure there is shown in the dialog and Studio
+stays open). Studio compares the version with its own: "Updated to x.y.z" when it runs that
+version (or a later one), "The update to x.y.z was cancelled: …" or "The update to x.y.z
+failed: …" with **Try again** otherwise, also when the setup said it installed while the old
+version still runs.
 
 The package format on Linux is that of the package manager that owns `/usr/lib/breaktest/bt`
 (`dpkg -S`, `rpm -qf`, `pacman -Qo`). Only a packaged Studio updates itself: one in

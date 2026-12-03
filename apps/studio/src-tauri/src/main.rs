@@ -1126,6 +1126,7 @@ fn main() {
             updater::update_install,
             updater::update_install_cancel,
             updater::update_open_page,
+            updater::update_reported,
             read_file,
             create_project,
             list_files,

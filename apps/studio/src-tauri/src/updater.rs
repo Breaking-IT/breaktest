@@ -27,8 +27,13 @@ const DOWNLOAD_PAGE: &str = "https://breaktest.io/download";
 const CHANGES_PAGE: &str = "https://breaktest.io/changes";
 /// The event an install reports on: `{type: "progress", phase: "download", done, total}`,
 /// `{type: "progress", phase: "install"}`, then one `{type: "done", ok, cancelled, restarting,
-/// error}`.
+/// handedOff, error}`. `handedOff` (Windows): the installer is only starting, after Studio
+/// ends; how it went is reported at the next start ([`update_reported`]).
 const EVENT: &str = "update-install";
+/// The file in Studio's local data folder that says how the last install ended, for the next
+/// start: written by the Windows script once the setup ended, or by Studio itself before it
+/// restarts on macOS and Linux. Read and removed once by [`update_reported`].
+const RESULT_FILE: &str = "update-result.json";
 
 #[derive(Default)]
 pub struct Updater {
@@ -508,7 +513,8 @@ pub enum Plan {
     /// Studio starts again after.
     Mac { script: String },
     /// A PowerShell script, started on its own: it waits for Studio to end, runs the setup as
-    /// administrator (Windows asks) and starts Studio again whatever came of it.
+    /// administrator (Windows asks), writes how that ended to the result file and starts
+    /// Studio again whatever came of it.
     Windows { script: String },
     /// `pkexec` with the package manager's install command; Studio starts again after.
     Linux { argv: Vec<String> },
@@ -535,26 +541,82 @@ pub fn mac_script(pkg: &Path, choices: &Path, version: &str) -> Result<String, S
     ))
 }
 
+/// What the Windows script needs.
+pub struct WindowsInstall<'a> {
+    /// The downloaded NSIS setup.
+    pub setup: &'a Path,
+    /// `/BROWSER=` of the setup ([`windows_browser`]).
+    pub browser: &'a str,
+    /// Studio's executable, started again at the end.
+    pub studio: &'a Path,
+    /// Studio's process, which the script waits for.
+    pub pid: u32,
+    /// The download folder, removed at the end.
+    pub folder: &'a Path,
+    /// The result file ([`RESULT_FILE`]).
+    pub result: &'a Path,
+    /// The version being installed, and the one running.
+    pub version: &'a str,
+    pub from: &'a str,
+}
+
 /// The PowerShell script that, once Studio (`pid`) has ended, runs `setup` passively as
-/// administrator with `/BROWSER=<browser>`, starts `studio` again (also when the setup was
-/// declined or failed: the old one is still there then) and removes the download `folder`.
-pub fn windows_script(
-    setup: &Path,
-    browser: &str,
-    studio: &Path,
-    pid: u32,
-    folder: &Path,
-) -> Result<String, String> {
+/// administrator with `/BROWSER=<browser>`, writes how it ended to `result` (an [`Ended`]),
+/// starts `studio` again (also when the setup was declined or failed: the old one is still
+/// there then) and removes the download `folder`.
+///
+/// How the setup ended:
+/// - `ShellExecuteEx` with the `runas` verb fails with `ERROR_CANCELLED` (1223) when the UAC
+///   prompt is declined; .NET throws it as a `Win32Exception`, which PowerShell wraps.
+/// - NSIS exits with 0 when it installed, 1 when the user cancelled it and 2 when the script
+///   aborted (Tauri's template sets no other codes: a refused downgrade, WebView2 failing).
+///   Any other code is reported as it is.
+///
+/// `System.Diagnostics.Process` rather than `Start-Process -Verb RunAs -Wait`: the exit code
+/// and the exception are its own, not a cmdlet's rewording.
+pub fn windows_script(install: &WindowsInstall) -> Result<String, String> {
     Ok(format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         try {{ Wait-Process -Id {pid} -Timeout 60 }} catch {{ }}\n\
-         try {{ Start-Process -FilePath {setup} -ArgumentList '/P',{browser} -Verb RunAs -Wait }} catch {{ }}\n\
-         try {{ Start-Process -FilePath {studio} }} catch {{ }}\n\
-         Remove-Item -LiteralPath {folder} -Recurse -Force -ErrorAction SilentlyContinue\n",
-        setup = powershell_quote(utf8(setup)?),
-        browser = powershell_quote(&format!("/BROWSER={browser}")),
-        studio = powershell_quote(utf8(studio)?),
-        folder = powershell_quote(utf8(folder)?),
+        r#"$ErrorActionPreference = 'Stop'
+$result = {result}
+function Write-Outcome($outcome, $code, $detail) {{
+  try {{
+    $json = [ordered]@{{ version = {version}; from = {from}; outcome = $outcome; code = $code; detail = $detail }} | ConvertTo-Json -Compress
+    $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($result))
+    [System.IO.File]::WriteAllText($result, $json)
+  }} catch {{ }}
+}}
+try {{ Wait-Process -Id {pid} -Timeout 60 }} catch {{ }}
+try {{
+  $start = New-Object System.Diagnostics.ProcessStartInfo
+  $start.FileName = {setup}
+  $start.Arguments = {arguments}
+  $start.Verb = 'runas'
+  $start.UseShellExecute = $true
+  $setup = [System.Diagnostics.Process]::Start($start)
+  if ($null -eq $setup) {{ throw 'Windows did not start the setup' }}
+  $setup.WaitForExit()
+  $code = $setup.ExitCode
+  if ($code -eq 0) {{ Write-Outcome 'installed' 0 $null }}
+  elseif ($code -eq 1) {{ Write-Outcome 'cancelled' 1 'the setup was cancelled' }}
+  elseif ($code -eq 2) {{ Write-Outcome 'failed' 2 'the setup stopped (exit code 2)' }}
+  else {{ Write-Outcome 'failed' $code "the setup ended with exit code $code" }}
+}} catch {{
+  $e = $_.Exception
+  while ($null -ne $e -and $e -isnot [System.ComponentModel.Win32Exception]) {{ $e = $e.InnerException }}
+  if ($null -ne $e -and $e.NativeErrorCode -eq 1223) {{ Write-Outcome 'cancelled' 1223 'the administrator prompt was declined' }}
+  else {{ Write-Outcome 'failed' $null ('the setup could not be started: ' + $_.Exception.Message) }}
+}}
+try {{ Start-Process -FilePath {studio} }} catch {{ }}
+Remove-Item -LiteralPath {folder} -Recurse -Force -ErrorAction SilentlyContinue
+"#,
+        result = powershell_quote(utf8(install.result)?),
+        version = powershell_quote(install.version),
+        from = powershell_quote(install.from),
+        pid = install.pid,
+        setup = powershell_quote(utf8(install.setup)?),
+        arguments = powershell_quote(&format!("/P /BROWSER={}", install.browser)),
+        studio = powershell_quote(utf8(install.studio)?),
+        folder = powershell_quote(utf8(install.folder)?),
     ))
 }
 
@@ -659,6 +721,140 @@ fn said(stderr: &str, otherwise: &str) -> String {
     } else {
         lines[lines.len().saturating_sub(3)..].join("\n")
     }
+}
+
+// ---- How the last install ended ----------------------------------------------------------
+
+/// The result file ([`RESULT_FILE`]): how the install of `version` (from `from`) ended. The
+/// Windows script writes it with `ConvertTo-Json`; `code` is the setup's exit code (or 1223,
+/// the declined UAC prompt) and `detail` what to say about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    pub version: String,
+    #[serde(default)]
+    pub from: Option<String>,
+    pub outcome: Ending,
+    #[serde(default)]
+    pub code: Option<i64>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ending {
+    Installed,
+    Cancelled,
+    Failed,
+}
+
+/// The result file's text, which may start with a byte order mark.
+pub fn parse_ended(text: &str) -> Result<Ended, String> {
+    let ended: Ended = serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
+        .map_err(|e| format!("the update's result is not readable: {e}"))?;
+    if Version::parse(&ended.version).is_none() {
+        return Err(format!(
+            "the update's result names `{}` as version",
+            ended.version
+        ));
+    }
+    Ok(ended)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportKind {
+    Updated,
+    Cancelled,
+    Failed,
+}
+
+/// What Studio says at its start about the last install.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub kind: ReportKind,
+    pub message: String,
+    /// The version the install was of, when the result could be read.
+    pub version: Option<String>,
+    /// The version running now.
+    pub current: String,
+    /// Trying again makes sense: the version is still newer than the one running.
+    pub retry: bool,
+    /// As in [`Check`], for trying again.
+    pub installable: bool,
+    pub reason: Option<String>,
+}
+
+/// What to say about the result file's `text` in Studio `running`. What counts is the version
+/// running now: a setup that said it installed while the old version still runs did not
+/// install it, and one that failed or was cancelled after which the version runs anyway (a
+/// later or manual install) is no longer a failure.
+pub fn report(text: &str, running: &str) -> Report {
+    let mut report = Report {
+        kind: ReportKind::Failed,
+        message: String::new(),
+        version: None,
+        current: running.to_owned(),
+        retry: false,
+        installable: false,
+        reason: None,
+    };
+    let ended = match parse_ended(text) {
+        Ok(ended) => ended,
+        Err(e) => {
+            report.message = format!("Studio cannot tell how the update ended: {e}.");
+            return report;
+        }
+    };
+    let version = ended.version.trim().to_owned();
+    // Both parse: the result's version was checked, Studio's own is SemVer.
+    let behind = match (Version::parse(running), Version::parse(&version)) {
+        (Some(running), Some(target)) => running < target,
+        _ => running != version,
+    };
+    let detail = ended
+        .detail
+        .map(|detail| detail.trim().to_owned())
+        .filter(|detail| !detail.is_empty())
+        .or_else(|| ended.code.map(|code| format!("exit code {code}")));
+    (report.kind, report.message) = match (ended.outcome, behind) {
+        (Ending::Installed | Ending::Cancelled, false) => {
+            (ReportKind::Updated, format!("Updated to {running}."))
+        }
+        (Ending::Failed, false) => (
+            ReportKind::Updated,
+            match detail {
+                Some(detail) => {
+                    format!("Updated to {running}, though the installer said: {detail}.")
+                }
+                None => format!("Updated to {running}."),
+            },
+        ),
+        (Ending::Installed, true) => (
+            ReportKind::Failed,
+            format!(
+                "The update to {version} failed: its installer finished, but Studio is still {running}."
+            ),
+        ),
+        (Ending::Cancelled, true) => (
+            ReportKind::Cancelled,
+            match detail {
+                Some(detail) => format!("The update to {version} was cancelled: {detail}."),
+                None => format!("The update to {version} was cancelled."),
+            },
+        ),
+        (Ending::Failed, true) => (
+            ReportKind::Failed,
+            format!(
+                "The update to {version} failed: {}.",
+                detail.as_deref().unwrap_or("the installer gave no reason")
+            ),
+        ),
+    };
+    report.retry = behind;
+    report.version = Some(version);
+    report
 }
 
 // ---- The install ------------------------------------------------------------------------
@@ -792,8 +988,33 @@ fn prepare(version: &str) -> Result<Prepared, String> {
     })
 }
 
-/// The plan for an installer downloaded to `path` in `folder`.
-fn plan(prepared: &Prepared, version: &str, path: &Path, folder: &Path) -> Result<Plan, String> {
+/// The result file of this Studio.
+fn result_path(app: &AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join(RESULT_FILE))
+        .map_err(|e| format!("cannot find Studio's data folder: {e}"))
+}
+
+/// Writes the result file, for the next start.
+fn record(path: &Path, ended: &Ended) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    let text = serde_json::to_string(ended).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The plan for an installer downloaded to `path` in `folder`; the Windows script writes its
+/// outcome to `result`.
+fn plan(
+    prepared: &Prepared,
+    version: &str,
+    path: &Path,
+    folder: &Path,
+    result: &Path,
+) -> Result<Plan, String> {
     let browsers = browsers_in(&system_browsers());
     Ok(match prepared.package {
         Package::Mac => {
@@ -808,13 +1029,16 @@ fn plan(prepared: &Prepared, version: &str, path: &Path, folder: &Path) -> Resul
             let studio = std::env::current_exe()
                 .map_err(|e| format!("cannot find Studio's executable: {e}"))?;
             Plan::Windows {
-                script: windows_script(
-                    path,
-                    windows_browser(browsers),
-                    &studio,
-                    std::process::id(),
+                script: windows_script(&WindowsInstall {
+                    setup: path,
+                    browser: windows_browser(browsers),
+                    studio: &studio,
+                    pid: std::process::id(),
                     folder,
-                )?,
+                    result,
+                    version,
+                    from: env!("CARGO_PKG_VERSION"),
+                })?,
             }
         }
         Package::Deb | Package::Rpm | Package::Arch => {
@@ -960,17 +1184,42 @@ pub fn update_install(
                 &app,
                 serde_json::json!({"type": "progress", "phase": "install"}),
             );
-            let plan = plan(&prepared, &version, &path, folder.path()).map_err(Outcome::Failed)?;
+            let result = result_path(&app).map_err(Outcome::Failed)?;
+            // An older result is no part of this install.
+            let _ = std::fs::remove_file(&result);
+            let plan = plan(&prepared, &version, &path, folder.path(), &result)
+                .map_err(Outcome::Failed)?;
             if matches!(plan, Plan::Windows { .. }) {
                 // The script runs the setup after Studio ended, and removes the folder.
                 let _ = folder.keep();
             }
             run(&plan)?;
-            Ok(prepared.package)
+            Ok((prepared.package, result))
         })();
         *install.lock().unwrap() = None;
         match outcome {
-            Ok(package) => {
+            Ok((Package::Windows, _)) => {
+                // Only the script started: the setup runs once Studio has ended, and the next
+                // start reports how it went.
+                emit(
+                    &app,
+                    serde_json::json!({"type": "done", "ok": true, "cancelled": false, "restarting": true, "handedOff": true}),
+                );
+                std::thread::sleep(Duration::from_millis(2500));
+                restart(&app, Package::Windows, exe);
+            }
+            Ok((package, result)) => {
+                // The installer ended well; the next start checks that the new version runs.
+                let ended = Ended {
+                    version: version.clone(),
+                    from: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                    outcome: Ending::Installed,
+                    code: Some(0),
+                    detail: None,
+                };
+                if let Err(e) = record(&result, &ended) {
+                    eprintln!("[update] {e}");
+                }
                 done(&app, Ok(()));
                 // Long enough for the interface to say so.
                 std::thread::sleep(Duration::from_millis(1500));
@@ -980,6 +1229,33 @@ pub fn update_install(
         }
     });
     Ok(())
+}
+
+/// How the last install ended, once: the result file is removed after it is read. None when
+/// there is none.
+#[tauri::command]
+pub fn update_reported(app: AppHandle) -> Option<Report> {
+    let path = result_path(&app)
+        .inspect_err(|e| eprintln!("[update] {e}"))
+        .ok()?;
+    let text = match std::fs::read(&path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("[update] cannot read {}: {e}", path.display());
+            return None;
+        }
+    };
+    if let Err(e) = std::fs::remove_file(&path) {
+        eprintln!("[update] cannot remove {}: {e}", path.display());
+    }
+    let mut report = report(&text, env!("CARGO_PKG_VERSION"));
+    if report.retry {
+        let package = packaged();
+        report.installable = package.is_ok();
+        report.reason = package.err();
+    }
+    Some(report)
 }
 
 /// Stops an install that is still downloading; what was downloaded is deleted. Once the
@@ -1360,28 +1636,242 @@ mod tests {
         );
     }
 
+    fn windows_test_script() -> String {
+        windows_script(&WindowsInstall {
+            setup: Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\breaktest-update-1\BreakTest-0.2.0-windows-x64-setup.exe"),
+            browser: "full",
+            studio: Path::new(r"C:\Program Files\BreakTest Studio\bt-studio.exe"),
+            pid: 4242,
+            folder: Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\breaktest-update-1"),
+            result: Path::new(r"C:\Users\O'Brien\AppData\Local\io.breaktest.studio\update-result.json"),
+            version: "0.2.0",
+            from: "0.1.0",
+        })
+        .unwrap()
+    }
+
     #[test]
-    fn the_windows_install_waits_for_studio_and_starts_it_again() {
-        let script = windows_script(
-            Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\breaktest-update-1\BreakTest-0.2.0-windows-x64-setup.exe"),
-            "full",
-            Path::new(r"C:\Program Files\BreakTest Studio\bt-studio.exe"),
-            4242,
-            Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\breaktest-update-1"),
+    fn the_windows_install_waits_for_studio_records_the_setups_end_and_starts_it_again() {
+        let script = windows_test_script();
+        let lines: Vec<&str> = script.lines().map(str::trim).collect();
+        let at = |line: &str| {
+            lines
+                .iter()
+                .position(|l| *l == line)
+                .unwrap_or_else(|| panic!("no line `{line}` in\n{script}"))
+        };
+        let result = at(
+            r"$result = 'C:\Users\O''Brien\AppData\Local\io.breaktest.studio\update-result.json'",
+        );
+        let record = at(
+            "$json = [ordered]@{ version = '0.2.0'; from = '0.1.0'; outcome = $outcome; code = $code; detail = $detail } | ConvertTo-Json -Compress",
+        );
+        let wait = at("try { Wait-Process -Id 4242 -Timeout 60 } catch { }");
+        let setup = at(
+            r"$start.FileName = 'C:\Users\O''Brien\AppData\Local\Temp\breaktest-update-1\BreakTest-0.2.0-windows-x64-setup.exe'",
+        );
+        at("$start.Arguments = '/P /BROWSER=full'");
+        at("$start.Verb = 'runas'");
+        // Each way the setup can end is written down.
+        let installed = at("if ($code -eq 0) { Write-Outcome 'installed' 0 $null }");
+        at("elseif ($code -eq 1) { Write-Outcome 'cancelled' 1 'the setup was cancelled' }");
+        at("elseif ($code -eq 2) { Write-Outcome 'failed' 2 'the setup stopped (exit code 2)' }");
+        at(r#"else { Write-Outcome 'failed' $code "the setup ended with exit code $code" }"#);
+        let declined = at(
+            "if ($null -ne $e -and $e.NativeErrorCode -eq 1223) { Write-Outcome 'cancelled' 1223 'the administrator prompt was declined' }",
+        );
+        at(
+            "else { Write-Outcome 'failed' $null ('the setup could not be started: ' + $_.Exception.Message) }",
+        );
+        // Studio starts again after all of it, also after a failure (outside the try).
+        let studio = at(
+            r"try { Start-Process -FilePath 'C:\Program Files\BreakTest Studio\bt-studio.exe' } catch { }",
+        );
+        let removed = at(
+            r"Remove-Item -LiteralPath 'C:\Users\O''Brien\AppData\Local\Temp\breaktest-update-1' -Recurse -Force -ErrorAction SilentlyContinue",
+        );
+        assert!(result < record && record < wait && wait < setup);
+        assert!(setup < installed && installed < declined && declined < studio && studio < removed);
+        // Without pwsh here, at least the brackets and quotes balance.
+        let count = |c: char| script.chars().filter(|x| *x == c).count();
+        assert_eq!(count('{'), count('}'));
+        assert_eq!(count('('), count(')'));
+        assert_eq!(count('['), count(']'));
+        assert_eq!(count('"') % 2, 0);
+        assert_eq!(count('\'') % 2, 0);
+        // UTF-16LE in Base64, as `powershell -EncodedCommand` reads it.
+        assert_eq!(powershell_encoded("dir"), "ZABpAHIA");
+    }
+
+    /// The script, for a syntax check where PowerShell is installed:
+    /// `BT_PS1=/tmp/u.ps1 cargo test -p bt-studio windows_script_file -- --ignored`.
+    #[test]
+    #[ignore = "writes the Windows script to $BT_PS1"]
+    fn windows_script_file() {
+        std::fs::write(std::env::var("BT_PS1").unwrap(), windows_test_script()).unwrap();
+    }
+
+    #[test]
+    fn the_result_file_is_read_as_powershell_and_studio_write_it() {
+        // ConvertTo-Json's output, with the byte order mark Windows PowerShell may add and its
+        // escapes.
+        let ended = parse_ended(
+            "\u{feff}{\"version\":\"0.2.0\",\"from\":\"0.1.0\",\"outcome\":\"failed\",\"code\":5,\"detail\":\"the setup ended with exit code 5 \\u0027x\\u0027\"}\r\n",
         )
         .unwrap();
         assert_eq!(
-            script.lines().collect::<Vec<_>>(),
-            [
-                "$ErrorActionPreference = 'Stop'",
-                "try { Wait-Process -Id 4242 -Timeout 60 } catch { }",
-                r"try { Start-Process -FilePath 'C:\Users\O''Brien\AppData\Local\Temp\breaktest-update-1\BreakTest-0.2.0-windows-x64-setup.exe' -ArgumentList '/P','/BROWSER=full' -Verb RunAs -Wait } catch { }",
-                r"try { Start-Process -FilePath 'C:\Program Files\BreakTest Studio\bt-studio.exe' } catch { }",
-                r"Remove-Item -LiteralPath 'C:\Users\O''Brien\AppData\Local\Temp\breaktest-update-1' -Recurse -Force -ErrorAction SilentlyContinue",
-            ]
+            ended,
+            Ended {
+                version: "0.2.0".into(),
+                from: Some("0.1.0".into()),
+                outcome: Ending::Failed,
+                code: Some(5),
+                detail: Some("the setup ended with exit code 5 'x'".into()),
+            }
         );
-        // UTF-16LE in Base64, as `powershell -EncodedCommand` reads it.
-        assert_eq!(powershell_encoded("dir"), "ZABpAHIA");
+        let ended = parse_ended(
+            r#"{"version":"0.2.0","from":"0.1.0","outcome":"installed","code":0,"detail":null}"#,
+        )
+        .unwrap();
+        assert_eq!((ended.outcome, ended.detail), (Ending::Installed, None));
+        assert_eq!(
+            parse_ended(r#"{"version":"0.2.0","outcome":"cancelled"}"#)
+                .unwrap()
+                .outcome,
+            Ending::Cancelled
+        );
+        assert!(parse_ended("").unwrap_err().contains("not readable"));
+        assert!(
+            parse_ended(r#"{"version":"0.2.0","outcome":"maybe"}"#)
+                .unwrap_err()
+                .contains("not readable")
+        );
+        assert!(
+            parse_ended(r#"{"version":"latest","outcome":"installed"}"#)
+                .unwrap_err()
+                .contains("as version")
+        );
+        // What Studio writes itself on macOS and Linux reads back.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("data").join(RESULT_FILE);
+        let written = Ended {
+            version: "0.2.0".into(),
+            from: Some("0.1.0".into()),
+            outcome: Ending::Installed,
+            code: Some(0),
+            detail: None,
+        };
+        record(&path, &written).unwrap();
+        assert_eq!(
+            parse_ended(&std::fs::read_to_string(&path).unwrap()),
+            Ok(written)
+        );
+    }
+
+    #[test]
+    fn the_next_start_says_how_the_install_ended() {
+        let result = |outcome: &str, code: &str, detail: &str| {
+            format!(
+                r#"{{"version":"0.2.0","from":"0.1.0","outcome":"{outcome}","code":{code},"detail":{detail}}}"#
+            )
+        };
+        let said = |text: &str, running: &str| {
+            let report = report(text, running);
+            (report.kind, report.message, report.retry)
+        };
+        // The new version runs.
+        assert_eq!(
+            said(&result("installed", "0", "null"), "0.2.0"),
+            (ReportKind::Updated, "Updated to 0.2.0.".into(), false)
+        );
+        // The setup said it installed, but the old version runs: it did not.
+        assert_eq!(
+            said(&result("installed", "0", "null"), "0.1.0"),
+            (
+                ReportKind::Failed,
+                "The update to 0.2.0 failed: its installer finished, but Studio is still 0.1.0."
+                    .into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(
+                &result(
+                    "cancelled",
+                    "1223",
+                    r#""the administrator prompt was declined""#
+                ),
+                "0.1.0"
+            ),
+            (
+                ReportKind::Cancelled,
+                "The update to 0.2.0 was cancelled: the administrator prompt was declined.".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(
+                &result("cancelled", "1", r#""the setup was cancelled""#),
+                "0.1.0"
+            )
+            .1,
+            "The update to 0.2.0 was cancelled: the setup was cancelled."
+        );
+        assert_eq!(
+            said(
+                &result("failed", "5", r#""the setup ended with exit code 5""#),
+                "0.1.0"
+            ),
+            (
+                ReportKind::Failed,
+                "The update to 0.2.0 failed: the setup ended with exit code 5.".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&result("failed", "7", r#""  ""#), "0.1.0").1,
+            "The update to 0.2.0 failed: exit code 7.",
+            "no detail: the code"
+        );
+        assert_eq!(
+            said(&result("failed", "null", "null"), "0.1.0").1,
+            "The update to 0.2.0 failed: the installer gave no reason."
+        );
+        // The version runs after all (the files were replaced, or a later install): no failure.
+        assert_eq!(
+            said(
+                &result("failed", "2", r#""the setup stopped (exit code 2)""#),
+                "0.2.0"
+            ),
+            (
+                ReportKind::Updated,
+                "Updated to 0.2.0, though the installer said: the setup stopped (exit code 2)."
+                    .into(),
+                false
+            )
+        );
+        assert_eq!(
+            said(&result("cancelled", "1", "null"), "0.3.0"),
+            (ReportKind::Updated, "Updated to 0.3.0.".into(), false)
+        );
+        // A result that cannot be read is said so, with nothing to try again.
+        let unreadable = report("{\"outcome\":", "0.1.0");
+        assert_eq!(
+            (unreadable.kind, unreadable.retry, unreadable.version),
+            (ReportKind::Failed, false, None)
+        );
+        assert!(
+            unreadable
+                .message
+                .starts_with("Studio cannot tell how the update ended: ")
+        );
+        // What the interface gets.
+        let json =
+            serde_json::to_value(report(&result("installed", "0", "null"), "0.1.0")).unwrap();
+        assert_eq!(json["kind"], "failed");
+        assert_eq!(json["version"], "0.2.0");
+        assert_eq!(json["current"], "0.1.0");
+        assert_eq!(json["retry"], true);
     }
 
     #[test]

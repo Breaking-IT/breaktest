@@ -814,6 +814,13 @@
     stopUpdateChecks = () => { clearTimeout(first); clearInterval(every); window.removeEventListener("focus", focus); };
   }
   onDestroy(() => stopUpdateChecks());
+  /** How the last install ended (the Windows setup runs after Studio closed): told once. */
+  async function reportLastUpdate() {
+    try {
+      const report = await api?.updateReported?.();
+      if (report) changeUpdate({ type: "reported", report });
+    } catch { /* nothing to tell */ }
+  }
   /** Check for updates now, from the settings: the answer is shown there, with Install when there is one. */
   async function checkUpdatesNow() {
     if (!api?.updateCheck) return;
@@ -2844,6 +2851,7 @@
     api = await backend;
     ready = true;
     scheduleUpdateChecks();
+    void reportLastUpdate();
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
@@ -3077,7 +3085,7 @@
 {#if supportShown && support.phase !== "idle" && !settingsOpen}
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
-{#if update.open && update.check}
+{#if update.open && (update.check || update.report)}
   <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
 {/if}
 {#if settingsOpen}
