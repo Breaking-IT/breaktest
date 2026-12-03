@@ -252,3 +252,183 @@ fn test_lifecycle_supports_http2_connection_tasks() {
         vec!["/setup-h2", "/body-h2", "/cleanup-h2"]
     );
 }
+
+/// What a request of `run_data_flow` says about its user, from its query.
+#[derive(Debug, Clone)]
+struct Seen {
+    phase: String,
+    slot: u64,
+    slot_iteration: u64,
+    id: u64,
+    iteration: u64,
+    test_started: f64,
+    user_started: f64,
+    iteration_started: f64,
+    now: f64,
+    flow: String,
+    workload: String,
+}
+
+fn parse_run_data(uri: &str) -> Option<Seen> {
+    let (path, query) = uri.split_once('?')?;
+    let value = |key: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("{uri} has no {key}"))
+            .to_owned()
+    };
+    let number = |key: &str| value(key).parse::<f64>().unwrap();
+    Some(Seen {
+        phase: path.trim_start_matches('/').to_owned(),
+        slot: number("slot") as u64,
+        slot_iteration: number("si") as u64,
+        id: number("id") as u64,
+        iteration: number("it") as u64,
+        test_started: number("t"),
+        user_started: number("u"),
+        iteration_started: number("i"),
+        now: number("now"),
+        flow: value("f"),
+        workload: value("w"),
+    })
+}
+
+/// Every phase of a user sends what its `vu` says about it.
+const RUN_DATA: &str = r#"const report = (vu, phase) => vu.get(`/${phase}?slot=${vu.slot}&si=${vu.slotIteration}&id=${vu.id}&it=${vu.iteration}&t=${vu.testStartedAt}&u=${vu.userStartedAt}&i=${vu.iterationStartedAt}&now=${Date.now()}&f=${vu.flow}&w=${vu.workload}`);
+async function main(vu) {
+    await vu.sleep("5ms");
+    await report(vu, 'body');
+}
+main.__options = {
+    setup: async (vu) => { await report(vu, 'setup'); },
+    teardown: async (vu) => { await report(vu, 'teardown'); },
+};"#;
+
+fn run_data(new_users: bool, workers: usize) -> Vec<Seen> {
+    let (_dir, p, seen) = fixture(
+        &[
+            ("main", common::module(RUN_DATA)),
+            ("before", common::module(RUN_DATA)),
+        ],
+        json!({"setup": ["before"], "duration": "30s", "flows": [{"flow": "main", "name": "Shoppers", "loops": 3, "newUserEachIteration": new_users, "stages": [{"users": 3}]}]}),
+    );
+    let s = bt_engine::run(
+        Arc::new(bt_engine::compile(&p).unwrap()),
+        &common::options("test").workers(workers),
+    )
+    .unwrap();
+    assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
+    let log = seen.lock().unwrap();
+    log.iter().filter_map(|uri| parse_run_data(uri)).collect()
+}
+
+#[test]
+fn a_slot_keeps_its_number_and_counts_its_iterations_across_new_users() {
+    for new_users in [true, false] {
+        let seen = run_data(new_users, 2);
+        let context = format!("newUserEachIteration {new_users}: {seen:#?}");
+        // The test's setup user is a slot of its own, named after its flow.
+        let (lifecycle, load): (Vec<_>, Vec<_>) = seen.iter().partition(|s| s.flow == "before");
+        assert_eq!(lifecycle.len(), 3, "{context}");
+        for s in &lifecycle {
+            assert_eq!(
+                (s.slot, s.slot_iteration, s.workload.as_str()),
+                (1, 0, "before")
+            );
+        }
+        let bodies: Vec<_> = load.iter().filter(|s| s.phase == "body").collect();
+        assert_eq!(bodies.len(), 9, "{context}");
+        for slot in 1..=3 {
+            let mut of_slot: Vec<_> = bodies.iter().filter(|s| s.slot == slot).collect();
+            of_slot.sort_by_key(|s| s.slot_iteration);
+            assert_eq!(
+                of_slot.iter().map(|s| s.slot_iteration).collect::<Vec<_>>(),
+                vec![0, 1, 2],
+                "slot {slot}: {context}"
+            );
+            for s in &of_slot {
+                assert_eq!(s.iteration, if new_users { 0 } else { s.slot_iteration });
+                assert_eq!(s.id, if new_users { s.id } else { of_slot[0].id });
+            }
+            // Iterations of one slot start one after the other.
+            for pair in of_slot.windows(2) {
+                assert!(
+                    pair[0].iteration_started <= pair[1].iteration_started,
+                    "{context}"
+                );
+            }
+        }
+        // Ids stay unique per user: one per iteration with new users, one per slot without.
+        let mut ids: Vec<_> = bodies.iter().map(|s| s.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), if new_users { 9 } else { 3 }, "{context}");
+        let test_started = seen[0].test_started;
+        for s in &seen {
+            assert_eq!(s.test_started, test_started, "{context}");
+            assert!(s.test_started <= s.user_started, "{s:?}");
+            assert!(s.user_started <= s.iteration_started, "{s:?}");
+            assert!(s.iteration_started <= s.now, "{s:?}");
+        }
+        for s in &load {
+            assert_eq!((s.flow.as_str(), s.workload.as_str()), ("main", "Shoppers"));
+        }
+        // Setup, the iterations and teardown of a user agree on what it is.
+        for s in load.iter().filter(|s| s.phase != "body") {
+            assert!(
+                bodies
+                    .iter()
+                    .any(|b| b.id == s.id && b.slot == s.slot && b.user_started == s.user_started),
+                "{s:?}: {context}"
+            );
+        }
+    }
+}
+
+/// A validation runs each flow with one user in slot 1; a background branch sees its user's
+/// run data.
+#[test]
+fn validation_and_background_branches_see_the_run_data() {
+    let main = common::module(
+        r#"async function main(vu) {
+    await vu.get(`/main?slot=${vu.slot}&si=${vu.slotIteration}&w=${vu.workload}&f=${vu.flow}&u=${vu.userStartedAt}`);
+    await vu.background({key: 'side', onIterationEnd: 'wait'}, async bg => {
+        await bg.get(`/bg?slot=${bg.slot}&si=${bg.slotIteration}&w=${bg.workload}&f=${bg.flow}&u=${bg.userStartedAt}`);
+    });
+}"#,
+    );
+    let (_dir, p, seen) = fixture(
+        &[("main", main)],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}),
+    );
+    let s = bt_engine::run(
+        Arc::new(bt_engine::compile(&p).unwrap()),
+        &common::options("test").validate(true),
+    )
+    .unwrap();
+    assert_eq!(s.errors(), 0, "{:?}", common::reasons(&s));
+    let log = seen.lock().unwrap();
+    let query = |path: &str| {
+        log.iter()
+            .find(|u| u.starts_with(path))
+            .unwrap_or_else(|| panic!("{path}: {log:?}"))
+            .split_once('?')
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    let main = query("/main");
+    assert!(main.starts_with("slot=1&si=0&w=main&f=main&u="), "{main}");
+    assert_eq!(query("/bg"), main);
+}
+
+#[test]
+fn test_started_at_is_a_wall_clock_time() {
+    let seen = run_data(false, 1);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as f64;
+    assert!(seen[0].test_started > now - 60_000.0 && seen[0].test_started <= now);
+}

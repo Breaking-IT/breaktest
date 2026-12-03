@@ -47,9 +47,20 @@ const GLOBALS_FROM_STANDARD_LIB: &[(&str, &str)] = &[
     ),
 ];
 
-/// The data properties of a `vu`, set when it is made (`__flowVu`) rather than defined on
-/// `FlowVu`.
-const VU_DATA: &[&str] = &["id", "iteration", "state", "vars"];
+/// The data properties of a `vu`, set when it is made (`__flowVu`) or as an iteration starts
+/// (`__flowStart`) rather than defined on `FlowVu`.
+const VU_DATA: &[&str] = &[
+    "id",
+    "iteration",
+    "slot",
+    "slotIteration",
+    "userStartedAt",
+    "iterationStartedAt",
+    "flow",
+    "workload",
+    "state",
+    "vars",
+];
 
 fn names(items: impl IntoIterator<Item = String>) -> BTreeSet<String> {
     items.into_iter().collect()

@@ -165,13 +165,16 @@ impl<'a> Visit<'a> for Scan<'_> {
                 "__ENV" => self
                     .env
                     .push((id.span.start as usize, id.span.end as usize, "__env")),
+                // k6's VU number and its iteration count stay across iterations, as a bt
+                // slot's do across the new user of each iteration.
                 "__VU" => self
                     .env
-                    .push((id.span.start as usize, id.span.end as usize, "vu.id")),
-                "__ITER" => {
-                    self.env
-                        .push((id.span.start as usize, id.span.end as usize, "vu.iteration"))
-                }
+                    .push((id.span.start as usize, id.span.end as usize, "vu.slot")),
+                "__ITER" => self.env.push((
+                    id.span.start as usize,
+                    id.span.end as usize,
+                    "vu.slotIteration",
+                )),
                 _ => {}
             },
             _ => {}

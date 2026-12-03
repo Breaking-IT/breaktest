@@ -3,7 +3,8 @@ import { scanVars } from './list-vars.ts';
 // The form fields of a TypeScript step complete `${…}`. A field is the text of a template literal
 // (typescript-forms.ts): `${vu.vars.token}` is the variable `token`, written back as `vu.vars.token`
 // on its own or inside a template literal, and `$${` is a `${` of the text. Offered are the
-// variables a user has in this place, the project's secrets and the user's number and iteration.
+// variables a user has in this place, the project's secrets and the user's and its slot's number
+// and iteration.
 
 /** What a field can complete: the names of `vu.vars` and the project's secrets. */
 export type FieldVariables = { names: string[]; secrets: string[] };
@@ -70,6 +71,8 @@ export function variableInputSuggestions(variables: FieldVariables, value: strin
     ...variables.secrets.filter((name) => fits(`vu.secret("${name}")`, name)).map((name) => make(`vu.secret(${JSON.stringify(name)})`, 'secret')),
     ...(fits('vu.id', 'id') ? [make('vu.id', 'number of the virtual user')] : []),
     ...(fits('vu.iteration', 'iteration') ? [make('vu.iteration', 'iteration of the user')] : []),
+    ...(fits('vu.slot', 'slot') ? [make('vu.slot', 'number of the user\'s slot, the same every iteration')] : []),
+    ...(fits('vu.slotIteration', 'slotIteration') ? [make('vu.slotIteration', 'iteration of the slot, across its users')] : []),
   ];
 }
 /** A webview-independent popup shared by Inspector input and textarea fields. */

@@ -93,7 +93,7 @@ test('completion inserts vu.vars expressions the form writes back as TypeScript'
   assert.equal(variableInputSuggestions(vars,'${user',6)[0].value,'${vu.vars["user-id"]}');
   // The API's own values; no YAML template functions.
   const all=variableInputSuggestions(vars,'${',2).map((s)=>s.label);
-  assert.deepEqual(all,['vu.vars.token','vu.vars["user-id"]','vu.secret("API_KEY")','vu.id','vu.iteration']);
+  assert.deepEqual(all,['vu.vars.token','vu.vars["user-id"]','vu.secret("API_KEY")','vu.id','vu.iteration','vu.slot','vu.slotIteration']);
   assert.equal(variableInputSuggestions(vars,'${rand',6).length,0);
   // `$${` is text.
   assert.deepEqual(variableInputSuggestions(vars,'$${tok',6),[]);

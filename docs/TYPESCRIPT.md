@@ -600,6 +600,35 @@ that names it, which usually means the extractor that should have set it found n
 `vu.state` is a mutable object of the user's own (give `state: () => ({...})` in the flow's options
 for a typed one). `vu.id` and `vu.iteration` identify the user and the loop.
 
+### Run data: `vu.slot` and the start times
+
+A user also knows where it runs, read-only:
+
+| Field | What it is |
+|---|---|
+| `vu.id` | The user, from 1, unique in the bt process. With `newUserEachIteration` (the default) each iteration is a new user with a new id. |
+| `vu.iteration` | The iterations this user ran before, from 0; always 0 with `newUserEachIteration`. |
+| `vu.slot` | The user's slot in its workload, from 1 (JMeter's `__threadNum`, k6's `__VU`). It stays the same for every user the slot runs, also with `newUserEachIteration`. A slot that ends frees its number for the next, so numbers stay low and dense. |
+| `vu.slotIteration` | The iterations run under this slot number before, from 0, across its new users (k6's `__ITER`). `vu.slot` and `vu.slotIteration` together are unique per iteration of a workload. |
+| `vu.testStartedAt` | When the run started, before the test's setup flows: epoch milliseconds, the same for every user. |
+| `vu.userStartedAt` | When this user was made. |
+| `vu.iterationStartedAt` | When the user's setup or current iteration began; teardown keeps the last iteration's. |
+| `vu.flow` | The flow's name. |
+| `vu.workload` | The test entry's name, or the flow's when it has none. |
+
+A slot number picks something per concurrent user that must not clash, such as a data row or
+a port:
+
+```ts
+const row = rows[vu.slot - 1];
+const rtpPort = 40000 + 2 * vu.slot;
+```
+
+In an open workload each arrival is a slot of one iteration, numbered among the arrivals
+running at the same time. The test's setup and teardown flows, and the users of a validation
+(`bt validate`, Studio), are slot 1 at slot iteration 0; their `vu.workload` is the flow's name.
+A `vu.background` branch sees its user's values from when it started.
+
 A validation run that prints events (`bt validate --format json`, Studio's validation) shows a
 flow's input data as `inputs` events, so a recording made from it can put the values back as
 variables: `{"type": "inputs", "source", "flowId", "flowName", "transactionId"?, "startMs"}`,
@@ -834,7 +863,7 @@ calls pass through to the user's Playwright `Page`.
 | `options.scenarios` | one test in `breaktest.config.ts` with a workload per scenario: `per-vu-iterations` → `loops` and users, `constant-vus` → users for the duration, `ramping-vus` → stages, `shared-iterations` (several users: iterations per user, reported), `constant-arrival-rate` / `ramping-arrival-rate` → open model; `startTime` → a first stage without users |
 | `options.blockHostnames` | `overrides.browser.block`: `*.name` as it is; a name without `*`, which k6 matches as that host only, as the URL globs `*://name/**` and `*://name:*/**` (a bt host pattern would match its subdomains too) |
 | `thresholds` on `http_req_duration`, `browser_http_req_duration`, `*_req_failed`, `group_duration{group:::name}` | the test's `thresholds` (they cover every request sample, the browser's too) |
-| `__ENV.NAME \|\| 'x'`, `__VU`, `__ITER` | `env("NAME", 'x')`, `vu.id`, `vu.iteration` |
+| `__ENV.NAME \|\| 'x'`, `__VU`, `__ITER` | `env("NAME", 'x')`, `vu.slot`, `vu.slotIteration` |
 | `randomIntBetween`, `randomItem` (k6-utils) | the same functions, written in the file |
 
 What has no faithful equivalent is left in the output as a `TODO(bt import)` comment with the
