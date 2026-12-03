@@ -18,10 +18,14 @@ impl User<'_> {
             }
         }
     }
-    /// The next row of every CSV file of the user's profile.
+    /// The next row of every CSV file of the user's profile. A returning user (a later
+    /// iteration) keeps the row of the files that advance per user.
     pub fn profile_rows(&self) -> Result<(), Abort> {
+        let returning = self.iteration.get() > 0;
         for source in self.profile_data {
-            self.csv(source)?;
+            if !(returning && source.per_user) {
+                self.csv(source)?;
+            }
         }
         Ok(())
     }

@@ -256,7 +256,7 @@ Existing plain JSON and XML paths still supply startup variables. Under **Files*
 add custom project assets to include in a packed test.
 
 A CSV listed in a profile's `files` gives each user a row: its columns become `vu.vars` before
-the flow's `setup`, and every later iteration reads the next row (`vu.vars.email` above); use `{ file, order, sharing, onEnd, ... }` instead of a plain
+the flow's `setup`, and every later iteration reads the next row (`vu.vars.email` above); use `{ file, order, sharing, onEnd, advance, ... }` instead of a plain
 path to choose the order, who shares a row and what happens at the end of the file. For explicit
 control, `csv<Row>(path)` reads a file in a flow and `rows.next(vu)` returns the next row:
 
@@ -271,6 +271,35 @@ export default flow({ name: "Signup" }, async (vu) => {
   await vu.post("/api/signup", { json: { email: person.email, name: person.firstName } });
 });
 ```
+
+Some data belongs to a user for its whole life rather than to one iteration: an account to log
+in or register with, such as a SIP phone account (JMeter's CSV Data Set inside a Once Only
+Controller). `advance: "user"` on a profile file gives the user its row as it starts and keeps
+it for all its iterations; the row is still drawn by the file's `sharing`, `order` and `onEnd`.
+A user does not hand its row back when it ends: the cursor only moves on, and with the default
+`onEnd: "recycle"` it starts over at the first row. So users hold different rows only while no
+more users have started, replacements in a ramp included, than the file has rows; after that two
+users running at the same time can hold the same account. `onEnd: "stopUser"` stops a user
+rather than reuse a row. For one row per user running at the same time, whatever came before,
+pick the row by slot instead: `rows[vu.slot - 1]` (see `vu.slot` below). In a flow, `rows.user(vu)`
+does the same: the user's first call takes the next row, every later call of that user, in any
+iteration or background branch, returns that row (`advance: "user"` in `csv()`'s options makes
+`next(vu)` behave the same way):
+
+```ts
+// flows/sip-caller.ts
+import { csv, flow } from "breaktest";
+
+const accounts = csv<{ user: string; password: string }>("data/sip-accounts.csv", { onEnd: "stopUser" });
+
+export default flow({ name: "SIP caller", newUserEachIteration: false }, async (vu) => {
+  const account = accounts.user(vu); // the same account in every iteration of this user
+  // ... register and call as account.user
+});
+```
+
+This only matters for a user that returns: with `newUserEachIteration: true` (the default)
+every iteration is a new user, which takes a new row either way.
 
 Rows are read like this, in `csv()` and in a profile's `files` alike: the first line names the
 columns (unless `header: false` with `variables`), blank lines are skipped, and every column is
@@ -597,7 +626,8 @@ time ranges complete at the end, so measurements can arrive out of order.
 ## Variables: `vu.vars`
 
 `vu.vars` holds the user's variables as text: the profile's `variables` and files, the current
-row of the profile's CSV files (the next one each iteration), the flow's `overrides.variables`, and each value a request
+row of the profile's CSV files (the next one each iteration, or the user's own with
+`advance: "user"`), the flow's `overrides.variables`, and each value a request
 extracts. Read it anywhere (headers, query, path, `json`, sleep bounds); assign `vu.vars.x = "..."`
 to set one. A header, query value or path that is `undefined` fails the request with an error
 that names it, which usually means the extractor that should have set it found nothing.

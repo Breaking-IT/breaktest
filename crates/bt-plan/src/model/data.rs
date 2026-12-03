@@ -31,6 +31,21 @@ pub struct Csv {
     /// At the end of the file: `recycle` (default), `stopUser`, or `stopTest`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_end: Option<CsvEnd>,
+    /// When a user takes a row: every `iteration` (default), or once per `user`, which then
+    /// keeps that row for all its iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance: Option<CsvAdvance>,
+}
+
+/// When a user takes the next row of a data file: each `iteration`, or once as the `user`
+/// starts, keeping it for the user's whole life. With `newUserEachIteration` every iteration
+/// is a new user, so `user` then takes a row each iteration too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CsvAdvance {
+    #[default]
+    Iteration,
+    User,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

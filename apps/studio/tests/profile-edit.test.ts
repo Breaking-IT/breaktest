@@ -32,9 +32,11 @@ test('a CSV option turns the path into an entry with options, and back when none
   text = setCsvOption(text, local, 0, 'seed', '42');
   assert.equal(files(text)[0].seed, 42);
   assert.throws(() => setCsvOption(text, local, 0, 'seed', 'x'), /whole number/);
+  text = setCsvOption(text, local, 0, 'advance', 'user');
+  assert.equal(files(text)[0].advance, 'user');
   text = setFilePath(text, local, 0, 'data/customers.csv');
   assert.equal(files(text)[0].file, 'data/customers.csv');
-  for (const key of ['sharing', 'variables', 'header', 'seed'] as const) text = setCsvOption(text, local, 0, key, '');
+  for (const key of ['sharing', 'variables', 'header', 'seed', 'advance'] as const) text = setCsvOption(text, local, 0, key, '');
   assert.deepEqual(files(text), ['data/customers.csv']);
 });
 

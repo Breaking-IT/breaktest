@@ -11,6 +11,16 @@ pub struct CsvSource {
     pub slots: Vec<usize>,
     pub cursor: Cursor,
     pub end: m::CsvEnd,
+    /// The user takes its row as it starts and keeps it (`advance: "user"`).
+    pub per_user: bool,
+}
+/// How a data file's rows are drawn.
+pub(super) struct RowOptions {
+    pub order: Option<m::CsvOrder>,
+    pub seed: Option<u64>,
+    pub sharing: Option<m::CsvSharing>,
+    pub end: Option<m::CsvEnd>,
+    pub advance: Option<m::CsvAdvance>,
 }
 impl Compiler<'_> {
     fn data_slot(&mut self) -> usize {
@@ -81,17 +91,30 @@ impl Compiler<'_> {
         for warning in warnings {
             crate::run_log::stderr(format_args!("warning: {warning}"));
         }
-        Some(self.row_source(names, rows, c.order, c.seed, c.sharing, c.on_end))
+        Some(self.row_source(
+            names,
+            rows,
+            RowOptions {
+                order: c.order,
+                seed: c.seed,
+                sharing: c.sharing,
+                end: c.on_end,
+                advance: c.advance,
+            },
+        ))
     }
 
     pub(super) fn row_source(
         &mut self,
         names: Vec<String>,
         mut rows: Vec<Vec<String>>,
-        order: Option<m::CsvOrder>,
-        seed: Option<u64>,
-        sharing: Option<m::CsvSharing>,
-        end: Option<m::CsvEnd>,
+        RowOptions {
+            order,
+            seed,
+            sharing,
+            end,
+            advance,
+        }: RowOptions,
     ) -> CsvSource {
         if order == Some(m::CsvOrder::Random) {
             let mut rng = seed.map(fastrand::Rng::with_seed).unwrap_or_default();
@@ -110,6 +133,7 @@ impl Compiler<'_> {
             slots: names.iter().map(|n| self.slot(n)).collect(),
             cursor,
             end: end.unwrap_or(m::CsvEnd::Recycle),
+            per_user: advance == Some(m::CsvAdvance::User),
         }
     }
 }

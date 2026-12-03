@@ -135,6 +135,9 @@ pub struct RecordFile {
     pub order: Option<CsvOrder>,
     pub seed: Option<u64>,
     pub on_end: Option<CsvEnd>,
+    /// A new record every `iteration` (default), or one kept for the user's whole life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance: Option<CsvAdvance>,
 }
 
 impl ProfileFile {
@@ -164,6 +167,7 @@ impl ProfileFile {
                     delimiter: None,
                     sharing: None,
                     on_end: None,
+                    advance: None,
                 })
             }
             ProfileFile::Path(_) | ProfileFile::Records(_) => None,

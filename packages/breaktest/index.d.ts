@@ -807,6 +807,8 @@ declare module "breaktest" {
          *  warning). Declare the columns with `csv<{ id: string; email: string }>(...)` so a misspelt `row.emial`
          *  is a type error; `bt validate` also throws for a column the file lacks, a load run gives `undefined`. */
         next(vu: VU<any>): Readonly<Row>;
+        /** This user's row, kept for all its iterations. */
+        user(vu: VU<any>): Readonly<Row>;
     }
     /** Open a project-relative CSV source. Call next(vu) to consume a row.
      * @example const users = csv<{ email: string }>("data/users.csv")

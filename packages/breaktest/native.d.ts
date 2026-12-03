@@ -330,17 +330,22 @@ declare module "breaktest/native" {
         /** `all`/`shared` (default), `workload`, or `user`/`perUser` cursors. */
         "sharing"?: (CsvSharing) | (null);
         /** At the end of the file: `recycle` (default), `stopUser`, or `stopTest`. */
-        "onEnd"?: (CsvEnd) | (null)
+        "onEnd"?: (CsvEnd) | (null);
+        /** When a user takes a row: every `iteration` (default), or once per `user`, which then keeps that row for all its iterations. */
+        "advance"?: (CsvAdvance) | (null)
     };
     export type CsvOrder = "sequential" | "random";
     export type CsvSharing = "all" | "shared" | "workload" | "user" | "perUser";
     export type CsvEnd = "recycle" | "stopUser" | "stopTest";
+    export type CsvAdvance = "iteration" | "user";
     export type RecordFile = {
         "records": string;
         "sharing"?: (CsvSharing) | (null);
         "order"?: (CsvOrder) | (null);
         "seed"?: number | null;
-        "onEnd"?: (CsvEnd) | (null)
+        "onEnd"?: (CsvEnd) | (null);
+        /** A new record every `iteration` (default), or one kept for the user's whole life. */
+        "advance"?: (CsvAdvance) | (null)
     };
     export type Shared = {
         /** Named sets of headers a request pulls in with `useHeaders`. */

@@ -1063,6 +1063,7 @@ fn examples_and_guide_projects_pass_check() {
         "data/customers.csv",
         "email,firstName\na@example.test,Ann\n",
     );
+    f.write("data/sip-accounts.csv", "user,password\n1001,secret\n");
     for config in configs {
         f.write("breaktest.config.ts", config);
         let out = f.bt(&["check", "."]);

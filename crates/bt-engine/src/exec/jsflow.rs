@@ -1317,6 +1317,7 @@ impl<'p> User<'p> {
         } else if phase == Phase::Iteration && self.iteration.get() > 0 {
             self.profile_data
                 .iter()
+                .filter(|source| !source.per_user)
                 .flat_map(|source| source.slots.iter().copied())
                 .for_each(add);
         }

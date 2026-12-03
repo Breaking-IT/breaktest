@@ -236,3 +236,84 @@ fn structured_records_share_iteration_cursors_and_pack_custom_files() {
         assert!(paths[3].contains("/ann/o2/"), "{paths:?}");
     }
 }
+
+/// Data that belongs to a user for its whole life (a SIP account, a login): the profile's
+/// `advance: "user"` files and the flow's `csv(...).user(vu)` give a user one row and keep it,
+/// while the other files go on each iteration.
+const PER_USER: &str = r#"
+import {defineProject, flow, csv} from 'breaktest';
+
+const accounts = csv('data/accounts.csv');
+const optioned = csv('data/accounts.csv', {advance: 'user'});
+const numbers = csv('data/numbers.csv');
+
+export const main = flow({name: 'main'}, async vu => {
+    const held = accounts.user(vu);
+    // A second call in the same iteration is the same row.
+    if (accounts.user(vu).account !== held.account) throw new Error('row changed');
+    await vu.get(`/${vu.vars.account}/${vu.vars.person}/${vu.vars.n}/${held.account}/${optioned.next(vu).account}/${numbers.next(vu).n}`, {name: 'Get'});
+});
+
+export default defineProject({
+    name: 'Per-user rows',
+    profiles: {
+        local: {
+            default: true,
+            http: {baseUrl: 'BASE'},
+            files: [
+                {file: 'data/accounts.csv', advance: 'user'},
+                {records: 'data/people.json', advance: 'user'},
+                'data/numbers.csv',
+            ],
+        },
+    },
+    tests: {
+        run: {duration: '30s', flows: [{flow: main, loops: 3, newUserEachIteration: NEW_USER}]},
+    },
+});
+"#;
+
+fn per_user_rows(new_user_each_iteration: bool) -> Vec<String> {
+    let (base, srv) = server();
+    let dir = folder(&format!("per-user-{new_user_each_iteration}"));
+    write(&dir, "data/accounts.csv", "account\na1\na2\na3\n");
+    write(&dir, "data/numbers.csv", "n\n1\n2\n3\n");
+    write(
+        &dir,
+        "data/people.json",
+        r#"[{"person":"ann"},{"person":"bob"},{"person":"cy"}]"#,
+    );
+    write(
+        &dir,
+        "breaktest.config.ts",
+        PER_USER
+            .replace("BASE", &base)
+            .replace("NEW_USER", &new_user_each_iteration.to_string()),
+    );
+    run(&dir, None);
+    seen(&srv)
+}
+
+#[test]
+fn a_returning_user_keeps_its_per_user_rows() {
+    assert_eq!(
+        per_user_rows(false),
+        [
+            "/a1/ann/1/a1/a1/1 ",
+            "/a1/ann/2/a1/a1/2 ",
+            "/a1/ann/3/a1/a1/3 ",
+        ]
+    );
+}
+
+#[test]
+fn a_new_user_each_iteration_takes_the_next_per_user_row() {
+    assert_eq!(
+        per_user_rows(true),
+        [
+            "/a1/ann/1/a1/a1/1 ",
+            "/a2/bob/2/a2/a2/2 ",
+            "/a3/cy/3/a3/a3/3 ",
+        ]
+    );
+}
