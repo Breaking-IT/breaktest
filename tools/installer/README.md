@@ -468,6 +468,52 @@ rpm and pacman.
   release; each part at most 65535, checked).
 - Build metadata is dropped everywhere but the macOS installer's text.
 
+## Updating from Studio
+
+Studio checks for a newer version 15 seconds after it starts, then every 4 hours and when its
+window is focused after a longer gap (Settings > Updates turns this off and has **Check for
+updates now**). It reads one line, the latest stable version, from
+`https://breaktest.io/version.txt` and compares it with its own as SemVer (a prerelease is
+older than its release). A newer version is offered once in a dialog (Install and restart, or
+Later); the status bar keeps an **Update to <version>** button. Errors of a check (offline,
+the site down) are only logged.
+
+The files of a version are listed in `https://breaktest.io/downloads/<version>/release.json`:
+
+    {"version": "0.1.0", "published": "...", "base": "/downloads/0.1.0/",
+     "files": {"macos-arm64": {"name": "...", "size": 123, "sha256": "..."}, ...}}
+
+with the keys `macos-arm64`, `macos-x86_64`, `windows-x64`, `linux-x86_64-deb`,
+`linux-x86_64-rpm`, `linux-x86_64-arch`, `linux-arm64-deb` and `linux-arm64-rpm` (a missing
+key is an error: no installer for this system). A file's URL is the site, `base` and `name`.
+Studio downloads it into a new temporary folder, checks its size and SHA-256 (a mismatch
+deletes it and fails), then runs:
+
+| Platform | What Studio runs |
+| --- | --- |
+| macOS | `osascript -e 'do shell script "/usr/sbin/installer -pkg <pkg> -target / -applyChoiceChangesXML <choices.plist>" with administrator privileges with prompt "BreakTest Studio wants to install version <v>."'`, which asks for the password (Cancel there returns to the offer); then Studio starts again through LaunchServices |
+| Windows | a hidden, detached `powershell -EncodedCommand` script; Studio then exits. The script waits for Studio to end, runs `Start-Process <setup> -ArgumentList '/P','/BROWSER=<x>' -Verb RunAs -Wait` (UAC asks; `/P` shows only the progress) and starts Studio again, also when UAC was declined or the setup failed, then deletes the download |
+| Linux | `pkexec` with `apt-get install -y --allow-downgrades <deb>` (else `dpkg -i`), `dnf install -y <rpm>` (else `zypper --non-interactive install --allow-unsigned-rpm`, else `rpm -U`) or `pacman -U --noconfirm <pkg>`; pkexec's 126 and 127 (dismissed, not authorised) return to the offer. Then Studio starts again from `/usr/bin/bt-studio` |
+
+The package format on Linux is that of the package manager that owns `/usr/lib/breaktest/bt`
+(`dpkg -S`, `rpm -qf`, `pacman -Qo`). Only a packaged Studio updates itself: one in
+`/Applications/BreakTest Studio.app`, one with the setup's `uninstall.exe` beside it, or
+`/usr/bin/bt-studio` owned by a package; a debug build or a build in a Cargo target folder
+offers the download page (`https://breaktest.io/download`) instead.
+
+**Browsers** are kept as they are: Studio looks in the machine-wide browser folder (the one
+the installers use) for a complete headless shell and full Chromium of any revision, and
+chooses the same, so a new Playwright pin gets its browsers and nothing is added: on macOS the
+choices `browser` and `browser-full`, on Windows `/BROWSER=full`, `headless` or `none`. When the
+folder cannot be read, the installer's defaults apply (the headless shell). Linux packages
+download no browsers; Studio's Install browser support offers them after the restart if the new
+version needs others.
+
+To try another site, start Studio with `BT_UPDATE_URL` set to it, such as
+`BT_UPDATE_URL=https://acc.breaktest.io`: `version.txt` and `downloads/` are read there. The
+live check has a test of its own: `cargo test -p bt-studio updater -- --ignored` (acc by
+default, or `BT_UPDATE_URL`).
+
 ## The release workflow
 
 `.github/workflows/release.yml` runs only by hand (**Actions > Release > Run workflow**, on a

@@ -29,6 +29,7 @@ mod recorded;
 mod recorder_settings;
 mod rules;
 mod translate;
+mod updater;
 mod validation_har;
 mod validation_window;
 
@@ -1074,6 +1075,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .manage(check::Checker::default())
         .manage(browser_support::Support::default())
+        .manage(updater::Updater::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
@@ -1120,6 +1122,10 @@ fn main() {
             browser_support::browser_status,
             browser_support::browser_install,
             browser_support::browser_install_cancel,
+            updater::update_check,
+            updater::update_install,
+            updater::update_install_cancel,
+            updater::update_open_page,
             read_file,
             create_project,
             list_files,

@@ -18,6 +18,8 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import UpdateDialog from "./lib/UpdateDialog.svelte";
+  import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
@@ -783,8 +785,61 @@
     if (pending) void start(pending.validate, pending.test, anyway);
   }
 
+  // Studio's updates (update.ts): a check soon after start and every few hours while the
+  // preference is on, the offer shown once per version, the footer's button while one is known.
+  let update = $state(updateInitial());
+  let updateAuto = $state(true);
+  let updateChecking = $state(false);
+  let updateResult = $state("");
+  /** When a check was last tried, answered or not: focusing the window checks only when it is long ago. */
+  let updateTriedAt = Date.now();
+  let stopUpdateChecks = () => {};
+  function changeUpdate(action: UpdateAction) { update = reduceUpdate(update, action); }
+  /** A check of its own: a failure (offline, the site down) is only logged by the shell. */
+  async function checkForUpdate() {
+    if (!api?.updateCheck) return;
+    updateTriedAt = Date.now();
+    try {
+      const check = await api.updateCheck();
+      changeUpdate({ type: "checked", check, offer: offerOnce(check, localStorage) });
+    } catch { /* tried again at the next interval */ }
+  }
+  function scheduleUpdateChecks() {
+    if (!api?.updateCheck) return;
+    const due = () => { if (autoUpdate(localStorage)) void checkForUpdate(); };
+    const first = setTimeout(due, FIRST_CHECK_MS);
+    const every = setInterval(due, CHECK_EVERY_MS);
+    const focus = () => { if (dueOnFocus(updateTriedAt, Date.now())) due(); };
+    window.addEventListener("focus", focus);
+    stopUpdateChecks = () => { clearTimeout(first); clearInterval(every); window.removeEventListener("focus", focus); };
+  }
+  onDestroy(() => stopUpdateChecks());
+  /** Check for updates now, from the settings: the answer is shown there, with Install when there is one. */
+  async function checkUpdatesNow() {
+    if (!api?.updateCheck) return;
+    updateChecking = true; updateResult = "";
+    updateTriedAt = Date.now();
+    try {
+      const check = await api.updateCheck();
+      changeUpdate({ type: "checked", check, offer: false });
+      updateResult = checkMessage(check);
+    } catch (error) { updateResult = `Could not check for updates: ${error}`; }
+    finally { updateChecking = false; }
+  }
+  async function installUpdate() {
+    const version = update.check?.latest;
+    if (!api?.updateInstall || !version || running) return;
+    // Studio restarts to install: what is not saved would be lost.
+    if (dirty && !(await save())) { changeUpdate({ type: "refused", error: `Your changes could not be saved${message ? ` (${message})` : ""}, so the update did not start.` }); return; }
+    changeUpdate({ type: "install" });
+    try { await api.updateInstall(version, (event) => changeUpdate(event)); }
+    catch (error) { changeUpdate({ type: "refused", error: String(error) }); }
+  }
+  function openUpdatePage(page: "download" | "changes") { void api?.updateOpenPage?.(page).catch((error) => { message = String(error); }); }
+
   async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
+    updateAuto = autoUpdate(localStorage); updateResult = "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
@@ -814,6 +869,7 @@
     localStorage.setItem("bt-proxy", proxy.trim());
     defaultAgent = agentPreference;
     localStorage.setItem("bt-default-agent", defaultAgent);
+    setAutoUpdate(localStorage, updateAuto);
     setSharedCrosshair(shareChartCursor);
     theme = appearance; settingsOpen = false;
   }
@@ -2787,6 +2843,7 @@
   onMount(async () => {
     api = await backend;
     ready = true;
+    scheduleUpdateChecks();
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
@@ -2902,6 +2959,7 @@
         <button class="primary" onclick={newPlan}>Create new project</button>
         <button onclick={openFolder}>Open project</button>
       </div>
+      {#if footerLabel(update)}<button class="ghost update" onclick={() => changeUpdate({ type: "open" })} title={updateHeadline(update.check!)}>{footerLabel(update)}</button>{/if}
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
           <h2 id="recent-heading">Recently opened</h2>
@@ -2980,6 +3038,7 @@
       <span class="spacer"></span>
       {#if message}<span class="dim">{#if undoOffer?.message === message}{undoOffer.head}{" — "}<button class="ghost undo" onclick={() => void undoFromExplorer()}>Undo</button>{message.slice(undoOffer.head.length)}{:else}{message}{/if}</span>{/if}
       {#if isPreview}<span class="warn">Browser preview: stand-in data</span>{/if}
+      {#if footerLabel(update)}<button class="ghost update" onclick={() => changeUpdate({ type: "open" })} title={updateHeadline(update.check!)}>{footerLabel(update)}</button>{/if}
       <button class="ghost" onclick={() => (help = true)}>Shortcuts <kbd>?</kbd></button>
     </footer>
   {/if}
@@ -3018,6 +3077,9 @@
 {#if supportShown && support.phase !== "idle" && !settingsOpen}
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
+{#if update.open && update.check}
+  <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
+{/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
     <h2>Studio settings</h2>
@@ -3036,6 +3098,14 @@
     </fieldset>
     {#if api?.browserStatus}<fieldset class="browser-settings"><legend>Browser support</legend>
       <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
+    </fieldset>{/if}
+    {#if api?.updateCheck}<fieldset><legend>Updates</legend>
+      <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
+      <div class="update-now">
+        <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
+        {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+      </div>
+      {#if updateResult}<p role="status">{updateResult}</p>{/if}
     </fieldset>{/if}
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
@@ -3364,6 +3434,8 @@
   .preferences input,.preferences :global(.dropdown) { width:100%; box-sizing:border-box; padding:7px }
   .preferences .crosshair-option { display:flex; align-items:center; gap:8px }
   .preferences .crosshair-option input { width:auto }
+  .preferences .update-now { display:flex; gap:8px; flex-wrap:wrap }
+  .update { color:var(--accent); font-weight:600 }
   .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
   .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
   .preferences::backdrop { background:#0006 }

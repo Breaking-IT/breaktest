@@ -630,14 +630,17 @@ dependencies = [
  "bt-results",
  "bt-test-support",
  "chrono",
+ "hex",
  "libc",
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "ureq",
  "uuid",
 ]
 
