@@ -389,6 +389,7 @@
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
+            if (started.document && ps.film) filmNavigates(s, ps, params.wallTime > 0 ? params.wallTime * 1000 : Date.now());
             if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
             // A validation follows the frames of a WebSocket it records.
             if (ps.sockets && started.type === "websocket" && started.ignored === undefined && !s.resetting) {
@@ -610,7 +611,7 @@
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
-        if (flags & FILMSTRIP) await filmstrip(s, ps);
+        if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
             s.captures.delete(ps);
             // Its sockets close with it.
@@ -634,9 +635,20 @@
     // at most one is shown per FILM_INTERVAL ms: the first that comes, then the last of those
     // that came meanwhile, so what a page settles on is always shown. A frame like the one
     // shown before is left out. A user shows at most FILM_FRAMES, then one `dropped` marker.
+    //
+    // A new page shows the empty document it was opened with until it first navigates, which
+    // may be well after the flow made it, in transactions that do other things. So its frames
+    // start at its first navigation: when its first main document is requested (a navigation
+    // without a request, such as to a `data:` URL, when it commits). What it showed last
+    // before then shows at that moment, as where the page started from.
     const FILM_SIZE = 480, FILM_QUALITY = 60, FILM_INTERVAL = 100, FILM_FRAMES = 600;
-    const filmstrip = async (s, ps) => {
-        const film = ps.film = {pending: undefined, timer: undefined, image: ""};
+    const filmstrip = async (s, ps, page) => {
+        // A popup may have navigated before it is seen.
+        const film = ps.film = {pending: undefined, timer: undefined, image: "", navigated: page.url() !== "about:blank", blank: undefined};
+        page.on("framenavigated", frame => {
+            if (frame !== page.mainFrame()) return;
+            try { filmNavigates(s, ps, Date.now()); } catch (error) { log.error("browser: framenavigated: " + (error && error.stack || error)); }
+        });
         ps.cdp.on("Page.screencastFrame", e => {
             ps.cdp.send("Page.screencastFrameAck", {sessionId: e.sessionId}).catch(() => {});
             try { filmFrame(s, ps, film, e); } catch (error) { log.error("browser: Page.screencastFrame: " + (error && error.stack || error)); }
@@ -649,6 +661,18 @@
         const m = e.metadata || {};
         const frame = {image: e.data, width: m.deviceWidth, height: m.deviceHeight,
             epochMs: m.timestamp > 0 ? m.timestamp * 1000 : Date.now()};
+        if (!film.navigated) { film.blank = frame; return; }
+        filmShow(s, ps, film, frame);
+    };
+    const filmNavigates = (s, ps, epochMs) => {
+        const film = ps.film;
+        if (film.navigated) return;
+        film.navigated = true;
+        const blank = film.blank;
+        film.blank = undefined;
+        if (blank && !s.resetting) filmShow(s, ps, film, {...blank, epochMs: Math.max(blank.epochMs, epochMs)});
+    };
+    const filmShow = (s, ps, film, frame) => {
         if (film.timer !== undefined && s.timers.has(film.timer)) { film.pending = frame; return; }
         // The flow scope the wait was in closed, and its timers with it: the frame held back
         // still shows, at its own time.

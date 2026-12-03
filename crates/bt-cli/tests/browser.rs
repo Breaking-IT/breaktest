@@ -2331,7 +2331,9 @@ fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
 
 /// `--filmstrip` shows each frame a page presented that differs from the one before, once per
 /// 100 ms at most, on the clock of the samples, in the transaction open then: across a
-/// navigation to another site and in a popup too. Without it there are none.
+/// navigation to another site and in a popup too. A page's frames start at its first
+/// navigation: none while it is still the empty page it was opened with. Without it there are
+/// none.
 #[test]
 fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
     if !browser_installed("a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented") {
@@ -2342,7 +2344,11 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
     // Another site than the page's (`127.0.0.1`): Chromium renders it in another process.
     let other = site.base_url().replace("127.0.0.1", "localhost");
     let body = format!(
-        r#"  const page = await vu.page();
+        r#"  let page;
+  await vu.transaction('Before', async () => {{
+    page = await vu.page();
+    await page.waitForTimeout(300);
+  }});
   await vu.transaction('Animate', async () => {{
     await page.goto('/film');
     await page.getByRole('heading', {{ name: '6' }}).waitFor();
@@ -2447,6 +2453,11 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
     };
     // Six colours 150 ms apart, then the same: each change is a frame, and no more than 10 a
     // second come.
+    assert!(
+        during("Before").is_empty(),
+        "frames before the page navigated: {:?}",
+        during("Before")
+    );
     let animate = during("Animate");
     assert!(
         (6..=16).contains(&animate.len()),
