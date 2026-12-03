@@ -1,7 +1,8 @@
 // The questions Studio asks before something it cannot take back, in its own dialog rather
 // than the system's: a window's root renders `<ConfirmDialog confirmation={appConfirmation} />`
 // once, and `confirmInApp` (the backend's `confirm`) awaits the answer: true when the person
-// confirms; false when they cancel, press Escape or click outside. One question at a time.
+// confirms; false when they cancel, press Escape or click outside. One question at a time: a
+// question asked while another is open waits its turn.
 
 export type ConfirmRequest = {
   title: string;
@@ -59,6 +60,7 @@ export function deleteEntriesQuestion(paths: string[], folders: boolean, unsaved
 export class Confirmation {
   #request: ConfirmRequest | null = null;
   #resolve: ((ok: boolean) => void) | null = null;
+  #waiting: { request: ConfirmRequest; resolve: (ok: boolean) => void }[] = [];
   #listeners = new Set<(request: ConfirmRequest | null) => void>();
 
   /** The question shown, null when none. */
@@ -71,17 +73,24 @@ export class Confirmation {
     return () => this.#listeners.delete(listener);
   }
 
-  /** Shows the question; a question still open is answered no. */
+  /** Shows the question, or queues it after the questions still open or waiting. */
   ask(question: string | ConfirmRequest): Promise<boolean> {
-    this.#resolve?.(false);
-    this.#show(toRequest(question));
-    return new Promise((resolve) => (this.#resolve = resolve));
+    const request = toRequest(question);
+    return new Promise((resolve) => {
+      if (this.#resolve) this.#waiting.push({ request, resolve });
+      else {
+        this.#resolve = resolve;
+        this.#show(request);
+      }
+    });
   }
 
+  /** Answers the question shown, then shows the next one waiting. */
   answer(ok: boolean) {
     const resolve = this.#resolve;
-    this.#resolve = null;
-    this.#show(null);
+    const next = this.#waiting.shift();
+    this.#resolve = next?.resolve ?? null;
+    this.#show(next?.request ?? null);
     resolve?.(ok);
   }
 

@@ -4,7 +4,7 @@
 
 mod common;
 
-use bt_engine::Kind;
+use bt_engine::{Kind, Options};
 use bt_test_support::HttpServer;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -278,4 +278,136 @@ fn each_entry_presents_its_profiles_client_certificate() {
         );
         assert!(seen[1].starts_with("home mtls: 0 of 1 failed"), "{seen:?}");
     }
+}
+
+// --- Another test's entries do not stop the selected one --------------------------------
+
+fn compile(loaded: &bt_plan::Loaded, test: Option<&str>, validate: bool) -> bt_engine::Program {
+    bt_engine::compile_for(
+        loaded,
+        &bt_engine::Target {
+            proxy: None,
+            test,
+            profile: None,
+            validate,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Test `other` has an entry naming a profile that does not exist: `bt check` reports it, and
+/// test `load` still compiles and runs; `other` itself does not compile.
+#[test]
+fn another_tests_entry_with_a_missing_profile_does_not_stop_this_one() {
+    let server = HttpServer::ok();
+    let dir = common::temp_dir("entry-profile-missing-elsewhere");
+    let mut plan = plan(
+        &server.base_url(),
+        json!({"duration": "10s", "flows": entries(json!({}), json!({"profile": "prod"}))}),
+    );
+    plan["tests"]["other"] =
+        json!({"duration": "10s", "flows": [{"flow": "main", "loops": 1, "profile": "gone"}]});
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+    assert!(loaded.has_errors(), "bt check flags the missing profile");
+    let program = compile(&loaded, Some("load"), false);
+    let summary = bt_engine::run(Arc::new(program), &common::options("load")).unwrap();
+    assert_eq!(summary.errors(), 0, "{:?}", common::reasons(&summary));
+    assert_eq!(server.requests().len(), 2);
+    let Err(error) = bt_engine::compile_for(
+        &loaded,
+        &bt_engine::Target {
+            proxy: None,
+            test: Some("other"),
+            profile: None,
+            validate: false,
+        },
+    ) else {
+        panic!("test `other` compiled with a missing profile");
+    };
+    assert!(
+        format!("{error:?}").contains("profile `gone` does not exist"),
+        "{error:?}"
+    );
+}
+
+/// A program compiled for one test does not run another test's entries with the wrong
+/// profile: their flows were not compiled for that profile.
+#[test]
+fn a_program_compiled_for_one_test_refuses_anothers_entry_profiles() {
+    let server = HttpServer::ok();
+    let dir = common::temp_dir("entry-profile-other-test");
+    let mut plan = plan(
+        &server.base_url(),
+        json!({"duration": "10s", "flows": entries(json!({}), json!({}))}),
+    );
+    plan["tests"]["other"] =
+        json!({"duration": "10s", "flows": [{"flow": "main", "loops": 1, "profile": "prod"}]});
+    let loaded = common::load(&dir, &plan);
+    let program = compile(&loaded, Some("load"), false);
+    let Err(error) = bt_engine::run(Arc::new(program), &common::options("other")) else {
+        panic!("test `other` ran from a program compiled for `load`");
+    };
+    assert!(
+        format!("{error}").contains("compile it for this test"),
+        "{error}"
+    );
+    assert!(server.requests().is_empty());
+}
+
+/// Profile `mtls` names a client certificate that is not on this machine. Only test `secure`
+/// and flow `secured` use it: test `load` runs, and a validation of flow `main` too, without
+/// reading it.
+#[test]
+fn a_client_certificate_only_another_test_or_flow_uses_is_not_read() {
+    let server = HttpServer::ok();
+    let base = server.base_url();
+    let dir = common::temp_dir("entry-profile-missing-certificate");
+    let mut secured = common::flow("await vu.get('/secured', {name: 'Secured'});");
+    secured["profile"] = json!("mtls");
+    let plan = json!({
+        "version": 3,
+        "name": "Missing certificate",
+        "profiles": {
+            "local": {"default": true, "http": {"baseUrl": base}},
+            "mtls": {"http": {"baseUrl": base, "clientCertificate": {"cert": "certs/absent.pem", "key": "certs/absent.key"}}},
+        },
+        "flows": {
+            "main": common::flow("await vu.get('/main', {name: 'Main'});"),
+            "secured": secured,
+        },
+        "tests": {
+            "load": {"duration": "10s", "flows": [{"flow": "main", "loops": 1}]},
+            "secure": {"duration": "10s", "flows": [{"flow": "main", "loops": 1, "profile": "mtls"}]},
+        },
+    });
+    // `bt check` reports the missing files, as it would on this machine; the engine runs what
+    // does not need them.
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+    assert!(
+        loaded.diagnostics.iter().all(|d| d.code == "missing-file"),
+        "{:?}",
+        loaded.diagnostics
+    );
+    // Compiled without a selected test, the program holds `secure`'s entry flow too.
+    for program in [
+        compile(&loaded, Some("load"), false),
+        compile(&loaded, None, false),
+    ] {
+        let summary = bt_engine::run(Arc::new(program), &common::options("load"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(summary.errors(), 0, "{:?}", common::reasons(&summary));
+    }
+    let validation = Options::new().validate(true).workers(1).quiet(true);
+    let program = compile(&loaded, None, true);
+    let summary = bt_engine::run_selected(Arc::new(program), &validation, Some("main"), false)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.errors(), 0, "{:?}", common::reasons(&summary));
+    let targets: Vec<String> = server.requests().iter().map(|r| r.target.clone()).collect();
+    assert_eq!(targets, ["/main", "/main", "/main"]);
+    // The test that uses the certificate does read it.
+    let program = compile(&loaded, Some("secure"), false);
+    let Err(error) = bt_engine::run(Arc::new(program), &common::options("secure")) else {
+        panic!("test `secure` ran without its client certificate");
+    };
+    assert!(format!("{error}").contains("absent"), "{error}");
 }

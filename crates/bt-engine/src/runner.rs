@@ -172,13 +172,16 @@ fn browser_config(
     options: &Options,
     stop: &Arc<AtomicBool>,
 ) -> Result<Option<(Arc<crate::browser::Config>, Option<ManagedBrowsers>)>, EngineError> {
+    // The flow's own name: a flow entry with its own profile runs under an internal key.
     let Some(flow) = test
         .workloads
         .iter()
         .map(|w| &w.flow)
         .chain(&test.setup)
         .chain(&test.teardown)
-        .find(|id| program.flows.get(*id).is_some_and(|f| f.browser))
+        .filter_map(|id| program.flows.get(id))
+        .find(|f| f.browser)
+        .map(|f| &f.name)
     else {
         return Ok(None);
     };
@@ -466,6 +469,18 @@ pub fn run_controlled(
         }
     }
 
+    // A flow entry with its own profile runs a flow compiled for its test only.
+    if let Some(w) = test
+        .workloads
+        .iter()
+        .find(|w| !program.flows.contains_key(&w.flow))
+    {
+        return Err(EngineError::Plan(format!(
+            "test `{test_name}` was not compiled with the profile of its flow entry `{}`; compile it for this test",
+            w.name
+        )));
+    }
+
     let workers = if options.validate {
         1
     } else {
@@ -576,11 +591,21 @@ pub fn run_controlled(
     let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Each flow's users connect with the TLS settings of the profile it runs with: flow
     // entries of one test may name different profiles. Flows with the same settings share one
-    // configuration.
+    // configuration. Only the flows this test reaches are set up, so a client certificate of a
+    // profile only another test uses need not exist here.
     let mut configs: std::collections::HashMap<&crate::program::TlsSettings, Arc<Tls>> =
         Default::default();
     let mut tls = std::collections::HashMap::new();
-    for (id, flow) in &program.flows {
+    let reached = test
+        .workloads
+        .iter()
+        .map(|w| &w.flow)
+        .chain(&test.setup)
+        .chain(&test.teardown);
+    for (id, flow) in reached.filter_map(|id| program.flows.get_key_value(id)) {
+        if tls.contains_key(id) {
+            continue;
+        }
         let config = match configs.get(&flow.tls) {
             Some(config) => config.clone(),
             None => {

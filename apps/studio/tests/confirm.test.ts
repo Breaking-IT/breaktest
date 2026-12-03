@@ -12,15 +12,18 @@ test('a question written as one text asks its first sentence that ends in a ques
   assert.equal(toRequest(request), request);
 });
 
-test('one question at a time: the answer resolves it, a newer question answers the open one no', async () => {
+test('one question at a time: the answer resolves it, a newer question waits its turn', async () => {
   const confirmation = new Confirmation();
   const seen: (string | null)[] = [];
   const stop = confirmation.subscribe((request) => seen.push(request?.title ?? null));
   const first = confirmation.ask('First?');
   const second = confirmation.ask({ title: 'Second?' });
-  assert.equal(await first, false);
+  assert.equal(confirmation.request?.title, 'First?');
   confirmation.answer(true);
-  assert.equal(await second, true);
+  assert.equal(await first, true);
+  assert.equal(confirmation.request?.title, 'Second?');
+  confirmation.answer(false);
+  assert.equal(await second, false);
   assert.equal(confirmation.request, null);
   stop();
   void confirmation.ask('Unseen?');

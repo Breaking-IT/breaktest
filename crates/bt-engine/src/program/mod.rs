@@ -328,7 +328,15 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             .clone()
             .filter(|profile| entry_profiles && Some(profile.as_str()) != run_profile)
     };
-    for w in plan.tests.values().flat_map(|test| &test.flows) {
+    // Only the selected test's entries when a test is selected: another test's entry, even one
+    // naming a profile that does not exist (`bt check` reports it), does not stop this one.
+    let selected = |id: &str| target.test.is_none_or(|test| test == id);
+    let entries = plan
+        .tests
+        .iter()
+        .filter(|(id, _)| selected(id))
+        .flat_map(|(_, test)| &test.flows);
+    for w in entries {
         let Some(profile) = own_profile(w) else {
             continue;
         };
@@ -353,6 +361,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             .iter()
             .map(|w| {
                 let mut workload = c.workload(w, test.duration.0);
+                // Only compiled for the selected test: the runner refuses another test's.
                 if let Some(profile) = own_profile(w) {
                     workload.flow = variant_key(&w.flow, &profile);
                 }
