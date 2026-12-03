@@ -16,7 +16,8 @@
   let margin = $state<number | undefined>(25);
   const validMargin = $derived(margin !== undefined && Number.isFinite(margin) && margin >= 0 && margin <= 100);
   const scopes: Scope[] = ["transaction", "request"];
-  const metrics: Metric[] = ["p95Ms", "errorPct", "peakRpm", "avgMs", "p99Ms", "failedCount", "minMs", "p50Ms", "p75Ms", "p90Ms", "maxMs"];
+  // Column order: response times from fastest to slowest, then throughput, then errors.
+  const metrics: Metric[] = ["minMs", "avgMs", "p50Ms", "p75Ms", "p90Ms", "p95Ms", "p99Ms", "maxMs", "peakRpm", "errorPct", "failedCount"];
   type Draft = { rule: Rule; value: string };
   let drafts = $state<Record<string, Draft>>({});
   const count = $derived(Object.keys(drafts).length);
@@ -48,7 +49,8 @@
     const source = reference?.observations ?? [];
     return new Map([...scopes.flatMap(scope => suggestionSamples(source, scope)), ...source.filter(r => r.transaction)].map(r => [identity(r), r.values]));
   });
-  const shortLabels: Record<Metric,string> = {p95Ms:"P95",errorPct:"Errors",peakRpm:"Peak",avgMs:"Avg",p99Ms:"P99",failedCount:"Failed",minMs:"Min",p50Ms:"P50",p75Ms:"P75",p90Ms:"P90",maxMs:"Max"};
+  const shortLabels: Record<Metric,string> = {minMs:"Min",avgMs:"Avg",p50Ms:"P50",p75Ms:"P75",p90Ms:"P90",p95Ms:"P95",p99Ms:"P99",maxMs:"Max",peakRpm:"Peak",errorPct:"Errors",failedCount:"Failed"};
+  const unit = (metric: Metric) => metric.endsWith("Ms") ? "ms" : metric === "errorPct" ? "%" : metric === "peakRpm" ? "RPM" : "#";
   function edit(key: string, rule: Rule, value: string) {
     if (value === "") delete drafts[key];
     else drafts[key] = {rule, value};
@@ -88,8 +90,9 @@
     </div>
     {#if historyError}<p role="alert">{historyError}</p>{/if}
     <div class="scroll">
-      <table>
-        <thead><tr><th scope="col">Target</th>{#each metrics as metric}<th scope="col" title={metricLabels[metric]}><small>{metric.endsWith("Ms") ? "ms" : metric === "errorPct" ? "%" : metric === "peakRpm" ? "RPM" : "#"}</small>{shortLabels[metric]}</th>{/each}</tr></thead>
+      <table style:--metrics={metrics.length}>
+        <colgroup><col class="target" />{#each metrics as _}<col class="metric" />{/each}</colgroup>
+        <thead><tr><th scope="col">Target</th>{#each metrics as metric}<th scope="col" title={metricLabels[metric]}><small>{unit(metric)}</small>{shortLabels[metric]}</th>{/each}</tr></thead>
         <tbody>
           {#each rows as row (identity(row))}
             <tr><th scope="row" class:child={!!row.transaction}>
@@ -135,14 +138,18 @@
   h2 {font-size:1.15rem;margin:0} p {margin:.35rem 0 0;color:var(--dim)}
   .controls {flex-wrap:wrap;padding-top:.2rem} label {display:flex;align-items:center;gap:.45rem}
   .controls input {width:4rem} .scroll {overflow:auto;border-block:1px solid var(--line)}
-  table {border-spacing:0;width:100%;font-size:.84rem;font-variant-numeric:tabular-nums}
-  th,td {padding:.2rem .25rem;text-align:left;border-bottom:1px solid var(--line)}
-  thead th {position:sticky;top:0;z-index:1;background:var(--panel);white-space:nowrap}
-  th:first-child {position:sticky;left:0;background:var(--panel);max-width:18rem;min-width:14rem;width:32%;overflow-wrap:anywhere}
-  thead th:first-child {z-index:2}
+  /* Every metric column is equally wide; Target takes the rest but never less than its minimum, so a
+     narrow dialog scrolls sideways with Target pinned on the left. */
+  table {--target:13rem;--metric:4.25rem;table-layout:fixed;border-spacing:0;width:100%;min-width:calc(var(--target) + var(--metrics) * var(--metric));font-size:.84rem;font-variant-numeric:tabular-nums}
+  col.target {width:auto;min-width:var(--target)} col.metric {width:var(--metric)}
+  th,td {box-sizing:border-box;padding:.2rem .25rem;text-align:left;border-bottom:1px solid var(--line)}
+  thead th {position:sticky;top:0;z-index:2;background:var(--panel);white-space:nowrap;vertical-align:bottom}
+  /* Above the inputs, whose dimmed placeholders paint in a layer of their own. */
+  th:first-child {position:sticky;left:0;z-index:1;background:var(--panel);overflow-wrap:anywhere}
+  thead th:first-child {z-index:3}
   th small {display:block;color:var(--dim);font-weight:normal}
   th.child {padding-left:1.8rem;font-weight:normal} th button {background:none;border:0;text-align:left;color:inherit;font:inherit;padding:0} thead th:not(:first-child) {text-align:right}
-  td input {box-sizing:border-box;width:100%;min-width:3.1rem;padding:.25rem;text-align:right;font:inherit}
+  td input {box-sizing:border-box;width:100%;min-width:0;margin:0;padding:.25rem;text-align:right;font:inherit}
   td input::placeholder {color:var(--dim);opacity:.8}
   td input.chosen {border-color:var(--accent);color:var(--text)}
   td input:invalid {border-color:var(--bad)}
