@@ -171,12 +171,10 @@
       <button class="ghost add" onclick={() => act(() => addStage(data, at), i)}>+ Add stage</button>
 
       <div class="settings">
-        {#if profiles.length > 1 || entry.profile != null}
-          <label><span>Profile</span>
-            <Dropdown unset={entry.profile == null} value={show(entry.profile)} onchange={v => act(() => setValue(data, [...at, 'profile'], v), i)} options={entryProfileOptions(entry, testProfile, profiles.map(p => p.id))}
-              title="The profile this flow runs with in this test; the test's profile when not set" />
-          </label>
-        {/if}
+        <label><span>Profile</span>
+          <Dropdown unset={entry.profile == null} value={show(entry.profile)} onchange={v => act(() => setValue(data, [...at, 'profile'], v), i)} options={entryProfileOptions(entry, testProfile, profiles.map(p => p.id))}
+            title="The profile this flow runs with in this test; the test's profile when not set" />
+        </label>
         {#if model === 'closed'}
           <label><span>Each user</span>
             <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
