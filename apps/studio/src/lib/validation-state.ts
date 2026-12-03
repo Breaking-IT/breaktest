@@ -18,7 +18,7 @@ import { addFilmFrame, emptyFilm, type Film } from "./filmstrip.ts";
 export type Diagnostic = Extract<EngineEvent, { type: "diagnostic" }>;
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
 import type { PageMetric } from "./page-metrics.ts";
-import { parseViewport } from "./browser-settings.ts";
+import { NETWORK_PRESETS, parseViewport } from "./browser-settings.ts";
 import type { SearchProgress, SearchQuery } from "./validation-search.ts";
 
 export type ValidationOptions = {
@@ -34,6 +34,9 @@ export type ValidationOptions = {
   /** Browser flows capture their pages' frames for a filmstrip on the waterfall (`bt validate
    *  --filmstrip`). Missing in the options of a window from before it: off. */
   filmstrip?: boolean;
+  /** The network throttling of every browser flow, a preset (`bt validate --network`), for the
+   *  validation only; "" (or missing, in a window from before it) runs them as their settings say. */
+  network?: string;
 };
 export type ValidationItem = Sample | { flow: string };
 /** A line of the engine's log, in the order it came between the engine's events. */
@@ -95,6 +98,8 @@ export type ValidationState = {
   console: BrowserConsoleEvent[];
   /** The page size the run shown was started with (`--viewport`); "" for the flows' own. */
   viewport: string;
+  /** The throttling preset the run shown was started with (`--network`); "" for the flows' own. */
+  network?: string;
   /** What browser flows were given, where they paused and what their WebSockets and event
    * streams carried (`inputs`, `pause`, `webSocket…` and `serverSentEvent` events), for "Save as HTTP flow". A `secret` event carries the real secret: this stays in the window
    * that runs the validation. `lightState`, `lightAction` and `bridgeSamples` leave it out. */
@@ -119,7 +124,7 @@ export type ValidationState = {
 };
 
 export type Action =
-  | { type: "reset"; phase: string; agent: boolean; viewport?: string }
+  | { type: "reset"; phase: string; agent: boolean; viewport?: string; network?: string }
   | { type: "clear" }
   | { type: "responseDiff"; run: number; values: [number, number | null][] }
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
@@ -243,11 +248,11 @@ export function applyAction(state: ValidationState, action: Action): void {
   switch (action.type) {
     case "reset":
       clearResults(state);
-      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase; state.viewport = action.viewport ?? "";
+      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase; state.viewport = action.viewport ?? ""; state.network = action.network ?? "";
       break;
     case "clear":
       clearResults(state);
-      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = ""; state.viewport = "";
+      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = ""; state.viewport = ""; state.network = "";
       break;
     case "responseDiff":
       if (action.run === state.run) for (const [index, percent] of action.values) {
@@ -826,7 +831,8 @@ export class PendingEdits {
 export function isOptions(value: unknown): value is ValidationOptions {
   return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean" && typeof value.headed === "boolean"
     && (value.filmstrip === undefined || typeof value.filmstrip === "boolean")
-    && (value.viewport === undefined || value.viewport === "" || (typeof value.viewport === "string" && parseViewport(value.viewport) !== null));
+    && (value.viewport === undefined || value.viewport === "" || (typeof value.viewport === "string" && parseViewport(value.viewport) !== null))
+    && (value.network === undefined || value.network === "" || (typeof value.network === "string" && networkArgument({ network: value.network }) !== null));
 }
 
 /** A well-formed command from the wire: one that says its session. */
@@ -857,17 +863,23 @@ export function onErrorPolicy(options: ValidationOptions): ValidationOptions["on
 
 type Store = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
-export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed", viewport: "bt-validate-viewport", filmstrip: "bt-validate-filmstrip" };
-/** Continue on error, no think time, a headless browser, the flows' own page size and no filmstrip, unless chosen otherwise before. */
+export const OPTION_KEYS = { onError: "bt-validate-on-error", thinkTime: "bt-validate-think-time", headed: "bt-validate-headed", viewport: "bt-validate-viewport", filmstrip: "bt-validate-filmstrip", network: "bt-validate-network" };
+/** Continue on error, no think time, a headless browser, the flows' own page size and network, and no filmstrip, unless chosen otherwise before. */
 export function readOptions(store: Store): ValidationOptions {
   const size = parseViewport(store.getItem(OPTION_KEYS.viewport) ?? "");
-  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "", filmstrip: store.getItem(OPTION_KEYS.filmstrip) === "on" };
+  return { onError: store.getItem(OPTION_KEYS.onError) === "stop" ? "stop" : "continue", thinkTime: store.getItem(OPTION_KEYS.thinkTime) === "on", headed: store.getItem(OPTION_KEYS.headed) === "on", viewport: size ? `${size.width}x${size.height}` : "", filmstrip: store.getItem(OPTION_KEYS.filmstrip) === "on", network: networkArgument({ network: store.getItem(OPTION_KEYS.network) ?? "" }) ?? "" };
 }
 /** The options a validation runs with: those chosen, or, when no flow it runs drives a browser,
- * none of the browser ones (no `--headed`, `--viewport` or `--filmstrip`). What is chosen stays
+ * none of the browser ones (no `--headed`, `--viewport`, `--network` or `--filmstrip`). What is chosen stays
  * for the next validation of a browser flow. */
 export function runOptions(options: ValidationOptions, browser: boolean): ValidationOptions {
-  return browser ? options : { ...options, headed: false, viewport: "", filmstrip: false };
+  return browser ? options : { ...options, headed: false, viewport: "", filmstrip: false, network: "" };
+}
+/** The `--network` of a validation with these options: `none` or a preset, else null for the
+ * flows' own throttling. */
+export function networkArgument(options: Pick<ValidationOptions, "network">): string | null {
+  const network = options.network ?? "";
+  return network === "none" || NETWORK_PRESETS.some((p) => p.id === network) ? network : null;
 }
 /** The `--viewport` of a validation with these options, or null for the flows' own page size. */
 export function viewportArgument(options: ValidationOptions): string | null {
@@ -880,6 +892,7 @@ export function storeOptions(store: Store, options: ValidationOptions): void {
   store.setItem(OPTION_KEYS.headed, options.headed ? "on" : "off");
   store.setItem(OPTION_KEYS.viewport, viewportArgument(options) ?? "");
   store.setItem(OPTION_KEYS.filmstrip, options.filmstrip ? "on" : "off");
+  store.setItem(OPTION_KEYS.network, networkArgument(options) ?? "");
 }
 
 /** How the window shows the results: the list beside the details or above them, and whether

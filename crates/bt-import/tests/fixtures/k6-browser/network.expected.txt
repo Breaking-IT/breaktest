@@ -1,0 +1,9 @@
+info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
+info (line 9): browser.newPage() is `await vu.page()`, the user's page in the context bt makes from the flow's browser settings; its close() is bt's
+info (line 10): page.throttleNetwork() is `await vu.browserNetwork("3g")`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)
+info (line 12): page.throttleNetwork() is `await vu.browserNetwork("slow4g")`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)
+info (line 14): page.throttleNetwork() is `await vu.browserNetwork({ latency: "750ms", downloadKbps: 2000, uploadKbps: 1000 })`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)
+info (line 16): page.throttleNetwork() is `await vu.browserNetwork("none")`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)
+info (line 17): page.throttleNetwork() is `await vu.browserNetwork("none")`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)
+warning (line 19): page.throttleNetwork() is k6-only: Playwright has no such call (TODO with its code)
+warning (line 20): page.throttleNetwork() is k6-only: Playwright has no such call (TODO with its code)

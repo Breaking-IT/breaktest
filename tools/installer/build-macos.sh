@@ -3,7 +3,7 @@
 # step of its own (the installer opens its Installation Type step on the choices).
 #
 #   tools/installer/build-macos.sh [--version <v>] [--arch arm64|x86_64|universal] [--out <dir>]
-#                                  [--no-build]
+#                                  [--cli-out <dir>] [--no-build]
 #
 #   --version   default: the workspace version in Cargo.toml. SemVer: the installer's title
 #               shows it; pkgbuild, the pkg-refs and the app's CFBundleShortVersionString and
@@ -11,10 +11,13 @@
 #   --arch      default: universal when the x86_64-apple-darwin Rust target is installed,
 #               else this Mac's architecture
 #   --out       default: target/installer/macos
+#   --cli-out   where the standalone bt archives go; default: target/installer/cli
 #   --no-build  reuse the release bt and Studio app already built for that architecture
 #
 # Output: <out>/BreakTest-<version>-macos-<arch>.pkg (<version> without build metadata), and
-# <out>/work/ with the staged app and the component packages (kept for inspection). Unsigned:
+# <out>/work/ with the staged app and the component packages (kept for inspection), and
+# <cli-out>/bt-<version>-macos-<arm64|x86_64>.tar.gz: bt alone, no Studio (cli-archive.sh, from
+# the app's signed bt and runtime; a universal build gives both, thinned with lipo). Unsigned:
 # see "Signing" below and README.md.
 set -euo pipefail
 
@@ -37,12 +40,14 @@ step() {
 VERSION=""
 ARCH=""
 OUT="$REPO/target/installer/macos"
+CLI_OUT="$REPO/target/installer/cli"
 BUILD=true
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
     --arch) ARCH="${2:?--arch needs a value}"; shift 2 ;;
     --out) OUT="${2:?--out needs a value}"; shift 2 ;;
+    --cli-out) CLI_OUT="${2:?--cli-out needs a value}"; shift 2 ;;
     --no-build) BUILD=false; shift ;;
     -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$0" | sed '$d'; exit 0 ;;
     *) fail "unknown argument $1 (see --help)" ;;
@@ -164,6 +169,16 @@ codesign --force --sign - "$APP/Contents/MacOS/bt"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP" || fail "the staged app's signature does not verify"
 
+step "Packing the standalone bt archive"
+# bt, the runtime and the licences exactly as the signed app has them, without Studio. A
+# universal build gives one archive per architecture: cli-archive.sh thins bt and Node with
+# lipo (each slice keeps its signature).
+if [ "$ARCH" = universal ]; then CLI_ARCHS="arm64 x86_64"; else CLI_ARCHS="$ARCH"; fi
+for cli_arch in $CLI_ARCHS; do
+  "$HERE/cli-archive.sh" "$APP/Contents/MacOS/bt" "$APP/Contents/Resources/runtime" \
+    "$APP/Contents/Resources/licenses" macos "$cli_arch" "$VERSION" "$CLI_OUT"
+done
+
 app_min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo 10.13)"
 MIN_MACOS="$(printf '%s\n%s\n' "$app_min" "$NODE_MACOS_MIN" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
 PLAYWRIGHT_VERSION="$(sed -n 's/^pub const PLAYWRIGHT: &str = "\(.*\)";/\1/p' "$REPO/$PLAYWRIGHT_PINS")"
@@ -184,8 +199,12 @@ scripts() {
   install -m 644 "$MACOS/scripts/common.sh" "$dir/common.sh"
   echo "$dir"
 }
+# The payload xz-compressed (pbzx), as Apple's own packages are: pkgbuild picks it with
+# --compression latest for a --min-os-version that has it (10.10 and later). Without it the
+# payload is gzip, about half as large again (85 MB instead of 56 MB for 0.0.9).
 pkgbuild --quiet --root "$ROOT" --component-plist "$plist" --install-location /Applications \
   --scripts "$(scripts app)" --identifier io.breaktest.studio.pkg.app --version "$PKG_VERSION" \
+  --compression latest --min-os-version "$MIN_MACOS" \
   --ownership recommended "$WORK/pkgs/app.pkg"
 # The browser choices: scripts only, so they leave no receipt. Installer stops a script after
 # its package's timeout, 600 seconds unless the package says otherwise: too short for 520 MB

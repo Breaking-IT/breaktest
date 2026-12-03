@@ -564,6 +564,7 @@
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
                 {#if detail.kind === 'transaction'}
                   {@const metrics = transactionMetrics(pageMetrics, detail.transactionId ?? undefined)}
+                  <table class="response-stats"><tbody><tr title="The sum over every request and sample in the transaction, those of its nested transactions included (each counted once): headers and bodies as transferred"><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · sent {bytes(detail.sent)} + received {bytes(detail.received)}</td></tr></tbody></table>
                   {#if metrics.length}
                     <h5>Page metrics</h5>
                     <table class="response-stats page-metrics"><tbody>
