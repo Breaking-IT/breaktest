@@ -163,7 +163,7 @@
     <ValidationSearch bind:this={searchBar} source={search} again={run.running ? run.run : `${run.run}:${run.samples.length}`} {label} onOpen={(match, query) => results?.reveal(match.index, match.field, query)} onClose={() => (searching = false)} />
   {/if}
   <div class="body">
-    <Results bind:this={results} marks={run.marks} film={run.film?.frames ?? []} filmCut={run.film?.cut ?? false} pageMetrics={run.metrics} consoleEntries={run.console ?? []} trails={run.trails ?? {}} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+    <Results bind:this={results} marks={run.marks} film={run.film?.frames ?? []} filmCut={run.film?.cut ?? false} pageMetrics={run.metrics} consoleEntries={run.console ?? []} stats={run.stats ?? {}} longFrames={run.longFrames ?? []} trails={run.trails ?? {}} paused={run.paused} held={run.held} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>
 </div>
 

@@ -1642,6 +1642,78 @@ of a page metric's sample has `pageMetric: { metric, page, value, unit: "ms" | "
 profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 ```
 
+### Page stats
+
+A validation also shows what the pages cost the browser: per transaction, the work of the
+page's main thread while it ran and the state of each page at its end, and each long animation
+frame as it happens. They are validation events only, shown with the transaction as page-load
+marks and console messages are. A load run reads none of them and installs nothing for them,
+and there is no setting: they cost a run nothing. They use request capture's DevTools session:
+with `capture: false` there are none.
+
+Each transaction that used the browser (its own body or a transaction inside it) gets one
+`browserStats` event as it ends, after its end time is taken, so reading them is no part of its
+duration:
+
+```json
+{"type": "browserStats", "transactionId": "…", "transaction": "Checkout", "flowId": "…", "flowName": "shop",
+ "cpu": {"taskMs": 355.7, "scriptMs": 269.4, "layoutMs": 10.9, "styleMs": 2.2},
+ "layouts": 1, "styleRecalcs": 3,
+ "pages": [{"page": "/checkout", "elements": 5006, "nodes": 10017, "listeners": 14, "documents": 2,
+   "frames": 1, "heapUsed": 25737720, "heapTotal": 28819456}]}
+```
+
+- `cpu`, `layouts` and `styleRecalcs` are what the main thread of the user's pages did between
+  the transaction's start and its end, summed over its pages (usually one), from Chromium's
+  `Performance.getMetrics`: `taskMs` all its task time, of which `scriptMs` running JavaScript,
+  `layoutMs` layout and `styleMs` style recalculation (the rest is other work: parsing, paint
+  preparation, garbage collection, …); `layouts` and `styleRecalcs` how many of each. A nested
+  transaction has its own numbers, which its outer transaction's include.
+- `pages` holds one entry per open page bt follows at the transaction's end, its state at that
+  moment rather than a change: `page` its path (as page metrics name it), `elements` the exact
+  number of elements of its main document (left out when the page could not be asked),
+  `nodes`, `listeners`, `documents` and `frames` Chromium's counts of DOM nodes, JavaScript event
+  listeners, documents and frames, and `heapUsed` and `heapTotal` the JavaScript heap in bytes.
+- **Main thread only.** Workers, and frames of another site that Chromium runs in a process of
+  their own, are not included.
+- **`nodes`, `listeners`, `documents` and `frames` are the renderer process's live objects**:
+  text and comment nodes, frames' documents, and what garbage collection has not freed yet
+  count too, so a page without iframes can show several documents and frames, and a page just
+  navigated to still counts the one before. `elements` is what the main document holds now.
+- **Across navigations.** Chromium's counters start again from zero when a navigation moves the
+  page to a new renderer process (every cross-site one). bt reads them at each main-frame
+  navigation's request and commit and adds up what each process did, so a transaction that
+  navigates still shows all of it; what the old process did between bt's last reading and its
+  end is lost, which is little but not nothing. A page closed before the transaction ends is not
+  in it.
+
+Each long animation frame of a page whose main thread was blocked (a task over 50 ms in it) gets
+a `browserLongFrame` event as Chromium reports it, which is after the frame was shown:
+
+```json
+{"type": "browserLongFrame", "transactionId": "…", "transaction": "Checkout", "flowId": "…", "flowName": "shop",
+ "page": "/checkout", "startMs": 1234.5, "durationMs": 319, "blockingMs": 263.8,
+ "scripts": [{"invoker": "BUTTON#b.onclick", "invokerType": "event-listener", "url": "https://…/app.js",
+   "function": "onClick", "durationMs": 280}]}
+```
+
+- `startMs` is when the frame started, on the clock of the events' `startMs` (as page-load
+  marks); `durationMs` the frame's length; `blockingMs` its blocking time, what its tasks took
+  past 50 ms each. `scripts` names the longest scripts that ran in it, at most five, longest
+  first (`invoker` what called them, such as an event listener or a timer, `url` and `function`
+  where they are); a field Chromium left empty is left out, and so is `scripts` when there are
+  none.
+- It belongs to the innermost transaction that was open when the frame started, also when it
+  arrives up to about 2 s after that transaction ended; one that started outside any transaction
+  has no `transactionId`. Its `page` is the page's path when it was reported. A flow's end
+  waits for those of its last transaction: until each page has shown its next frame, at most
+  300 ms.
+- They come from a small script bt runs in each page, in an isolated world the page's own
+  scripts cannot see (as INP's), observing `long-animation-frame` entries; a browser without
+  them reports long tasks instead, with blocking time the task's length past 50 ms and no
+  scripts. Only the page's main frame (not its iframes) reports them.
+- A validation shows at most 500 per iteration; past that a warning says the rest are not shown.
+
 ### Settings
 
 `profiles.<name>.browser` sets how the page looks and how long its calls may take; a flow's

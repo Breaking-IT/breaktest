@@ -23,8 +23,11 @@
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
+  import PageStatsView from "./PageStatsView.svelte";
+  import { inspectorTabs, transactionTab as shownTransactionTab, type InspectorTab } from "./inspector-tabs";
+  import { transactionLongFrames, transactionStats } from "./page-stats";
   import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
-  import { ABORTED_TEXT, MARKS, phases } from "./result-timing";
+  import { ABORTED_TEXT, MARKS, phases, WaterfallBuilder } from "./result-timing";
   // The waterfall line of each timed page metric, for the inspector's legend.
   const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
   import { isScore, PAGE_METRICS, pageMetricOf, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
@@ -64,6 +67,8 @@
     filmCut = false,
     pageMetrics = [],
     consoleEntries = [],
+    stats = {},
+    longFrames = [],
     trails = {},
     paused = false,
     held = "",
@@ -96,6 +101,8 @@
     pageMetrics?: PageMetric[];
     /** Validation: the browser console of browser flows. */
     consoleEntries?: import("./backend").BrowserConsoleEvent[]; trails?: Record<string, Trail>;
+    /** Validation: what browser transactions cost the browser (by transaction id), and the long frames of their pages. */
+    stats?: Record<string, import("./backend").BrowserStatsEvent>; longFrames?: import("./backend").BrowserLongFrameEvent[];
     /** Validation: paused by hand, and where its flow holds. */
     paused?: boolean;
     held?: string;
@@ -118,31 +125,35 @@
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
   });
-  type InspectorTab = 'request' | 'response' | 'messages' | 'variables' | 'metadata' | 'screenshot' | 'console';
   const savedTab = localStorage.getItem("bt-sampler-tab");
   let samplerTab = $state<InspectorTab>(savedTab === "request" || savedTab === "variables" || savedTab === "metadata" ? savedTab : "response");
   /** The tab chosen for transactions; none chosen: a screenshot first, else the timing. */
   let transactionTab = $state<InspectorTab | null>(null);
   // A browser transaction with a screenshot shows it instead of the request and response,
-  // which a transaction has none of. Its light row (detached window) says it has one.
-  const shotTabs = ['screenshot', 'metadata', 'variables'] as const;
-  const sampleTabs = ['request', 'response', 'variables', 'metadata'] as const;
-  // A browser transaction whose pages logged something has its console as a tab.
-  const shotConsoleTabs = ['screenshot', 'console', 'metadata', 'variables'] as const;
-  const consoleTabs = ['console', 'metadata', 'variables'] as const;
+  // which a transaction has none of. Its light row (detached window) says it has one. Its
+  // console and its page stats (see `inspectorTabs`) are tabs when there is something in them.
   const hasShot = $derived(picked?.kind === "transaction" && (!!picked.screenshot || (picked as { shot?: boolean }).shot === true));
   const txConsole = $derived(picked?.kind === "transaction" ? transactionConsole(consoleEntries, picked.transactionId) : []);
   const txCounts = $derived(consoleCounts(txConsole));
+  const txStats = $derived(picked?.kind === "transaction" ? transactionStats(stats, picked.transactionId) : null);
+  const txFrames = $derived(picked?.kind === "transaction" ? transactionLongFrames(longFrames, picked.transactionId) : []);
+  const hasPage = $derived(!!txStats || txFrames.length > 0);
   // A WebSocket's handshake, or an event stream's request, has what the socket carried as its messages.
   const trail = $derived(detail?.kind === "request" && detail.requestId ? trails[trailKey(detail.flowId, detail.requestId)] ?? null : null);
-  const baseTabs = $derived<readonly InspectorTab[]>(hasShot ? (txConsole.length ? shotConsoleTabs : shotTabs) : txConsole.length ? consoleTabs : sampleTabs);
-  const tabs = $derived<readonly InspectorTab[]>(trail && baseTabs === sampleTabs ? ['request', 'response', 'messages', 'variables', 'metadata'] : baseTabs);
+  const tabs = $derived(inspectorTabs({ transaction: picked?.kind === "transaction", shot: hasShot, page: hasPage, console: txConsole.length > 0, trail: !!trail }));
+  // The requests of the picked transaction, as the waterfall groups them; grouped only while
+  // the Page tab shows them.
+  const waterfall = new WaterfallBuilder();
+  const txRequests = $derived.by((): Sample[] => {
+    if (tab !== 'page' || picked?.kind !== "transaction" || picked.transactionId == null) return [];
+    const id = picked.transactionId;
+    return waterfall.sync(samples).find((group) => group.transactionId === id)?.requests ?? [];
+  });
   // A failed request of the browser: the console lines that explain it, beside its error.
   const related = $derived(detail?.kind === "request" && detail.resourceType && !detail.ok ? relatedConsole(consoleEntries, detail) : []);
   const tab = $derived.by((): InspectorTab => {
     if (picked?.kind !== "transaction") return samplerTab === 'messages' && !trail ? 'response' : samplerTab;
-    const chosen = transactionTab ?? (hasShot ? "screenshot" : "metadata");
-    return tabs.includes(chosen) ? chosen : "metadata";
+    return shownTransactionTab(tabs, transactionTab, hasShot);
   });
   function selectTab(next:InspectorTab) {
     if (picked?.kind === "transaction") transactionTab = next;
@@ -151,7 +162,7 @@
   // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
   let recordedView = $state<'response' | null>(null);
   let compareSide = $state<'request' | 'response' | null>(null);
-  const tabNames = { request: 'Request', response: 'Response', messages: 'Messages', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot', console: 'Console' };
+  const tabNames = { request: 'Request', response: 'Response', messages: 'Messages', variables: 'Variables', metadata: 'Metadata', screenshot: 'Screenshot', page: 'Page', console: 'Console' };
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
@@ -554,6 +565,8 @@
               {:else if tab === 'screenshot'}
                 {#if detail.screenshot}<ScreenshotView screenshot={detail.screenshot} error={detail.error} url={detail.url} failed={!detail.ok} />
                 {:else}<p class="dim">This transaction has no screenshot.</p>{/if}
+              {:else if tab === 'page'}
+                <PageStatsView stats={txStats} frames={txFrames} start={detail.startMs ?? null} requests={txRequests} />
               {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
                   <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>

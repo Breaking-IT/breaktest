@@ -9,7 +9,7 @@
 // missing. The detached window never talks to the engine: what the user does there goes back
 // as a `ValidationCommand`, and the details of a result it shows it asks the main window for.
 
-import type { BrowserConsoleEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
+import type { BrowserConsoleEvent, BrowserLongFrameEvent, BrowserStatsEvent, ConverterEvent, EngineEvent, Sample, Summary } from "./backend.ts";
 import { bridgeSample } from "./bridge-sample.ts";
 import { isStream } from "./result-timing.ts";
 import { addTrailEvent, type Trail } from "./stream-trail.ts";
@@ -96,6 +96,10 @@ export type ValidationState = {
   metrics: PageMetric[];
   /** The browser console of browser flows, in the order it came: the last MAX_CONSOLE lines. */
   console: BrowserConsoleEvent[];
+  /** What each browser transaction cost the browser (`browserStats`), by its transaction id. */
+  stats: Record<string, BrowserStatsEvent>;
+  /** The long animation frames of browser flows (`browserLongFrame`), in the order they came: the last MAX_LONG_FRAMES. */
+  longFrames: BrowserLongFrameEvent[];
   /** The page size the run shown was started with (`--viewport`); "" for the flows' own. */
   viewport: string;
   /** The throttling preset the run shown was started with (`--network`); "" for the flows' own. */
@@ -130,13 +134,15 @@ export type Action =
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
-  | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; console?: BrowserConsoleEvent[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
+  | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; console?: BrowserConsoleEvent[]; stats?: BrowserStatsEvent[]; longFrames?: BrowserLongFrameEvent[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
   | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "browser" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 export const MAX_DIAGNOSTICS = 100;
 /** The engine shows at most 200 console lines per transaction; the window keeps the last of all. */
 export const MAX_CONSOLE = 2000;
+/** The engine reports a long frame only when it blocked: a page that does so all the time stays within this. */
+export const MAX_LONG_FRAMES = 2000;
 /** A validation runs one iteration: this is far more inputs and pauses than a flow has. */
 export const MAX_INPUTS = 20000;
 /** WebSocket frames and closes and server-sent events kept, apart from the inputs: chatty
@@ -144,7 +150,7 @@ export const MAX_INPUTS = 20000;
 export const MAX_FRAMES = 20000;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "", filmstrip: false }): ValidationState {
-  return { film: emptyFilm(), viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
+  return { film: emptyFilm(), viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], stats: {}, longFrames: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -155,7 +161,7 @@ export function heldText(event: { at?: string; name?: string | null; flowName?: 
 }
 
 function clearResults(state: ValidationState) {
-  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.film = emptyFilm(); state.paused = false; state.held = "";
+  state.pending = []; state.samples = []; state.diagnostics = []; state.logs = []; state.summary = null; state.marks = []; state.metrics = []; state.console = []; state.stats = {}; state.longFrames = []; state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.film = emptyFilm(); state.paused = false; state.held = "";
   state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.browserFailed = 0; state.notice = ""; state.stale = false;
 }
 
@@ -219,6 +225,11 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
       state.console.push(event);
       if (state.console.length > MAX_CONSOLE) state.console.splice(0, state.console.length - MAX_CONSOLE);
       break;
+    case "browserStats": state.stats[event.transactionId] = event; break;
+    case "browserLongFrame":
+      state.longFrames.push(event);
+      if (state.longFrames.length > MAX_LONG_FRAMES) state.longFrames.splice(0, state.longFrames.length - MAX_LONG_FRAMES);
+      break;
     case "inputs": case "pause":
       if (state.inputs.length - state.frames < MAX_INPUTS) state.inputs.push(event);
       else state.inputsCut = true;
@@ -280,6 +291,8 @@ export function applyAction(state: ValidationState, action: Action): void {
       });
       state.diagnostics = (action.diagnostics ?? []).slice(-MAX_DIAGNOSTICS);
       state.console = (action.console ?? []).slice(-MAX_CONSOLE);
+      state.stats = {}; for (const stats of action.stats ?? []) state.stats[stats.transactionId] = stats;
+      state.longFrames = (action.longFrames ?? []).slice(-MAX_LONG_FRAMES);
       state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
       state.seconds = action.summary?.seconds ?? 0;

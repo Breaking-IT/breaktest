@@ -694,6 +694,8 @@
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
         diagnostics: result.events.filter(e=>e.type==="diagnostic"),
         console: result.events.filter(e=>e.type==="browserConsole"),
+        stats: result.events.filter(e=>e.type==="browserStats"),
+        longFrames: result.events.filter(e=>e.type==="browserLongFrame"),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
         logs: result.events.flatMap(e => {
           const lines = e.type === "stderr" || e.type === "stdout" ? [String(e.message)] : eventLogLines(e);

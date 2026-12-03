@@ -154,7 +154,7 @@ export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:numb
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
    * Chromium said about it (a CORS refusal's explanation), in the transaction open then. */
-  | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent | FilmstripEvent;
+  | BrowserConsoleEvent | BrowserStatsEvent | BrowserLongFrameEvent | InputsEvent | PauseEvent | WebSocketEvent | FilmstripEvent;
 /** A frame a page of a browser flow presented, in a validation with `--filmstrip`: a JPEG in
  * base64 (`image`), scaled to fit 480 pixels, at `startMs` on the samples' clock; or, past the
  * flow's limit, a `dropped` marker. `page`: `p1`, `p2`, … as the request ids name them. */
@@ -171,6 +171,27 @@ export type WebSocketEvent = { type: "webSocketFrame" | "webSocketClosed" | "ser
 export type InputsEvent = { type: "inputs"; source: "variables" | "data" | "secret"; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
 /** A pause (`sleep`) of a browser flow, for the converter. */
 export type PauseEvent = { type: "pause"; ms: number; startMs?: number; flowId?: string; flowName?: string; transactionId?: string };
+/** What a browser transaction cost the browser, sent when it closes (one per transaction that
+ * used the browser). `cpu` is the main-thread time of its pages between its start and end, in
+ * milliseconds: script, layout and style are parts of the task time, the rest is "other".
+ * `pages` is the state at its end, one entry per open page; heap sizes in bytes. */
+export type BrowserStatsEvent = {
+  type: "browserStats"; transactionId: string; transaction?: string; flowId?: string; flowName?: string;
+  cpu: { taskMs: number; scriptMs: number; layoutMs: number; styleMs: number };
+  layouts: number; styleRecalcs: number;
+  pages: BrowserPageStats[];
+};
+export type BrowserPageStats = { page: string; elements?: number; nodes: number; listeners: number; documents: number; frames: number; heapUsed: number; heapTotal: number };
+/** A long animation frame with blocking time, as it happened (it may come shortly after its
+ * transaction's stats). `startMs` is on the clock of `browserMark`'s and the samples'; `blockingMs`
+ * is the time over 50 ms per task. Without `transactionId` it belongs to no transaction. */
+export type BrowserLongFrameEvent = {
+  type: "browserLongFrame"; transactionId?: string; transaction?: string; flowId?: string; flowName?: string;
+  page: string; startMs: number; durationMs: number; blockingMs: number;
+  /** At most 5, longest first. */
+  scripts?: LongFrameScript[];
+};
+export type LongFrameScript = { invoker?: string; invokerType?: string; url?: string; function?: string; durationMs: number };
 export type BrowserConsoleEvent = { type: "browserConsole"; level: "error" | "warning" | "info" | "debug"; source: string; text: string; url?: string; line?: number; startMs: number; transactionId?: string; transaction?: string; flowId?: string; flowName?: string };
 
 /** An input of a browser flow, as the converter found it: `secret`, `data` (with the data file's name) or `variables`. */
