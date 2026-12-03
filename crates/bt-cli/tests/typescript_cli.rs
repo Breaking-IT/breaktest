@@ -1691,3 +1691,43 @@ fn a_load_run_prints_an_error_that_repeats_a_few_times_and_counts_every_one() {
         "{shown:?}"
     );
 }
+
+/// Errors whose text is different every time (a request id, a counter) each make a new entry:
+/// a load run keeps a bounded number apart and only counts the rest, so a long failing run
+/// keeps its memory and its output small. Every one still counts.
+#[test]
+fn a_load_run_counts_unique_errors_past_a_bound_without_printing_each() {
+    let f = Fixture::new();
+    f.write(
+        "flows/unique.ts",
+        "import {flow} from 'breaktest';let n=0;export default flow({name:'Unique', newUserEachIteration:false},async vu=>{throw new Error('request '+(n++)+' failed');});",
+    );
+    f.write(
+        "breaktest.config.ts",
+        "import {defineProject} from 'breaktest';import unique from './flows/unique';export default defineProject({name:'unique',tests:{flood:{duration:'2s',flows:[{flow:unique,stages:[{users:4,ramp:'0s'}]}]}}});",
+    );
+    let run = f.bt(&["--format", "json", "run", ".", "--test", "flood"]);
+    let s = summary(&run);
+    let errors = s["scriptErrors"].as_u64().unwrap();
+    assert!(errors > 5_000, "{s}");
+    let shown: Vec<serde_json::Value> = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|e| e["type"] == "diagnostic")
+        .collect();
+    let plain = shown
+        .iter()
+        .filter(|e| e.get("repeated").is_none() && e.get("others").is_none())
+        .count() as u64;
+    let repeated: u64 = shown.iter().filter_map(|e| e["repeated"].as_u64()).sum();
+    let others: u64 = shown.iter().filter_map(|e| e["others"].as_u64()).sum();
+    // At most 200 different ones per worker thread are told apart.
+    assert!(plain <= 200 * 64, "{plain} printed of {errors}");
+    assert!(shown.len() < 5_000, "{} printed of {errors}", shown.len());
+    assert!(others > 0, "no count of the others: {shown:?}");
+    assert_eq!(
+        plain + repeated + others,
+        errors,
+        "printed {plain}, repeated {repeated}, others {others}, counted {errors}"
+    );
+}
