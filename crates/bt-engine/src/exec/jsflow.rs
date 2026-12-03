@@ -983,6 +983,26 @@ impl<'p> User<'p> {
                     FlowState::Pending if browser_wait.is_some() && stop.is_some() => {
                         break Err(stop.unwrap());
                     }
+                    // An operation settled at once (a stopping scope rejects new ones without
+                    // waiting) and the flow went on to queue more: those are still to run. A
+                    // stopping flow gets the same 5s to finish as one with operations in flight.
+                    FlowState::Pending if !ops.ops.borrow().is_empty() => {
+                        if let Some(abort) = stop {
+                            let deadline = *closing_deadline.get_or_insert_with(|| {
+                                tokio::time::Instant::now() + Duration::from_secs(5)
+                            });
+                            if tokio::time::Instant::now() >= deadline {
+                                self.diagnose(
+                                    "Flow scope",
+                                    "scope cleanup exceeded the 5s absolute deadline",
+                                    None,
+                                );
+                                break Err(abort);
+                            }
+                        }
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
                     FlowState::Pending => {
                         self.diagnose(
                             "TypeScript flow",
