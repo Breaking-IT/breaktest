@@ -1144,7 +1144,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                             } else {
                                 initialized = true;
                                 Ok(
-                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":env!("CARGO_PKG_VERSION")},"instructions":server.instructions()}),
+                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":bt_plan::VERSION},"instructions":server.instructions()}),
                                 )
                             }
                         }

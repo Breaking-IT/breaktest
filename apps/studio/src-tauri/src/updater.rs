@@ -1,8 +1,9 @@
 //! Studio's own updates: whether breaktest.io has a newer version, and its installer
 //! downloaded, checked and run for the user, after which Studio starts again.
 //!
-//! The latest stable version is one line at `<site>/version.txt`; the files of a version are
-//! listed with their sizes and SHA-256 sums in `<site>/downloads/<version>/release.json`
+//! The latest stable version is one line at `<site>/downloads/latest.txt` (written by
+//! tools/release/publish.sh); the files of a version are listed with their sizes and SHA-256
+//! sums in `<site>/downloads/<version>/release.json`
 //! (tools/installer/README.md, "Updating from Studio"). `<site>` is https://breaktest.io, or
 //! `BT_UPDATE_URL` (such as `https://acc.breaktest.io`) to try a test site. Only a packaged
 //! install updates itself: a build from the sources says why not, and the interface offers the
@@ -129,12 +130,26 @@ impl PartialOrd for Version {
     }
 }
 
-/// Whether `latest` (version.txt's line) is newer than `current`.
+/// Whether `latest` (latest.txt's line) is newer than `current`.
 pub fn newer(current: &str, latest: &str) -> Result<bool, String> {
     let current = Version::parse(current).ok_or_else(|| format!("`{current}` is no version"))?;
     let latest =
         Version::parse(latest).ok_or_else(|| format!("the site gave `{latest}` as version"))?;
     Ok(latest > current)
+}
+
+/// Whether Studio `current` installs `version`: only a newer one. The interface asks for the
+/// version a check offered; an older or the same one is refused here, whatever it sends.
+pub fn installable(current: &str, version: &str) -> Result<(), String> {
+    let target = Version::parse(version).ok_or_else(|| format!("`{version}` is no version"))?;
+    let running = Version::parse(current).ok_or_else(|| format!("`{current}` is no version"))?;
+    if target > running {
+        Ok(())
+    } else {
+        Err(format!(
+            "{version} is not newer than this Studio ({current}): Studio installs only a newer version"
+        ))
+    }
 }
 
 // ---- What this Studio was installed with ------------------------------------------------
@@ -243,6 +258,11 @@ fn site() -> String {
     site_from(std::env::var("BT_UPDATE_URL").ok())
 }
 
+/// Where `site` says its latest version: the file publish.sh writes with each release.
+fn latest_url(site: &str) -> String {
+    format!("{site}/downloads/latest.txt")
+}
+
 fn site_from(variable: Option<String>) -> String {
     variable
         .map(|url| url.trim().trim_end_matches('/').to_owned())
@@ -253,7 +273,7 @@ fn site_from(variable: Option<String>) -> String {
 fn user_agent() -> String {
     format!(
         "BreakTest-Studio/{} ({}; {})",
-        env!("CARGO_PKG_VERSION"),
+        bt_plan::VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH
     )
@@ -367,10 +387,10 @@ pub struct Check {
 #[tauri::command]
 pub async fn update_check() -> Result<Check, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let url = format!("{}/version.txt", site());
+        let url = latest_url(&site());
         let text = fetch_text(&url, 256).inspect_err(|e| eprintln!("[update] {e}"))?;
         let latest = text.lines().next().unwrap_or("").trim().to_owned();
-        let current = env!("CARGO_PKG_VERSION").to_owned();
+        let current = bt_plan::VERSION.to_owned();
         let newer = newer(&current, &latest).inspect_err(|e| eprintln!("[update] {e}"))?;
         let package = packaged();
         Ok(Check {
@@ -646,8 +666,7 @@ pub fn linux_command(
         })
     };
     let install = match package {
-        Package::Deb => with("apt-get", &["install", "-y", "--allow-downgrades"])
-            .or_else(|| with("dpkg", &["-i"])),
+        Package::Deb => with("apt-get", &["install", "-y"]).or_else(|| with("dpkg", &["-i"])),
         Package::Rpm => with("dnf", &["install", "-y"])
             .or_else(|| {
                 with(
@@ -1037,7 +1056,7 @@ fn plan(
                     folder,
                     result,
                     version,
-                    from: env!("CARGO_PKG_VERSION"),
+                    from: bt_plan::VERSION,
                 })?,
             }
         }
@@ -1149,9 +1168,7 @@ pub fn update_install(
     updater: State<'_, Updater>,
     version: String,
 ) -> Result<(), String> {
-    if Version::parse(&version).is_none() {
-        return Err(format!("`{version}` is no version"));
-    }
+    installable(bt_plan::VERSION, &version)?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = updater.install.lock().unwrap();
@@ -1189,11 +1206,12 @@ pub fn update_install(
             let _ = std::fs::remove_file(&result);
             let plan = plan(&prepared, &version, &path, folder.path(), &result)
                 .map_err(Outcome::Failed)?;
+            run(&plan)?;
             if matches!(plan, Plan::Windows { .. }) {
-                // The script runs the setup after Studio ended, and removes the folder.
+                // The script runs the setup after Studio ended, and removes the folder; when it
+                // did not start, the folder goes with Studio's handle of it.
                 let _ = folder.keep();
             }
-            run(&plan)?;
             Ok((prepared.package, result))
         })();
         *install.lock().unwrap() = None;
@@ -1212,7 +1230,7 @@ pub fn update_install(
                 // The installer ended well; the next start checks that the new version runs.
                 let ended = Ended {
                     version: version.clone(),
-                    from: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                    from: Some(bt_plan::VERSION.to_owned()),
                     outcome: Ending::Installed,
                     code: Some(0),
                     detail: None,
@@ -1249,7 +1267,7 @@ pub fn update_reported(app: AppHandle) -> Option<Report> {
     if let Err(e) = std::fs::remove_file(&path) {
         eprintln!("[update] cannot remove {}: {e}", path.display());
     }
-    let mut report = report(&text, env!("CARGO_PKG_VERSION"));
+    let mut report = report(&text, bt_plan::VERSION);
     if report.retry {
         let package = packaged();
         report.installable = package.is_ok();
@@ -1299,7 +1317,7 @@ mod tests {
             assert!(newer(pair[0], pair[1]).unwrap());
             assert!(!newer(pair[1], pair[0]).unwrap());
         }
-        // Build metadata is no part of precedence; spaces and the newline of version.txt go.
+        // Build metadata is no part of precedence; spaces and the newline of latest.txt go.
         assert_eq!(
             Version::parse("0.1.0+abc")
                 .unwrap()
@@ -1485,8 +1503,46 @@ mod tests {
             site_from(Some("https://acc.breaktest.io/".into())),
             "https://acc.breaktest.io"
         );
+        assert!(user_agent().starts_with(&format!("BreakTest-Studio/{} (", bt_plan::VERSION)));
+        // publish.sh's file, beside the versions it lists.
+        assert_eq!(
+            latest_url("https://acc.breaktest.io"),
+            "https://acc.breaktest.io/downloads/latest.txt"
+        );
+    }
+
+    /// The version Studio states and compares is the release's (the installer scripts build
+    /// with `BT_RELEASE_VERSION`), and it must be one the updater can compare.
+    #[test]
+    fn studios_own_version_is_semver() {
         assert!(
-            user_agent().starts_with(&format!("BreakTest-Studio/{} (", env!("CARGO_PKG_VERSION")))
+            Version::parse(bt_plan::VERSION).is_some(),
+            "`{}` is no SemVer: BT_RELEASE_VERSION or the workspace version is wrong",
+            bt_plan::VERSION
+        );
+    }
+
+    #[test]
+    fn only_a_newer_version_is_installed() {
+        assert_eq!(installable("0.1.0", "0.2.0"), Ok(()));
+        assert_eq!(installable("0.1.0-rc.1", "0.1.0"), Ok(()));
+        assert_eq!(installable("0.1.0", "0.1.1-rc.1"), Ok(()));
+        for (current, version) in [
+            ("0.1.0", "0.1.0"),
+            ("0.1.0", "0.1.0+other"),
+            ("0.2.0", "0.1.9"),
+            ("0.1.0", "0.1.0-rc.2"),
+        ] {
+            let error = installable(current, version).unwrap_err();
+            assert!(
+                error.contains("not newer"),
+                "{current} -> {version}: {error}"
+            );
+        }
+        assert!(
+            installable("0.1.0", "latest")
+                .unwrap_err()
+                .contains("no version")
         );
     }
 
@@ -1886,13 +1942,7 @@ mod tests {
         let command = |package, tools| linux_command(package, on(tools));
         assert_eq!(
             command(Package::Deb, &["pkexec", "apt-get", "dpkg"]).unwrap(),
-            [
-                "/usr/bin/pkexec",
-                "/usr/bin/apt-get",
-                "install",
-                "-y",
-                "--allow-downgrades"
-            ]
+            ["/usr/bin/pkexec", "/usr/bin/apt-get", "install", "-y"]
         );
         assert_eq!(
             command(Package::Deb, &["pkexec", "dpkg"]).unwrap(),
@@ -1972,12 +2022,10 @@ mod tests {
                 .ok()
                 .or(Some("https://acc.breaktest.io".into())),
         );
-        let text = fetch_text(&format!("{site}/version.txt"), 256).unwrap();
+        let url = latest_url(&site);
+        let text = fetch_text(&url, 256).unwrap();
         let latest = text.lines().next().unwrap().trim();
-        assert!(
-            Version::parse(latest).is_some(),
-            "{site}/version.txt: {text:?}"
-        );
+        assert!(Version::parse(latest).is_some(), "{url}: {text:?}");
         eprintln!("{site}: {latest}");
     }
 }

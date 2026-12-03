@@ -48,7 +48,7 @@ impl Pack {
             param_file,
             include_secrets,
             exclude_data: no_data,
-            engine: env!("CARGO_PKG_VERSION").into(),
+            engine: bt_plan::VERSION.into(),
         };
         let result = project::pack(&project, &options);
         if matches!(format, Format::Json) {

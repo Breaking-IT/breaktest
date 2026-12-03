@@ -1288,6 +1288,48 @@ mod version_tests {
             "apps/studio/src-tauri/tauri.conf.json and the workspace Cargo.toml disagree"
         );
     }
+
+    /// A release is built with `--version`, which reaches the executables only through
+    /// `BT_RELEASE_VERSION` (bt_plan::VERSION): without it Studio would compare the workspace
+    /// version with the site's and offer its own release again. Each build script sets it and
+    /// checks what the built bt says.
+    #[test]
+    fn the_installer_builds_give_the_release_version_to_cargo() {
+        let sh = r#"export BT_RELEASE_VERSION="$VERSION""#;
+        for (script, text, set, build, check) in [
+            (
+                "tools/installer/build-macos.sh",
+                include_str!("../../../../tools/installer/build-macos.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/linux/build-in-container.sh",
+                include_str!("../../../../tools/installer/linux/build-in-container.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/build-windows.ps1",
+                include_str!("../../../../tools/installer/build-windows.ps1"),
+                "$env:BT_RELEASE_VERSION = $Version",
+                "'cargo' @('build'",
+                r#""bt $Version""#,
+            ),
+        ] {
+            let at = |what: &str| {
+                text.find(what)
+                    .unwrap_or_else(|| panic!("{script} has no `{what}`"))
+            };
+            assert!(
+                at(set) < at(build),
+                "{script} sets BT_RELEASE_VERSION after it builds"
+            );
+            at(check);
+        }
+    }
 }
 
 #[cfg(test)]

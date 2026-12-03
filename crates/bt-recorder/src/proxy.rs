@@ -434,7 +434,7 @@ fn mark(shared: &Shared, name: &str) {
 
 /// The HAR text of recorded entries.
 pub fn har(entries: &[Value]) -> String {
-    serde_json::to_string_pretty(&json!({"log": {"version": "1.2", "creator": {"name": "bt record", "version": env!("CARGO_PKG_VERSION")}, "entries": entries}})).unwrap_or_default()
+    serde_json::to_string_pretty(&json!({"log": {"version": "1.2", "creator": {"name": "bt record", "version": bt_plan::VERSION}, "entries": entries}})).unwrap_or_default()
 }
 
 fn client_config(verify: bool) -> Result<Arc<rustls::ClientConfig>, String> {

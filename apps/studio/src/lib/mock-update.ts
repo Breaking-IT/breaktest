@@ -25,7 +25,7 @@ export function mockUpdate(scenario: string) {
   const total = 98_400_000;
   return {
     updateCheck: async (): Promise<UpdateCheck> => {
-      if (scenario === "offline") throw new Error("cannot read https://breaktest.io/version.txt: offline");
+      if (scenario === "offline") throw new Error("cannot read https://breaktest.io/downloads/latest.txt: offline");
       const newer = scenario !== "latest" && scenario !== "updated";
       const current = scenario === "updated" ? "0.2.0" : "0.1.0";
       return { current, latest: newer ? "0.2.0" : current, newer, installable: scenario !== "manual", reason: scenario === "manual" ? "this is a development build of Studio" : null };

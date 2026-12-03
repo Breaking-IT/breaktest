@@ -10,7 +10,7 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(
     name = "bt",
-    version,
+    version = bt_plan::VERSION,
     about = "Performance testing: check, validate and run TypeScript projects (breaktest.config.ts)"
 )]
 struct Cli {

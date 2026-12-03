@@ -25,6 +25,9 @@ export CARGO_TARGET_DIR=/work/target
 # may wrap rustc either.
 export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
 export BT_INSTALLER_CACHE=/cache
+# bt and Studio state and compare this version (bt --version, Studio's updater): bt_plan::VERSION
+# takes it instead of the workspace's.
+export BT_RELEASE_VERSION="$VERSION"
 . /repo/tools/installer/pins.sh
 
 case "$(uname -m)" in
@@ -100,7 +103,8 @@ rmdir "$STAGE/runtime-staging"
 chmod -R u=rwX,go=rX "$ROOT"
 chmod 755 "$LIB/bt" "$LIB/runtime/node/bin/node" "$STUDIO"
 
-"$ROOT/usr/bin/bt" --version >/dev/null || fail "the staged bt does not run"
+said="$("$ROOT/usr/bin/bt" --version)" || fail "the staged bt does not run"
+[ "$said" = "bt $VERSION" ] || fail "the staged bt says '$said', not 'bt $VERSION' (built without BT_RELEASE_VERSION? rebuild, or drop --no-build)"
 GLIBC_NEEDED="$(for f in "$LIB/bt" "$STUDIO" "$LIB/runtime/node/bin/node"; do
   objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' ; done | sort -t. -k2,2n -k3,3n -u | tail -1)"
 echo "  newest glibc symbol needed: $GLIBC_NEEDED (this build runs on glibc $(ldd --version | head -1 | grep -o '[0-9.]*$'))" >&2
