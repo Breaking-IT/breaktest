@@ -3,27 +3,59 @@ import type { TimeRange } from "./chart-time.ts";
 import { isScore, PAGE_METRIC_ORDER, pageMetricOf } from "./page-metrics.ts";
 
 /** `score`: a unitless page metric (CLS). */
-export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors" | "KiB/s" | "Kibit/s" | "%" | "MiB";
+export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors" | ThroughputUnit | "%" | "MiB";
+export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
+export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
+export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
 export type Series = { times?:number[]; name: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
-export function throughputInBits(series: Series): Series {
+
+/** The unit for throughput series measured in KiB/s whose highest value is `peakKiB`: in bytes
+ *  or bits, the largest of Ki, Mi and Gi in which that value is at least 1, switching up once
+ *  it reaches 1,000 of the smaller unit (so an axis never reads "1,000,000"). `factor` takes a
+ *  KiB/s value into it. */
+export function throughputUnit(peakKiB: number, bits: boolean): { unit: ThroughputUnit; factor: number } {
+  const steps: ThroughputUnit[] = bits ? ["Kibit/s", "Mibit/s", "Gibit/s"] : ["KiB/s", "MiB/s", "GiB/s"];
+  let factor = bits ? 8 : 1, step = 0;
+  while (step < steps.length - 1 && peakKiB * factor >= 1000) { factor /= 1024; step++; }
+  return { unit: steps[step], factor };
+}
+/** The highest value of throughput series measured in KiB/s, their maximums included. */
+export function throughputPeak(series: readonly Series[]): number {
+  let peak = 0;
+  for (const s of series) {
+    if (s.unit !== "KiB/s") continue;
+    if (s.max != null && s.max > peak) peak = s.max;
+    for (const value of s.values) if (value != null && value > peak) peak = value;
+  }
+  return peak;
+}
+/** A throughput series measured in KiB/s in another unit (`throughputUnit`); others as they are. */
+export function inThroughputUnit(series: Series, { unit, factor }: { unit: ThroughputUnit; factor: number }): Series {
+  if (series.unit !== "KiB/s") return series;
+  const scale = (value: number | null | undefined) => value == null ? value : value * factor;
   return {
-    ...series, unit: "Kibit/s",
-    values: series.values.map(value => value === null ? null : value * 8),
-    avg: series.avg == null ? series.avg : series.avg * 8,
-    min: series.min == null ? series.min : series.min * 8,
-    max: series.max == null ? series.max : series.max * 8,
+    ...series, unit,
+    values: series.values.map(value => value === null ? null : value * factor),
+    avg: scale(series.avg), min: scale(series.min), max: scale(series.max),
   };
+}
+export function throughputInBits(series: Series): Series {
+  return inThroughputUnit(series, { unit: "Kibit/s", factor: 8 });
 }
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
 const rateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const transactionRateFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 const metricFormats = new Map<number, Intl.NumberFormat>();
+const smallThroughputFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
 
 export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
   if (value == null) return "—";
   if (unit === "RPS") return rateFormat.format(value);
   if (unit === "TPS" || unit === "samples/s") return transactionRateFormat.format(value);
+  // A throughput far below its unit (Sent beside Received in Gibit/s) keeps three significant
+  // digits instead of reading 0.
+  if (isThroughputUnit(unit) && value !== 0 && Math.abs(value) < 1) return smallThroughputFormat.format(value);
   const digits = unit === "ms" ? timingDecimals : unit === "score" ? 3 : 2;
   let format = metricFormats.get(digits);
   if (!format) {
