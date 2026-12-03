@@ -745,6 +745,36 @@ fn a_bundled_runtime_needs_no_node_on_path_and_installs_only_the_browser() {
     );
 }
 
+/// The probe of `bt browser status` stops its browser server, and the launcher must end with
+/// success: on Unix it ends itself with SIGKILL once its browser is closed, after telling bt
+/// the exit code that kill stands for.
+#[test]
+fn the_probe_stops_its_browser_server_with_success() {
+    if std::env::var("BT_TEST_BROWSER").as_deref() != Ok("1") {
+        eprintln!("skipped, set BT_TEST_BROWSER=1 to run it with a real browser");
+        return;
+    }
+    // Not `browser_installed`: it takes a failed probe for a missing install and skips.
+    let installed = bt()
+        .args(["browser", "status", "--no-probe", "--format", "json"])
+        .output()
+        .unwrap();
+    let installed: Value = serde_json::from_slice(&installed.stdout).unwrap();
+    if installed["ready"] != true {
+        eprintln!("skipped, no browser install (run `bt browser install`): {installed:#}");
+        return;
+    }
+    for _ in 0..3 {
+        let output = bt()
+            .args(["browser", "status", "--format", "json"])
+            .output()
+            .unwrap();
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["probe"]["ok"], true, "{status:#}");
+        assert!(output.status.success(), "{status:#}");
+    }
+}
+
 #[test]
 fn a_validation_and_a_run_drive_the_browser_bt_starts() {
     if !browser_installed("a_validation_and_a_run_drive_the_browser_bt_starts") {
@@ -1313,15 +1343,27 @@ fn validating(dir: &TestDir, site: &HttpServer) -> (std::process::Child, Vec<(u3
     }
 }
 
+/// Waits until every process is gone, at most 10 s after bt. A launcher notices at once that
+/// bt is gone (its stdin closes; at worst its parent check a second later) and gives its browser
+/// 5 s to close before it kills it and exits: about 6 s in the worst case, with room for a busy
+/// machine. A process left behind outlives this by far: the flow's page waits 60 s.
 #[cfg(unix)]
 fn assert_all_gone(processes: &[(u32, String)]) {
     assert!(
         processes.iter().any(|(_, c)| c.contains("ms-playwright")),
         "no browser among {processes:?}"
     );
-    std::thread::sleep(Duration::from_secs(3));
-    let left: Vec<_> = processes.iter().filter(|(pid, _)| alive(*pid)).collect();
-    assert!(left.is_empty(), "still running 3 s after bt: {left:#?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left: Vec<_> = processes.iter().filter(|(pid, _)| alive(*pid)).collect();
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() > deadline {
+            panic!("still running 10 s after bt: {left:#?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(unix)]

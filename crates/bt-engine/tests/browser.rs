@@ -878,6 +878,73 @@ fn a_run_starts_its_browser_and_stops_it_at_the_end() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "stopped\n");
 }
 
+/// How stopping a browser server ends, for a fake launcher that runs `then` once its stdin
+/// closes.
+#[cfg(unix)]
+fn stopping(dir: &bt_test_support::TestDir, then: &str) -> Result<(), String> {
+    let (launch, _) = fake_node(
+        dir,
+        &format!("echo '{{\"endpoint\":\"ws://127.0.0.1:9/\"}}'\ncat >/dev/null\n{then}"),
+    );
+    let mut servers = bt_engine::BrowserServers::start(&launch, 1, Arc::new(|_| {})).unwrap();
+    servers.stop()
+}
+
+/// A launcher that has closed its browser ends itself with SIGKILL on Unix, after printing the
+/// exit code that kill stands for: a stop that ends so is a success. A SIGKILL without that
+/// line, a crash or another exit code is a failure.
+#[cfg(unix)]
+#[test]
+fn a_launcher_that_kills_itself_after_saying_its_exit_code_stopped_with_that_code() {
+    let dir = bt_test_support::TestDir::new("browser-launcher-exiting");
+    assert_eq!(stopping(&dir, "exit 0"), Ok(()));
+    assert_eq!(stopping(&dir, "echo '{\"exiting\":0}'\nkill -9 $$"), Ok(()));
+    for (then, expected) in [
+        ("kill -9 $$", "SIGKILL"),
+        ("echo '{\"exiting\":3}'\nkill -9 $$", "exit status: 3"),
+        // Only a SIGKILL stands for the exit code.
+        ("echo '{\"exiting\":0}'\nkill -SEGV $$", "SIGSEGV"),
+        ("echo 'out of memory' >&2\nexit 1", "out of memory"),
+    ] {
+        let message = stopping(&dir, then).unwrap_err();
+        assert!(
+            message.starts_with("the browser server did not stop cleanly: the launcher exited")
+                && message.contains(expected),
+            "{then}: {message}"
+        );
+    }
+}
+
+/// A launcher killed by someone else during the run is reported as a kill.
+#[cfg(unix)]
+#[test]
+fn a_launcher_killed_during_the_run_is_reported_as_killed() {
+    let dir = bt_test_support::TestDir::new("browser-launcher-killed");
+    // `exec`: the launcher's pid is the one process that holds its standard output.
+    let (launch, _) = fake_node(
+        &dir,
+        "echo '{\"endpoint\":\"ws://127.0.0.1:9/\"}'\nexec sleep 60",
+    );
+    let (told, heard) = std::sync::mpsc::channel();
+    let told = Mutex::new(told);
+    let on_exit = Arc::new(move |message: String| {
+        let _ = told.lock().unwrap().send(message);
+    });
+    let mut servers = bt_engine::BrowserServers::start(&launch, 1, on_exit).unwrap();
+    let pid = servers.pids()[0].to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let message = heard
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(message.contains("SIGKILL"), "{message}");
+    let stopped = servers.stop().unwrap_err();
+    assert!(stopped.contains("SIGKILL"), "{stopped}");
+}
+
 /// A protocol-only run starts nothing, also with a launch given.
 #[cfg(unix)]
 #[test]

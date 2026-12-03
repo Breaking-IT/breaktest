@@ -1027,7 +1027,9 @@ pub fn run_controlled(
     });
     // Every user has ended, and the last tick has measured the browsers: they can go.
     if let Some(managed) = &mut managed {
-        managed.servers.stop();
+        // How they stop does not change the run's results; one that ended during the run is in
+        // `died`.
+        let _ = managed.servers.stop();
         failures.extend(managed.died.lock().unwrap().take());
     }
     let mut written = None;
