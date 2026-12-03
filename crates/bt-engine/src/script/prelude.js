@@ -673,13 +673,24 @@ const FlowVu = freeze({
     },
     fail(message) { throw new Error(text(message)); },
     secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name),c.tx); },
-    csv(path, options = {}) {
+    csv(path, options = {}, keep = false) {
         const c = flowScope(this);
-        // The transaction: a validation shows the row as read in it.
-        const row = __flowCsv(text(path), JSON.stringify(options), c.tx);
-        // Load runs get the plain row. Validation runs (marked with a leading "!") get a guard
-        // that names the file and columns when code reads a column the file does not have.
-        return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);
+        const read = () => {
+            // The transaction: a validation shows the row as read in it.
+            const row = __flowCsv(text(path), JSON.stringify(options), c.tx);
+            // Load runs get the plain row. Validation runs (marked with a leading "!") get a guard
+            // that names the file and columns when code reads a column the file does not have.
+            return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);
+        };
+        if (!keep && options?.advance !== "user") return read();
+        // `user(vu)` or `advance: "user"`: the user's first call takes a row, later calls (in
+        // any iteration or background branch of the user) get that same row. Kept by `vars`,
+        // which a user's branches share and a new user does not.
+        let held = csvHeld.get(this.vars);
+        if (!held) csvHeld.set(this.vars, held = new Map());
+        const key = text(path) + "\n" + JSON.stringify(options);
+        if (!held.has(key)) held.set(key, read());
+        return held.get(key);
     },
     page() { return browserFlows ? browserFlows.page(this) : notBrowser("page"); },
     browserContext() { return browserFlows ? browserFlows.browserContext(this) : notBrowser("browserContext"); },
@@ -690,6 +701,7 @@ const FlowVu = freeze({
     auth,
     log,
 });
+const csvHeld = new WeakMap();
 const csvGuard = (path, row) => new Proxy(row, {
     get(target, key, receiver) {
         if (typeof key === "symbol" || key in target || key === "then" || key === "toJSON") return Reflect.get(target, key, receiver);

@@ -6,7 +6,7 @@ import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
 /** The CSV options a profile file can carry, as the schema names them. */
-export const csvKeys = ["variables", "header", "delimiter", "quoted", "order", "seed", "sharing", "onEnd"] as const;
+export const csvKeys = ["variables", "header", "delimiter", "quoted", "order", "seed", "sharing", "onEnd", "advance"] as const;
 export type CsvKey = (typeof csvKeys)[number];
 
 export const isValueFile = (file: string) => /\.(json|xml)$/i.test(file);

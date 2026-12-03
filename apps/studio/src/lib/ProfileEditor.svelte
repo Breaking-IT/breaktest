@@ -141,6 +141,8 @@
               <Dropdown unset={options.onEnd == null} value={show(options.onEnd)} onchange={v => option(i, 'onEnd', v)} options={[{ value: '', label: 'Default (start again)' }, { value: 'recycle', label: 'Start again' }, { value: 'stopUser', label: 'Stop the user' }, { value: 'stopTest', label: 'Stop the test' }]} /></label>
             <label><span>Sharing</span>
               <Dropdown unset={options.sharing == null} value={show(options.sharing)} onchange={v => option(i, 'sharing', v)} options={[{ value: '', label: 'Default (all users)' }, { value: 'all', label: 'All users' }, { value: 'workload', label: 'Each flow entry' }, { value: 'user', label: 'Each user' }, ...(options.sharing === 'shared' || options.sharing === 'perUser' ? [{ value: options.sharing, label: options.sharing }] : [])]} /></label>
+            <label><span>Next row</span>
+              <Dropdown unset={options.advance == null} value={show(options.advance)} onchange={v => option(i, 'advance', v)} options={[{ value: '', label: 'Default (each iteration)' }, { value: 'iteration', label: 'Each iteration' }, { value: 'user', label: 'Once per user (kept across its iterations)' }]} /></label>
           </div>
           </details>
           {#if typeof previews[file] === 'string'}<p class="error">{previews[file]}</p>

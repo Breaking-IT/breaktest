@@ -1350,6 +1350,17 @@
               "type": "null"
             }
           ]
+        },
+        "advance": {
+          "description": "When a user takes a row: every `iteration` (default), or once per `user`, which then\nkeeps that row for all its iterations.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvAdvance"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1380,6 +1391,14 @@
         "recycle",
         "stopUser",
         "stopTest"
+      ]
+    },
+    "CsvAdvance": {
+      "description": "When a user takes the next row of a data file: each `iteration`, or once as the `user`\nstarts, keeping it for the user's whole life. With `newUserEachIteration` every iteration\nis a new user, so `user` then takes a row each iteration too.",
+      "type": "string",
+      "enum": [
+        "iteration",
+        "user"
       ]
     },
     "RecordFile": {
@@ -1420,6 +1439,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CsvEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "advance": {
+          "description": "A new record every `iteration` (default), or one kept for the user's whole life.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvAdvance"
             },
             {
               "type": "null"

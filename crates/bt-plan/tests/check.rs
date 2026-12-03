@@ -157,7 +157,7 @@ fn profile_files_define_their_variables() {
     let plan = dir.join("plan.json");
     let profiles = json!({"acceptance": {
         "default": true, "http": {"baseUrl": "${baseUrl}"}, "variables": {"key": "k-${region}"},
-        "files": ["env/acceptance.json", "env/more.json", "env/region.xml", "data/users.csv", {"file": "data/orders.txt", "sharing": "user", "onEnd": "stopUser"}],
+        "files": ["env/acceptance.json", "env/more.json", "env/region.xml", "data/users.csv", {"file": "data/orders.txt", "sharing": "user", "onEnd": "stopUser", "advance": "user"}],
     }});
     let loaded = from_json(&plan, &profile_plan(profiles));
     let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
@@ -179,6 +179,37 @@ fn profile_files_define_their_variables() {
             "env/region.xml"
         ]
     );
+}
+
+/// `advance` says when a user takes a row: `iteration` or `user`, nothing else.
+#[test]
+fn csv_advance_is_iteration_or_user() {
+    let dir = folder(
+        "csv-advance",
+        &[
+            ("data/users.csv", "name\nann\n"),
+            ("data/people.json", r#"[{"name":"ann"}]"#),
+        ],
+    );
+    let plan = dir.join("plan.json");
+    for advance in ["iteration", "user"] {
+        let profiles = json!({"local": {"default": true, "files": [
+            {"file": "data/users.csv", "advance": advance},
+            {"records": "data/people.json", "advance": advance},
+        ]}});
+        let loaded = from_json(&plan, &profile_plan(profiles));
+        assert!(!loaded.has_errors(), "{advance}: {:?}", loaded.diagnostics);
+    }
+    let profiles = json!({"local": {"default": true, "files": [{"file": "data/users.csv", "advance": "once"}]}});
+    let loaded = from_json(&plan, &profile_plan(profiles));
+    assert!(loaded.has_errors(), "`once` was accepted");
+    let schema = bt_plan::schema();
+    assert_eq!(
+        schema["$defs"]["CsvAdvance"]["enum"],
+        json!(["iteration", "user"])
+    );
+    assert!(schema["$defs"]["Csv"]["properties"]["advance"].is_object());
+    assert!(schema["$defs"]["RecordFile"]["properties"]["advance"].is_object());
 }
 
 #[test]

@@ -479,10 +479,13 @@ impl Compiler<'_> {
                     Ok((names, rows)) => compiled.data.push(self.row_source(
                         names,
                         rows,
-                        source.order,
-                        source.seed,
-                        source.sharing,
-                        source.on_end,
+                        data::RowOptions {
+                            order: source.order,
+                            seed: source.seed,
+                            sharing: source.sharing,
+                            end: source.on_end,
+                            advance: source.advance,
+                        },
                     )),
                     Err(error) => self.errors.push(format!("{}: {error}", path.display())),
                 }
