@@ -273,6 +273,21 @@ test("resource comparisons preserve process, side, units and missing measurement
   assert.deepEqual(comparisonGraphs([savedRun([]),savedRun([])]).resourceCharts, []);
 });
 
+test("network throughput is compared per direction and side, without lines for a run that recorded no bytes", () => {
+  const a = savedRun([{...tick(1, 2, 4), sentBytes: 1024, receivedBytes: 4096}, {...tick(2, 2, 4), sentBytes: 2048, receivedBytes: 8192}]);
+  const b = savedRun([{...tick(1, 2, 4), sentBytes: 3072, receivedBytes: 1024}]);
+  const network = comparisonGraphs([a, b]).charts.find(chart => chart.key === "network");
+  assert.equal(network?.title, "Network throughput");
+  assert.deepEqual(network?.series.map(s => [s.name, s.unit, s.values, s.comparison?.side]), [
+    ["Received (Test A)", "KiB/s", [4, 8], 0], ["Received (Test B)", "KiB/s", [1], 1],
+    ["Sent (Test A)", "KiB/s", [1, 2], 0], ["Sent (Test B)", "KiB/s", [3], 1],
+  ]);
+  const unmeasured = savedRun([tick(1, 2, 4)]);
+  assert.deepEqual(comparisonGraphs([a, unmeasured]).charts.find(chart => chart.key === "network")?.series.map(s => s.name),
+    ["Received (Test A)", "Sent (Test A)"]);
+  assert.equal(comparisonGraphs([unmeasured, unmeasured]).charts.find(chart => chart.key === "network"), undefined);
+});
+
 test("browser processes bt started appear as their own CPU and memory series, labelled by measure", async () => {
   const {BROWSER_MEMORY, BROWSER_NOT_MEASURED, browserNote} = await import("../src/lib/live-chart.ts");
   const mib = 1048576;
