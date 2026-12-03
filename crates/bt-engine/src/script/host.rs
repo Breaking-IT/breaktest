@@ -256,8 +256,22 @@ pub(super) fn vu_callback(
     mut rv: v8::ReturnValue,
 ) {
     let host = host(scope);
+    let op = op(scope, &args);
+    // The run's start, the same for every user: read once per engine (`FlowVu.testStartedAt`).
+    if op == 4 {
+        let ms = host
+            .runtime
+            .test_started_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let ms = if ms == 0 {
+            super::epoch_ms(std::time::SystemTime::now())
+        } else {
+            ms as f64
+        };
+        return set_number(scope, &mut rv, ms);
+    }
     let call = call(&host);
-    match op(scope, &args) {
+    match op {
         0 => set_number(scope, &mut rv, call.user as f64),
         1 => set_number(scope, &mut rv, call.iteration as f64),
         2 => set_text(
@@ -266,13 +280,11 @@ pub(super) fn vu_callback(
             call.state.map_or("", |s| s.workload.as_str()),
         ),
         _ => {
-            let started = call
-                .state
-                .map_or(std::time::SystemTime::now(), |s| s.started_at);
-            let since = started
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            set_number(scope, &mut rv, since.as_millis() as f64);
+            let started = call.state.map_or_else(
+                || super::epoch_ms(std::time::SystemTime::now()),
+                |s| s.started_at,
+            );
+            set_number(scope, &mut rv, started);
         }
     }
 }

@@ -243,12 +243,12 @@ fn environment_and_user_numbers() {
         "const base = env(\"BASE_URL\", 'https://shop.example.test');",
     );
     has(&out, "const user = env(\"USER_NAME\", \"\");");
-    has(&out, "console.log(base, user, vu.id, vu.iteration);");
+    has(&out, "console.log(base, user, vu.slot, vu.slotIteration);");
     has(
         &out,
         "import { flow, defineProject, env } from \"breaktest\";",
     );
-    has(&report, "__VU is vu.id");
+    has(&report, "__VU is vu.slot");
 }
 
 #[test]

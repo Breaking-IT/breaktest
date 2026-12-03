@@ -518,15 +518,16 @@ fn declarations() -> Vec<Declaration> {
     out
 }
 /// The `script_api` tool. Without arguments the declared names by module; `name` (several
-/// comma-separated) those declarations, overloads included; `module` a whole file.
+/// comma-separated) those declarations, overloads included; `module` a whole file, as a string
+/// that the server sends as plain text, unescaped.
 pub fn script_api(args: &Value) -> Result<Value> {
     let module = args["module"].as_str();
     let all = declarations();
     let Some(names) = args["name"].as_str() else {
         return match module {
-            Some("breaktest") => Ok(json!({"breaktest": API})),
-            Some("breaktest/native") => Ok(json!({"breaktest/native": NATIVE})),
-            Some("breaktest/expect") => Ok(json!({"breaktest/expect": EXPECT})),
+            Some("breaktest") => Ok(json!(API)),
+            Some("breaktest/native") => Ok(json!(NATIVE)),
+            Some("breaktest/expect") => Ok(json!(EXPECT)),
             Some(other) => Err(format!(
                 "Unknown module {other}: use \"breaktest\", \"breaktest/expect\" or \"breaktest/native\""
             )),
@@ -541,7 +542,7 @@ pub fn script_api(args: &Value) -> Result<Value> {
                 }
                 Ok(json!({
                     "names": index,
-                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 40 KB), \"breaktest/expect\" (Playwright's expect, about 10 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
+                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 45 KB), \"breaktest/expect\" (Playwright's expect, about 10 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
                 }))
             }
         };

@@ -68,7 +68,7 @@ export const convertedFlow = flow({
     },
   },
 }, async (vu) => {
-  const user = CONFIG.users[vu.iteration % CONFIG.users.length];
+  const user = CONFIG.users[vu.slotIteration % CONFIG.users.length];
   const base = env("BASE_URL", "") || CONFIG.base;
   const context = await vu.browserContext();
   await context.setHTTPCredentials({ username: user.username, password: user.password });

@@ -803,8 +803,8 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
                 && d["text"].as_str().unwrap().contains("export type Extract")),
         "{found:?}"
     );
-    let file: Value = serde_json::from_str(text(7)).unwrap();
-    assert_eq!(file["breaktest"], typescript::API);
+    // A whole file comes as plain text, not JSON-escaped.
+    assert_eq!(text(7), typescript::API);
 }
 #[test]
 fn the_guide_and_declarations_come_in_parts() {

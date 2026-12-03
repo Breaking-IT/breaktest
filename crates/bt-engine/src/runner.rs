@@ -548,6 +548,8 @@ pub fn run_controlled(
             test: test_limit.clone(),
         })
         .collect();
+    let slots: Arc<[worker::SlotNumbers]> =
+        test.workloads.iter().map(|_| Default::default()).collect();
     let gates: Option<Arc<[Gate]>> = (test.sequence && !options.validate).then(|| {
         tasks_of
             .iter()
@@ -634,6 +636,9 @@ pub fn run_controlled(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
+    if let Some(runtime) = &script_runtime {
+        runtime.test_started_ms.store(start_ms, Ordering::Relaxed);
+    }
     if options.events && !options.validate && options.run_details {
         println!(
             "{}",
@@ -811,6 +816,7 @@ pub fn run_controlled(
             users: next_user.clone(),
             gates: None,
             limits: limits.clone(),
+            slots: slots.clone(),
             failure: Default::default(),
             browsers: Default::default(),
         };
@@ -860,6 +866,7 @@ pub fn run_controlled(
                 limits.clone(),
             );
             let validation_test = validation_test.clone();
+            let slots = slots.clone();
             let script_runtime = script_runtime.clone();
             let browser = browser.clone();
             let pause = options.pause.clone().filter(|_| options.validate);
@@ -925,6 +932,7 @@ pub fn run_controlled(
                     users: next_user,
                     gates,
                     limits,
+                    slots,
                     failure: Default::default(),
                     browsers: Default::default(),
                 });

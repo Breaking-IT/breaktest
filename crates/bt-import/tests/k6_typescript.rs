@@ -214,3 +214,13 @@ fn custom_metrics_record_samples_of_the_user() {
             .any(|e| e.contains("Summary from k6/metrics"))
     );
 }
+#[test]
+fn vu_and_iteration_numbers_are_the_slot_s() {
+    let source = "import http from 'k6/http'; export default function(){http.get(`http://localhost/user/${__VU}/${__ITER}`);}";
+    let converted = k6::convert(source).unwrap();
+    assert!(
+        converted.source.contains("${vu.slot}/${vu.slotIteration}"),
+        "{}",
+        converted.source
+    );
+}

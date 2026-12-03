@@ -2182,18 +2182,29 @@ impl<'s, 'a> Cx<'s, 'a> {
                         );
                         continue;
                     }
-                    let to = if id.name == "__VU" {
-                        "vu.id"
+                    // A slot keeps its number and counts its iterations across the new user
+                    // bt makes each iteration, as a k6 VU does across its fresh contexts.
+                    let (to, how) = if id.name == "__VU" {
+                        (
+                            "vu.slot",
+                            "the user's slot in its workload, from 1, the same in every iteration",
+                        )
                     } else {
-                        "vu.iteration"
+                        (
+                            "vu.slotIteration",
+                            "the slot's iteration, from 0, counted across the new user of each iteration",
+                        )
                     };
                     self.edit(id.span.start as usize, id.span.end as usize, to);
                     self.vu_sites.push(node.id());
                     self.note_once(
                         id.name.as_str(),
                         id.span,
-                        Level::Warning,
-                        &format!("{} is {to}; with a new user each iteration (bt's default, like k6's fresh browser context per iteration) bt's user and iteration numbers count differently from k6's VU and iteration (changed)", id.name),
+                        Level::Info,
+                        &format!(
+                            "{} is {to}: {how}; slots are numbered per workload (k6 numbers VUs across the test)",
+                            id.name
+                        ),
                     );
                 }
                 _ => {}

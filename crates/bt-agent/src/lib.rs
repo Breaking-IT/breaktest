@@ -1026,7 +1026,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "script_api",
-            "The `breaktest` TypeScript API declarations (index.d.ts, expect.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file (\"breaktest\" about 40 KB, \"breaktest/expect\" Playwright's expect about 10 KB, \"breaktest/native\" about 32 KB).",
+            "The `breaktest` TypeScript API declarations (index.d.ts, expect.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file as plain text (\"breaktest\" about 45 KB, \"breaktest/expect\" Playwright's expect about 10 KB, \"breaktest/native\" about 32 KB).",
             json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/expect","breaktest/native"]}}),
             &[],
         ),
@@ -1177,8 +1177,13 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                                         Ok(v) => (v, false),
                                         Err(e) => (json!({"error":e}), true),
                                     };
+                                    // A string answer (a whole declaration file) goes as it is, not JSON-escaped.
+                                    let text = match result {
+                                        Value::String(text) => text,
+                                        result => result.to_string(),
+                                    };
                                     Ok(
-                                        json!({"content":[{"type":"text","text":result.to_string()}],"isError":is_error}),
+                                        json!({"content":[{"type":"text","text":text}],"isError":is_error}),
                                     )
                                 }
                             } else {
