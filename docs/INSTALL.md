@@ -9,9 +9,9 @@ Chromium itself is not inside the installer. It is downloaded when browser suppo
 during installation on macOS and Windows, afterwards on Linux.
 
 The installers are **unsigned** for now. macOS and Windows warn about that; the steps below
-say how to proceed. They are built by the release workflow
-([`.github/workflows/release.yml`](../.github/workflows/release.yml)) and downloaded from its
-run's artefacts; nothing is published elsewhere yet.
+say how to proceed. Download them from https://breaktest.io/download.
+
+Only the command line, without Studio (servers, CI): see [bt alone](#bt-alone).
 
 | System | Installer | Tested |
 | --- | --- | --- |
@@ -24,6 +24,43 @@ run's artefacts; nothing is published elsewhere yet.
 Linux packages need glibc 2.34 or later and WebKitGTK 4.1; musl distributions (Alpine) are not
 supported. Debian 12 is claimed from its library versions, not tested. RHEL 9 and its rebuilds
 are not claimed.
+
+## bt alone
+
+For Linux and macOS, `bt` also comes on its own, without Studio and without administrator
+rights:
+
+```sh
+curl -fsSL https://breaktest.io/install.sh | sh
+curl -fsSL https://breaktest.io/install.sh | sh -s -- --version <version>   # a given version
+```
+
+The script downloads the archive for the system, checks its SHA-256 against the release's
+`SHA256SUMS.txt`, unpacks it into `~/.breaktest/versions/<version>/`, points
+`~/.breaktest/current` at it and links `~/.local/bin/bt` to it. It says when `~/.local/bin` is
+not on the `PATH` and what to add to the shell's profile. Running it again installs the latest
+version (or reinstalls the same); older versions stay in `~/.breaktest/versions/` until removed
+with `rm -rf`. `BT_INSTALL_DIR` and `BT_BIN_DIR` choose other folders, `BT_VERSION` a version.
+
+The archives, also for unpacking by hand (anywhere; `bt` finds its `runtime/` beside itself,
+also through a link):
+
+| System | Archive |
+| --- | --- |
+| Linux x86_64, glibc 2.34+ | `bt-<version>-linux-x86_64.tar.gz` |
+| Linux arm64, glibc 2.34+ | `bt-<version>-linux-arm64.tar.gz` |
+| macOS 13.5+, Apple silicon | `bt-<version>-macos-arm64.tar.gz` |
+| macOS 13.5+, Intel | `bt-<version>-macos-x86_64.tar.gz` |
+
+Each holds one folder, `bt-<version>-<os>-<arch>/`, with `bt`, `runtime/` (Node.js and
+`playwright-core`, as in the installers), `licenses/` and `LICENSE.txt`. Alpine and other musl
+distributions are not supported. A macOS archive downloaded with a browser is quarantined:
+remove that with `xattr -dr com.apple.quarantine bt-<version>-macos-<arch>` (the install script
+downloads with `curl`, which sets no quarantine). On Windows, use the setup.
+
+Browser flows then need a browser: `bt browser install` (into `~/.bt/browser`; add
+`--headless-only` for the headless shell alone). To remove everything:
+`rm -rf ~/.breaktest ~/.local/bin/bt ~/.bt/browser`.
 
 ## Browser support: the choices
 
@@ -273,7 +310,7 @@ and data (macOS `~/Library/Application Support/io.breaktest.studio` and
   newer bt pins a newer Playwright and downloads its browser when browser support is installed
   again.
 - **Package repositories** (apt, dnf, the AUR, winget, Homebrew): not set up; the files come
-  from the release workflow's artefacts.
+  from https://breaktest.io/download.
 - **Windows on Arm and 32-bit Windows**: not built.
 
 How the installers are built: [`tools/installer/README.md`](../tools/installer/README.md).
