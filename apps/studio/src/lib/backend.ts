@@ -1,3 +1,4 @@
+import { confirmInApp, type ConfirmRequest } from "./confirm.ts";
 import { withTypeScript } from "./typescript-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
@@ -359,8 +360,9 @@ export interface Backend {
   /** Renames the file or folder `from` (relative to `root`) to `name` in its folder and answers
    * the new path relative to `root`. A taken name, and `manifest` or a folder holding it, are refused. */
   renameEntry(root: string, from: string, name: string, manifest: string): Promise<string>;
-  /** Asks a yes/no question before something that cannot be undone. */
-  confirm(message: string): Promise<boolean>;
+  /** Asks a yes/no question before something that cannot be undone, in Studio's own dialog
+   *  (ConfirmDialog, rendered by the window's root). */
+  confirm(question: string | ConfirmRequest): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
   /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
    *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one.
@@ -513,7 +515,7 @@ async function tauriBackend(): Promise<Transport> {
       }
       return to;
     },
-    confirm: (message) => dialog.ask(message, { kind: "warning" }),
+    confirm: confirmInApp,
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
@@ -812,7 +814,7 @@ function previewBackend(): Transport {
     },
     createFile: async (root, folder, name) => createIn(files, root, folder, name),
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
-    confirm: async (message) => window.confirm(message),
+    confirm: confirmInApp,
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);

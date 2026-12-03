@@ -101,7 +101,8 @@ pub(super) struct Worker {
     /// A validation's pause switch.
     pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
-    pub(super) tls: Arc<Tls>,
+    /// The TLS configuration of each flow's users, by flow id.
+    pub(super) tls: Arc<std::collections::HashMap<String, Arc<Tls>>>,
     pub(super) dns: Dns,
     pub(super) recorder: Rc<RefCell<Recorder>>,
     pub(super) stop: Arc<AtomicBool>,
@@ -171,7 +172,7 @@ impl Worker {
             .get_key_value(flow)
             .expect("compiled flow");
         let client = Client::new(
-            self.tls.clone(),
+            self.tls[flow_id].clone(),
             self.dns.clone(),
             flow.route.clone(),
             flow.cookies,

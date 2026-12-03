@@ -82,6 +82,17 @@ test('renaming a profile updates test and flow references without changing reque
   assert.match(edits[1].after!, /json:\{profile:"local"/);
 });
 
+test('renaming a profile updates the profile named by a test flow entry', async () => {
+  const {renameProfile} = await import('../src/lib/project-entities.ts');
+  const [edit] = renameProfile({
+    '': 'export default defineProject({profiles:{web:{},sip:{}},tests:{call:{profile:"web",flows:[{flow:caller,profile:"sip"},{flow:callee,profile:"web",vus:2}]}}});',
+  }, 'sip', 'voip');
+  assert.match(edit.after!, /profiles:\{web:\{\},voip:\{\}\}/);
+  assert.match(edit.after!, /\{flow:caller,profile:"voip"\}/);
+  assert.match(edit.after!, /tests:\{call:\{profile:"web",/);
+  assert.match(edit.after!, /\{flow:callee,profile:"web",vus:2\}/);
+});
+
 test("test renames and copies preserve expressions, flow copies keep helpers and get independent requests", () => {
   const config = 'export default defineProject({tests:{smoke:{duration:time, flows:[{flow:main}]}}});';
   const original = typescriptOutline(config).outline.find(n => n.kind === "test")!;

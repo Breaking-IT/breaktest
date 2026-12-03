@@ -87,7 +87,7 @@
           "minimum": 1
         },
         "profile": {
-          "description": "Profile every flow of this test runs with. Defaults to the default profile.",
+          "description": "Profile the flows of this test run with, unless a flow entry names its own. Defaults\nto the default profile.",
           "type": [
             "string",
             "null"
@@ -256,6 +256,13 @@
         },
         "name": {
           "description": "Name in the results. Defaults to the flow's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Profile this flow entry runs with, instead of the test's. Defaults to the test's\nprofile. `--profile` still wins: then every flow runs with that one.",
           "type": [
             "string",
             "null"

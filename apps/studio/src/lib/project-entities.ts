@@ -472,7 +472,15 @@ export function renameProfile(sources: Sources, from: string, to: string): Patch
         if (n.expression.text === "defineProject" && n.arguments[0] && ts.isObjectLiteralExpression(n.arguments[0])) {
           const tests = n.arguments[0].properties.find(p => key(p) === "tests");
           if (tests && ts.isPropertyAssignment(tests) && ts.isObjectLiteralExpression(tests.initializer))
-            for (const p of tests.initializer.properties) if (ts.isPropertyAssignment(p)) refs(p.initializer);
+            for (const p of tests.initializer.properties) {
+              if (!ts.isPropertyAssignment(p)) continue;
+              refs(p.initializer);
+              // Each entry of a test's `flows` array can name its own profile.
+              if (!ts.isObjectLiteralExpression(p.initializer)) continue;
+              const flows = p.initializer.properties.find(f => key(f) === "flows");
+              if (flows && ts.isPropertyAssignment(flows) && ts.isArrayLiteralExpression(flows.initializer))
+                for (const entry of flows.initializer.elements) refs(entry);
+            }
         }
       }
       ts.forEachChild(n, visit);

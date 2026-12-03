@@ -7,10 +7,11 @@
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
-  import { addEntry, addStage, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
+  import { addEntry, addStage, entryProfileOptions, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, showsEntryProfile, stagesOf, testProfileOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
+  import { confirmInApp } from './confirm';
 
-  let { onRenameTest, outline = [], data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { onRenameTest?: (from: string,to: string)=>void; outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
+  let { onRenameTest, outline = [], data, path, onEdit, flows, profiles, focus = null }: { onRenameTest?: (from: string,to: string)=>void; outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
   const test: any = $derived(getIn(data, path) ?? {});
@@ -26,6 +27,7 @@
   const closed = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'closed'));
   const open = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'open'));
   const defaultProfile = $derived(profiles.find(p => p.isDefault)?.id ?? (profiles.length === 1 ? profiles[0].id : null));
+  const testProfile = $derived(testProfileOf(test, defaultProfile));
   let collapsed = $state<Record<number, boolean>>({});
   let error = $state('');
   let entryErrors = $state<Record<number, string>>({});
@@ -44,8 +46,7 @@
   // Switching the model takes the other model's settings out: ask first when any were set.
   async function switchModel(i: number, model: 'closed' | 'open') {
     const lost = modelSwitchLoses(entries[i], model);
-    const names: Record<string, string> = { loops: 'loops', duration: 'user duration', pacing: 'pacing', stages: 'stages', arrivals: 'arrivals' };
-    if (lost.length && !(await confirm(`Switch to the ${model} model? This removes the ${lost.map(k => names[k] ?? k).join(', ').replace(/, ([^,]*)$/, ' and $1')} of this flow entry.`))) return;
+    if (lost.length && !(await confirmInApp(modelSwitchQuestion(model, lost)))) return;
     act(() => setModel(data, entryPath(i), model), i);
   }
   function setMaxUsers(value: string, index?: number) {
@@ -99,7 +100,7 @@
         ...profiles.map(p => ({ value: p.id, label: p.id })),
         ...(test.profile && !profiles.some(p => p.id === test.profile) ? [{ value: String(test.profile), label: `${test.profile} (missing)` }] : []),
       ]} />
-      <small class="dim">Every flow of this test runs with it.</small>
+      <small class="dim">Flows run with it unless their entry picks another.</small>
     </label>
     <label><span>Flow entries start</span>
       <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(data, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
@@ -169,41 +170,45 @@
       </table>
       <button class="ghost add" onclick={() => act(() => addStage(data, at), i)}>+ Add stage</button>
 
-      {#if model === 'closed'}
-        <div class="grid">
+      <div class="settings">
+        {#if showsEntryProfile(entries, entry)}
+          <label><span>Profile</span>
+            <Dropdown unset={entry.profile == null} value={show(entry.profile)} onchange={v => act(() => setValue(data, [...at, 'profile'], v), i)} options={entryProfileOptions(entry, testProfile, profiles.map(p => p.id))}
+              title="The profile this flow runs with in this test; the test's profile when not set" />
+          </label>
+        {/if}
+        {#if model === 'closed'}
           <label><span>Each user</span>
             <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
           </label>
           {#if limit === 'loops' || limit === 'both'}
-            <label><span>Loops</span><input class="short" inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
+            <label><span>Loops</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
           {/if}
           {#if limit === 'duration' || limit === 'both'}
-            <label><span>User duration</span><input class="short" value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
+            <label><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
           {/if}
           <label><span>Pacing</span>
             <Dropdown unset={pacing.mode === 'none'} value={pacing.mode} onchange={v => act(() => setPacing(data, at, v as PacingMode), i)} options={[{ value: 'none', label: 'None (default)' }, { value: 'fixed', label: 'Fixed' }, { value: 'random', label: 'Random' }, { value: 'gaussian', label: 'Gaussian' }]} />
           </label>
           {#if pacing.mode !== 'none'}
-            <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input class="short" value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(data, at, pacing.mode, e.currentTarget.value), i)} /></label>
-            {#if pacing.mode !== 'fixed'}<label><span>Maximum</span><input class="short" value={pacing.max} placeholder="20s" onchange={e => act(() => setPacing(data, at, pacing.mode, undefined, e.currentTarget.value), i)} /></label>{/if}
+            <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(data, at, pacing.mode, e.currentTarget.value), i)} /></label>
+            {#if pacing.mode !== 'fixed'}<label><span>Maximum</span><input value={pacing.max} placeholder="20s" onchange={e => act(() => setPacing(data, at, pacing.mode, undefined, e.currentTarget.value), i)} /></label>{/if}
           {/if}
-        </div>
-      {:else}
-        <div class="grid">
+        {:else}
           <label><span>Arrivals</span>
             <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(data, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
           </label>
-        </div>
-      {/if}
-      <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setMaxUsers(e.currentTarget.value, i)} /></label>
+        {/if}
+        <label><span>Max users</span><input inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setMaxUsers(e.currentTarget.value, i)} /></label>
+        {#if model === 'closed'}
+          <label><span>New user each iteration</span>
+            <Dropdown value={show(entry.newUserEachIteration)} unset={entry.newUserEachIteration == null}
+              options={[{value: '', label: 'Use flow setting'}, {value: 'true', label: 'Yes'}, {value: 'false', label: 'No'}]}
+              onchange={v => act(() => setValue(data, [...at,'newUserEachIteration'], v === '' ? undefined : v === 'true'), i)} />
+          </label>
+        {/if}
+      </div>
       {#if entryErrors[i]}<p class="error" role="alert">{entryErrors[i]}</p>{/if}
-      {#if model === 'closed'}
-        <label><span>New user each iteration</span>
-          <Dropdown value={show(entry.newUserEachIteration)} unset={entry.newUserEachIteration == null}
-            options={[{value: '', label: 'Use flow setting'}, {value: 'true', label: 'Yes'}, {value: 'false', label: 'No'}]}
-            onchange={v => act(() => setValue(data, [...at,'newUserEachIteration'], v === '' ? undefined : v === 'true'), i)} />
-        </label>
-      {/if}
       {/if}
     </section>
   {/each}
@@ -221,9 +226,11 @@
 </div>
 
 <style>
-  .test-editor { container-type: inline-size; }
+  /* Every setting is one row: the key in the first column, the control in the second, so keys
+     and controls line up down the screen whatever its width. */
+  .test-editor { container-type: inline-size; --key: minmax(96px, 170px); }
   .fields { display: grid; gap: 2px; margin-bottom: 12px; }
-  label { display: grid; grid-template-columns: minmax(110px, 170px) minmax(0, 260px) minmax(0, 1fr); align-items: center; gap: 4px 12px; margin: 4px 0; font-size: 12px; }
+  label { display: grid; grid-template-columns: var(--key) minmax(0, 260px) minmax(0, 1fr); align-items: center; gap: 4px 12px; margin: 4px 0; font-size: 12px; }
   label small { font-size: 11px; }
   label i { color: var(--warn); font-style: normal; margin-left: 3px; }
   input.short { max-width: 160px; }
@@ -251,7 +258,10 @@
   .stages td:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
   .stages td button { width: 100%; padding: 2px; justify-content: center; }
   .add { color: var(--accent); font-size: 12px; padding-left: 0; margin: 4px 0 6px; }
-  .grid label { grid-template-columns: minmax(110px, 170px) minmax(0, 260px); }
+  .settings { margin-top: 6px; }
+  .settings label { grid-template-columns: var(--key) minmax(0, 260px); margin: 0; padding: 3px 0; }
+  .settings label > span { color: var(--dim); }
+  .settings label > input, .settings label > :global(.dropdown) { width: 100%; box-sizing: border-box; }
   details { margin-top: 8px; font-size: 12px; }
   summary { cursor: pointer; color: var(--dim); }
   .add-flow { max-width: 260px; margin-bottom: 8px; }
@@ -259,5 +269,10 @@
   .hooks { border-top: 1px solid var(--line); padding-top: 8px; }
   .error { color: var(--bad); font-size: 12px; margin: 4px 0; }
   .dim { color: var(--dim); }
-  @container (max-width: 560px) { label, .grid label { grid-template-columns: minmax(0, 1fr); } }
+  @container (max-width: 560px) {
+    .test-editor { --key: minmax(90px, 38%); }
+    label, .settings label { grid-template-columns: var(--key) minmax(0, 1fr); }
+    label small { grid-column: 2; }
+  }
+  @container (max-width: 400px) { .model .dim { display: none; } }
 </style>

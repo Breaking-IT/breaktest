@@ -132,11 +132,34 @@ struct ManagedBrowsers {
     died: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Whether the run checks server certificates: only when `--verify-tls` or the run profile's
-/// `http.verifyCertificates` asks. Load tests accept any certificate by default, as JMeter
-/// and NeoLoad do, so test environments with self-signed or private-CA certificates work.
-fn verifies_certificates(program: &Program, options: &Options) -> bool {
-    options.verify_tls || program.verify_certificates
+/// The certificate chain and key of a profile's `http.clientCertificate`, read from their PEM
+/// files.
+fn client_certificate(
+    cert: &std::path::Path,
+    key: &std::path::Path,
+) -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    String,
+> {
+    use rustls::pki_types::pem::PemObject;
+    let pem = |path: &std::path::Path| {
+        bt_plan::archive::read(path).map_err(rustls::pki_types::pem::Error::Io)
+    };
+    let chain: Vec<_> = pem(cert)
+        .and_then(|bytes| {
+            rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e| format!("cannot read the client certificate {}: {e}", cert.display()))?;
+    if chain.is_empty() {
+        return Err(format!("{} holds no certificate", cert.display()));
+    }
+    let key = pem(key)
+        .and_then(|bytes| rustls::pki_types::PrivateKeyDer::from_pem_slice(&bytes))
+        .map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
+    Ok((chain, key))
 }
 
 /// The browser servers of a run whose flows include a browser flow, each checked to take a
@@ -149,21 +172,23 @@ fn browser_config(
     options: &Options,
     stop: &Arc<AtomicBool>,
 ) -> Result<Option<(Arc<crate::browser::Config>, Option<ManagedBrowsers>)>, EngineError> {
+    // The flow's own name: a flow entry with its own profile runs under an internal key.
     let Some(flow) = test
         .workloads
         .iter()
         .map(|w| &w.flow)
         .chain(&test.setup)
         .chain(&test.teardown)
-        .find(|id| program.flows.get(*id).is_some_and(|f| f.browser))
+        .filter_map(|id| program.flows.get(id))
+        .find(|f| f.browser)
+        .map(|f| &f.name)
     else {
         return Ok(None);
     };
-    let mut config = crate::browser::Config::new(
-        &options.browser_endpoints,
-        !verifies_certificates(program, options),
-    )
-    .map_err(EngineError::Setup)?;
+    // Contexts accept any certificate unless `--verify-tls` asks, or the profile their flow
+    // runs with checks certificates: that flow's compiled browser settings say so.
+    let mut config = crate::browser::Config::new(&options.browser_endpoints, !options.verify_tls)
+        .map_err(EngineError::Setup)?;
     config.viewport = options.viewport;
     config.network = options.network;
     config.filmstrip = options.filmstrip && options.validate;
@@ -444,6 +469,18 @@ pub fn run_controlled(
         }
     }
 
+    // A flow entry with its own profile runs a flow compiled for its test only.
+    if let Some(w) = test
+        .workloads
+        .iter()
+        .find(|w| !program.flows.contains_key(&w.flow))
+    {
+        return Err(EngineError::Plan(format!(
+            "test `{test_name}` was not compiled with the profile of its flow entry `{}`; compile it for this test",
+            w.name
+        )));
+    }
+
     let workers = if options.validate {
         1
     } else {
@@ -552,39 +589,43 @@ pub fn run_controlled(
     };
     crate::startup::phase("engine ready");
     let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let client_certificate = (|| match &program.client_certificate {
-        Some((cert, key)) => {
-            use rustls::pki_types::pem::PemObject;
-            let pem = |path: &std::path::Path| {
-                bt_plan::archive::read(path).map_err(rustls::pki_types::pem::Error::Io)
-            };
-            let chain: Vec<_> = pem(cert)
-                .and_then(|bytes| {
-                    rustls::pki_types::CertificateDer::pem_slice_iter(&bytes)
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .map_err(|e| {
-                    format!("cannot read the client certificate {}: {e}", cert.display())
-                })?;
-            if chain.is_empty() {
-                return Err(format!("{} holds no certificate", cert.display()));
-            }
-            let key = pem(key)
-                .and_then(|bytes| rustls::pki_types::PrivateKeyDer::from_pem_slice(&bytes))
-                .map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
-            Ok(Some((chain, key)))
+    // Each flow's users connect with the TLS settings of the profile it runs with: flow
+    // entries of one test may name different profiles. Flows with the same settings share one
+    // configuration. Only the flows this test reaches are set up, so a client certificate of a
+    // profile only another test uses need not exist here.
+    let mut configs: std::collections::HashMap<&crate::program::TlsSettings, Arc<Tls>> =
+        Default::default();
+    let mut tls = std::collections::HashMap::new();
+    let reached = test
+        .workloads
+        .iter()
+        .map(|w| &w.flow)
+        .chain(&test.setup)
+        .chain(&test.teardown);
+    for (id, flow) in reached.filter_map(|id| program.flows.get_key_value(id)) {
+        if tls.contains_key(id) {
+            continue;
         }
-        None => Ok(None),
-    })()
-    .map_err(EngineError::Setup)?;
-    let tls = Arc::new(
-        Tls::new(
-            versions,
-            !verifies_certificates(&program, options),
-            client_certificate,
-        )
-        .map_err(EngineError::Setup)?,
-    );
+        let config = match configs.get(&flow.tls) {
+            Some(config) => config.clone(),
+            None => {
+                let client = flow
+                    .tls
+                    .client_certificate
+                    .as_ref()
+                    .map(|(cert, key)| client_certificate(cert, key))
+                    .transpose()
+                    .map_err(EngineError::Setup)?;
+                let verify = options.verify_tls || flow.tls.verify_certificates;
+                let config =
+                    Arc::new(Tls::new(versions, !verify, client).map_err(EngineError::Setup)?);
+                configs.insert(&flow.tls, config.clone());
+                config
+            }
+        };
+        tls.insert(id.clone(), config);
+    }
+    let tls = Arc::new(tls);
     let script_stop = Arc::new(AtomicBool::new(false));
 
     let mut started = Instant::now();

@@ -103,6 +103,14 @@ test("test and flow user caps round-trip independently through the test editor",
   assert.equal(saved.flows[1].maxUsers, 4);
 });
 
+test("a flow entry's own profile is written next to its flow and read back", () => {
+  const picked = edit(source, "test", "smoke", t => { t.flows[1].profile = "staging"; });
+  assert.equal(data(picked, "test", "smoke").item.flows[1].profile, "staging");
+  assert.equal(data(picked, "test", "smoke").item.flows[0].profile, undefined);
+  const back = edit(picked, "test", "smoke", t => { delete t.flows[1].profile; });
+  assert.equal(back, source);
+});
+
 test("a test form edit changes only what changed; a flow stays an identifier", () => {
   assert.equal(edit(source, "test", "smoke", (t) => { t.duration = "5m"; }), source.replace('duration: "1m"', 'duration: "5m"'));
   assert.equal(edit(source, "test", "smoke", (t) => { t.flows[1].stages[0].users = 20; }), source.replace("users: 10", "users: 20"));

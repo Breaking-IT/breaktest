@@ -24,24 +24,27 @@ test('a conflict is asked about once per text on disk',()=>{
   assert.deepEqual(newConflicts({'/p/b.ts':'v1'},asked),[]);
   // The agent changed it again: ask again.
   assert.deepEqual(newConflicts({'/p/b.ts':'v2'},asked),['/p/b.ts']);
-  assert.match(conflictQuestion('flows/b.ts'),/flows\/b\.ts was changed on disk.*unsaved edits/s);
-  assert.match(conflictQuestion('flows/b.ts'),/Undo/);
+  const question=conflictQuestion('flows/b.ts');
+  assert.equal(question.title,'Load the version of flows/b.ts on disk?');
+  assert.match(question.message!,/flows\/b\.ts was changed on disk.*unsaved edits/s);
+  assert.match(question.message!,/Undo/);
+  assert.deepEqual([question.confirm,question.cancel],['Load from disk','Keep my edits']);
 });
 
 test('a save over a file the agent changed asks, and only replaces it on yes',async()=>{
   let disk='agent', base='mine before';
-  const questions:string[]=[];
+  const questions:unknown[]=[];
   const io=(answer:boolean)=>({
     save:async(_:string,text:string)=>{if(disk!==base)throw new Error('/p/a.ts: file changed on disk; reload before saving');disk=base=text;},
     read:async()=>{base=disk;return disk;},
-    confirm:async(q:string)=>{questions.push(q);return answer;},
+    confirm:async(q:unknown)=>{questions.push(q);return answer;},
   });
   assert.equal(await saveChecked('/p/a.ts','flows/a.ts','mine',io(false)),false);
   assert.equal(disk,'agent');
   assert.equal(await saveChecked('/p/a.ts','flows/a.ts','mine',io(true)),true);
   assert.equal(disk,'mine');
   assert.equal(questions.length,2);
-  assert.equal(questions[0],staleSaveQuestion('flows/a.ts'));
+  assert.deepEqual(questions[0],staleSaveQuestion('flows/a.ts'));
   // A save that is not stale asks nothing; other errors are not swallowed.
   assert.equal(await saveChecked('/p/a.ts','flows/a.ts','again',io(false)),true);
   assert.equal(questions.length,2);

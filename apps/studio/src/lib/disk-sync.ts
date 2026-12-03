@@ -3,6 +3,8 @@
 // the files it holds in the editor again. A buffer without changes of its own takes the new
 // text; a buffer with unsaved changes is never replaced without asking.
 
+import type { ConfirmRequest } from "./confirm.ts";
+
 /** A file's text in the editor and the text it had on disk when last read or saved. */
 export type Buffer = { text: string; saved: string };
 
@@ -35,19 +37,27 @@ export function newConflicts(conflicts: Record<string, string>, asked: Map<strin
   return Object.keys(conflicts).filter((file) => asked.get(file) !== conflicts[file]).sort();
 }
 
-export const conflictQuestion = (name: string) =>
-  `${name} was changed on disk (by the chat agent) while you have unsaved edits in it.\n\nLoad the version on disk? Your edits are replaced in the editor; Undo there brings them back.\n\nCancel keeps your edits; saving will then ask before replacing the version on disk.`;
+export const conflictQuestion = (name: string): ConfirmRequest => ({
+  title: `Load the version of ${name} on disk?`,
+  message: `${name} was changed on disk (by the chat agent) while you have unsaved edits in it. Loading replaces your edits in the editor; Undo there brings them back.\n\nKeeping your edits leaves the file on disk as it is; saving will then ask before replacing it.`,
+  confirm: "Load from disk",
+  cancel: "Keep my edits",
+});
 
 /** Whether a save was refused because the file changed on disk since the editor read it. */
 export const isStaleSave = (error: unknown) => /changed on disk/i.test(String(error));
 
-export const staleSaveQuestion = (name: string) =>
-  `${name} changed on disk since Studio read it (the chat agent may have edited it).\n\nReplace the file on disk with the text in the editor? Cancel keeps both: the file on disk as it is and your text unsaved in the editor.`;
+export const staleSaveQuestion = (name: string): ConfirmRequest => ({
+  title: `Replace ${name} on disk with your text?`,
+  message: `${name} changed on disk since Studio read it (the chat agent may have edited it). Cancel keeps both: the file on disk as it is and your text unsaved in the editor.`,
+  confirm: "Replace file on disk",
+  danger: true,
+});
 
 /** Saves `text` as `file`. A save refused because the file changed on disk asks first; on yes
  * the text on disk is read (so the save is over that text) and the save made again. Returns
  * whether the file was saved; other errors are thrown. */
-export async function saveChecked(file: string, name: string, text: string, io: { save: (file: string, text: string) => Promise<void>; read: (file: string) => Promise<string>; confirm: (question: string) => Promise<boolean> }): Promise<boolean> {
+export async function saveChecked(file: string, name: string, text: string, io: { save: (file: string, text: string) => Promise<void>; read: (file: string) => Promise<string>; confirm: (question: ConfirmRequest) => Promise<boolean> }): Promise<boolean> {
   try {
     await io.save(file, text);
     return true;

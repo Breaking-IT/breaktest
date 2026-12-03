@@ -31,7 +31,7 @@ declare module "breaktest/native" {
         "duration": Duration;
         /** Maximum concurrent users across all flow entries during the load run. */
         "maxUsers"?: number | null;
-        /** Profile every flow of this test runs with. Defaults to the default profile. */
+        /** Profile the flows of this test run with, unless a flow entry names its own. Defaults to the default profile. */
         "profile"?: string | null;
         /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
         "metricsPrecision"?: MetricsPrecision;
@@ -68,6 +68,8 @@ declare module "breaktest/native" {
         "flow": string;
         /** Name in the results. Defaults to the flow's name. */
         "name"?: string | null;
+        /** Profile this flow entry runs with, instead of the test's. Defaults to the test's profile. `--profile` still wins: then every flow runs with that one. */
+        "profile"?: string | null;
         /** `closed` (default) or `open`. */
         "model"?: (WorkloadModel) | (null);
         /** The load over time. Closed: `{ users: 50, ramp: "1m", hold: "5m" }`. Open: `{ rate: 1, rampTo: 5, ramp: "2m" }`. A stage starts when the one before it finished its ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends on 0 users or a rate of 0: then the entry is done. Closed model default: one user. */
