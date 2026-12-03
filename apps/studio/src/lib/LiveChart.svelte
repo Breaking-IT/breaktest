@@ -5,7 +5,7 @@
   import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { formatChartMetric, niceStep, throughputInBits, type Series, type Unit } from "./live-chart";
+  import { formatChartMetric, inThroughputUnit, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   let {chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
     cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; note?:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
@@ -19,12 +19,13 @@
   const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
   let bitsPerSecond = $state(false);
   const isThroughput = $derived(rawSeries.some(s => s.unit === "KiB/s"));
-  const showBits = $derived(isThroughput && bitsPerSecond);
-  const legendSeries = $derived(showBits ? rawLegendSeries?.map(throughputInBits) : rawLegendSeries);
+  // Throughput in bytes or bits, in Ki, Mi or Gi by its peak, the same for chart and legend.
+  const throughput = $derived(isThroughput ? throughputUnit(throughputPeak([...rawSeries, ...(rawLegendSeries ?? [])]), bitsPerSecond) : null);
+  const legendSeries = $derived(throughput ? rawLegendSeries?.map(s => inThroughputUnit(s, throughput)) : rawLegendSeries);
   const series = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
     const count = cpuCounts![s.comparison?.side ?? 0]!;
     return {...s, values: s.values.map(value => value === null ? null : value / count)};
-  }) : showBits ? rawSeries.map(throughputInBits) : rawSeries);
+  }) : throughput ? rawSeries.map(s => inThroughputUnit(s, throughput)) : rawSeries);
   const clip=$props.id();
   function doubleClick(event:MouseEvent){
     if((event.target as Element).closest("button,table,label,select"))return;

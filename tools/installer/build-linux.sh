@@ -2,7 +2,7 @@
 # Builds the Linux packages of BreakTest Studio and bt, in containers (Docker):
 #
 #   tools/installer/build-linux.sh [--version <v>] [--arch arm64|x86_64] [--out <dir>]
-#                                  [--no-build] [--no-pacman]
+#                                  [--cli-out <dir>] [--no-build] [--no-pacman]
 #
 #   --version    default: the workspace version in Cargo.toml. SemVer, translated per format
 #                by version.sh (0.1.0-rc.1: deb and rpm 0.1.0~rc.1, pacman 0.1.0rc.1)
@@ -10,6 +10,7 @@
 #                (on Apple silicon Docker Desktop's Rosetta makes x86_64 practical; QEMU is
 #                much slower)
 #   --out        default: target/installer/linux
+#   --cli-out    where the standalone bt archive goes; default: target/installer/cli
 #   --no-build   reuse the bt and Studio last built in this architecture's work volume
 #   --no-pacman  skip the Arch Linux package (built for x86_64 only: the official archlinux
 #                image is x86_64 only)
@@ -19,6 +20,8 @@
 #   breaktest_<version>_<amd64|arm64>.deb         Debian 12+, Ubuntu 22.04+
 #   breaktest-<version>-1.<x86_64|aarch64>.rpm    Fedora 36+ and other glibc 2.35+ rpm systems
 #   breaktest-<version>-1-x86_64.pkg.tar.zst      Arch Linux (and Arch-based: Omarchy, ...)
+# and in <cli-out> (cli-archive.sh, from the same staged bt and runtime):
+#   bt-<version>-linux-<x86_64|arm64>.tar.gz      bt alone, no Studio, for any glibc 2.34+ system
 #
 # Containers, images and volumes are named bt-installer-*: the build image
 # bt-installer-build:<arch>, the volume bt-installer-work-<arch> (sources, Cargo's target
@@ -44,6 +47,7 @@ step() {
 VERSION=""
 ARCH=""
 OUT="$REPO/target/installer/linux"
+CLI_OUT="$REPO/target/installer/cli"
 NO_BUILD=false
 PACMAN=true
 while [ $# -gt 0 ]; do
@@ -51,6 +55,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
     --arch) ARCH="${2:?--arch needs a value}"; shift 2 ;;
     --out) OUT="${2:?--out needs a value}"; shift 2 ;;
+    --cli-out) CLI_OUT="${2:?--cli-out needs a value}"; shift 2 ;;
     --no-build) NO_BUILD=true; shift ;;
     --no-pacman) PACMAN=false; shift ;;
     -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$0" | sed '$d'; exit 0 ;;
@@ -79,8 +84,9 @@ esac
 RUST_VERSION="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$REPO/Cargo.toml")"
 [ -n "$RUST_VERSION" ] || fail "cannot read rust-version from Cargo.toml"
 CACHE="${BT_INSTALLER_CACHE:-$REPO/target/installer-cache}"
-mkdir -p "$CACHE" "$OUT"
+mkdir -p "$CACHE" "$OUT" "$CLI_OUT"
 OUT="$(cd "$OUT" && pwd)"
+CLI_OUT="$(cd "$CLI_OUT" && pwd)"
 
 IMAGE="bt-installer-build:$ARCH"
 step "Preparing the build image $IMAGE ($PLATFORM, Ubuntu 22.04, Rust $RUST_VERSION)"
@@ -90,6 +96,7 @@ docker build --quiet --platform "$PLATFORM" --build-arg "RUST_IMAGE=rust:$RUST_V
 step "Building in the container bt-installer-build-$ARCH"
 docker run --rm --name "bt-installer-build-$ARCH" --platform "$PLATFORM" \
   -v "$REPO:/repo:ro" -v "bt-installer-work-$ARCH:/work" -v "$CACHE:/cache" -v "$OUT:/out" \
+  -v "$CLI_OUT:/out-cli" \
   -e VERSION="$VERSION" -e NO_BUILD="$NO_BUILD" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$IMAGE" /repo/tools/installer/linux/build-in-container.sh
 
@@ -110,3 +117,4 @@ fi
 echo >&2
 echo "Built in $OUT (unsigned):" >&2
 ls -l "$OUT" | grep -E '\.(deb|rpm|pkg\.tar\.zst)$' >&2 || true
+ls -l "$CLI_OUT" | grep -E "bt-$(version_file "$VERSION")-linux-.*\\.tar\\.gz$" >&2 || true

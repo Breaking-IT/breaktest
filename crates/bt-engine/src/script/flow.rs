@@ -15,10 +15,10 @@ pub(super) use browser::{
     browser_adopt_callback, browser_capture_callback, browser_closed_callback,
     browser_connect_callback, browser_console_callback, browser_deadline_callback,
     browser_drain_callback, browser_frame_callback, browser_mark_callback,
-    browser_metrics_callback, browser_now_callback, browser_options_callback,
-    browser_read_file_callback, browser_samples_callback, browser_send_callback,
-    browser_shots_callback, browser_socket_callback, browser_tx_end_callback,
-    browser_tx_mark_callback, browser_wait_callback,
+    browser_metrics_callback, browser_network_callback, browser_now_callback,
+    browser_options_callback, browser_read_file_callback, browser_samples_callback,
+    browser_send_callback, browser_shots_callback, browser_socket_callback,
+    browser_tx_end_callback, browser_tx_mark_callback, browser_wait_callback,
 };
 pub(super) use control::{
     background_callback, background_control_callback, custom_metric_callback, drain_callback,

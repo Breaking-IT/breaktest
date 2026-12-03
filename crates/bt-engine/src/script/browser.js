@@ -51,6 +51,10 @@
             // come; `resetting`: what the page does is no one's.
             tainted: undefined, crashed: false, origins: new Set(), captures: new Set(),
             own: new Map(), cdps: new WeakMap(), handover: false, resetting: false,
+            // Throttling: what `vu.browserNetwork()` set (undefined: the setting's), the pages
+            // bt gave conditions or an identity through their DevTools session, and the
+            // contexts whose pages get them.
+            network: undefined, targets: new Map(), contexts: new Set(),
         });
         return s;
     };
@@ -75,6 +79,8 @@
             if (ps.film) { ps.film.pending = undefined; ps.film.image = ""; }
         }
         s.filmed = 0;
+        // A new user starts from the setting's throttling; the reset gives the page it.
+        s.network = undefined;
     };
     const background = what => new TypeError(`${what} is not available in vu.background: drive the browser from the flow, a vu.parallel branch, setup or teardown`);
     // Playwright's text as results and diagnostics carry it: without ANSI colour codes.
@@ -361,8 +367,11 @@
         else if (!r.response && r.responseExtra) sample.bodyError = "the browser refused this response (see the error) and keeps no body of it";
         // An event stream's body is still arriving: a validation shows its events instead.
         else if (r.stream) sample.bodyError = "an event stream: its body is its server-sent events, shown as they arrived";
+        // Chromium reads a CORS preflight's headers only and keeps no body of it to ask for.
+        const preflight = r.type === "preflight" || (r.initiator && r.initiator.type === "preflight");
+        if (preflight && !sample.bodyError) sample.bodyError = "a CORS preflight: the browser reads only its headers and keeps no body";
         const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
-            || r.type === "websocket" || r.stream;
+            || r.type === "websocket" || r.stream || preflight;
         if (bodyless) { s.out.push(sample); return; }
         // Asked for after the request finished, on the pump: the flow does not wait for it,
         // but the transaction's end and the flow's end do, up to BODY_TIMEOUT.
@@ -389,6 +398,7 @@
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
+            if (started.document && ps.film) filmNavigates(s, ps, params.wallTime > 0 ? params.wallTime * 1000 : Date.now());
             if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
             // A validation follows the frames of a WebSocket it records.
             if (ps.sockets && started.type === "websocket" && started.ignored === undefined && !s.resetting) {
@@ -560,19 +570,22 @@
             const filter = flags & FILTER ? filterOf(s) : undefined;
             // A browser known to have no headless identity needs nothing of it.
             if (identity && identities.get(identityKey(s)) === null) identity = false;
-            if (!identity && !(flags & (CAPTURE | FILTER))) return;
+            const throttled = networkOf(s) !== null;
+            if (!identity && !throttled && !(flags & (CAPTURE | FILTER))) return;
             const cdp = await own(() => page.context().newCDPSession(page));
             // A reset clears the context through it.
             s.cdps.set(page, cdp);
+            const t = targetOf(s, page, cdp);
             // Side by side with what capture sends, before the page is used.
-            const identified = identity ? identityOf(s, cdp).then(found => found && identify(cdp, found))
+            const identified = t.identified = identity ? identityOf(s, cdp).then(found => found && identify(t, found))
                 .catch(e => log.warn("browser: a page keeps the browser's headless identity: " + firstLine(e))) : undefined;
+            const conditioned = throttled ? condition(s, t).catch(e => log.warn("browser: a page is not throttled: " + firstLine(e))) : undefined;
             if (!(flags & CAPTURE)) {
-                await Promise.all([filtering(s, cdp, filter, false), identified]);
+                await Promise.all([filtering(s, cdp, filter, false), identified, conditioned]);
                 return;
             }
             await capturing(s, page, cdp, flags, filter);
-            await identified;
+            await Promise.all([identified, conditioned]);
         })().catch(e => log.warn("browser: " + (__browserCapture() & CAPTURE ? "requests of a page are not recorded" : "requests of a page are not blocked") + ": " + firstLine(e)));
         s.pages.set(page, attached);
         return attached;
@@ -610,7 +623,7 @@
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
-        if (flags & FILMSTRIP) await filmstrip(s, ps);
+        if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
             s.captures.delete(ps);
             // Its sockets close with it.
@@ -634,9 +647,28 @@
     // at most one is shown per FILM_INTERVAL ms: the first that comes, then the last of those
     // that came meanwhile, so what a page settles on is always shown. A frame like the one
     // shown before is left out. A user shows at most FILM_FRAMES, then one `dropped` marker.
+    //
+    // A new page shows the empty document it was opened with until it first navigates, which
+    // may be well after the flow made it, in transactions that do other things. So its frames
+    // start at its first navigation: when its first main document is requested (a navigation
+    // without a request, such as to a `data:` URL, when it commits), or when what it shows is
+    // no longer that empty document (`setContent`, or a script that writes into it), which
+    // each frame before then is checked for (FILM_DRAWN, in the page). What it showed last
+    // before then shows at that moment, as where the page started from.
     const FILM_SIZE = 480, FILM_QUALITY = 60, FILM_INTERVAL = 100, FILM_FRAMES = 600;
-    const filmstrip = async (s, ps) => {
-        const film = ps.film = {pending: undefined, timer: undefined, image: ""};
+    // True unless the page's document is the empty one a new page opens with
+    // (`<html><head></head><body></body></html>`, nothing in it, no attributes or style sheets).
+    const FILM_DRAWN = `(() => { const d = document.documentElement, h = document.head, b = document.body;
+        return !d || !h || !b || d.childNodes.length !== 2 || h.childNodes.length > 0 || b.childNodes.length > 0
+            || d.attributes.length + h.attributes.length + b.attributes.length > 0 || document.adoptedStyleSheets.length > 0; })()`;
+    const filmstrip = async (s, ps, page) => {
+        // A popup may have navigated before it is seen.
+        const film = ps.film = {pending: undefined, timer: undefined, image: "", navigated: page.url() !== "about:blank", blank: undefined,
+            checking: false, recheck: false};
+        page.on("framenavigated", frame => {
+            if (frame !== page.mainFrame()) return;
+            try { filmNavigates(s, ps, Date.now()); } catch (error) { log.error("browser: framenavigated: " + (error && error.stack || error)); }
+        });
         ps.cdp.on("Page.screencastFrame", e => {
             ps.cdp.send("Page.screencastFrameAck", {sessionId: e.sessionId}).catch(() => {});
             try { filmFrame(s, ps, film, e); } catch (error) { log.error("browser: Page.screencastFrame: " + (error && error.stack || error)); }
@@ -649,6 +681,36 @@
         const m = e.metadata || {};
         const frame = {image: e.data, width: m.deviceWidth, height: m.deviceHeight,
             epochMs: m.timestamp > 0 ? m.timestamp * 1000 : Date.now()};
+        if (!film.navigated) { film.blank = frame; filmDrawn(s, ps, film); return; }
+        filmShow(s, ps, film, frame);
+    };
+    // A frame before the first navigation: whether the page shows more than its empty
+    // document, asked once at a time (a frame that comes meanwhile asks again after).
+    const filmDrawn = (s, ps, film) => {
+        if (film.checking) { film.recheck = true; return; }
+        film.checking = true;
+        film.recheck = false;
+        ps.cdp.send("Runtime.evaluate", {expression: FILM_DRAWN, returnByValue: true}).then(
+            reply => {
+                film.checking = false;
+                if (film.navigated) return;
+                const blank = film.blank;
+                if (reply && reply.result && reply.result.value === true && blank) filmNavigates(s, ps, blank.epochMs);
+                else if (film.recheck) filmDrawn(s, ps, film);
+            },
+            // The page closed or navigated meanwhile: its navigation decides.
+            () => { film.checking = false; },
+        );
+    };
+    const filmNavigates = (s, ps, epochMs) => {
+        const film = ps.film;
+        if (film.navigated) return;
+        film.navigated = true;
+        const blank = film.blank;
+        film.blank = undefined;
+        if (blank && !s.resetting) filmShow(s, ps, film, {...blank, epochMs: Math.max(blank.epochMs, epochMs)});
+    };
+    const filmShow = (s, ps, film, frame) => {
         if (film.timer !== undefined && s.timers.has(film.timer)) { film.pending = frame; return; }
         // The flow scope the wait was in closed, and its timers with it: the frame held back
         // still shows, at its own time.
@@ -783,25 +845,44 @@
     const AUTO_ATTACH = {autoAttach: true, waitForDebuggerOnStart: true, flatten: false,
         filter: [{type: "worker", exclude: true}, {type: "browser", exclude: true}, {type: "tab", exclude: true}, {}]};
     let childMessage = 0;
-    // `channel`: the page's session, or a frame's reached through it (`send`, `on`).
-    const identify = (channel, override) => {
+    // What bt gives a page through its DevTools session `cdp`, and the targets reached through
+    // it (`children`, each with `send` and `on`): its identity (`override`), its network
+    // conditions (see `condition`). `identified`: the identity is being given.
+    const targetOf = (s, page, cdp) => {
+        let t = s.targets.get(page);
+        if (t) return t;
+        s.targets.set(page, t = {page, cdp, context: page.context(), key: identityKey(s), override: undefined, identified: undefined,
+            attaching: undefined, children: new Set(), conditioned: false, conditions: null, offline: false});
+        page.once("close", () => s.targets.delete(page));
+        return t;
+    };
+    const identify = (t, override) => {
+        t.override = override;
+        return Promise.all([t.cdp.send("Emulation.setUserAgentOverride", override), t.attaching || (t.attaching = autoAttach(t, t.cdp))]);
+    };
+    // `channel`: the page's session, or a frame's reached through it (`send`, `on`). Each
+    // target gets what the page has when it starts, before it runs.
+    const autoAttach = (t, channel) => {
         const children = new Map();
         channel.on("Target.attachedToTarget", e => {
             const sessionId = e.sessionId, type = e.targetInfo && e.targetInfo.type;
             const send = (method, params) => channel.send("Target.sendMessageToTarget",
                 {sessionId, message: JSON.stringify({id: ++childMessage, method, params})}).catch(() => {});
+            const handlers = new Map();
+            const child = {send, on: (event, fn) => handlers.set(event, [...(handlers.get(event) || []), fn]), handlers};
+            children.set(sessionId, child);
+            t.children.add(child);
             if (type === "iframe") {
                 // A frame in a process of its own: its own frames and workers too.
-                const handlers = new Map();
-                const child = {send, on: (event, fn) => handlers.set(event, [...(handlers.get(event) || []), fn]), handlers};
-                children.set(sessionId, child);
-                identify(child, override).catch(() => {});
-            } else {
-                send("Network.setUserAgentOverride", override);
+                if (t.override) send("Emulation.setUserAgentOverride", t.override);
+                autoAttach(t, child).catch(() => {});
+            } else if (t.override) {
+                send("Network.setUserAgentOverride", t.override);
             }
+            if (t.conditioned) conditionChild(t, child);
             send("Runtime.runIfWaitingForDebugger", {});
         });
-        channel.on("Target.detachedFromTarget", e => { children.delete(e.sessionId); });
+        channel.on("Target.detachedFromTarget", e => { t.children.delete(children.get(e.sessionId)); children.delete(e.sessionId); });
         channel.on("Target.receivedMessageFromTarget", e => {
             const child = children.get(e.sessionId);
             if (!child) return;
@@ -811,7 +892,7 @@
                 try { fn(message.params); } catch (error) { log.error("browser: " + message.method + ": " + (error && error.stack || error)); }
             }
         });
-        return Promise.all([channel.send("Emulation.setUserAgentOverride", override), channel.send("Target.setAutoAttach", AUTO_ATTACH)]);
+        return channel.send("Target.setAutoAttach", AUTO_ATTACH);
     };
     // `context.request` (Playwright's API client) sends the user agent its pages send; without
     // one it would send the browser's own.
@@ -830,6 +911,109 @@
             return inner.call(this, options);
         };
     };
+    // ---- network conditions: `browser.network` and `vu.browserNetwork()` ----
+    // Throttling as Chrome DevTools does it, on each page's own DevTools session: latency and
+    // throughput of all its requests (`Network.emulateNetworkConditionsByRule`, one rule for
+    // every URL), and the same in what the page reads of its connection
+    // (`Network.overrideNetworkState`: `navigator.connection`, `navigator.onLine`). A Chromium
+    // without the rules (an older browser server) gets the deprecated
+    // `Network.emulateNetworkConditions` with the same numbers. Chromium keeps conditions per
+    // page target (measured: users' pages in one browser are throttled apart), so a popup is not
+    // throttled by its opener's: it is attached and gets them itself. Neither are the targets
+    // Chromium runs apart from the page (service workers, shared workers, out-of-process
+    // iframes): they get them as they start, through the page's auto-attach, as they get the
+    // identity. The engine gives the setting as DevTools takes it (`__browserOptions().network`:
+    // latency in ms, throughput in bytes per second, -1 for unlimited).
+    //
+    // The conditions are the user's: what its flow set with `vu.browserNetwork()`, else the
+    // setting's. They reach every open page of every context the user made, and every page it
+    // opens later; a new user starts from the setting again.
+    //
+    // Once bt set conditions on a page, Chromium leaves Playwright's `context.setOffline()` without
+    // effect there (measured: a fetch still succeeds), so from then on bt sends the context's
+    // offline state (its `offline` option, then what `setOffline` set: `offlines`) with its own.
+    const offlines = new WeakMap();
+    const UNTHROTTLED = {latency: 0, downloadThroughput: -1, uploadThroughput: -1};
+    // Per browser: false when it does not know `emulateNetworkConditionsByRule`.
+    const byRule = new Map();
+    // The conditions in force for the user, or null for none.
+    const networkOf = s => s.network !== undefined ? s.network : JSON.parse(__browserOptions()).network || null;
+    // The calls that give a target the conditions and offline state of page `t`.
+    const conditionCalls = (t, rules) => {
+        const state = {offline: t.offline, ...(t.conditions || UNTHROTTLED)};
+        if (!rules) return [["Network.emulateNetworkConditions", state]];
+        const matched = t.conditions || t.offline ? [{urlPattern: "", ...state}] : [];
+        return [["Network.emulateNetworkConditionsByRule", {offline: t.offline, matchedNetworkConditions: matched}],
+            ["Network.overrideNetworkState", state]];
+    };
+    const conditionPage = async t => {
+        if (byRule.get(t.key) !== false) {
+            const [rule, state] = conditionCalls(t, true);
+            try {
+                await t.cdp.send(rule[0], rule[1]);
+                // A Chromium with the rules but not the state override throttles all the same.
+                await t.cdp.send(state[0], state[1]).catch(() => {});
+                return;
+            } catch (e) {
+                if (!/wasn't found/.test(firstLine(e))) throw e;
+                byRule.set(t.key, false);
+            }
+        }
+        const [[method, params]] = conditionCalls(t, false);
+        await t.cdp.send(method, params);
+    };
+    const conditionChild = (t, child) => {
+        for (const [method, params] of conditionCalls(t, byRule.get(t.key) !== false)) child.send(method, params);
+    };
+    // Gives page `t`, and the targets reached through it, the user's conditions now. A page bt
+    // never throttled keeps what Playwright gives it.
+    const condition = async (s, t) => {
+        const set = s.network;
+        const conditions = networkOf(s);
+        if (!conditions && !t.conditioned) return;
+        t.conditioned = true;
+        t.conditions = conditions;
+        t.offline = !!offlines.get(t.context);
+        await conditionPage(t);
+        for (const child of t.children) conditionChild(t, child);
+        // Its targets from now on, once it has the identity they are to get too.
+        await t.identified;
+        await (t.attaching || (t.attaching = autoAttach(t, t.cdp)));
+        // `vu.browserNetwork()` changed them meanwhile: a popup still being attached is not
+        // among the context's pages it reached, so it gets them here.
+        if (s.network !== set && !t.page.isClosed()) await condition(s, t);
+    };
+    // Every open page of the user gets the conditions in force now.
+    const throttle = async s => {
+        const throttled = networkOf(s) !== null;
+        const pages = [];
+        for (const context of s.contexts) pages.push(...context.pages());
+        await Promise.all(pages.map(async page => {
+            // One still being attached gets them there.
+            await s.pages.get(page);
+            if (page.isClosed()) return;
+            let t = s.targets.get(page);
+            if (!t) {
+                if (!throttled) return;
+                let cdp = s.cdps.get(page);
+                if (!cdp) s.cdps.set(page, cdp = await own(() => page.context().newCDPSession(page)));
+                t = targetOf(s, page, cdp);
+            }
+            try { await condition(s, t); } catch (e) { if (!page.isClosed()) throw e; }
+        }));
+    };
+    // Playwright's offline state of `context`: bt sends it with its own conditions to the pages
+    // it throttled.
+    const watchOffline = (s, context) => {
+        const setOffline = context.setOffline;
+        context.setOffline = async function (offline, ...rest) {
+            await setOffline.call(this, offline, ...rest);
+            offlines.set(context, !!offline);
+            const throttled = [...s.targets.values()].filter(t => t.context === context && t.conditioned && !t.page.isClosed());
+            await Promise.all(throttled.map(t => condition(s, t)));
+        };
+    };
+
     // ---- block and ignore ----
     // The flow's patterns, compiled by the engine (`__browserOptions().filter`), with their
     // regular expressions made here once per page.
@@ -1099,11 +1283,14 @@
     const interacting = s => s.metricPages.size && pendingMetrics(s, false);
 
     // Every context the user makes, its own from `vu.page()` and those from
-    // `vu.browser().newContext()`, has its pages attached.
+    // `vu.browser().newContext()`, has its pages attached: for identity, capture, blocking or
+    // throttling, which `vu.browserNetwork()` may turn on later.
     // `identity`: its pages identify as the regular Chrome the browser is.
     const watch = (s, context, identity) => {
         if (identity) identifyRequests(s, context);
-        if (!identity && !(__browserCapture() & (CAPTURE | FILTER))) return;
+        s.contexts.add(context);
+        context.once("close", () => s.contexts.delete(context));
+        watchOffline(s, context);
         // A page the page opened itself (a popup) reaches the flow (`page` and `popup` events,
         // `context.pages()`) once it is attached, so what the flow does with it has its identity,
         // capture and blocking; what it did before that is not covered.
@@ -1131,8 +1318,9 @@
             // user's session.
             if (!internal) taint(s, "browser.newContext");
             const made = await newContext.apply(this, args);
-            // The setting in force, unless the context has a user agent of its own.
             const options = args[0];
+            offlines.set(made, !!(options && options.offline));
+            // The setting in force, unless the context has a user agent of its own.
             watch(s, made, JSON.parse(__browserOptions()).identity === true && !(options && options.userAgent));
             return made;
         };
@@ -1357,6 +1545,8 @@
             ]);
             // What the page had under way when it left is gone.
             for (const ps of s.captures) capture.clear(ps.page);
+            // The setting's throttling, not what the user before set with `vu.browserNetwork()`.
+            await throttle(s);
         } catch (e) {
             // A new context, as the user would have had without the hand-over.
             log.warn("browser: the previous user's browser context could not be reset; this user gets a new one: " + firstLine(e));
@@ -1444,6 +1634,16 @@
             const cookies = await (await context(s)).cookies();
             return __cookie(4, JSON.stringify(cookies));
         }),
+        // The user's throttling from now on, read as the `browser.network` setting is: on every
+        // page it has open and every page it opens later, across its iterations.
+        browserNetwork(vu, network) {
+            let conditions;
+            try {
+                if (network === undefined) throw new TypeError("vu.browserNetwork() takes a preset (none, 3g, slow4g, fast4g) or an object { latency, downloadKbps, uploadKbps }");
+                conditions = JSON.parse(__browserNetwork(JSON.stringify(network)));
+            } catch (e) { return Promise.reject(e); }
+            return entry("browserNetwork", async s => { s.network = conditions; await throttle(s); })(vu);
+        },
         close(vu) {
             const s = sessions.get(vu);
             if (!s) return;

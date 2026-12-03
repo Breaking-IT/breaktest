@@ -10,7 +10,7 @@
   import type { SearchProgress, SearchQuery } from "./validation-search";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
-  import { VIEWPORT_PRESETS, parseViewport, viewportText } from "./browser-settings";
+  import { NETWORK_PRESETS, VIEWPORT_PRESETS, networkPresetText, parseViewport, viewportText } from "./browser-settings";
   import { exportBlocked, saveableFlows } from "./validation-export";
   import { pauseControl, readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
@@ -94,6 +94,14 @@
     if (size) setOptions({ viewport: `${size.width}x${size.height}` });
   }
   const ranAt = $derived(parseViewport(run.viewport ?? ""));
+  // The network throttling of the browser flows for this validation only (`--network`).
+  const NETWORK_CHOICES = [{ value: "", label: "Network as configured" }, { value: "none", label: "Network: no throttling" }, ...NETWORK_PRESETS.map((p) => ({ value: p.id, label: `Network: ${p.label}` }))];
+  const networkName = (id: string) => id === "none" ? "unthrottled" : NETWORK_PRESETS.find((p) => p.id === id)?.label ?? "";
+  const networkTitle = (id: string) => {
+    const preset = NETWORK_PRESETS.find((p) => p.id === id);
+    return preset ? `: ${networkPresetText(preset)}` : id === "none" ? ": no throttling" : "";
+  };
+  const ranWith = $derived(networkName(run.network ?? ""));
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
   const status = $derived(statusText(run));
   const pausing = $derived(pauseControl(run));
@@ -128,10 +136,12 @@
       <label class="check" class:off={run.running} title="Browser flows capture what their pages show as they run (bt validate --filmstrip): a filmstrip along each transaction's waterfall, which shows the page at any time you point at. Small images of the frames that changed, at most 10 a second; it costs the browser some time to capture them."><input type="checkbox" checked={!!run.options.filmstrip} disabled={run.running} onchange={(event) => setOptions({ filmstrip: event.currentTarget.checked })} /> Filmstrip</label>
       <Dropdown aria-label="Page size of browser flows" title="Try the browser flows at another page size, for this validation only (bt validate --viewport). The project is not changed, and load runs keep their settings." value={sizeChoice} disabled={run.running} onchange={chooseSize}
         options={[{ value: "", label: "Page size as configured" }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: run.options.viewport && !VIEWPORT_PRESETS.some((p) => p.id === run.options.viewport) ? `Custom: ${run.options.viewport.replace("x", " × ")}` : "Custom size…" }]} />
+      <Dropdown aria-label="Network of browser flows" title={`Throttle the browser flows' network as Chrome DevTools does, for this validation only (bt validate --network)${networkTitle(run.options.network ?? "")}. The project is not changed, load runs keep their settings, and a flow's vu.browserNetwork() still sets its own.`} value={run.options.network ?? ""} disabled={run.running} onchange={(value) => setOptions({ network: value })} options={NETWORK_CHOICES} />
       {#if sizeChoice === "custom"}<input class="size" aria-label="Page size, width x height" aria-invalid={!!sizeProblem} title={sizeProblem || "WIDTHxHEIGHT in pixels; empty for the flows' own size"} placeholder="1366x768" value={run.options.viewport} disabled={run.running} onchange={(e) => typedSize(e.currentTarget.value)} />{/if}
     {/if}
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
     {#if ranAt && run.run > 0 && browserOptions}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
+    {#if ranWith && run.run > 0 && browserOptions}<span class="viewport" role="note" title={`This validation ran its browser flows with this network instead of their settings (bt validate --network)${networkTitle(run.network ?? "")}.`}>Network {ranWith}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
     {#if saveable.length}
       {#if saveable.length > 1}

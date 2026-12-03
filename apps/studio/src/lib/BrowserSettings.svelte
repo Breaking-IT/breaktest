@@ -10,8 +10,8 @@
   import PatternList from "./PatternList.svelte";
   import { getIn, isObject, type Json, type Key } from "./form-value";
   import {
-    COLOR_SCHEMES, DEFAULT_METRICS, INP_REASON, PAGE_METRICS, PATTERN_EXAMPLES, PERMISSIONS, PLAYWRIGHT_VIEWPORT, REDUCED_MOTION, SCREENSHOT_TYPES, SERVICE_WORKERS, HEADLESS_IDENTITIES, NEW_USER_CONTEXTS, VIEWPORT_NOTE, VIEWPORT_PRESETS,
-    codeSource, countSet, defaultText, durationProblem, editList, editSetting, editSettings, effective, fromForm, isCode, keyName, lookup, metricsChosen, metricsValue, missingMobile, numberProblem, presetOf, qualityProblem, sizeProblem, toForm, valueText, viewportText,
+    COLOR_SCHEMES, DEFAULT_METRICS, INP_REASON, PAGE_METRICS, PATTERN_EXAMPLES, PERMISSIONS, PLAYWRIGHT_VIEWPORT, REDUCED_MOTION, SCREENSHOT_TYPES, SERVICE_WORKERS, HEADLESS_IDENTITIES, NEW_USER_CONTEXTS, NETWORK_NOTE, NETWORK_PRESETS, VIEWPORT_NOTE, VIEWPORT_PRESETS,
+    codeSource, countSet, defaultText, durationProblem, editList, editSetting, editSettings, effective, fromForm, isCode, keyName, lookup, metricsChosen, metricsValue, missingMobile, networkChoice, networkDrafts, networkPresetText, networkProblem, networkValue, numberProblem, presetOf, qualityProblem, sizeProblem, toForm, valueText, viewportText,
     type ListEdit, type Path, type Viewport,
   } from "./browser-settings";
 
@@ -88,6 +88,33 @@
   const mobileOffer = $derived(preset?.mobile ? missingMobile(preset, (key) => eff(["context", key]).value ?? (key === "deviceScaleFactor" ? 1 : false)) : {});
   const offerText = $derived(Object.entries(mobileOffer).map(([k, v]) => k === "deviceScaleFactor" ? `${v}× pixel ratio` : k === "isMobile" ? "mobile" : "touch").join(", "));
   const applyMobile = () => act(() => editSettings(data, base, Object.entries(mobileOffer).map(([k, v]) => [["context", k], v] as [Path, unknown]), root));
+
+  // ---- Network
+  let customNet = $state(false);
+  let draftNet = $state({ latency: "", down: "", up: "" });
+  const network = $derived(mine(["network"]));
+  const networkCode = $derived(isObject(network) ? Object.values(network).find(isCode) : undefined);
+  const networkSelect = $derived(customNet ? "custom" : networkChoice(network));
+  const networkHint = $derived.by(() => {
+    const shownValue = network ?? (eff(["network"]).value as unknown);
+    const preset = NETWORK_PRESETS.find((p) => p.id === shownValue);
+    return preset ? networkPresetText(preset) : "";
+  });
+  $effect(() => { draftNet = networkDrafts(network); });
+  function chooseNetwork(choice: string) {
+    if (choice === "") { customNet = false; clear(["network"]); return; }
+    if (choice === "custom") { customNet = true; if (typeof network === "string") draftNet = networkDrafts(network); return; }
+    customNet = false; problems.network = "";
+    put(["network"], choice);
+  }
+  function typedNetwork() {
+    const problem = networkProblem(draftNet);
+    problems.network = problem;
+    if (problem) return;
+    const value = networkValue(draftNet);
+    if (value === undefined) { if (mine(["network"]) !== undefined) put(["network"], undefined); }
+    else put(["network"], value);
+  }
 
   // ---- Recording
   const metricsSet = $derived(eff(["metrics"]));
@@ -208,6 +235,28 @@
       {@render choice(["newUserContext"], "New user's context", NEW_USER_CONTEXTS)}
     </BrowserRow>
 
+    <h4>Network</h4>
+    <BrowserRow label="Network" {...rowProps(["network"])} hint={NETWORK_NOTE}>
+      <Dropdown aria-label="Network" unset={network === undefined && !customNet} value={networkSelect} onchange={chooseNetwork}
+        options={[{ value: "", label: mode === "flow" ? fallback(["network"]) : "No throttling" }, ...(mode === "flow" || network === "none" ? [{ value: "none", label: "None (turns the profile's off)" }] : []), ...NETWORK_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: "Custom…" }]} />
+      {#if networkHint && networkSelect !== "custom"}<p class="hint">{networkHint}</p>{/if}
+      {#if networkSelect === "custom"}
+        {#if networkCode}
+          <div class="whole small" role="note"><span class="dim">Set in code:</span> <code>{codeSource(networkCode)}</code>{#if onShowCode}<button class="ghost link" onclick={onShowCode}>Show code</button>{/if}</div>
+        {:else}
+          <div class="net">
+            {#each [["latency", "Latency", "ms", "none"], ["down", "Download", "kbit/s", "unlimited"], ["up", "Upload", "kbit/s", "unlimited"]] as [key, name, unit, empty] (key)}
+              <label>
+                <span class="net-name">{name} <span class="dim">({unit})</span></span>
+                <input inputmode="decimal" placeholder={empty} bind:value={draftNet[key as "latency" | "down" | "up"]} onchange={typedNetwork} onkeydown={(e) => { if (e.key === "Enter") typedNetwork(); }} />
+              </label>
+            {/each}
+          </div>
+          <p class="hint">Leave a field empty for no added latency or no limit.</p>
+        {/if}
+      {/if}
+    </BrowserRow>
+
     <h4>Recording</h4>
     <BrowserRow label="Record requests" {...rowProps(["capture"])} hint="Every request the page sends is a request sample. Off, only transactions are recorded, and no page metrics.">
       {@render tri(["capture"], "Record requests")}
@@ -317,6 +366,10 @@
   .size, .geo { display: flex; gap: 6px; align-items: center; margin-top: 6px; min-width: 0; }
   .size input { width: 80px !important; }
   .geo input { flex: 1; min-width: 0; }
+  .net { display: flex; gap: 6px; margin-top: 6px; min-width: 0; }
+  .net label { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 3px; }
+  .net-name { font-size: 11px; }
+  .net input { width: 100%; min-width: 0; }
   .checks { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 5px; }
   .checks label { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; }
   .checks input { accent-color: var(--accent); margin: 0; }
