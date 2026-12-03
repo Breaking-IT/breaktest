@@ -7,6 +7,7 @@
 #            the pnpm store and the build's Node (kept, so a rebuild downloads nothing)
 #   /cache   BT_INSTALLER_CACHE: the pinned Node and playwright-core (fetch-runtime.sh)
 #   /out     where the staged tree and the packages go
+#   /out-cli where the standalone bt archive goes (cli-archive.sh)
 #   VERSION, NO_BUILD (true/false), HOST_UID, HOST_GID (owner of what lands in /out)
 set -euo pipefail
 
@@ -27,8 +28,8 @@ export BT_INSTALLER_CACHE=/cache
 . /repo/tools/installer/pins.sh
 
 case "$(uname -m)" in
-  aarch64) NODE_PLATFORM=linux-arm64 ;;
-  x86_64) NODE_PLATFORM=linux-x64 ;;
+  aarch64) NODE_PLATFORM=linux-arm64 CLI_ARCH=arm64 ;;
+  x86_64) NODE_PLATFORM=linux-x64 CLI_ARCH=x86_64 ;;
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
 
@@ -111,4 +112,9 @@ GLIBC_NEEDED=$GLIBC_NEEDED
 EOF
 
 "$SRC/tools/installer/linux/package.sh" "$STAGE" "$SRC" /out "$VERSION"
-chown -R "$HOST_UID:$HOST_GID" /out
+
+step "Packing the standalone bt archive"
+# The same bt, runtime and licences the packages got, without Studio.
+"$SRC/tools/installer/cli-archive.sh" "$LIB/bt" "$LIB/runtime" "$STAGE/licenses" linux "$CLI_ARCH" \
+  "$VERSION" /out-cli
+chown -R "$HOST_UID:$HOST_GID" /out /out-cli

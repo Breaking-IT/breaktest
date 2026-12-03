@@ -252,3 +252,47 @@ fn test_lifecycle_supports_http2_connection_tasks() {
         vec!["/setup-h2", "/body-h2", "/cleanup-h2"]
     );
 }
+
+/// A failed request under `onError: 'stop'` ends the iteration, not the user, even when the
+/// flow catches the failure and its cleanup awaits more operations: the stopping scope rejects
+/// each at once, and what the flow queues after one is not taken for a stuck flow.
+#[test]
+fn cleanup_after_a_failure_ends_the_iteration_not_the_user() {
+    let main = common::module(
+        r#"async function main(vu) {
+    await vu.get('/body');
+    try { await vu.get('http://127.0.0.1:1/refused'); } catch {}
+    try { await vu.sleep('1ms'); } catch {}
+    try { await vu.sleep('1ms'); } catch {}
+}"#,
+    );
+    let (_dir, p, seen) = fixture(
+        &[("main", main)],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": false}]}),
+    );
+    run(&p);
+    let log = seen.lock().unwrap();
+    assert_eq!(log.iter().filter(|s| *s == "/body").count(), 3, "{log:?}");
+}
+
+/// A stopping flow that swallows every rejection and tries again still ends, within the 5s
+/// a stopping scope gets.
+#[test]
+fn a_stopping_flow_that_retries_forever_still_ends() {
+    let main = common::module(
+        r#"async function main(vu) {
+    await vu.get('/body');
+    try { await vu.get('http://127.0.0.1:1/refused'); } catch {}
+    while (true) { try { await vu.sleep('1ms'); } catch {} }
+}"#,
+    );
+    let (_dir, p, seen) = fixture(
+        &[("main", main)],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "newUserEachIteration": false}]}),
+    );
+    let started = std::time::Instant::now();
+    run(&p);
+    assert!(started.elapsed() < std::time::Duration::from_secs(25));
+    let log = seen.lock().unwrap();
+    assert_eq!(log.iter().filter(|s| *s == "/body").count(), 2, "{log:?}");
+}

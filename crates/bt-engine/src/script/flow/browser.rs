@@ -113,8 +113,8 @@ pub(in crate::script) fn browser_closed_callback(
 }
 
 /// `__browserOptions()`: what the user's context starts with, as JSON: the `newContext`
-/// options as `context`, and the default `timeout` and `navigationTimeout` in milliseconds when
-/// the flow sets them.
+/// options as `context`, the default `timeout` and `navigationTimeout` in milliseconds when
+/// the flow sets them, and the throttling of the `browser.network` setting as `network`.
 pub(in crate::script) fn browser_options_callback(
     scope: &mut v8::PinScope,
     _: v8::FunctionCallbackArguments,
@@ -125,6 +125,25 @@ pub(in crate::script) fn browser_options_callback(
     };
     let options = session.context_options();
     host::set_text(scope, &mut rv, &options);
+}
+
+/// `__browserNetwork(json)`: what `vu.browserNetwork()` was given, read as the `browser.network`
+/// setting is, as the conditions the browser is given (JSON, `null` for no throttling). Throws
+/// the setting's message when it is not valid.
+pub(in crate::script) fn browser_network_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let text = host::arg(scope, &args, 0);
+    let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    match bt_plan::model::BrowserNetwork::try_from(value) {
+        Ok(network) => {
+            let conditions = serde_json::json!(network.conditions()).to_string();
+            host::set_text(scope, &mut rv, &conditions);
+        }
+        Err(error) => host::throw_type(scope, &format!("vu.browserNetwork(): {error}")),
+    }
 }
 
 /// `__browserNow()`: monotonic milliseconds, for the client's `performance.now()`; they stand

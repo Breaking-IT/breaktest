@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, networkArgument, isOptions, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -800,11 +800,11 @@ test('only well-formed messages and commands are taken from the wire', () => {
 
 test('validation continues on error and runs without think time and headless unless chosen otherwise', () => {
   const store = memory();
-  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '', filmstrip: false });
+  assert.deepEqual(readOptions(store), { onError: 'continue', thinkTime: false, headed: false, viewport: '', filmstrip: false, network: '' });
   storeOptions(store, { onError: 'stop', thinkTime: true, headed: true, viewport: '' });
   assert.equal(store.getItem('bt-validate-on-error'), 'stop', 'the key the top bar used before');
   assert.equal(store.getItem('bt-validate-headed'), 'on');
-  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '', filmstrip: false });
+  assert.deepEqual(readOptions(store), { onError: 'stop', thinkTime: true, headed: true, viewport: '', filmstrip: false, network: '' });
   storeOptions(store, { onError: 'stop', thinkTime: true, headed: false, viewport: '' });
   assert.equal(readOptions(store).headed, false);
   assert.equal(emptyValidation().options.headed, false, 'a new window is headless');
@@ -936,7 +936,7 @@ test('a validation without a browser flow runs without the browser options, whic
   const chosen = { onError: 'stop' as const, thinkTime: true, headed: true, viewport: '1280x720' };
   assert.deepEqual(runOptions(chosen, true), chosen, 'a browser flow gets them as chosen');
   const plain = runOptions(chosen, false);
-  assert.deepEqual(plain, { onError: 'stop', thinkTime: true, headed: false, viewport: '', filmstrip: false });
+  assert.deepEqual(plain, { onError: 'stop', thinkTime: true, headed: false, viewport: '', filmstrip: false, network: '' });
   assert.equal(viewportArgument(plain), null, 'no --viewport');
   assert.deepEqual(chosen, { onError: 'stop', thinkTime: true, headed: true, viewport: '1280x720' }, 'the choice itself is kept');
   // The view learns whether its target drives a browser from the main window, as other fields.
@@ -944,4 +944,27 @@ test('a validation without a browser flow runs without the browser options, whic
   assert.equal(state.browser, true, 'shown until known');
   applyAction(state, { type: 'patch', fields: { browser: false } });
   assert.equal(state.browser, false);
+});
+
+test('the network picker is kept, defaults to as configured and becomes --network of a validation only', () => {
+  const store = memory();
+  assert.equal(readOptions(store).network, '', 'as configured');
+  assert.equal(networkArgument(readOptions(store)), null);
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '', network: 'slow4g' });
+  assert.equal(store.getItem('bt-validate-network'), 'slow4g');
+  assert.equal(networkArgument(readOptions(store)), 'slow4g');
+  storeOptions(store, { onError: 'continue', thinkTime: false, headed: false, viewport: '', network: 'none' });
+  assert.equal(networkArgument(readOptions(store)), 'none', 'no throttling, over a profile that throttles');
+  // A value Studio does not offer is as configured.
+  store.setItem('bt-validate-network', '5g');
+  assert.equal(readOptions(store).network, '');
+  assert.equal(isOptions({ onError: 'continue', thinkTime: false, headed: false, viewport: '', network: '5g' }), false);
+  assert.equal(isOptions({ onError: 'continue', thinkTime: false, headed: false, viewport: '', network: '3g' }), true);
+  assert.equal(runOptions({ onError: 'continue', thinkTime: false, headed: false, viewport: '', network: '3g' }, false).network, '', 'no browser flow, no --network');
+  // The run shown says what it ran with.
+  const state = emptyValidation();
+  applyAction(state, { type: 'reset', phase: '', agent: false, network: '3g' });
+  assert.equal(state.network, '3g');
+  applyAction(state, { type: 'clear' });
+  assert.equal(state.network, '');
 });

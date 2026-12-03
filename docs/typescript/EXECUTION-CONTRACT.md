@@ -412,6 +412,14 @@ WebSocket. The rules below are what the implementation follows.
   stays host-only), path, `Secure`, `HttpOnly`, expiry and `SameSite`; expired cookies are left
   out and a cookie of the same name, domain and path is replaced. Nothing is copied otherwise,
   and Playwright's `context.request` is the context's, never a request sample.
+- **Throttling is the user's.** `vu.browserNetwork(value)` (same rules as `vu.page()`, and it
+  makes a flow a browser flow) takes what the `browser.network` setting takes, checked by the
+  same code, and rejects with its message otherwise. The value is kept on the session: every
+  open page of the user's contexts gets it before the call resolves, every page opened later
+  gets it when it is attached, and it holds across the user's iterations. A new user starts
+  from the setting; a session handed on (`newUserContext: "reset"`) gets the setting's
+  conditions back in its reset. bt's own DevTools calls for it do not keep a session from being
+  handed on.
 - **The message pump belongs to the scope.** While a scope is open and the session has a
   connection or a timer, the main branch keeps one pending browser wait that wakes for queued
   messages, the earliest timer or a closed connection, dispatches a bounded batch in arrival

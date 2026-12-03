@@ -197,7 +197,7 @@ memory, the page cache) that decide when a host runs out.
   times 1000**: `response_time` 75 is a CLS of 0.075 (the integer millisecond column would round
   the score itself to 0). A CSV file has the same rows (`kind` `custom`, `elapsed_us`/`elapsed_ms`
   likewise scaled). They count toward no request count, rate or byte total. Which are recorded is
-  `browser.metrics` (default all but `INP`; see [Page metrics](TYPESCRIPT.md#page-metrics)).
+  `browser.metrics` (default `LCP` and `Load`; see [Page metrics](TYPESCRIPT.md#page-metrics)).
 - **Screenshots** go to `browser_screenshots` (`time, run_id, screenshot_hash, mime_type, data`),
   written ahead of their error row, with the same time. `data` is the image in base64;
   `screenshot_hash` is the lowercase hex SHA-256 of that base64 text. A screenshot over 7 MiB

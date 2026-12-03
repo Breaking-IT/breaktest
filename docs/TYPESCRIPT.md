@@ -832,13 +832,14 @@ calls pass through to the user's Playwright `Page`.
 | `screenshot({ path })` | `screenshot()`: bt writes no files (reported) |
 | `context.cookies(a, b)` | `context.cookies([a, b])` |
 | `options.scenarios` | one test in `breaktest.config.ts` with a workload per scenario: `per-vu-iterations` → `loops` and users, `constant-vus` → users for the duration, `ramping-vus` → stages, `shared-iterations` (several users: iterations per user, reported), `constant-arrival-rate` / `ramping-arrival-rate` → open model; `startTime` → a first stage without users |
+| `page.throttleNetwork({ latency, download, upload })`, `page.throttleNetwork(networkProfiles['Slow 3G' \| 'Fast 3G' \| 'No Throttling'])` | `await vu.browserNetwork(…)` (see [Network throttling](#network-throttling)): `{ latency: "<ms>ms", downloadKbps, uploadKbps }` with bytes/s × 8 / 1000, a 0 or -1 left out; the profiles as `"3g"`, `"slow4g"` (k6's "Fast 3G" is DevTools' Slow 4G) and `"none"`. It throttles all the user's pages, not one; a computed argument is a TODO |
 | `options.blockHostnames` | `overrides.browser.block`: `*.name` as it is; a name without `*`, which k6 matches as that host only, as the URL globs `*://name/**` and `*://name:*/**` (a bt host pattern would match its subdomains too) |
 | `thresholds` on `http_req_duration`, `browser_http_req_duration`, `*_req_failed`, `group_duration{group:::name}` | the test's `thresholds` (they cover every request sample, the browser's too) |
 | `__ENV.NAME \|\| 'x'`, `__VU`, `__ITER` | `env("NAME", 'x')`, `vu.id`, `vu.iteration` |
 | `randomIntBetween`, `randomItem` (k6-utils) | the same functions, written in the file |
 
 What has no faithful equivalent is left in the output as a `TODO(bt import)` comment with the
-original code and reported: `expect` from k6-testing, `page.throttleCPU`, `throttleNetwork`,
+original code and reported: `expect` from k6-testing, `page.throttleCPU`,
 `emulateVisionDeficiency`, `page.on('metric')`, `browser.userAgent()`, other k6 modules
 (`k6/execution`, `k6/metrics`, `k6/data`), executors and options without a bt counterpart, and a
 cookie hand-over in a shape the converter does not recognise. The report (stderr, or `report`
@@ -977,7 +978,7 @@ many browsers to plan for and what a browser run writes are in
 [Browser servers](BROWSER-SERVERS.md).
 
 A flow is a browser flow when its module, or a module it imports, calls `page`, `browserContext`,
-`browser`, `cookiesToBrowser` or `cookiesFromBrowser` on its `vu`. The flow option `browser: true` or `false` overrides what is found, for
+`browser`, `cookiesToBrowser`, `cookiesFromBrowser` or `browserNetwork` on its `vu`. The flow option `browser: true` or `false` overrides what is found, for
 code the check cannot see through. In a run without any browser flow, `vu.page()` rejects with a
 `TypeError` that names the option.
 
@@ -1164,6 +1165,46 @@ sends the same user agent as the pages, and no client hints. `browser: { headles
 their brands still name `HeadlessChrome`). `--headed` changes nothing: full Chromium reports
 regular Chrome by itself. It costs two DevTools calls per page, and the first page of each
 browser in a bt worker waits some tens of milliseconds while the values are read.
+
+### Network throttling
+
+`browser: { network }` in a profile (or a flow's overrides) throttles the users' pages as Chrome
+DevTools does: one of DevTools' own presets, `"3g"` (2000 ms latency, 400 kbit/s down and up),
+`"slow4g"` (562.5 ms, 1440 kbit/s down, 675 kbit/s up) or `"fast4g"` (165 ms, 8100 kbit/s
+down, 1350 kbit/s up), `"none"`, or `{ latency, downloadKbps, uploadKbps }` with a duration and
+kbit/s as DevTools' custom profiles take them; what the object leaves out is not throttled. A
+flow's override replaces the profile's whole, and `"none"` turns it off. A flow sets other
+conditions for one user with `vu.browserNetwork()`, which takes the same values:
+
+```ts
+await vu.browserNetwork("slow4g"); // may come before vu.page()
+const page = await vu.page();
+await vu.transaction("Home", () => page.goto("/"));
+await vu.browserNetwork({ latency: "150ms", downloadKbps: 1600, uploadKbps: 750 });
+await vu.transaction("Search", () => page.goto("/search?q=shoes"));
+await vu.browserNetwork("none");
+```
+
+It applies at once to every open page of the user, in its own context and in contexts it made
+with `vu.browser().newContext()`, and to every page it opens later. A returning user
+(`newUserEachIteration: false`) keeps it across its iterations; a new user starts from the
+setting again, also one that takes over a context (`newUserContext: "reset"`). A value the
+setting would not take rejects with the same message `bt check` gives.
+
+Each page is throttled through its own DevTools session, so users sharing a browser are
+throttled apart (`Network.emulateNetworkConditionsByRule`, and `navigator.connection` and
+`navigator.onLine` agree; an older Chromium at `--browser-endpoint` gets the deprecated
+`Network.emulateNetworkConditions`). A popup is throttled from when bt attaches to it, as for
+the identity, and so are the service workers, shared workers and out-of-process frames of a page,
+which Chromium does not throttle with the page. `context.setOffline()` and the context's
+`offline` option still work on a throttled page: bt sends them with its own conditions.
+
+The latency delays each response at the browser: the server receives the request at once and
+the page sees the answer later. The upload limit slows what reaches the server; the download
+limit reaches the server only as TCP backpressure on large responses. Request samples, page
+metrics and transactions show the times the throttled page sees (a request takes at least the
+latency), not what the server spent. It does not throttle `context.request` or `vu.get` and its
+relatives, which do not go through the page.
 
 ### Browser requests
 
@@ -1517,8 +1558,8 @@ threshold on one names it whole (`Log in › LCP`).
 
 `browser.metrics` chooses them: a list of names (`["FCP", "LCP", "CLS"]`), `true` for the default
 set, `false` or `[]` for none. Unknown names are rejected by `bt check`, with the valid ones. A
-flow's override replaces the profile's list whole. The default set is `FCP`, `LCP`, `CLS`,
-`DOMContentLoaded` and `Load`; `INP` is opt-in, as the only one that runs a script in the page
+flow's override replaces the profile's list whole. The default set is `LCP` and `Load`; the
+others are opt-in, `INP` above all, as the only one that runs a script in the page
 (in an isolated world the page's own scripts cannot see) and turns on the DevTools `Runtime`
 domain. Only what the selected metrics need is switched on: FCP, DOMContentLoaded and Load come
 from the same lifecycle events (one costs the same as all three), LCP and CLS each from their
@@ -1549,11 +1590,12 @@ profiles: { local: { browser: { metrics: ["FCP", "LCP", "CLS", "INP"] } } },
 | `timeout` | default limit of page actions such as `click` and `fill` (Playwright's 30 s) |
 | `navigationTimeout` | default limit of `goto`, `reload` and similar (`timeout` when unset) |
 | `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
-| `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (all but `INP`) or `false` (see [Page metrics](#page-metrics)) |
+| `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (`LCP` and `Load`) or `false` (see [Page metrics](#page-metrics)) |
 | `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"webp"` (default, lossy at quality 80), `"jpeg"` or `"png"`, `quality` (1 to 100) is for `"webp"` and `"jpeg"` only (`"webp"` at 100 is lossless: about three times the size of 80 and slow to take) |
 | `block` | patterns of requests the browser does not send (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `ignore` | patterns of requests sent but not recorded (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |
 | `headlessIdentity` | `"chrome"` (default): a headless browser identifies as the regular Chrome it is; `"headless"`: its own headless identity (see [Browser identity](#browser-identity)) |
+| `network` | throttling of the pages: `"3g"`, `"slow4g"`, `"fast4g"` (Chrome DevTools' presets), `"none"` (default), or `{ latency, downloadKbps, uploadKbps }`; `vu.browserNetwork()` sets it per user (see [Network throttling](#network-throttling)) |
 | `newUserContext` | `"new"` (default): a new connection and context for every new user; `"reset"`: a new user takes over the context and page of a user that ended before it, reset to a new user's state, at less browser CPU, but its connections to the site stay open (see [Users and state](#users-and-state)) |
 | `context` | options of the user's context, named as in Playwright's `newContext`: `locale`, `timezoneId`, `userAgent`, `extraHTTPHeaders`, `ignoreHTTPSErrors`, `javaScriptEnabled`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `colorScheme`, `reducedMotion`, `geolocation`, `permissions`, `offline`, `httpCredentials`, `bypassCSP`, `serviceWorkers`, `baseURL` |
 
@@ -1568,14 +1610,15 @@ and IPv4 as the system offers and falls back between them by itself), `dnsServer
 with the system's DNS servers), `sourceAddress` or `dnsPerUser`; `bt check` says so once per
 setting a browser flow runs with.
 
-A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics`, `block` and `ignore` are replaced whole), except that
+A flow's override wins field by field; `context` and `screenshots` merge per field (`metrics`, `block`, `ignore` and `network` are replaced whole), except that
 `extraHTTPHeaders` and `permissions` are replaced whole. The context's `baseURL` is the profile's
 `http.baseUrl` unless set (not when that is templated). Values in browser settings are not
 templated. A setting is taken from the flow the user is running when its context is created.
 `bt check` rejects unknown names, a zero `viewport` size, a zero `timeout` or
 `navigationTimeout`, a `deviceScaleFactor` that is not above 0, a `geolocation` outside
-its range, a screenshot `quality` outside 1 to 100 or beside `type: "png"`, and a malformed
-`block` or `ignore` pattern.
+its range, a screenshot `quality` outside 1 to 100 or beside `type: "png"`, a malformed
+`block` or `ignore` pattern, and a `network` that is no preset, has a malformed `latency`, or a
+`downloadKbps` or `uploadKbps` that is not above 0.
 
 ```ts
 // flows/mobile-shop.ts
