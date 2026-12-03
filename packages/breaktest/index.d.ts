@@ -692,6 +692,11 @@ declare module "breaktest" {
          * @example await page.getByRole("button", { name: "Sign in" }).click(); await vu.cookiesFromBrowser(); await vu.get("/api/profile");
          */
         cookiesFromBrowser(): Promise<number>;
+        /** Throttle this user's pages as the `browser.network` setting does, at once and for the
+         * pages it opens later; kept across its iterations, not by a new user. Same rules as `page()`.
+         * @example await vu.browserNetwork({ latency: "150ms", downloadKbps: 1600 });
+         */
+        browserNetwork(network: Native.BrowserNetwork): Promise<void>;
         /** End this iteration, virtual user or test.
          * @example if (!vu.vars.token) vu.stop("iteration");
          */

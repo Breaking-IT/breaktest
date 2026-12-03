@@ -644,6 +644,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                             | "browser"
                             | "cookiesToBrowser"
                             | "cookiesFromBrowser"
+                            | "browserNetwork"
                     ) && self.receivers.known_vu(&member.object)
                     {
                         self.browser = true;

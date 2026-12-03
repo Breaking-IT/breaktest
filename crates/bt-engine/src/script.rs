@@ -278,6 +278,7 @@ impl Engine {
                 native!("__browserDrain", flow::browser_drain_callback);
                 native!("__browserClosed", flow::browser_closed_callback);
                 native!("__browserOptions", flow::browser_options_callback);
+                native!("__browserNetwork", flow::browser_network_callback);
                 native!("__browserNow", flow::browser_now_callback);
                 native!("__browserReadFile", flow::browser_read_file_callback);
                 native!("__browserCapture", flow::browser_capture_callback);

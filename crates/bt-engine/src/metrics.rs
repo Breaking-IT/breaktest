@@ -394,6 +394,49 @@ pub struct Recorder {
     pub retry: bool,
     /// Variables per request, for a validation run that prints events; empty otherwise.
     pub(crate) inspect: crate::exec::Inspect,
+    /// A load run's diagnostics by a hash of their name and message: how often each was printed
+    /// and how many were held back since (see `diagnostic`). At most REPEAT_KEYS of them.
+    repeats: std::collections::HashMap<u64, Repeat>,
+    /// The diagnostics that came once `repeats` was full: their count only.
+    others: Repeat,
+}
+
+/// A load run prints the same diagnostic (name and message) REPEAT_SHOWN times per worker,
+/// then once per REPEAT_EVERY with how many times it came meanwhile. A flow that fails at once
+/// on every iteration otherwise prints tens of thousands of lines a second, which no reader,
+/// Studio included, can keep up with. `script_errors` still counts every one.
+const REPEAT_SHOWN: u32 = 5;
+const REPEAT_EVERY: Duration = Duration::from_secs(10);
+/// Different diagnostics a worker tells apart. A message with something unique in it (a
+/// request id, a time) is a new one each time: past this many, they are only counted, and said
+/// together once per REPEAT_EVERY, so a long failing run keeps a bounded table.
+const REPEAT_KEYS: usize = 200;
+
+struct Repeat {
+    name: String,
+    message: String,
+    shown: u32,
+    held: u64,
+    since: std::time::Instant,
+}
+
+impl Repeat {
+    fn new(name: &str, message: &str, now: std::time::Instant) -> Self {
+        Repeat {
+            name: name.to_owned(),
+            message: message.to_owned(),
+            shown: 0,
+            held: 0,
+            since: now,
+        }
+    }
+}
+
+fn repeat_key(name: &str, message: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (name, message).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A short stretch of results for one name.
@@ -454,6 +497,8 @@ impl Recorder {
             window: None,
             retry: false,
             inspect: Default::default(),
+            repeats: Default::default(),
+            others: Repeat::new("", "", std::time::Instant::now()),
         }
     }
 
@@ -520,9 +565,71 @@ impl Recorder {
         transaction: Option<(&str, &str)>,
     ) {
         self.script_errors += 1;
+        // A validation shows every one, each with its transaction.
+        let mut repeated = None;
+        if !self.trace {
+            let now = std::time::Instant::now();
+            let key = repeat_key(name, message);
+            if !self.repeats.contains_key(&key) && self.repeats.len() >= REPEAT_KEYS {
+                let others = &mut self.others;
+                if others.held == 0 {
+                    others.since = now;
+                }
+                others.held += 1;
+                if now.duration_since(others.since) >= REPEAT_EVERY {
+                    self.print_others(now);
+                }
+                return;
+            }
+            let repeat = self
+                .repeats
+                .entry(key)
+                .or_insert_with(|| Repeat::new(name, message, now));
+            if repeat.shown < REPEAT_SHOWN {
+                repeat.shown += 1;
+                repeat.since = now;
+            } else {
+                repeat.held += 1;
+                if now.duration_since(repeat.since) < REPEAT_EVERY {
+                    return;
+                }
+                repeated = Some((
+                    std::mem::take(&mut repeat.held),
+                    now.duration_since(repeat.since),
+                ));
+                repeat.since = now;
+            }
+        }
+        self.print_diagnostic(name, message, source_path, flow, transaction, repeated);
+    }
+
+    /// Prints a diagnostic; `repeated`: how many times it came, this one included, over how
+    /// long, while it was held back.
+    fn print_diagnostic(
+        &self,
+        name: &str,
+        message: &str,
+        source_path: Option<&[String]>,
+        flow: Option<(&str, &str)>,
+        transaction: Option<(&str, &str)>,
+        repeated: Option<(u64, Duration)>,
+    ) {
+        let message = match repeated {
+            Some((count, over)) => std::borrow::Cow::Owned(format!(
+                "{message}\n    ({count} more {} in the last {:.0} s; a load run shows the same error {REPEAT_SHOWN} times, then once every {} s)",
+                if count == 1 { "time" } else { "times" },
+                over.as_secs_f64().max(1.0),
+                REPEAT_EVERY.as_secs(),
+            )),
+            None => std::borrow::Cow::Borrowed(message),
+        };
+        let message = message.as_ref();
         crate::run_log::record(format_args!("[error] {name}: {message}"));
         if self.json {
             let mut event = serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path});
+            if let Some((count, _)) = repeated {
+                event["repeated"] = count.into();
+            }
             if let Some((id, flow)) = flow {
                 event["flowId"] = id.into();
                 event["flowName"] = flow.into();
@@ -919,7 +1026,56 @@ impl Recorder {
         }
     }
 
-    pub fn merge(&mut self, other: Recorder) {
+    /// The diagnostics past REPEAT_KEYS held back since they were last said: their count.
+    fn print_others(&mut self, now: std::time::Instant) {
+        let count = std::mem::take(&mut self.others.held);
+        let over = now.duration_since(self.others.since);
+        self.others.since = now;
+        let message = format!(
+            "{count} more {} with other messages in the last {:.0} s, not shown: a load run tells {REPEAT_KEYS} different errors apart per worker thread and counts the rest",
+            if count == 1 { "error" } else { "errors" },
+            over.as_secs_f64().max(1.0),
+        );
+        crate::run_log::record(format_args!("[error] Errors: {message}"));
+        if self.json {
+            println!(
+                "{}",
+                serde_json::json!({"type":"diagnostic", "severity":"error", "name":"Errors", "message":message, "sourcePath":null, "others":count})
+            );
+        } else {
+            eprintln!("Errors: {message}");
+        }
+    }
+
+    /// The diagnostics held back since they were last printed, each once with its count.
+    pub(crate) fn flush_repeats(&mut self) {
+        let now = std::time::Instant::now();
+        let mut held: Vec<_> = self
+            .repeats
+            .values_mut()
+            .filter(|repeat| repeat.held > 0)
+            .map(|repeat| {
+                let over = now.duration_since(repeat.since);
+                repeat.since = now;
+                (
+                    repeat.name.clone(),
+                    repeat.message.clone(),
+                    std::mem::take(&mut repeat.held),
+                    over,
+                )
+            })
+            .collect();
+        held.sort();
+        for (name, message, count, over) in held {
+            self.print_diagnostic(&name, &message, None, None, None, Some((count, over)));
+        }
+        if self.others.held > 0 {
+            self.print_others(now);
+        }
+    }
+
+    pub fn merge(&mut self, mut other: Recorder) {
+        other.flush_repeats();
         debug_assert_eq!(self.precision, other.precision);
         self.script_errors += other.script_errors;
         self.interrupted += other.interrupted;
@@ -933,6 +1089,7 @@ impl Recorder {
         elapsed: Duration,
         events: bool,
     ) -> (Entries, Option<Vec<serde_json::Value>>) {
+        self.flush_repeats();
         let seconds = elapsed.as_secs_f64().max(0.001);
         let mut event_rows = events.then(|| Vec::with_capacity(self.entries.len()));
         let mut entries = Entries::new();

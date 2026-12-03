@@ -206,7 +206,7 @@ declare module "breaktest/native" {
         "navigationTimeout"?: (Duration) | (null);
         /** Record every request the browser sends as a request sample, through a Chrome DevTools session per page (Chromium only). Default true; false records only transactions. */
         "capture"?: boolean | null;
-        /** Page metrics to record as custom samples under their transaction: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (all but `INP`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's override replaces the list whole. */
+        /** Page metrics to record as custom samples under their transaction: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (`LCP` and `Load`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's override replaces the list whole. */
         "metrics"?: (BrowserMetrics) | (null);
         /** Screenshots of the page: of a failed transaction in a run, for its error in the results store. */
         "screenshots"?: BrowserScreenshots;
@@ -216,6 +216,8 @@ declare module "breaktest/native" {
         "block"?: ReadonlyArray<string> | null;
         /** Requests sent as usual but not recorded: no sample, nothing in a validation's list, and a failure fails nothing, unless it is a page's main document. Patterns as for `block`, which wins when both match. A flow's override replaces the list whole; `[]` ignores nothing. */
         "ignore"?: ReadonlyArray<string> | null;
+        /** Throttling of the user's pages, as Chrome DevTools throttles them: one of DevTools' presets (`3g`, `slow4g`, `fast4g`), `none`, or `{ latency, downloadKbps, uploadKbps }`. Every page of the user gets it, popups and the service workers, shared workers and out-of-process frames of its pages included; `vu.browserNetwork()` sets other conditions for one user. The latency delays each response at the browser (the server gets the request at once) and the upload limit slows what reaches the server; the download limit reaches the server only as TCP backpressure. Request samples show the times the throttled page sees. A flow's override replaces it whole; `none` turns a profile's off. Default `none`. */
+        "network"?: (BrowserNetwork) | (null);
         /** What a headless browser identifies as. `chrome` (the default): the regular Chrome it is, as the same build reports when headed, in its user agent and client hints, without the headless marker. `headless`: its own headless identity (`HeadlessChrome`). A `context.userAgent` replaces either: the page then sends that user agent, and the client hints are Playwright's for it. A headed browser identifies as regular Chrome anyway. */
         "headlessIdentity"?: (HeadlessIdentity) | (null);
         /** What a new user (`newUserEachIteration`) gets of the browser. `new` (the default): a new connection to the browser and a new context, as a browser started for the user would have, with its own connections to the site. `reset`: the browser context and page of a user that ended before it on the same worker, reset to a new user's state: its other pages closed, its page at `about:blank` with an empty history, cookies, HTTP cache, and every origin's storage cleared (local and session storage, IndexedDB, Cache Storage, service workers). Its connections to the site stay open, so the site sees fewer connections and TLS handshakes than its new users would make (measured: about 11% less browser CPU, 0.25 instead of 1.2 new connections per user). A context the reset cannot restore (one the flow routed, gave init scripts, permissions or headers, and the like) is never handed on. */
@@ -294,6 +296,16 @@ declare module "breaktest/native" {
         "password": string
     };
     export type BrowserServiceWorkers = "allow" | "block";
+    export type BrowserNetwork = (BrowserNetworkPreset) | (BrowserNetworkConditions);
+    export type BrowserNetworkPreset = ("none") | ("3g") | ("slow4g") | ("fast4g");
+    export type BrowserNetworkConditions = {
+        /** Added to each request's round trip, for example `150ms`. Default none. */
+        "latency"?: Duration;
+        /** Download throughput in kbit/s, above 0. Default unlimited. */
+        "downloadKbps"?: number;
+        /** Upload throughput in kbit/s, above 0. Default unlimited. */
+        "uploadKbps"?: number
+    };
     export type HeadlessIdentity = ("chrome") | ("headless");
     export type NewUserContext = ("new") | ("reset");
     export type Scalar = (boolean) | (number) | (string);
