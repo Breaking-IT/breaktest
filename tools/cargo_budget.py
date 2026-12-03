@@ -365,10 +365,17 @@ def plan(trees, budget, min_idle, now):
     return profiles, chosen
 
 
-def evict(profile, out):
+def evict(profile, min_idle, now, out):
     fds = lock_profile(profile)
     if fds is None:
         print(f"Skipped {profile.path}: a build started", file=out)
+        return 0
+    # Measuring can take minutes: re-check, under the lock, what plan() decided earlier.
+    prefix = str(profile.path) + os.sep
+    if now - last_used(profile) < min_idle or any(p.startswith(prefix) for p in running_executables()):
+        for fd in fds:
+            os.close(fd)
+        print(f"Skipped {profile.path}: a build started or it is in use again", file=out)
         return 0
     try:
         for name in EVICTABLE:
@@ -402,7 +409,7 @@ def main(argv=None):
     parser.add_argument("--common", type=Path, help="common Git directory (default: from the current directory)")
     parser.add_argument("--budget", help="total budget, for example 60G, or off")
     parser.add_argument("--min-idle", type=float, help="hours a profile must be idle before eviction")
-    parser.add_argument("--auto", action="store_true", help="background run from the rustc wrapper: quiet, honours off")
+    parser.add_argument("--auto", action="store_true", help="background run from the rustc wrapper: quiet, honours off, only reports unless breaktest.cargoBudgetAuto is true")
     args = parser.parse_args(argv)
     out = sys.stdout
 
@@ -442,13 +449,21 @@ def main(argv=None):
         os.close(lock)
 
 
+def auto_delete(common):
+    """Background runs only delete when the clone opted in; unset or malformed means off."""
+    return git("--git-dir", str(common), "config", "--type=bool", "--get", "breaktest.cargoBudgetAuto") == "true"
+
+
 def run(args, common, cache, budget, min_idle, out):
     trees = worktrees(common)
     heal(common, trees, args.command != "report", out)
     if args.command == "heal":
         return
     for tree in trees:
-        tree.keep = (git("config", "--type=bool", "--get", "breaktest.cargoKeep", cwd=tree.root) == "true")
+        # Unset means not kept; a value Git cannot read as a boolean fails closed.
+        raw = git("config", "--get", "breaktest.cargoKeep", cwd=tree.root)
+        tree.keep = raw is not None and (
+            git("config", "--type=bool", "--get", "breaktest.cargoKeep", cwd=tree.root) != "false")
         measure(tree)
     cache_sizes = [(name, path, dir_size(path)) for name, path in caches()]
     cache_sizes.append(("breaktest-cache", cache, dir_size(cache)))
@@ -463,7 +478,13 @@ def run(args, common, cache, budget, min_idle, out):
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         if chosen or not args.auto:
             print(f"{stamp} total {human(total)}, budget {human(budget) if budget else 'off'}", file=out)
-        freed = sum(evict(profile, out) for profile in chosen)
+        if args.auto and not auto_delete(common):
+            if chosen:
+                print(f"{stamp} would free {human(sum(p.freeable for p in chosen))} from {len(chosen)} "
+                      "profile directories; background deletion is off "
+                      "(git config breaktest.cargoBudgetAuto true to enable)", file=out)
+            return
+        freed = sum(evict(profile, min_idle, now, out) for profile in chosen)
         after = total - freed
         if budget is not None and after > budget:
             print(f"{stamp} still {human(after - budget)} over budget: the rest is in use, kept, "

@@ -81,7 +81,13 @@ git config breaktest.cargoBudget 80G            # total budget
 git config breaktest.cargoBudgetMinIdle 6       # hours before a profile may be evicted
 git config --worktree breaktest.cargoKeep true  # never evict this worktree
 git config breaktest.cargoBudget off            # opt out of the budget entirely
+git config breaktest.cargoBudgetAuto true       # let background builds delete (off by default)
 ```
+
+The background check that the build wrapper starts is report-only by default: it
+logs to `budget.log` what it would free and deletes nothing, because a build in one
+worktree would otherwise remove other worktrees' build output unasked. Set
+`breaktest.cargoBudgetAuto true` to opt in; `enforce` run by hand always deletes.
 
 `--worktree` needs `git config extensions.worktreeConfig true`. Set
 `BREAKTEST_CARGO_BUDGET=off` in the environment to skip the background check for a

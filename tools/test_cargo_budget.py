@@ -276,6 +276,63 @@ class SkipTest(BudgetTestCase):
         self.assertEqual(self.evictable_present(idle), [])
 
 
+    def test_profile_built_after_planning_is_not_evicted(self):
+        profile = self.profile(self.repo, "debug")
+        self.age(self.repo, 48)
+        real_plan = cargo_budget.plan
+
+        def plan_then_build(*args):
+            result = real_plan(*args)
+            self._age_profile_fresh(profile)  # a build touched it after the decision
+            return result
+
+        with mock.patch.object(cargo_budget, "plan", plan_then_build):
+            self.assertIn("Skipped", self.run_tool("enforce", budget="1M"))
+        self.assertEqual(len(self.evictable_present(profile)), 5)
+
+    def test_profile_that_started_running_after_planning_is_not_evicted(self):
+        profile = self.profile(self.repo, "debug")
+        self.age(self.repo, 48)
+        calls = []
+
+        def running():
+            calls.append(1)
+            return set() if len(calls) == 1 else {str(profile / "deps/x")}
+
+        with mock.patch.object(cargo_budget, "running_executables", running):
+            self.assertIn("Skipped", self.run_tool("enforce", budget="1M"))
+        self.assertEqual(len(self.evictable_present(profile)), 5)
+
+    def test_malformed_cargo_keep_fails_closed(self):
+        profile = self.profile(self.repo, "debug")
+        self.age(self.repo, 48)
+        self.git("config", "breaktest.cargoKeep", "maybe")
+        self.assertRegex(self.run_tool("report", budget="1M"), r"debug: keep: kept")
+        self.run_tool("enforce", budget="1M")
+        self.assertEqual(len(self.evictable_present(profile)), 5)
+
+
+class AutoTest(BudgetTestCase):
+    def test_auto_only_reports_unless_opted_in(self):
+        profile = self.profile(self.repo, "debug")
+        self.age(self.repo, 48)
+        text = self.run_tool("enforce", "--auto", budget="1M")
+        self.assertIn("would free", text)
+        self.assertEqual(len(self.evictable_present(profile)), 5)
+        self.git("config", "breaktest.cargoBudgetAuto", "maybe")  # malformed means off
+        self.run_tool("enforce", "--auto", budget="1M")
+        self.assertEqual(len(self.evictable_present(profile)), 5)
+        self.git("config", "breaktest.cargoBudgetAuto", "true")
+        self.run_tool("enforce", "--auto", budget="1M")
+        self.assertEqual(self.evictable_present(profile), [])
+
+    def test_manual_enforce_still_deletes_without_opt_in(self):
+        profile = self.profile(self.repo, "debug")
+        self.age(self.repo, 48)
+        self.run_tool("enforce", budget="1M")
+        self.assertEqual(self.evictable_present(profile), [])
+
+
 # Captured before any test patches the module attribute.
 _real_running_executables = cargo_budget.running_executables
 
