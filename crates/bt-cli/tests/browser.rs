@@ -737,6 +737,36 @@ fn a_bundled_runtime_needs_no_node_on_path_and_installs_only_the_browser() {
     );
 }
 
+/// The probe of `bt browser status` stops its browser server, and the launcher must end with
+/// success: on Unix it ends itself with SIGKILL once its browser is closed, after telling bt
+/// the exit code that kill stands for.
+#[test]
+fn the_probe_stops_its_browser_server_with_success() {
+    if std::env::var("BT_TEST_BROWSER").as_deref() != Ok("1") {
+        eprintln!("skipped, set BT_TEST_BROWSER=1 to run it with a real browser");
+        return;
+    }
+    // Not `browser_installed`: it takes a failed probe for a missing install and skips.
+    let installed = bt()
+        .args(["browser", "status", "--no-probe", "--format", "json"])
+        .output()
+        .unwrap();
+    let installed: Value = serde_json::from_slice(&installed.stdout).unwrap();
+    if installed["ready"] != true {
+        eprintln!("skipped, no browser install (run `bt browser install`): {installed:#}");
+        return;
+    }
+    for _ in 0..3 {
+        let output = bt()
+            .args(["browser", "status", "--format", "json"])
+            .output()
+            .unwrap();
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["probe"]["ok"], true, "{status:#}");
+        assert!(output.status.success(), "{status:#}");
+    }
+}
+
 #[test]
 fn a_validation_and_a_run_drive_the_browser_bt_starts() {
     if !browser_installed("a_validation_and_a_run_drive_the_browser_bt_starts") {

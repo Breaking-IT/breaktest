@@ -560,13 +560,14 @@ fn status(format: Format, probe_it: bool) -> ExitCode {
     }
 }
 
-/// Starts one headless browser server, connects to it and stops it; the seconds it took.
+/// Starts one headless browser server, connects to it and stops it, which must end it
+/// successfully; the seconds it took.
 fn probe() -> Result<f64, String> {
     let started = Instant::now();
     let launch = install::launch(false, 1)?;
     let mut servers = bt_engine::BrowserServers::start(&launch, 1, Arc::new(|_| {}))?;
     servers.probe()?;
-    servers.stop();
+    servers.stop()?;
     Ok(started.elapsed().as_secs_f64())
 }
 
@@ -642,10 +643,13 @@ impl Serve {
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        servers.stop();
+        let stopped = servers.stop();
         match died.lock().unwrap().take() {
             Some(message) => failed(format!("error: {message}")),
             None => {
+                if let Err(message) = stopped {
+                    eprintln!("warning: {message}");
+                }
                 eprintln!("Stopped.");
                 ExitCode::SUCCESS
             }
