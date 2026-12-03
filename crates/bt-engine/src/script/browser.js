@@ -639,12 +639,20 @@
     // A new page shows the empty document it was opened with until it first navigates, which
     // may be well after the flow made it, in transactions that do other things. So its frames
     // start at its first navigation: when its first main document is requested (a navigation
-    // without a request, such as to a `data:` URL, when it commits). What it showed last
+    // without a request, such as to a `data:` URL, when it commits), or when what it shows is
+    // no longer that empty document (`setContent`, or a script that writes into it), which
+    // each frame before then is checked for (FILM_DRAWN, in the page). What it showed last
     // before then shows at that moment, as where the page started from.
     const FILM_SIZE = 480, FILM_QUALITY = 60, FILM_INTERVAL = 100, FILM_FRAMES = 600;
+    // True unless the page's document is the empty one a new page opens with
+    // (`<html><head></head><body></body></html>`, nothing in it, no attributes or style sheets).
+    const FILM_DRAWN = `(() => { const d = document.documentElement, h = document.head, b = document.body;
+        return !d || !h || !b || d.childNodes.length !== 2 || h.childNodes.length > 0 || b.childNodes.length > 0
+            || d.attributes.length + h.attributes.length + b.attributes.length > 0 || document.adoptedStyleSheets.length > 0; })()`;
     const filmstrip = async (s, ps, page) => {
         // A popup may have navigated before it is seen.
-        const film = ps.film = {pending: undefined, timer: undefined, image: "", navigated: page.url() !== "about:blank", blank: undefined};
+        const film = ps.film = {pending: undefined, timer: undefined, image: "", navigated: page.url() !== "about:blank", blank: undefined,
+            checking: false, recheck: false};
         page.on("framenavigated", frame => {
             if (frame !== page.mainFrame()) return;
             try { filmNavigates(s, ps, Date.now()); } catch (error) { log.error("browser: framenavigated: " + (error && error.stack || error)); }
@@ -661,8 +669,26 @@
         const m = e.metadata || {};
         const frame = {image: e.data, width: m.deviceWidth, height: m.deviceHeight,
             epochMs: m.timestamp > 0 ? m.timestamp * 1000 : Date.now()};
-        if (!film.navigated) { film.blank = frame; return; }
+        if (!film.navigated) { film.blank = frame; filmDrawn(s, ps, film); return; }
         filmShow(s, ps, film, frame);
+    };
+    // A frame before the first navigation: whether the page shows more than its empty
+    // document, asked once at a time (a frame that comes meanwhile asks again after).
+    const filmDrawn = (s, ps, film) => {
+        if (film.checking) { film.recheck = true; return; }
+        film.checking = true;
+        film.recheck = false;
+        ps.cdp.send("Runtime.evaluate", {expression: FILM_DRAWN, returnByValue: true}).then(
+            reply => {
+                film.checking = false;
+                if (film.navigated) return;
+                const blank = film.blank;
+                if (reply && reply.result && reply.result.value === true && blank) filmNavigates(s, ps, blank.epochMs);
+                else if (film.recheck) filmDrawn(s, ps, film);
+            },
+            // The page closed or navigated meanwhile: its navigation decides.
+            () => { film.checking = false; },
+        );
     };
     const filmNavigates = (s, ps, epochMs) => {
         const film = ps.film;

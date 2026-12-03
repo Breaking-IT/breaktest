@@ -2332,8 +2332,8 @@ fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
 /// `--filmstrip` shows each frame a page presented that differs from the one before, once per
 /// 100 ms at most, on the clock of the samples, in the transaction open then: across a
 /// navigation to another site and in a popup too. A page's frames start at its first
-/// navigation: none while it is still the empty page it was opened with. Without it there are
-/// none.
+/// navigation, or when something is drawn into it before one: none while it is still the empty
+/// page it was opened with. Without it there are none.
 #[test]
 fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
     if !browser_installed("a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented") {
@@ -2347,6 +2347,11 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
         r#"  let page;
   await vu.transaction('Before', async () => {{
     page = await vu.page();
+    await page.waitForTimeout(300);
+  }});
+  // Drawn into the empty page without a navigation: shown.
+  await vu.transaction('Drawn', async () => {{
+    await page.evaluate(() => {{ document.body.innerHTML = '<h1 style="font-size:80px;color:#c00">Drawn</h1>'; }});
     await page.waitForTimeout(300);
   }});
   await vu.transaction('Animate', async () => {{
@@ -2457,6 +2462,10 @@ fn a_validation_with_a_filmstrip_shows_the_frames_its_pages_presented() {
         during("Before").is_empty(),
         "frames before the page navigated: {:?}",
         during("Before")
+    );
+    assert!(
+        !during("Drawn").is_empty(),
+        "no frame of what was drawn before any navigation"
     );
     let animate = during("Animate");
     assert!(
