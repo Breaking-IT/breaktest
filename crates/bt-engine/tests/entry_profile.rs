@@ -1,11 +1,14 @@
 //! A flow entry of a test may name its own profile: it runs with that one, the other entries
-//! with the test's. `--profile` still runs every flow with the profile it names.
+//! with the test's, TLS settings included. `--profile` still runs every flow with the profile
+//! it names.
 
 mod common;
 
+use bt_engine::Kind;
 use bt_test_support::HttpServer;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Two profiles on one server, told apart by the base URL's path (settings compiled into the
 /// requests), a variable (set on each user) and a header: `acc` (the default) and `prod`.
@@ -104,4 +107,175 @@ fn the_command_line_profile_runs_every_entry() {
         run("command-line", test, Some("acc")),
         ["/acc/page/acc acc", "/acc/page/acc acc"]
     );
+}
+
+// --- TLS: each entry connects with its own profile's settings ---------------------------
+
+/// An HTTPS server for localhost with a self-signed certificate that answers `ok`. With
+/// `client_ca`, it takes only clients that present a certificate that CA signed.
+fn https_server(client_ca: Option<rustls::pki_types::CertificateDer<'static>>) -> String {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap();
+    let builder = match client_ca {
+        Some(ca) => {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(ca).unwrap();
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                provider,
+            )
+            .build()
+            .unwrap();
+            builder.with_client_cert_verifier(verifier)
+        }
+        None => builder.with_no_client_auth(),
+    };
+    let mut config = builder
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                loop {
+                    let Ok((tcp, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let acceptor = acceptor.clone();
+                    tokio::spawn(async move {
+                        let Ok(mut socket) = acceptor.accept(tcp).await else {
+                            return;
+                        };
+                        loop {
+                            let mut head = Vec::new();
+                            let mut byte = [0];
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                            if socket.write_all(reply).await.is_err()
+                                || socket.flush().await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    format!("https://localhost:{}", rx.recv().unwrap())
+}
+
+/// Runs test `load`, whose profiles are `profiles` (each sets `env` to its name), of a flow
+/// that requests `/` as `home <env>`, from `dir`; returns each request name's count and
+/// errors, with the reasons.
+fn run_tls(dir: &std::path::Path, base: &str, profiles: Value, test: Value) -> Vec<String> {
+    let mut profiles = profiles;
+    for (name, profile) in profiles.as_object_mut().unwrap() {
+        profile["http"]["baseUrl"] = json!(base);
+        profile["variables"] = json!({"env": name});
+    }
+    let plan = json!({
+        "version": 3,
+        "name": "Entry TLS",
+        "profiles": profiles,
+        "flows": {"main": common::flow("await vu.get('/', {name: `home ${vu.vars.env}`});")},
+        "tests": {"load": test},
+    });
+    let loaded = common::load(dir, &plan);
+    let program = bt_engine::compile_for(
+        &loaded,
+        &bt_engine::Target {
+            proxy: None,
+            test: Some("load"),
+            profile: None,
+            validate: false,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let summary = bt_engine::run(Arc::new(program), &common::options("load")).unwrap();
+    let mut seen: Vec<String> = summary
+        .entries
+        .iter()
+        .filter(|((kind, _), _)| *kind == Kind::Request)
+        .map(|((_, name), stats)| {
+            let reasons: Vec<&str> = stats.reasons.keys().map(String::as_str).collect();
+            format!(
+                "{name}: {} of {} failed {reasons:?}",
+                stats.errors, stats.count
+            )
+        })
+        .collect();
+    seen.sort();
+    seen
+}
+
+/// Two entries in one test against a server with a self-signed certificate: the one whose
+/// profile checks certificates fails on it, the other accepts it, whichever is the test's.
+#[test]
+fn each_entry_checks_certificates_as_its_profile_says() {
+    let base = https_server(None);
+    let dir = common::temp_dir("entry-profile-verify");
+    let profiles = json!({"lax": {"default": true, "http": {}}, "strict": {"http": {"verifyCertificates": true}}});
+    for (test_profile, entry_profile) in [("lax", "strict"), ("strict", "lax")] {
+        let test = json!({"duration": "10s", "profile": test_profile, "flows": entries(json!({}), json!({"profile": entry_profile}))});
+        let seen = run_tls(&dir, &base, profiles.clone(), test);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].starts_with("home lax: 0 of 1 failed"), "{seen:?}");
+        assert!(
+            seen[1].starts_with("home strict: 1 of 1 failed") && seen[1].contains("UnknownIssuer"),
+            "{seen:?}"
+        );
+    }
+}
+
+/// Two entries in one test against a server that takes only clients with a certificate: the
+/// entry whose profile has the client certificate gets in, the other does not.
+#[test]
+fn each_entry_presents_its_profiles_client_certificate() {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca = rcgen::CertificateParams::default();
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::new(ca, ca_key);
+    let client_key = rcgen::KeyPair::generate().unwrap();
+    let mut client = rcgen::CertificateParams::new(vec!["client".to_owned()]).unwrap();
+    client.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    let client_cert = client.signed_by(&client_key, &issuer).unwrap();
+
+    let base = https_server(Some(ca_cert.der().clone()));
+    let dir = common::temp_dir("entry-profile-client-certificate");
+    std::fs::create_dir_all(dir.join("certs")).unwrap();
+    std::fs::write(dir.join("certs/client.pem"), client_cert.pem()).unwrap();
+    std::fs::write(dir.join("certs/client.key"), client_key.serialize_pem()).unwrap();
+    let profiles = json!({
+        "anonymous": {"default": true, "http": {}},
+        "mtls": {"http": {"clientCertificate": {"cert": "certs/client.pem", "key": "certs/client.key"}}},
+    });
+    for (test_profile, entry_profile) in [("anonymous", "mtls"), ("mtls", "anonymous")] {
+        let test = json!({"duration": "10s", "profile": test_profile, "flows": entries(json!({}), json!({"profile": entry_profile}))});
+        let seen = run_tls(&dir, &base, profiles.clone(), test);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].starts_with("home anonymous: 1 of 1 failed"),
+            "{seen:?}"
+        );
+        assert!(seen[1].starts_with("home mtls: 0 of 1 failed"), "{seen:?}");
+    }
 }

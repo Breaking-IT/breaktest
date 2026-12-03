@@ -28,9 +28,9 @@ pub const CLIENT: &str = include_str!("playwright-client.js");
 pub struct Config {
     /// Browser server endpoints; a user takes `user id % count`.
     pub endpoints: Vec<url::Url>,
-    /// The run does not check certificates (the default; not with `--verify-tls` or the
-    /// profile's `http.verifyCertificates`): the browser accepts any certificate too, unless
-    /// a context's own `ignoreHTTPSErrors` says otherwise.
+    /// The run does not check certificates (the default; not with `--verify-tls`): the browser
+    /// accepts any certificate too, unless a context's own `ignoreHTTPSErrors` says otherwise,
+    /// as it does for a flow whose profile sets `http.verifyCertificates`.
     pub ignore_https_errors: bool,
     /// `--viewport`: the page size of every browser flow of the run, instead of what its
     /// settings say.

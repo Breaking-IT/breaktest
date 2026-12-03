@@ -55,6 +55,16 @@ impl Compiler<'_> {
                 .clone()
                 .filter(|url| !url.contains("${"));
         }
+        // A profile that checks server certificates has its browser contexts check them too,
+        // unless the browser settings say otherwise; else the run decides (`--verify-tls`).
+        if self.contexts[self.context]
+            .settings
+            .http
+            .verify_certificates
+            == Some(true)
+        {
+            browser.context.ignore_https_errors.get_or_insert(false);
+        }
         // The profile's proxy is the browser's too, per context (Playwright's `proxy`).
         browser.proxy = self.contexts[self.context]
             .settings

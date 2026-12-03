@@ -139,7 +139,8 @@ IP in `http.hosts` bypasses DNS, while a hostname mapping resolves the mapped na
 
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too
 (for its validation runs). A flow entry of a test can name its own `profile`, for example
-`{flow: caller, profile: 'sip', stages: [...]}`: that entry runs with it, the others with the
+`{flow: caller, profile: 'sip', stages: [...]}`: that entry runs with it (base URL, headers,
+variables and TLS settings: `verifyCertificates`, `clientCertificate`), the others with the
 test's. `--profile` runs every flow with the profile it names.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
 (`--param-file file.json`); it never sees the process environment and is for the configuration only.

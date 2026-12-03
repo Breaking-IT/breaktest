@@ -60,10 +60,6 @@ pub struct Program {
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
     pub auth: Vec<AuthRule>,
-    /// Certificate chain and key files for mutual TLS.
-    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// The run profile's `http.verifyCertificates`: check server certificates. Off by default.
-    pub verify_certificates: bool,
     /// Every flow script of the plan; flows refer to them by index.
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
@@ -107,6 +103,18 @@ pub struct Flow {
     pub on_error: OnError,
     /// The flow drives a browser: its run needs a browser server.
     pub browser: bool,
+    /// The TLS settings of the profile it runs with: its users' connections use them.
+    pub tls: TlsSettings,
+}
+
+/// How a flow's connections do TLS, from the profile it runs with: flow entries of one test
+/// may run with different profiles, so each flow has its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TlsSettings {
+    /// The profile's `http.verifyCertificates`: check server certificates. Off by default.
+    pub verify_certificates: bool,
+    /// Certificate chain and key files for mutual TLS.
+    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// What a plan is compiled for.
@@ -371,12 +379,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
     let http = &base.http;
     let settings = c.contexts[0].route.clone();
     let auth = c.auth(&http.auth);
-    let client_certificate = http.client_certificate.as_ref().map(|cert| {
-        (
-            loaded.dir_of(0).join(&cert.cert),
-            loaded.dir_of(0).join(&cert.key),
-        )
-    });
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
@@ -384,8 +386,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         name: plan.name.clone(),
         http: settings,
         auth,
-        client_certificate,
-        verify_certificates: http.verify_certificates == Some(true),
         vars: c.slots.keys().cloned().collect(),
         slots: c
             .slots
@@ -448,6 +448,15 @@ impl Compiler<'_> {
         }
         let settings = plan.effective(profile, Some(flow));
         let cookies = settings.cookies;
+        let dir = self.loaded.dir_of(0);
+        let tls = TlsSettings {
+            verify_certificates: settings.http.verify_certificates == Some(true),
+            client_certificate: settings
+                .http
+                .client_certificate
+                .as_ref()
+                .map(|cert| (dir.join(&cert.cert), dir.join(&cert.key))),
+        };
         let variables = flow
             .overrides
             .iter()
@@ -473,6 +482,7 @@ impl Compiler<'_> {
             route: self.contexts[self.context].route.clone(),
             on_error,
             browser: flow.browser.unwrap_or(false),
+            tls,
         })
     }
 
