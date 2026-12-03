@@ -28,6 +28,9 @@ pub struct Runtime {
     /// Where browser flows connect, when the run has one: only then do the engines load the
     /// browser glue, the Playwright client and their natives.
     pub browser: Option<Arc<crate::browser::Config>>,
+    /// `vu.testStartedAt`: when the run started (before its setup flows), in epoch
+    /// milliseconds; one value for every user, read once per engine. 0 until the run sets it.
+    pub test_started_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Runtime {
@@ -61,6 +64,7 @@ impl Runtime {
             watchdog: OnceLock::new(),
             code: OnceLock::new(),
             browser,
+            test_started_ms: Default::default(),
         })
     }
 

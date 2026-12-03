@@ -122,6 +122,7 @@ impl Engine {
         &mut self,
         id: usize,
         phase: crate::program::Phase,
+        flow: &str,
         callback: Option<&v8::Global<v8::Function>>,
         call: &Call<'_>,
         vu: &mut Option<v8::Global<v8::Object>>,
@@ -140,9 +141,39 @@ impl Engine {
                 None => {
                     let factory = global_function(tc, "__flowVu");
                     let id = v8::Number::new(tc, call.user as f64);
+                    let slot = v8::Number::new(tc, call.state.map_or(1, |s| s.slot) as f64);
+                    let started = v8::Number::new(
+                        tc,
+                        call.state.map_or_else(
+                            || crate::script::epoch_ms(std::time::SystemTime::now()),
+                            |s| s.started_at,
+                        ),
+                    );
+                    // Setup and teardown flows have no workload: theirs is the flow's name.
+                    let workload = call
+                        .state
+                        .map(|s| s.workload.as_str())
+                        .filter(|w| !w.is_empty())
+                        .unwrap_or(flow);
+                    // Internalized: the users of a flow share one copy of its names.
+                    let internalized = || v8::NewStringType::Internalized;
+                    let workload =
+                        v8::String::new_from_utf8(tc, workload.as_bytes(), internalized()).unwrap();
+                    let flow =
+                        v8::String::new_from_utf8(tc, flow.as_bytes(), internalized()).unwrap();
                     let undef = v8::undefined(tc).into();
                     let user = factory
-                        .call(tc, undef, &[id.into()])
+                        .call(
+                            tc,
+                            undef,
+                            &[
+                                id.into(),
+                                slot.into(),
+                                started.into(),
+                                flow.into(),
+                                workload.into(),
+                            ],
+                        )
                         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
                         .ok_or("cannot create user")?;
                     *vu = Some(v8::Global::new(tc, user));
@@ -156,11 +187,19 @@ impl Engine {
             let function = v8::Local::new(tc, &function);
             let iteration = v8::Number::new(tc, call.iteration as f64);
             let phase = v8::String::new(tc, phase.as_str()).unwrap();
+            let slot_iteration =
+                v8::Number::new(tc, call.state.map_or(0, |s| s.slot_iteration.get()) as f64);
             let undef = v8::undefined(tc).into();
             match start.call(
                 tc,
                 undef,
-                &[user.into(), function.into(), iteration.into(), phase.into()],
+                &[
+                    user.into(),
+                    function.into(),
+                    iteration.into(),
+                    phase.into(),
+                    slot_iteration.into(),
+                ],
             ) {
                 Some(v) => {
                     let promise = v8::Local::<v8::Promise>::try_from(v)

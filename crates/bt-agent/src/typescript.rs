@@ -223,6 +223,8 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   timeout: "30s" (actions), navigationTimeout: "30s", capture: true, metrics: true | ["FCP", "LCP",
   "CLS", "INP", "DOMContentLoaded", "Load"] | false, screenshots: { onError: true, type: "webp" | "jpeg" | "png",
   quality }, block: [patterns], ignore: [patterns], headlessIdentity: "chrome" | "headless",
+  network: "none" | "3g" | "slow4g" | "fast4g" | { latency: "150ms", downloadKbps: 1600, uploadKbps: 750 }
+  (Chrome DevTools throttling of every page, popups and service workers included; the default "none"),
   newUserContext: "new" | "reset" (a new context per new user, the default; or a reset context of a user before it, cheaper but its connections to the site stay open),
   context: { locale, timezoneId, userAgent, extraHTTPHeaders, ignoreHTTPSErrors, httpCredentials,
   isMobile, hasTouch, deviceScaleFactor, colorScheme, geolocation, permissions, baseURL, ... } }`.
@@ -241,6 +243,10 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   context with their domain scope (a cookie for `example.com` reaches `www.example.com`), path,
   Secure, HttpOnly, expiry and SameSite. `await vu.cookiesFromBrowser()` copies the context's
   cookies to the HTTP client for later `vu.get`. Nothing is copied without these calls.
+- Throttle one user: `await vu.browserNetwork("slow4g")` (same values as the `network` setting;
+  allowed before `vu.page()`) applies at once to all its pages and those it opens later, and stays
+  for its later iterations; a new user starts from the setting. The latency delays responses at
+  the browser (the server sees requests at once); request samples include it.
 - A browser flow as an HTTP flow (needs Studio open on the project): 1. studio_validate {flow,
   wait: true}: Studio's own validation keeps the flow's input data and secrets, which validate does
   not; it must pass (fix the browser flow first). 2. studio_save_http {preview: true}: the hosts,
@@ -512,15 +518,16 @@ fn declarations() -> Vec<Declaration> {
     out
 }
 /// The `script_api` tool. Without arguments the declared names by module; `name` (several
-/// comma-separated) those declarations, overloads included; `module` a whole file.
+/// comma-separated) those declarations, overloads included; `module` a whole file, as a string
+/// that the server sends as plain text, unescaped.
 pub fn script_api(args: &Value) -> Result<Value> {
     let module = args["module"].as_str();
     let all = declarations();
     let Some(names) = args["name"].as_str() else {
         return match module {
-            Some("breaktest") => Ok(json!({"breaktest": API})),
-            Some("breaktest/native") => Ok(json!({"breaktest/native": NATIVE})),
-            Some("breaktest/expect") => Ok(json!({"breaktest/expect": EXPECT})),
+            Some("breaktest") => Ok(json!(API)),
+            Some("breaktest/native") => Ok(json!(NATIVE)),
+            Some("breaktest/expect") => Ok(json!(EXPECT)),
             Some(other) => Err(format!(
                 "Unknown module {other}: use \"breaktest\", \"breaktest/expect\" or \"breaktest/native\""
             )),
@@ -535,7 +542,7 @@ pub fn script_api(args: &Value) -> Result<Value> {
                 }
                 Ok(json!({
                     "names": index,
-                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 40 KB), \"breaktest/expect\" (Playwright's expect, about 10 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
+                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 45 KB), \"breaktest/expect\" (Playwright's expect, about 10 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
                 }))
             }
         };

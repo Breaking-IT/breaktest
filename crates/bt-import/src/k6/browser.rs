@@ -73,6 +73,8 @@ enum Name {
     CheckAsync,
     Fail,
     Expect,
+    /// `networkProfiles` of `k6/browser`, used only as `page.throttleNetwork(networkProfiles['Slow 3G'])`.
+    NetworkProfiles,
     RandomInt,
     RandomItem,
     /// A custom metric class of `k6/metrics`.
@@ -781,6 +783,14 @@ impl<'s, 'a> Cx<'s, 'a> {
                     if matches!(s, ImportDeclarationSpecifier::ImportDefaultSpecifier(_)) =>
                 {
                     Some(Name::Http)
+                }
+                ("k6/browser" | "k6/experimental/browser", "networkProfiles")
+                    if local
+                        .symbol_id
+                        .get()
+                        .is_some_and(|s| self.profiles_all_converted(s)) =>
+                {
+                    Some(Name::NetworkProfiles)
                 }
                 ("k6", "group") => Some(Name::Group),
                 ("k6", "sleep") => Some(Name::Sleep),
@@ -1667,6 +1677,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 }
                 Name::Browser
                 | Name::Http
+                | Name::NetworkProfiles
                 | Name::RandomInt
                 | Name::RandomItem
                 | Name::Metric(_) => {}
@@ -1696,6 +1707,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 );
             }
             "screenshot" => self.screenshot(id, call),
+            "throttleNetwork" if self.throttle_network(id, call, m.property.span) => {}
             "throttleCPU" | "throttleNetwork" | "emulateVisionDeficiency" => {
                 self.report(
                     Level::Warning,
@@ -1803,6 +1815,154 @@ impl<'s, 'a> Cx<'s, 'a> {
                 "vu, "
             },
         );
+    }
+
+    /// The profile bt names for one of k6's `networkProfiles` keys.
+    fn network_profile(key: &str) -> Option<&'static str> {
+        match key {
+            "No Throttling" => Some("none"),
+            // k6's "Fast 3G" is what DevTools calls Slow 4G (562.5 ms, 1.44 Mbit/s, 675 kbit/s).
+            "Fast 3G" => Some("slow4g"),
+            "Slow 3G" => Some("3g"),
+            _ => None,
+        }
+    }
+
+    /// The key of `networkProfiles['Slow 3G']`.
+    fn profile_key(m: &ComputedMemberExpression) -> Option<String> {
+        match m.expression.get_inner_expression() {
+            Expression::StringLiteral(s) => s.value.as_str().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    /// Whether every use of the `networkProfiles` import is `page.throttleNetwork(networkProfiles['Known'])`,
+    /// which this converts, so the import has nothing left to stand for.
+    fn profiles_all_converted(&self, symbol: SymbolId) -> bool {
+        self.sem.scoping().get_resolved_references(symbol).all(|r| {
+            let member = self.parent(r.node_id());
+            let AstKind::ComputedMemberExpression(m) = self.kind(member) else {
+                return false;
+            };
+            if !Self::profile_key(m).is_some_and(|k| Self::network_profile(&k).is_some()) {
+                return false;
+            }
+            let AstKind::CallExpression(c) = self.kind(self.parent(member)) else {
+                return false;
+            };
+            matches!(&c.callee, Expression::StaticMemberExpression(cm) if cm.property.name == "throttleNetwork")
+                && c.arguments.len() == 1
+                && c.arguments[0].span() == m.span
+        })
+    }
+
+    /// A number as bt writes it: whole numbers without a decimal point.
+    fn number(n: f64) -> String {
+        if n.fract() == 0.0 {
+            format!("{}", n as i64)
+        } else {
+            let s = format!("{:.3}", n);
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    }
+
+    /// A literal number, with a minus sign allowed.
+    fn literal_number(expr: &Expression) -> Option<f64> {
+        match expr.get_inner_expression() {
+            Expression::NumericLiteral(n) => Some(n.value),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => {
+                match u.argument.get_inner_expression() {
+                    Expression::NumericLiteral(n) => Some(-n.value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `page.throttleNetwork(profile | { latency, download, upload })` as `vu.browserNetwork(...)`;
+    /// false when the argument is not a literal bt can read (the caller makes a TODO of it).
+    fn throttle_network(&mut self, id: NodeId, call: &CallExpression<'a>, _property: Span) -> bool {
+        let [arg] = call.arguments.as_slice() else {
+            return false;
+        };
+        let value = match arg {
+            Argument::ComputedMemberExpression(m) => {
+                let is_profiles = self.name(&m.object) == Some(Name::NetworkProfiles);
+                match Self::profile_key(m)
+                    .as_deref()
+                    .and_then(Self::network_profile)
+                {
+                    Some(profile) if is_profiles => quote(profile),
+                    _ => return false,
+                }
+            }
+            Argument::ObjectExpression(o) => {
+                let (mut latency, mut download, mut upload) = (None, None, None);
+                for p in &o.properties {
+                    let ObjectPropertyKind::ObjectProperty(p) = p else {
+                        return false;
+                    };
+                    let Some(key) = (!p.computed)
+                        .then(|| p.key.static_name())
+                        .flatten()
+                        .and_then(|k| k.as_str().map(str::to_owned))
+                    else {
+                        return false;
+                    };
+                    let Some(n) = Self::literal_number(&p.value) else {
+                        return false;
+                    };
+                    match key.as_str() {
+                        "latency" => latency = Some(n),
+                        "download" => download = Some(n),
+                        "upload" => upload = Some(n),
+                        _ => return false,
+                    }
+                }
+                let mut fields = Vec::new();
+                if let Some(n) = latency.filter(|n| *n > 0.0) {
+                    fields.push(format!(
+                        "latency: {}",
+                        quote(&format!("{}ms", Self::number(n)))
+                    ));
+                }
+                // k6 counts bytes per second, bt kilobits per second.
+                if let Some(n) = download.filter(|n| *n > 0.0) {
+                    fields.push(format!("downloadKbps: {}", Self::number(n * 8.0 / 1000.0)));
+                }
+                if let Some(n) = upload.filter(|n| *n > 0.0) {
+                    fields.push(format!("uploadKbps: {}", Self::number(n * 8.0 / 1000.0)));
+                }
+                if fields.is_empty() {
+                    quote("none")
+                } else {
+                    format!("{{ {} }}", fields.join(", "))
+                }
+            }
+            _ => return false,
+        };
+        let Expression::StaticMemberExpression(m) = &call.callee else {
+            return false;
+        };
+        self.edit(
+            m.span.start as usize,
+            m.span.end as usize,
+            "vu.browserNetwork",
+        );
+        self.edit(
+            arg.span().start as usize,
+            arg.span().end as usize,
+            value.clone(),
+        );
+        self.vu_sites.push(id);
+        self.await_site(id);
+        self.report(
+            Level::Info,
+            call.span,
+            format!("page.throttleNetwork() is `await vu.browserNetwork({value})`: it throttles all the user's pages, now and later, until changed (k6's bytes per second are bt's kilobits per second)"),
+        );
+        true
     }
 
     fn screenshot(&mut self, id: NodeId, call: &CallExpression<'a>) {
@@ -2022,18 +2182,29 @@ impl<'s, 'a> Cx<'s, 'a> {
                         );
                         continue;
                     }
-                    let to = if id.name == "__VU" {
-                        "vu.id"
+                    // A slot keeps its number and counts its iterations across the new user
+                    // bt makes each iteration, as a k6 VU does across its fresh contexts.
+                    let (to, how) = if id.name == "__VU" {
+                        (
+                            "vu.slot",
+                            "the user's slot in its workload, from 1, the same in every iteration",
+                        )
                     } else {
-                        "vu.iteration"
+                        (
+                            "vu.slotIteration",
+                            "the slot's iteration, from 0, counted across the new user of each iteration",
+                        )
                     };
                     self.edit(id.span.start as usize, id.span.end as usize, to);
                     self.vu_sites.push(node.id());
                     self.note_once(
                         id.name.as_str(),
                         id.span,
-                        Level::Warning,
-                        &format!("{} is {to}; with a new user each iteration (bt's default, like k6's fresh browser context per iteration) bt's user and iteration numbers count differently from k6's VU and iteration (changed)", id.name),
+                        Level::Info,
+                        &format!(
+                            "{} is {to}: {how}; slots are numbered per workload (k6 numbers VUs across the test)",
+                            id.name
+                        ),
                     );
                 }
                 _ => {}

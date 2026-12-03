@@ -63,7 +63,7 @@
       ...(flow.profile && !profiles.some(p => p.id === flow.profile) ? [{ value: flow.profile, label: `${flow.profile} (missing)` }] : []),
     ]} />
   </label>
-  <p class="hint">This profile applies during validation. Load tests use the profile selected for the test.</p>
+  <p class="hint">This profile applies during validation. Load tests use the test's profile, or the one the flow's entry in the test picks.</p>
   <label class="row"><span>Browser flow</span>
     <Dropdown aria-label="Browser flow" unset={flow.browser == null} value={flow.browser == null ? '' : String(flow.browser)} onchange={v => set(['browser'], v === '' ? undefined : v === 'true')} options={[
       { value: '', label: `${detectedText} (default)` },

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { unusedRecordingsQuestion } from "./confirm";
   import Dropdown from "./Dropdown.svelte";
   // The store of recordings against the plan: recordings nothing uses, ids that are shared
   // by copies, and ids without a recording.
@@ -52,7 +53,7 @@
   async function clean() {
     if (!status?.orphaned.length || busy) return;
     const count = status.orphaned.length;
-    if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
+    if (!(await api.confirm(unusedRecordingsQuestion(count)))) return;
     busy = true;
     try {
       const removed = await api.recordedClean(plan, buffers());

@@ -2,7 +2,7 @@ info: 3 type annotations (`: any`, `json<any>()`) where TypeScript needs a type 
 info: Page, locator, frame, keyboard, mouse and context calls are Playwright's (k6's browser API is modelled on it) and pass through unchanged
 info (line 32): module-level `startTimes`, which the script changes, is the user's own: vu.state.startTimes, which the flow's state makes, as k6 gives every VU its own copy (with a new user each iteration, bt's default, it starts anew each iteration)
 info (line 33): Trend "pages" is bt custom samples: each add(value, tags) is vu.sample() with the value as its time in milliseconds, named after the trend with k6's tags as its sub-metrics are (`name{tag:value}`); they are with the summary's custom samples
-warning (line 50): __ITER is vu.iteration; with a new user each iteration (bt's default, like k6's fresh browser context per iteration) bt's user and iteration numbers count differently from k6's VU and iteration (changed)
+info (line 50): __ITER is vu.slotIteration: the slot's iteration, from 0, counted across the new user of each iteration; slots are numbered per workload (k6 numbers VUs across the test)
 info (line 51): __ENV.NAME is env("NAME", fallback): a value given with --param NAME=value (bt does not read the process environment); unset, it is the fallback, "" when the script has none
 info (line 52): browser.newContext() is `await vu.browserContext()`, the user's context bt makes from the flow's browser settings; viewport, ignoreHTTPSErrors are in the flow's overrides.browser; computed options are set by setHTTPCredentials when the script runs; its close() is bt's
 info (line 57): setDefaultTimeout(15000) is the flow's overrides.browser.timeout: "15s"

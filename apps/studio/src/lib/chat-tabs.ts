@@ -2,6 +2,8 @@
 // keeps the list per project (`.bt/chats/<plan>/index.json`): which conversations exist, which
 // are open as tabs and which tab was shown last. A closed conversation can be reopened.
 
+import type { ConfirmRequest } from "./confirm.ts";
+
 /** One conversation, as the backend lists it (`agent_chats`). */
 export type ChatEntry = { id: string; title: string; renamed?: boolean; agent: string; created: number; updated: number };
 export type ChatIndex = { chats: ChatEntry[]; open: string[]; active: string | null };
@@ -72,9 +74,10 @@ export function closedChats(index: ChatIndex): ChatEntry[] {
 
 /** The question before closing a tab whose agent works or waits for an answer; null when it
  * can close at once. */
-export function closeQuestion(title: string, agent: string, status: TabStatus): string | null {
-  if (status === "working") return `"${title}" is still working. Close it and stop ${agent}?`;
-  if (status === "permission") return `"${title}" is waiting for your answer to a permission request. Close it and stop ${agent}?`;
+export function closeQuestion(title: string, agent: string, status: TabStatus): ConfirmRequest | null {
+  const ask = (why: string): ConfirmRequest => ({ title: `Close "${title}" and stop ${agent}?`, message: why, confirm: "Close and stop", danger: true });
+  if (status === "working") return ask(`"${title}" is still working.`);
+  if (status === "permission") return ask(`"${title}" is waiting for your answer to a permission request.`);
   return null;
 }
 

@@ -243,12 +243,12 @@ fn environment_and_user_numbers() {
         "const base = env(\"BASE_URL\", 'https://shop.example.test');",
     );
     has(&out, "const user = env(\"USER_NAME\", \"\");");
-    has(&out, "console.log(base, user, vu.id, vu.iteration);");
+    has(&out, "console.log(base, user, vu.slot, vu.slotIteration);");
     has(
         &out,
         "import { flow, defineProject, env } from \"breaktest\";",
     );
-    has(&report, "__VU is vu.id");
+    has(&report, "__VU is vu.slot");
 }
 
 #[test]
@@ -621,5 +621,57 @@ fn module_state_a_helper_uses_at_load_stays_shared() {
     has(
         &converted.source,
         "// TODO(bt import): bt's users of one worker share `marks`",
+    );
+}
+
+#[test]
+fn network_throttling_is_the_users() {
+    let converted = golden("network");
+    let out = &converted.source;
+    has(out, "await vu.browserNetwork(\"3g\");");
+    has(out, "await vu.browserNetwork(\"slow4g\");");
+    has(
+        out,
+        "await vu.browserNetwork({ latency: \"750ms\", downloadKbps: 2000, uploadKbps: 1000 });",
+    );
+    // No throttling written as numbers is the same as none.
+    assert_eq!(
+        out.matches("vu.browserNetwork(\"none\")").count(),
+        2,
+        "{out}"
+    );
+    // A value the converter cannot read stays a TODO with its code.
+    has(out, "// await page.throttleNetwork(custom);");
+    has(out, "// await page.throttleNetwork({ latency: 50 * 2");
+    assert_eq!(
+        out.matches("TODO(bt import): k6's page.throttleNetwork()")
+            .count(),
+        2
+    );
+    // The profiles import is gone, not a warning.
+    assert!(!out.contains("networkProfiles"), "{out}");
+    assert!(
+        !converted
+            .notes
+            .iter()
+            .any(|n| n.contains("networkProfiles")),
+        "{:?}",
+        converted.notes
+    );
+}
+
+#[test]
+fn network_profiles_used_other_than_as_the_argument_stay_unsupported() {
+    let source = "import { browser, networkProfiles } from 'k6/browser';\nexport default async function () {\n  const page = await browser.newPage();\n  const profile = networkProfiles['Slow 3G'];\n  await page.throttleNetwork(profile);\n  await page.throttleNetwork(networkProfiles['Unknown']);\n}\n";
+    let converted = k6::convert(source).unwrap();
+    let notes = report(&converted);
+    has(
+        &notes,
+        "networkProfiles from k6/browser has no bt equivalent",
+    );
+    assert!(
+        !converted.source.contains("vu.browserNetwork"),
+        "{}",
+        converted.source
     );
 }

@@ -54,16 +54,31 @@ pub struct Call<'a> {
 pub struct UserState {
     /// The name of the workload the user belongs to; empty in setup and teardown.
     pub workload: String,
-    pub started_at: std::time::SystemTime,
+    /// When the user was made, in epoch milliseconds (`vu.userStartedAt`).
+    pub started_at: f64,
+    /// `vu.slotIteration`: the iterations run under the user's slot number before this one.
+    pub slot_iteration: Cell<u64>,
+    /// `vu.slot`: the 1-based number of the user's slot in its workload (see
+    /// `runner::worker::SlotNumbers`); 1 for setup and teardown users.
+    pub slot: u32,
     /// Set by `vu.stop()`, taken by the flow it ran in.
     pub stop: Cell<Option<Stop>>,
+}
+
+/// Milliseconds since the epoch, as JavaScript's `Date.now()` counts them.
+pub fn epoch_ms(time: std::time::SystemTime) -> f64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as f64
 }
 
 impl UserState {
     pub fn new() -> UserState {
         UserState {
             workload: String::new(),
-            started_at: std::time::SystemTime::now(),
+            started_at: epoch_ms(std::time::SystemTime::now()),
+            slot_iteration: Cell::new(0),
+            slot: 1,
             stop: Cell::new(None),
         }
     }
@@ -263,6 +278,7 @@ impl Engine {
                 native!("__browserDrain", flow::browser_drain_callback);
                 native!("__browserClosed", flow::browser_closed_callback);
                 native!("__browserOptions", flow::browser_options_callback);
+                native!("__browserNetwork", flow::browser_network_callback);
                 native!("__browserNow", flow::browser_now_callback);
                 native!("__browserReadFile", flow::browser_read_file_callback);
                 native!("__browserCapture", flow::browser_capture_callback);

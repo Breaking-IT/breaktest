@@ -2,6 +2,7 @@
 //! setup and teardown flows.
 
 use super::*;
+use std::cell::Cell;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Why a virtual-user task ended without finishing.
@@ -68,6 +69,81 @@ impl UserLimits {
     }
 }
 
+/// The slot numbers of one workload (`vu.slot`), shared by the worker threads: a slot that
+/// starts takes the lowest free number, so they stay low and dense, and one that ends gives
+/// it back with the iterations run under it (`vu.slotIteration` goes on counting from there).
+#[derive(Default)]
+pub(super) struct SlotNumbers(std::sync::Mutex<SlotTable>);
+
+#[derive(Default)]
+struct SlotTable {
+    /// Per number (index + 1), the iterations run under it.
+    iterations: Vec<u64>,
+    /// Numbers given back, lowest first.
+    free: std::collections::BinaryHeap<std::cmp::Reverse<usize>>,
+}
+
+impl SlotNumbers {
+    fn take(numbers: &Arc<[SlotNumbers]>, workload: usize) -> SlotLease {
+        let mut table = numbers[workload]
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let index = match table.free.pop() {
+            Some(std::cmp::Reverse(index)) => index,
+            None => {
+                table.iterations.push(0);
+                table.iterations.len() - 1
+            }
+        };
+        let iterations = table.iterations[index];
+        drop(table);
+        SlotLease {
+            numbers: numbers.clone(),
+            workload,
+            index,
+            iterations,
+            ran: Cell::new(0),
+        }
+    }
+}
+
+/// A slot's number, held until the slot ends.
+pub(super) struct SlotLease {
+    numbers: Arc<[SlotNumbers]>,
+    workload: usize,
+    index: usize,
+    /// The iterations run under the number before this slot took it.
+    iterations: u64,
+    /// The iterations this slot ran.
+    ran: Cell<u64>,
+}
+
+impl SlotLease {
+    /// Gives a user of the slot its number and the slot's iteration count.
+    fn enter(&self, user: &User<'_>, done: u64) {
+        self.ran.set(done);
+        if let Some(state) = user.script.as_deref() {
+            state.slot_iteration.set(self.iterations + done);
+        }
+    }
+
+    fn number(&self) -> u32 {
+        self.index as u32 + 1
+    }
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        let mut table = self.numbers[self.workload]
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        table.iterations[self.index] = self.iterations + self.ran.get();
+        table.free.push(std::cmp::Reverse(self.index));
+    }
+}
+
 /// Counts an admitted arrival until its task finishes, unwinds or is cancelled.
 struct ArrivalSlot {
     _permits: Permits,
@@ -101,7 +177,8 @@ pub(super) struct Worker {
     /// A validation's pause switch.
     pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
-    pub(super) tls: Arc<Tls>,
+    /// The TLS configuration of each flow's users, by flow id.
+    pub(super) tls: Arc<std::collections::HashMap<String, Arc<Tls>>>,
     pub(super) dns: Dns,
     pub(super) recorder: Rc<RefCell<Recorder>>,
     pub(super) stop: Arc<AtomicBool>,
@@ -117,6 +194,8 @@ pub(super) struct Worker {
     /// Per workload, when the test runs them in sequence.
     pub(super) gates: Option<Arc<[Gate]>>,
     pub(super) limits: Arc<[UserLimits]>,
+    /// Per workload, the numbers of its running slots.
+    pub(super) slots: Arc<[SlotNumbers]>,
     /// The first virtual user that failed (panicked) on this worker.
     pub(super) failure: RefCell<Option<String>>,
     /// Browser sessions of users that ended, for the next new users of this worker.
@@ -149,11 +228,14 @@ impl Worker {
         &self.test().workloads[index]
     }
 
-    fn user(&self, workload: &Workload, index: usize) -> User<'_> {
+    /// A user of `slot`; `done`: the iterations the slot ran before it.
+    fn user(&self, workload: &Workload, index: usize, slot: &SlotLease, done: u64) -> User<'_> {
         let mut user = self.create_user(&workload.flow, None, index);
         if let Some(state) = user.script.as_mut() {
             state.workload = workload.name.clone();
+            state.slot = slot.number();
         }
+        slot.enter(&user, done);
         user
     }
 
@@ -171,7 +253,7 @@ impl Worker {
             .get_key_value(flow)
             .expect("compiled flow");
         let client = Client::new(
-            self.tls.clone(),
+            self.tls[flow_id].clone(),
             self.dns.clone(),
             flow.route.clone(),
             flow.cookies,
@@ -431,9 +513,10 @@ impl Worker {
         // started and finished.
         progress.start_user();
         let _browsers = self.browsers.slot();
+        let slot = SlotNumbers::take(&self.slots, index);
         let mut first = true;
         loop {
-            let user = crate::exec::Held::new(self.user(workload, index));
+            let user = crate::exec::Held::new(self.user(workload, index, &slot, done));
             if let Some(background) = &user.background {
                 background.keep.set(!workload.new_user_each_iteration);
             }
@@ -496,8 +579,10 @@ impl Worker {
                     break;
                 }
                 user.iteration.set(done);
+                slot.enter(&user, done);
                 outcome = user.profile_rows();
             }
+            slot.ran.set(done);
             if matches!(outcome, Err(Abort::StopTest)) {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
@@ -582,12 +667,15 @@ impl Worker {
                 continue;
             };
             let worker = self.clone();
+            // An arrival is a slot of one user and one iteration.
+            let number = SlotNumbers::take(&self.slots, index);
             running.spawn_local(async move {
                 let _slot = slot;
                 let _browsers = worker.browsers.slot();
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
-                let user = crate::exec::Held::new(worker.user(workload, index));
+                let user = crate::exec::Held::new(worker.user(workload, index, &number, 0));
+                number.ran.set(1);
                 let flow = &worker.program.flows[&workload.flow];
                 let setup = match user.profile_rows() {
                     Ok(()) => user.iteration(&flow.setup).await,
@@ -679,6 +767,26 @@ mod failure_tests {
         assert!(limits.try_acquire().is_some());
         assert_eq!(progress.users.load(Ordering::Relaxed), 0);
         assert_eq!(progress.users_finished.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn an_ended_slot_gives_its_number_to_the_next_with_its_iteration_count() {
+        let numbers: Arc<[SlotNumbers]> = (0..2).map(|_| SlotNumbers::default()).collect();
+        let take = |workload| SlotNumbers::take(&numbers, workload);
+        let (a, b, c) = (take(0), take(0), take(0));
+        assert_eq!((a.number(), b.number(), c.number()), (1, 2, 3));
+        // Each workload numbers its own slots.
+        assert_eq!(take(1).number(), 1);
+        c.ran.set(4);
+        a.ran.set(2);
+        drop(c);
+        drop(a);
+        // The lowest free number first, counting on from the iterations run under it.
+        let next = take(0);
+        assert_eq!((next.number(), next.iterations), (1, 2));
+        let after = take(0);
+        assert_eq!((after.number(), after.iterations), (3, 4));
+        assert_eq!(take(0).number(), 4);
     }
 
     #[test]

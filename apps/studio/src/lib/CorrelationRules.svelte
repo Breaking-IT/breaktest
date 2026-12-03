@@ -84,7 +84,7 @@
   }
 
   function confirmDiscard(): Promise<boolean> {
-    return api.confirm("Leave this rule without applying your changes?");
+    return api.confirm({ title: "Leave this rule without applying your changes?", confirm: "Discard changes", cancel: "Keep editing", danger: true });
   }
 
   function add(copyOf?: RuleDef, group?: string) {
@@ -113,7 +113,7 @@
   }
 
   async function remove() {
-    if (!draftOf || !(await api.confirm(`Delete the rule ${draftOf}? Save writes the change.`))) return;
+    if (!draftOf || !(await api.confirm({ title: `Delete the rule ${draftOf}?`, message: "Save writes the change.", confirm: "Delete", danger: true }))) return;
     update(deleteRule(own, draftOf));
     draft = null;
     draftOf = undefined;
@@ -148,7 +148,7 @@
 
   async function close() {
     const unsaved = (["user", "project"] as const).some((s) => files[s] && JSON.stringify(ruleFileData(files[s]!.file)) !== files[s]!.saved);
-    if (unsaved && !(await api.confirm("Close without saving your rule changes?"))) return;
+    if (unsaved && !(await api.confirm({ title: "Close without saving your rule changes?", confirm: "Close without saving", danger: true }))) return;
     onClose();
   }
 

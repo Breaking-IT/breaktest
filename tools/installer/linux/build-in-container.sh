@@ -7,6 +7,7 @@
 #            the pnpm store and the build's Node (kept, so a rebuild downloads nothing)
 #   /cache   BT_INSTALLER_CACHE: the pinned Node and playwright-core (fetch-runtime.sh)
 #   /out     where the staged tree and the packages go
+#   /out-cli where the standalone bt archive goes (cli-archive.sh)
 #   VERSION, NO_BUILD (true/false), HOST_UID, HOST_GID (owner of what lands in /out)
 set -euo pipefail
 
@@ -24,11 +25,14 @@ export CARGO_TARGET_DIR=/work/target
 # may wrap rustc either.
 export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
 export BT_INSTALLER_CACHE=/cache
+# bt and Studio state and compare this version (bt --version, Studio's updater): bt_plan::VERSION
+# takes it instead of the workspace's.
+export BT_RELEASE_VERSION="$VERSION"
 . /repo/tools/installer/pins.sh
 
 case "$(uname -m)" in
-  aarch64) NODE_PLATFORM=linux-arm64 ;;
-  x86_64) NODE_PLATFORM=linux-x64 ;;
+  aarch64) NODE_PLATFORM=linux-arm64 CLI_ARCH=arm64 ;;
+  x86_64) NODE_PLATFORM=linux-x64 CLI_ARCH=x86_64 ;;
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
 
@@ -99,7 +103,8 @@ rmdir "$STAGE/runtime-staging"
 chmod -R u=rwX,go=rX "$ROOT"
 chmod 755 "$LIB/bt" "$LIB/runtime/node/bin/node" "$STUDIO"
 
-"$ROOT/usr/bin/bt" --version >/dev/null || fail "the staged bt does not run"
+said="$("$ROOT/usr/bin/bt" --version)" || fail "the staged bt does not run"
+[ "$said" = "bt $VERSION" ] || fail "the staged bt says '$said', not 'bt $VERSION' (built without BT_RELEASE_VERSION? rebuild, or drop --no-build)"
 GLIBC_NEEDED="$(for f in "$LIB/bt" "$STUDIO" "$LIB/runtime/node/bin/node"; do
   objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' ; done | sort -t. -k2,2n -k3,3n -u | tail -1)"
 echo "  newest glibc symbol needed: $GLIBC_NEEDED (this build runs on glibc $(ldd --version | head -1 | grep -o '[0-9.]*$'))" >&2
@@ -111,4 +116,9 @@ GLIBC_NEEDED=$GLIBC_NEEDED
 EOF
 
 "$SRC/tools/installer/linux/package.sh" "$STAGE" "$SRC" /out "$VERSION"
-chown -R "$HOST_UID:$HOST_GID" /out
+
+step "Packing the standalone bt archive"
+# The same bt, runtime and licences the packages got, without Studio.
+"$SRC/tools/installer/cli-archive.sh" "$LIB/bt" "$LIB/runtime" "$STAGE/licenses" linux "$CLI_ARCH" \
+  "$VERSION" /out-cli
+chown -R "$HOST_UID:$HOST_GID" /out /out-cli

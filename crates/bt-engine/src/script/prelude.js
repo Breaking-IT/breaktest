@@ -448,14 +448,18 @@ async function withSocketHandlers(vu, protocol, options, handlers, open) {
     return result;
 }
 // Browser flows: the glue (`browser.js`), loaded only when the run has a browser flow,
-// installs what `vu.page()`, `vu.browserContext()`, `vu.browser()` and the cookie copies do, once.
+// installs what `vu.page()`, `vu.browserContext()`, `vu.browser()`, the cookie copies and
+// `vu.browserNetwork()` do, once.
 let browserFlows = null;
 globalThis.__flowInstallBrowser = implementation => {
     browserFlows = implementation;
     delete globalThis.__flowInstallBrowser;
 };
 const notBrowser = name => Promise.reject(new TypeError(`vu.${name}() needs a browser flow: no flow of this run drives a browser. Calls on the flow's vu are found by themselves; otherwise set browser: true in the flow's options`));
+// `vu.testStartedAt` is the same for every user of the run: kept once per engine, not per user.
+let testStartedAt;
 const FlowVu = freeze({
+    get testStartedAt() { return testStartedAt ??= __vu(4); },
     // `site` is added by the compiler: the call's place in the source and which of its
     // options can differ between calls. The options go to the engine as they are; it reads
     // them all once for a site, and after that only the ones that can differ.
@@ -697,6 +701,7 @@ const FlowVu = freeze({
     browser() { return browserFlows ? browserFlows.browser(this) : notBrowser("browser"); },
     cookiesToBrowser() { return browserFlows ? browserFlows.cookiesToBrowser(this) : notBrowser("cookiesToBrowser"); },
     cookiesFromBrowser() { return browserFlows ? browserFlows.cookiesFromBrowser(this) : notBrowser("cookiesFromBrowser"); },
+    browserNetwork(network) { return browserFlows ? browserFlows.browserNetwork(this, network) : notBrowser("browserNetwork"); },
     cookies,
     auth,
     log,
@@ -712,14 +717,19 @@ const csvGuard = (path, row) => new Proxy(row, {
 // starts and adds each extracted value when a request settles.
 // Background scopes share their user's object.
 const flowVars = (vu, vars) => Object.defineProperty(vu, "vars", {value:vars, enumerable:true});
-globalThis.__flowVu = id => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, state:{}}), Object.create(null));
-globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,state:parent.state,__initialized:true,__background:true}), parent.vars);
+// What a user is (`vu.slot`, `vu.flow`, ...) is set when it is made; what changes with each
+// iteration, by `__flowStart`. A background scope starts with its user's.
+globalThis.__flowVu = (id, slot, userStartedAt, flow, workload) => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, slot, slotIteration:0, userStartedAt, iterationStartedAt:userStartedAt, flow, workload, state:{}}), Object.create(null));
+globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,slot:parent.slot,slotIteration:parent.slotIteration,userStartedAt:parent.userStartedAt,iterationStartedAt:parent.iterationStartedAt,flow:parent.flow,workload:parent.workload,state:parent.state,__initialized:true,__background:true}), parent.vars);
 const flowStates = new WeakSet();
-globalThis.__flowStart = (vu, main, iteration, phase) => {
+globalThis.__flowStart = (vu, main, iteration, phase, slotIteration) => {
     const previous = flowContextGet();
     const root = {closed:false, responses:null};
     flowContextSet({vu, root, tx:-1, hook:false});
     vu.iteration = iteration;
+    vu.slotIteration = slotIteration;
+    // The setup and each iteration start one; teardown and background branches keep theirs.
+    if (phase === "setup" || phase === "iteration") vu.iterationStartedAt = Date.now();
     vu.__scope = root;
     try {
         if (vu.__initializationFailed) {if(phase==="teardown")return Promise.resolve();throw new Error("StateInitializationError: state factory previously failed");}

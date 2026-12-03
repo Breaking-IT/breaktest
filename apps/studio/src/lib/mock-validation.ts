@@ -82,14 +82,17 @@ export function validationEvents(options: StreamOptions): EngineEvent[] {
       const group = { id: `tx-${transaction}`, name: `Step ${transaction}`, start: clock };
       const size = Math.min(2 + (transaction % 4), until - 2 - made);
       let ok = true;
+      let sent = 0, received = 0;
       for (let i = 0; i < size; i++) {
         const name = `Request ${made + 1}`;
         const passes = !(transaction % 7 === 0 && i === 1);
         events.push({ type: "requestStart", name });
-        events.push(request(name, passes, group));
+        const sample = request(name, passes, group);
+        sent += sample.sent; received += sample.received;
+        events.push(sample);
         if (!passes) { ok = false; errors++; if (options.stopOnError) break; }
       }
-      events.push({ type: "sample", kind: "transaction", name: group.name, ok, status: 0, ms: clock - group.start, startMs: group.start, startEpochMs: epoch + group.start, sent: 0, received: 0, transaction: null, transactionId: group.id, error: ok ? null : "a request failed", url: null, requestHeaders: null, responseHeaders: null, responseBody: null });
+      events.push({ type: "sample", kind: "transaction", name: group.name, ok, status: 0, ms: clock - group.start, startMs: group.start, startEpochMs: epoch + group.start, sent, received, transaction: null, transactionId: group.id, error: ok ? null : "a request failed", url: null, requestHeaders: null, responseHeaders: null, responseBody: null });
       if (!ok && options.stopOnError) continue flowLoop;
     }
     while (made < until) {
@@ -268,6 +271,15 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     transaction(checkout, 101, { ok: false, error: "POST /checkout: status 500", url: `${origin}/checkout`, screenshot: { ...MOCK_SCREENSHOT, size: 2744, base64: ERROR_JPEG } }),
   );
   clock += 110;
+  // A transaction's bytes, as the engine sums them: those of its requests that finished before
+  // it ended (the late ones, after its event, add nothing).
+  const totals = new Map<string, { sent: number; received: number }>();
+  for (const e of events) {
+    if (e.type !== "sample" || !e.transactionId) continue;
+    const total = totals.get(e.transactionId) ?? { sent: 0, received: 0 };
+    if (e.kind === "request") { total.sent += e.sent; total.received += e.received; totals.set(e.transactionId, total); }
+    else if (e.kind === "transaction") { e.sent = total.sent; e.received = total.received; totals.delete(e.transactionId); }
+  }
   const counted = events.filter((e): e is Sample => e.type === "sample" && e.kind === "request");
   events.push({ type: "summary", seconds: clock / 1000, requests: counted.length, errors: counted.filter((e) => !e.ok).length, rows: [], startupMs: 2.1 });
   return events;

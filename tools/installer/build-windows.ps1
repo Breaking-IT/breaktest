@@ -67,6 +67,9 @@ if (-not $Version) {
 $FileVersion = Get-BtFileVersion $Version
 $NumericVersion = Get-BtWindowsVersion $Version
 Step "Version ${Version}: setup $FileVersion, VIProductVersion $NumericVersion"
+# bt and Studio state and compare this version (bt --version, Studio's updater): bt_plan::VERSION
+# takes it instead of the workspace's. For the cargo and tauri builds below.
+$env:BT_RELEASE_VERSION = $Version
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     Fail "the setup is built for x64 (this machine is $env:PROCESSOR_ARCHITECTURE)"
 }
@@ -130,7 +133,9 @@ $parsed = $status | ConvertFrom-Json
 if ($parsed.node.source -ne 'bundled' -or $parsed.package.source -ne 'bundled') {
     Fail "the staged bt does not use the bundled runtime: $status"
 }
-Write-Host "  bt $((& (Join-Path $Stage 'bt.exe') --version) -join ' '), Node $($parsed.node.version) and playwright-core $($parsed.package.version) bundled"
+$said = (& (Join-Path $Stage 'bt.exe') --version) -join ' '
+if ($said -ne "bt $Version") { Fail "the staged bt.exe says '$said', not 'bt $Version' (built without BT_RELEASE_VERSION? rebuild, or drop -NoBuild)" }
+Write-Host "  $said, Node $($parsed.node.version) and playwright-core $($parsed.package.version) bundled"
 
 # SIGNING GOES HERE: with a code-signing certificate, sign bt.exe (signtool sign /fd sha256
 # /tr <timestamp url> /td sha256 ...) before the setup is built; node.exe keeps the OpenJS

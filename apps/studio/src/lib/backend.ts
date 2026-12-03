@@ -1,3 +1,4 @@
+import { confirmInApp, type ConfirmRequest } from "./confirm.ts";
 import { withTypeScript } from "./typescript-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
@@ -12,6 +13,8 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
+import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
+import { UPDATE, mockUpdate } from "./mock-update.ts";
 import { createIn, renameIn, renamedPath } from "./file-actions.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
@@ -335,6 +338,16 @@ export interface Backend {
   /** Runs `bt browser install` for the user (`--headless-only` with `headlessOnly`); resolves once it started, `onEvent` gets its progress and end. */
   browserInstall?(headlessOnly: boolean, onEvent: (event: InstallEvent) => void): Promise<void>;
   browserInstallCancel?(): Promise<void>;
+  /** Whether breaktest.io (or `BT_UPDATE_URL`) has a newer Studio; fails when it cannot be asked. */
+  updateCheck?(): Promise<UpdateCheck>;
+  /** Downloads, checks and installs `version`, then Studio starts again; resolves once it started, `onEvent` gets its progress and end. */
+  updateInstall?(version: string, onEvent: (event: UpdateEvent) => void): Promise<void>;
+  /** Stops an update that is still downloading. */
+  updateInstallCancel?(): Promise<void>;
+  /** Opens the site's download page or its list of changes in the browser. */
+  updateOpenPage?(page: "download" | "changes"): Promise<void>;
+  /** How the last install ended, once (its record is removed); null when there is none. */
+  updateReported?(): Promise<UpdateReport | null>;
   initialPath(): Promise<string | null>;
   pickPlan(defaultPath?:string): Promise<string | null>;
   /** A project folder or a packed project (`.btz`) to open. */
@@ -359,13 +372,15 @@ export interface Backend {
   /** Renames the file or folder `from` (relative to `root`) to `name` in its folder and answers
    * the new path relative to `root`. A taken name, and `manifest` or a folder holding it, are refused. */
   renameEntry(root: string, from: string, name: string, manifest: string): Promise<string>;
-  /** Asks a yes/no question before something that cannot be undone. */
-  confirm(message: string): Promise<boolean>;
+  /** Asks a yes/no question before something that cannot be undone, in Studio's own dialog
+   *  (ConfirmDialog, rendered by the window's root). */
+  confirm(question: string | ConfirmRequest): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
   /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
    *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one.
-   *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`). */
-  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null, filmstrip?: boolean): Promise<void>;
+   *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`).
+   *  `network` (a preset or `none`): a validation's browser flows are throttled so instead of their settings (`--network`). */
+  start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null, filmstrip?: boolean, network?: string | null): Promise<void>;
   /** Pauses the running validation at its next step, or resumes it. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
@@ -493,6 +508,14 @@ async function tauriBackend(): Promise<Transport> {
       try { await invoke("browser_install", { headlessOnly }); } catch (error) { stop(); throw error; }
     },
     browserInstallCancel: () => invoke("browser_install_cancel"),
+    updateCheck: () => invoke("update_check"),
+    updateInstall: async (version, onEvent) => {
+      const stop = await listen<UpdateEvent>("update-install", (e) => { onEvent(e.payload); if (e.payload.type === "done") stop(); });
+      try { await invoke("update_install", { version }); } catch (error) { stop(); throw error; }
+    },
+    updateInstallCancel: () => invoke("update_install_cancel"),
+    updateOpenPage: (page) => invoke("update_open_page", { page }),
+    updateReported: () => invoke("update_reported"),
     readFile,
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
@@ -512,9 +535,9 @@ async function tauriBackend(): Promise<Transport> {
       }
       return to;
     },
-    confirm: (message) => dialog.ask(message, { kind: "warning" }),
+    confirm: confirmInApp,
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip }),
+    start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
     resultLibrary: () => invoke("result_library"),
@@ -695,6 +718,7 @@ function previewBackend(): Transport {
     // The engine's check as far as the preview knows it: which of its flows drive a browser.
     configurationCheck: async () => ({ browser: PREVIEW_BROWSER_USE }),
     ...(BROWSER_SUPPORT ? mockBrowserSupport(BROWSER_SUPPORT) : {}),
+    ...(UPDATE ? mockUpdate(UPDATE) : {}),
     // A stand-in for the engine's pattern check: it knows only the malformed cases of the table
     // that bt-plan's url_pattern.rs is tested with.
     browserPatternCheck: async (patterns) => patterns.map((pattern) => {
@@ -811,7 +835,7 @@ function previewBackend(): Transport {
     },
     createFile: async (root, folder, name) => createIn(files, root, folder, name),
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
-    confirm: async (message) => window.confirm(message),
+    confirm: confirmInApp,
     save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);
@@ -875,7 +899,10 @@ function previewBackend(): Transport {
           recentErrors.push({ type: "sample", kind: "request", ok: false, endMs: Date.now(), transaction: "Open homepage", name: row.name, ms: 30, connectMs: 2, url: "http://localhost:8080/" + row.name.toLowerCase(),
             status, errorType, error, startMs: 0, sent: 0, received: 0, requestHeaders: "GET / HTTP/1.1", responseHeaders: status ? "HTTP/1.1 500 Internal Server Error" : null, responseBody: null });
         });
-        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
+        // Network bytes of the tick: from about 100 KiB/s at the start to some 120 MiB/s at 20 users, so the
+        // throughput chart moves from Ki to Mi as it grows.
+        const receivedBytes = Math.round((0.1 + users * users * 0.3) * mib * (0.9 + Math.random() * 0.2)), sentBytes = Math.round(receivedBytes / 300);
+        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, receivedBytes, sentBytes, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
         if (second >= 30) {
           clearInterval(timer);
           onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, minMs: 4 + i, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });

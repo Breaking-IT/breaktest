@@ -107,6 +107,42 @@ export function modelSwitchLoses(entry: any, model: Model): string[] {
   return lost;
 }
 
+const LOST_NAMES: Record<string, string> = { loops: "loops", duration: "user duration", pacing: "pacing", stages: "stages", arrivals: "arrivals" };
+
+/** The question the test screen asks before switching an entry to `model` takes out
+ * `lost` (modelSwitchLoses). */
+export function modelSwitchQuestion(model: Model, lost: string[]): { title: string; message: string; confirm: string } {
+  const names = lost.map((key) => LOST_NAMES[key] ?? key).join(", ").replace(/, ([^,]*)$/, " and $1");
+  return {
+    title: `Switch to the ${model} model?`,
+    message: `This removes the ${names} of this flow entry.`,
+    confirm: `Switch to ${model}`,
+  };
+}
+
+/** The profile a test's entries run with when they name none: the test's, else the default
+ * profile. Null when neither is known. */
+export function testProfileOf(test: any, defaultProfile: string | null): string | null {
+  return typeof test?.profile === "string" && test.profile ? test.profile : defaultProfile;
+}
+
+/** Whether the test screen offers a flow entry its own profile: in a test of two or more
+ * entries, or when the entry names one already. One entry runs with the test's profile. */
+export function showsEntryProfile(entries: readonly unknown[], entry: any): boolean {
+  return entries.length >= 2 || (typeof entry?.profile === "string" && entry.profile !== "");
+}
+
+/** The choices of a flow entry's profile: first the test's (written as no `profile`), then the
+ * project's profiles, and a profile the entry names that the project lacks, marked missing. */
+export function entryProfileOptions(entry: any, testProfile: string | null, profiles: readonly string[]): { value: string; label: string }[] {
+  const own = typeof entry?.profile === "string" ? entry.profile : "";
+  return [
+    { value: "", label: testProfile ? `Test profile (${testProfile})` : "Test profile" },
+    ...profiles.map((id) => ({ value: id, label: id })),
+    ...(own && !profiles.includes(own) ? [{ value: own, label: `${own} (missing)` }] : []),
+  ];
+}
+
 /** Writes the stages an entry runs without having them in the file yet: the closed default
  * of one user. */
 function materialize(data: Json, entry: Path): Json {

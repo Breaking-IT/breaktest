@@ -35,6 +35,13 @@ class WorktreeCacheTest(unittest.TestCase):
             shared = repo / ".git/breaktest-cache/config.toml"
             shared.parent.mkdir()
             run(sys.executable, SETUP)
+            cache = repo / ".git/breaktest-cache"
+            wrapper = cache / "bin/breaktest-rustc-wrapper"
+            self.assertTrue(os.access(wrapper, os.X_OK))
+            subprocess.run(["sh", "-n", wrapper], check=True)
+            self.assertEqual((cache / "cargo_budget.py").read_bytes(),
+                             SETUP.with_name("cargo_budget.py").read_bytes())
+            self.assertIn(f'rustc-wrapper = "{wrapper.resolve()}"', shared.read_text())
             other = root / "other"
             run("git", "worktree", "add", "--detach", other)
             local = repo / ".cargo/config.toml"

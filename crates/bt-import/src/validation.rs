@@ -1270,7 +1270,7 @@ pub fn har(events: &[Value], flow: Option<&str>) -> Result<Value, Error> {
     let root = json!({
         "log": {
             "version": "1.2",
-            "creator": { "name": "BreakTest validation", "version": env!("CARGO_PKG_VERSION") },
+            "creator": { "name": "BreakTest validation", "version": bt_plan::VERSION },
             "pages": [],
             "entries": entries,
             "_breaktest": {

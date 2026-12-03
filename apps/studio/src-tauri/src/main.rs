@@ -20,6 +20,7 @@ mod engine;
 mod file_limit;
 mod har_project;
 mod k6;
+mod log_limit;
 mod menu;
 mod pack_open;
 mod playwright;
@@ -29,6 +30,7 @@ mod recorded;
 mod recorder_settings;
 mod rules;
 mod translate;
+mod updater;
 mod validation_har;
 mod validation_window;
 
@@ -676,6 +678,7 @@ fn start(
     headed: Option<bool>,
     viewport: Option<String>,
     filmstrip: Option<bool>,
+    network: Option<String>,
 ) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
@@ -739,6 +742,10 @@ fn start(
     if validate && let Some(size) = viewport.filter(|size| !size.is_empty()) {
         command.arg(format!("--viewport={size}"));
     }
+    // The validation toolbar's network throttling: for this run only, as the resolution.
+    if validate && let Some(network) = network.filter(|network| !network.is_empty()) {
+        command.arg(format!("--network={network}"));
+    }
     if validate && filmstrip == Some(true) {
         command.arg("--filmstrip");
     }
@@ -762,22 +769,46 @@ fn start(
 
     let logs = app.clone();
     let log_thread = std::thread::spawn(move || {
+        let mut limit = log_limit::LogLimit::new(std::time::Instant::now());
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = logs.emit("bt-log", line);
+            let (skipped, show) = limit.line(std::time::Instant::now());
+            if let Some(note) = skipped {
+                let _ = logs.emit("bt-log", note);
+            }
+            if show {
+                let _ = logs.emit("bt-log", line);
+            }
+        }
+        if let Some(note) = limit.end() {
+            let _ = logs.emit("bt-log", note);
         }
     });
     let events = app;
     std::thread::spawn(move || {
         let mut created_run = None;
+        // Diagnostics become log lines in the window: the same limit as the log's.
+        let mut diagnostics = log_limit::LogLimit::new(std::time::Instant::now());
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
                 match event["type"].as_str() {
                     Some("runCreated") => created_run = event["id"].as_str().map(str::to_owned),
                     Some("savedRun") => created_run = None,
+                    Some("diagnostic") => {
+                        let (skipped, show) = diagnostics.line(std::time::Instant::now());
+                        if let Some(note) = skipped {
+                            let _ = events.emit("bt-log", note);
+                        }
+                        if !show {
+                            continue;
+                        }
+                    }
                     _ => (),
                 }
                 let _ = events.emit("bt-event", event);
             }
+        }
+        if let Some(note) = diagnostics.end() {
+            let _ = events.emit("bt-log", note);
         }
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
@@ -1074,6 +1105,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .manage(check::Checker::default())
         .manage(browser_support::Support::default())
+        .manage(updater::Updater::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
@@ -1120,6 +1152,11 @@ fn main() {
             browser_support::browser_status,
             browser_support::browser_install,
             browser_support::browser_install_cancel,
+            updater::update_check,
+            updater::update_install,
+            updater::update_install_cancel,
+            updater::update_open_page,
+            updater::update_reported,
             read_file,
             create_project,
             list_files,
@@ -1250,6 +1287,48 @@ mod version_tests {
             workspace,
             "apps/studio/src-tauri/tauri.conf.json and the workspace Cargo.toml disagree"
         );
+    }
+
+    /// A release is built with `--version`, which reaches the executables only through
+    /// `BT_RELEASE_VERSION` (bt_plan::VERSION): without it Studio would compare the workspace
+    /// version with the site's and offer its own release again. Each build script sets it and
+    /// checks what the built bt says.
+    #[test]
+    fn the_installer_builds_give_the_release_version_to_cargo() {
+        let sh = r#"export BT_RELEASE_VERSION="$VERSION""#;
+        for (script, text, set, build, check) in [
+            (
+                "tools/installer/build-macos.sh",
+                include_str!("../../../../tools/installer/build-macos.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/linux/build-in-container.sh",
+                include_str!("../../../../tools/installer/linux/build-in-container.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/build-windows.ps1",
+                include_str!("../../../../tools/installer/build-windows.ps1"),
+                "$env:BT_RELEASE_VERSION = $Version",
+                "'cargo' @('build'",
+                r#""bt $Version""#,
+            ),
+        ] {
+            let at = |what: &str| {
+                text.find(what)
+                    .unwrap_or_else(|| panic!("{script} has no `{what}`"))
+            };
+            assert!(
+                at(set) < at(build),
+                "{script} sets BT_RELEASE_VERSION after it builds"
+            );
+            at(check);
+        }
     }
 }
 

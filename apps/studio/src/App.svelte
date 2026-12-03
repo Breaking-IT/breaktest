@@ -3,6 +3,8 @@
   import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
+  import ConfirmDialog from "./lib/ConfirmDialog.svelte";
+  import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
@@ -18,6 +20,8 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import UpdateDialog from "./lib/UpdateDialog.svelte";
+  import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
   import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
@@ -60,7 +64,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, applyAction, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -783,8 +787,68 @@
     if (pending) void start(pending.validate, pending.test, anyway);
   }
 
+  // Studio's updates (update.ts): a check soon after start and every few hours while the
+  // preference is on, the offer shown once per version, the footer's button while one is known.
+  let update = $state(updateInitial());
+  let updateAuto = $state(true);
+  let updateChecking = $state(false);
+  let updateResult = $state("");
+  /** When a check was last tried, answered or not: focusing the window checks only when it is long ago. */
+  let updateTriedAt = Date.now();
+  let stopUpdateChecks = () => {};
+  function changeUpdate(action: UpdateAction) { update = reduceUpdate(update, action); }
+  /** A check of its own: a failure (offline, the site down) is only logged by the shell. */
+  async function checkForUpdate() {
+    if (!api?.updateCheck) return;
+    updateTriedAt = Date.now();
+    try {
+      const check = await api.updateCheck();
+      changeUpdate({ type: "checked", check, offer: offerOnce(check, localStorage) });
+    } catch { /* tried again at the next interval */ }
+  }
+  function scheduleUpdateChecks() {
+    if (!api?.updateCheck) return;
+    const due = () => { if (autoUpdate(localStorage)) void checkForUpdate(); };
+    const first = setTimeout(due, FIRST_CHECK_MS);
+    const every = setInterval(due, CHECK_EVERY_MS);
+    const focus = () => { if (dueOnFocus(updateTriedAt, Date.now())) due(); };
+    window.addEventListener("focus", focus);
+    stopUpdateChecks = () => { clearTimeout(first); clearInterval(every); window.removeEventListener("focus", focus); };
+  }
+  onDestroy(() => stopUpdateChecks());
+  /** How the last install ended (the Windows setup runs after Studio closed): told once. */
+  async function reportLastUpdate() {
+    try {
+      const report = await api?.updateReported?.();
+      if (report) changeUpdate({ type: "reported", report });
+    } catch { /* nothing to tell */ }
+  }
+  /** Check for updates now, from the settings: the answer is shown there, with Install when there is one. */
+  async function checkUpdatesNow() {
+    if (!api?.updateCheck) return;
+    updateChecking = true; updateResult = "";
+    updateTriedAt = Date.now();
+    try {
+      const check = await api.updateCheck();
+      changeUpdate({ type: "checked", check, offer: false });
+      updateResult = checkMessage(check);
+    } catch (error) { updateResult = `Could not check for updates: ${error}`; }
+    finally { updateChecking = false; }
+  }
+  async function installUpdate() {
+    const version = update.check?.latest;
+    if (!api?.updateInstall || !version || running) return;
+    // Studio restarts to install: what is not saved would be lost.
+    if (dirty && !(await save())) { changeUpdate({ type: "refused", error: `Your changes could not be saved${message ? ` (${message})` : ""}, so the update did not start.` }); return; }
+    changeUpdate({ type: "install" });
+    try { await api.updateInstall(version, (event) => changeUpdate(event)); }
+    catch (error) { changeUpdate({ type: "refused", error: String(error) }); }
+  }
+  function openUpdatePage(page: "download" | "changes") { void api?.updateOpenPage?.(page).catch((error) => { message = String(error); }); }
+
   async function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
+    updateAuto = autoUpdate(localStorage); updateResult = "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
@@ -814,6 +878,7 @@
     localStorage.setItem("bt-proxy", proxy.trim());
     defaultAgent = agentPreference;
     localStorage.setItem("bt-default-agent", defaultAgent);
+    setAutoUpdate(localStorage, updateAuto);
     setSharedCrosshair(shareChartCursor);
     theme = appearance; settingsOpen = false;
   }
@@ -1805,7 +1870,7 @@
   async function closeProject() {
     if (!api || plan === null) return;
     if (running) { message = "Stop the run before closing"; return; }
-    if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
+    if (dirty && !(await api.confirm({ title: "Close without saving your changes?", confirm: "Close without saving", danger: true }))) return;
     pendingRecordings.delete(plan);
     section="design"; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
@@ -1894,7 +1959,7 @@
     } finally { starting = false; }
     if (validate) {
       eventQueue = [];
-      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "" });
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
     } else {
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
@@ -1909,7 +1974,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -2158,7 +2223,7 @@
       if (status.planErrors) { message = status.uncertain?.length ? `${status.uncertain.length} request${status.uncertain.length === 1 ? " has" : "s have"} an id that cannot be read from the code: ${status.uncertain[0]}` : "Fix the project's errors before removing recordings"; return; }
       const count = status.orphaned.length;
       if (!count) { message = "No orphaned recordings"; return; }
-      if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
+      if (!(await api.confirm(unusedRecordingsQuestion(count)))) return;
       message = `Removed ${(await api.recordedClean(plan, currentBuffers())).length} orphaned recording(s)`;
     } catch (error) { message = String(error); }
   }
@@ -2203,11 +2268,10 @@
     });
     if (targets.some(n => absOf(n.file!) === project)) throw new Error("The open project manifest cannot be deleted.");
     const paths = targets.map(n => n.file + (n.kind === "folder" ? "/" : ""));
-    const prompt = paths.length === 1 ? "Delete " + paths[0] + "?" : "Delete these " + paths.length + " entries?\n" + paths.join("\n");
     // Files open in the editor close with them: their unsaved edits are lost too.
     const open = [...Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file]) => file), ...(path && text !== savedText ? [path] : [])];
     const unsaved = open.flatMap(file => { const relative = fileOf(file); return relative && targets.some(n => renamedPath(relative, n.file!, n.file!) !== null) ? [relative] : []; });
-    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + (unsaved.length ? "\nUnsaved changes to " + unsaved.join(", ") + " will be lost." : "") + "\nThis cannot be undone.") || plan !== project) return;
+    if (!await api.confirm(deleteEntriesQuestion(paths, directories.size > 0, unsaved)) || plan !== project) return;
     const removed: string[] = [];
     try {
       ++selectSeq;
@@ -2258,7 +2322,7 @@
             updatedTests.length && "Remove this flow from: " + updatedTests.join(", "),
             removedTests.length && "Delete tests that would have no flows: " + removedTests.join(", ")
           ].filter(Boolean);
-          if (impact.length && !(await api.confirm(["Delete flow " + node.label + "?", ...impact].join("\n")))) return;
+          if (impact.length && !(await api.confirm({ title: `Delete flow ${node.label}?`, details: impact as string[], confirm: "Delete", danger: true }))) return;
           await editEntities(patches,nodeKey(node));
         } else await editEntities(deleteEntity(sources,node),nodeKey(node));
         offerUndo("Removed "+node.label,"");return;
@@ -2511,7 +2575,7 @@
         const chosen=new Set(nodes.map(nodeKey)), targets:TypeScriptNode[]=[];
         function visit(n:OutlineNode){if(chosen.has(nodeKey(n))) targets.push(n as TypeScriptNode);else n.children.forEach(visit);}
         checked.outline.forEach(visit);
-        if(!targets.length || !api || !await api.confirm(`Delete ${targets.length} selected plan elements and their children?`))return;
+        if(!targets.length || !api || !await api.confirm({ title: `Delete ${targets.length} selected plan elements?`, message: "Their children are deleted with them.", confirm: "Delete", danger: true }))return;
         await removeTargets(targets,await projectSources());
         offerUndo("Removed selected elements","");
       }catch(error){message=String(error);entityError=message;}
@@ -2787,6 +2851,8 @@
   onMount(async () => {
     api = await backend;
     ready = true;
+    scheduleUpdateChecks();
+    void reportLastUpdate();
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
@@ -2902,6 +2968,7 @@
         <button class="primary" onclick={newPlan}>Create new project</button>
         <button onclick={openFolder}>Open project</button>
       </div>
+      {#if footerLabel(update)}<button class="ghost update" onclick={() => changeUpdate({ type: "open" })} title={updateHeadline(update.check!)}>{footerLabel(update)}</button>{/if}
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
           <h2 id="recent-heading">Recently opened</h2>
@@ -2980,6 +3047,7 @@
       <span class="spacer"></span>
       {#if message}<span class="dim">{#if undoOffer?.message === message}{undoOffer.head}{" — "}<button class="ghost undo" onclick={() => void undoFromExplorer()}>Undo</button>{message.slice(undoOffer.head.length)}{:else}{message}{/if}</span>{/if}
       {#if isPreview}<span class="warn">Browser preview: stand-in data</span>{/if}
+      {#if footerLabel(update)}<button class="ghost update" onclick={() => changeUpdate({ type: "open" })} title={updateHeadline(update.check!)}>{footerLabel(update)}</button>{/if}
       <button class="ghost" onclick={() => (help = true)}>Shortcuts <kbd>?</kbd></button>
     </footer>
   {/if}
@@ -3018,6 +3086,9 @@
 {#if supportShown && support.phase !== "idle" && !settingsOpen}
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
+{#if update.open && (update.check || update.report)}
+  <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
+{/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
     <h2>Studio settings</h2>
@@ -3036,6 +3107,14 @@
     </fieldset>
     {#if api?.browserStatus}<fieldset class="browser-settings"><legend>Browser support</legend>
       <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
+    </fieldset>{/if}
+    {#if api?.updateCheck}<fieldset><legend>Updates</legend>
+      <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
+      <div class="update-now">
+        <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
+        {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+      </div>
+      {#if updateResult}<p role="status">{updateResult}</p>{/if}
     </fieldset>{/if}
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
@@ -3235,6 +3314,7 @@
   />
 {/if}
 
+<ConfirmDialog confirmation={appConfirmation} />
 {#if starterOffer}
   <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -3364,6 +3444,8 @@
   .preferences input,.preferences :global(.dropdown) { width:100%; box-sizing:border-box; padding:7px }
   .preferences .crosshair-option { display:flex; align-items:center; gap:8px }
   .preferences .crosshair-option input { width:auto }
+  .preferences .update-now { display:flex; gap:8px; flex-wrap:wrap }
+  .update { color:var(--accent); font-weight:600 }
   .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
   .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
   .preferences::backdrop { background:#0006 }

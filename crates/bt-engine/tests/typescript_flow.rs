@@ -310,6 +310,103 @@ fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
     );
 }
 
+/// A transaction's sent and received bytes are the sums over every request and custom sample
+/// in it, nested transactions' included once: a nested transaction's bytes reach its parent
+/// through its own samplers, not a second time through its row. A `retry` attempt that is not
+/// reported adds nothing.
+#[test]
+fn transaction_bytes_sum_their_samplers_once() {
+    let f = js(r#"
+        await vu.transaction('outer', async () => {
+            await vu.get('/json', {name: 'outer-request'});
+            vu.sample('outer-sample', 1, {sentBytes: 100, receivedBytes: 1000});
+            await vu.transaction('inner', async () => {
+                vu.sample('inner-sample', 1, {sentBytes: 20, receivedBytes: 300});
+                await vu.transaction('innermost', async () => {
+                    await vu.get('/xml', {name: 'innermost-request'});
+                    vu.sample('innermost-sample', 1, {sentBytes: 3, receivedBytes: 40});
+                });
+            });
+            await vu.parallel([
+                () => vu.transaction('left', async () => { vu.sample('left-sample', 1, {sentBytes: 5, receivedBytes: 6}); }),
+                () => vu.transaction('right', async () => { await vu.get('/login', {name: 'right-request'}); }),
+            ]);
+            let tries = 0;
+            await vu.retry({times: 1, report: 'last'}, async () => {
+                const n = ++tries;
+                vu.sample('retried', 1, {sentBytes: 1000 * n, receivedBytes: 10000 * n});
+                if (n === 1) throw new Error('again');
+            });
+        });
+        vu.sample('outside', 1, {sentBytes: 9, receivedBytes: 9});
+    "#);
+    let csv = f.dir.join("bytes.csv");
+    let summary = run_with_csv(&f, Some(csv.clone()));
+    assert_clean(&summary);
+    let rows = std::fs::read_to_string(csv).unwrap();
+    // kind, name, transaction, sent, received
+    let rows: Vec<(String, String, String, u64, u64)> = rows
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let row: Vec<_> = line.split(',').collect();
+            let bytes = |i: usize| row[i].parse::<u64>().unwrap();
+            (
+                row[1].to_owned(),
+                row[2].to_owned(),
+                row[3].to_owned(),
+                bytes(9),
+                bytes(10),
+            )
+        })
+        .collect();
+    let parent_of = |name: &str| {
+        rows.iter()
+            .find(|(kind, n, ..)| kind == "transaction" && n == name)
+            .map(|(.., parent, _, _)| parent.clone())
+    };
+    // Whether transaction `tx` is `within` or nested in it, at any depth.
+    let inside = |mut tx: String, within: &str| loop {
+        if tx == within {
+            return true;
+        }
+        match parent_of(&tx) {
+            Some(parent) if !parent.is_empty() => tx = parent,
+            _ => return false,
+        }
+    };
+    let transactions: Vec<_> = rows.iter().filter(|r| r.0 == "transaction").collect();
+    assert_eq!(transactions.len(), 5, "{rows:#?}");
+    for (_, name, _, sent, received) in &transactions {
+        let samplers = rows
+            .iter()
+            .filter(|(kind, _, tx, ..)| kind != "transaction" && inside(tx.clone(), name));
+        let expected = samplers.fold((0, 0), |(s, r), row| (s + row.3, r + row.4));
+        assert_eq!((*sent, *received), expected, "{name}: {rows:#?}");
+        let stats = &summary.entries[&(bt_engine::Kind::Transaction, name.clone())];
+        assert_eq!(
+            (stats.sent, stats.received),
+            expected,
+            "{name} in the summary"
+        );
+    }
+    let total = |name: &str| {
+        let row = transactions.iter().find(|r| r.1 == name).unwrap();
+        (row.3, row.4)
+    };
+    assert_eq!(total("left"), (5, 6));
+    // HTTP requests sent and received something; the samples add exactly their own bytes.
+    let (sent, received) = total("outer");
+    let http: Vec<_> = rows.iter().filter(|r| r.0 == "request").collect();
+    assert_eq!(http.len(), 3);
+    assert!(http.iter().all(|r| r.3 > 0 && r.4 > 0), "{http:#?}");
+    let http = http
+        .iter()
+        .fold((0, 0), |(s, r), row| (s + row.3, r + row.4));
+    assert_eq!(sent, http.0 + 100 + 20 + 3 + 5 + 2000);
+    assert_eq!(received, http.1 + 1000 + 300 + 40 + 6 + 20000);
+}
+
 #[test]
 fn custom_fractional_milliseconds_follow_run_precision() {
     use bt_plan::model::MetricsPrecision::{Microseconds, Milliseconds};

@@ -547,10 +547,27 @@ declare module "breaktest" {
     export interface VU<S extends object = Record<string, unknown>> {
         /** Read a declared runtime secret supplied to this run. */
         secret(name: string): string;
-        /** Identifier of this virtual user. */
+        /** Identifier of this virtual user, from 1. With `newUserEachIteration` (the default)
+         *  each iteration is a new user with a new id; `vu.slot` stays. */
         readonly id: number;
-        /** Number of the current iteration. */
+        /** This user's iteration, from 0: always 0 with `newUserEachIteration`. */
         readonly iteration: number;
+        /** This user's slot in its workload, from 1, like JMeter's `__threadNum`: kept across new
+         *  users, the lowest free number, never shared by slots running at the same time. Slot 1
+         *  in the test's setup and teardown flows and in validation. */
+        readonly slot: number;
+        /** Iterations run under this slot number before this one, from 0, like k6's `__ITER`. */
+        readonly slotIteration: number;
+        /** When the run started, in epoch ms; the same for every user. */
+        readonly testStartedAt: number;
+        /** When this user was made, in epoch ms. */
+        readonly userStartedAt: number;
+        /** When this user's setup or current iteration began, in epoch ms. */
+        readonly iterationStartedAt: number;
+        /** The name of the flow this user runs. */
+        readonly flow: string;
+        /** This user's flow entry name in the test, else the flow's name. */
+        readonly workload: string;
         /** Mutable state shared across this user’s iterations. */
         readonly state: S;
         /** The user's variables, by name: the profile's variables (and files, flow overrides and
@@ -675,6 +692,11 @@ declare module "breaktest" {
          * @example await page.getByRole("button", { name: "Sign in" }).click(); await vu.cookiesFromBrowser(); await vu.get("/api/profile");
          */
         cookiesFromBrowser(): Promise<number>;
+        /** Throttle this user's pages as the `browser.network` setting does, at once and for the
+         * pages it opens later; kept across its iterations, not by a new user. Same rules as `page()`.
+         * @example await vu.browserNetwork({ latency: "150ms", downloadKbps: 1600 });
+         */
+        browserNetwork(network: Native.BrowserNetwork): Promise<void>;
         /** End this iteration, virtual user or test.
          * @example if (!vu.vars.token) vu.stop("iteration");
          */

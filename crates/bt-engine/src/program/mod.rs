@@ -60,10 +60,6 @@ pub struct Program {
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
     pub auth: Vec<AuthRule>,
-    /// Certificate chain and key files for mutual TLS.
-    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// The run profile's `http.verifyCertificates`: check server certificates. Off by default.
-    pub verify_certificates: bool,
     /// Every flow script of the plan; flows refer to them by index.
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
@@ -107,6 +103,18 @@ pub struct Flow {
     pub on_error: OnError,
     /// The flow drives a browser: its run needs a browser server.
     pub browser: bool,
+    /// The TLS settings of the profile it runs with: its users' connections use them.
+    pub tls: TlsSettings,
+}
+
+/// How a flow's connections do TLS, from the profile it runs with: flow entries of one test
+/// may run with different profiles, so each flow has its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TlsSettings {
+    /// The profile's `http.verifyCertificates`: check server certificates. Off by default.
+    pub verify_certificates: bool,
+    /// Certificate chain and key files for mutual TLS.
+    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// What a plan is compiled for.
@@ -308,45 +316,41 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         } else {
             run_profile
         };
-        if let Some(name) = profile
-            && !profiles.contains_key(name)
-        {
-            let compiled = c.profile(&plan.profiles[name]);
-            profiles.insert(name.to_owned(), compiled);
+        if let Some(compiled) = c.compiled_flow(id, flow, profile, &mut profiles) {
+            flows.insert(id.clone(), compiled);
         }
-        let settings = plan.effective(profile, Some(flow));
-        let cookies = settings.cookies;
-        let variables = flow
-            .overrides
-            .iter()
-            .flat_map(|o| o.variables.iter())
-            .map(|(key, value)| (c.slot(key), c.tpl(&value.as_text())))
-            .collect();
-        c.context = c.context_for(settings);
-        let Some([setup, steps, teardown]) = c.flow(id, flow) else {
+    }
+    // A load test's flow entry may name its own profile: its flow is compiled once more under
+    // that profile, kept as a flow of its own, unless `--profile` chose one for every flow.
+    let entry_profiles = !target.validate && target.profile.is_none();
+    let own_profile = |w: &m::Workload| -> Option<String> {
+        w.profile
+            .clone()
+            .filter(|profile| entry_profiles && Some(profile.as_str()) != run_profile)
+    };
+    // Only the selected test's entries when a test is selected: another test's entry, even one
+    // naming a profile that does not exist (`bt check` reports it), does not stop this one.
+    let selected = |id: &str| target.test.is_none_or(|test| test == id);
+    let entries = plan
+        .tests
+        .iter()
+        .filter(|(id, _)| selected(id))
+        .flat_map(|(_, test)| &test.flows);
+    for w in entries {
+        let Some(profile) = own_profile(w) else {
             continue;
         };
-        let on_error = match flow.on_error.unwrap_or_default() {
-            m::OnError::Stop => OnError::NextIteration,
-            m::OnError::Continue => OnError::Continue,
-            m::OnError::StopUser => OnError::StopUser,
-            m::OnError::StopTest => OnError::StopTest,
+        known(&profile)?;
+        let key = variant_key(&w.flow, &profile);
+        if flows.contains_key(&key) {
+            continue;
+        }
+        let Some(flow) = plan.flows.get(&w.flow) else {
+            continue;
         };
-        flows.insert(
-            id.clone(),
-            Flow {
-                name: flow.name.clone().unwrap_or_else(|| id.clone()),
-                setup,
-                teardown,
-                steps,
-                profile: profile.map(str::to_owned),
-                variables,
-                cookies,
-                route: c.contexts[c.context].route.clone(),
-                on_error,
-                browser: flow.browser.unwrap_or(false),
-            },
-        );
+        if let Some(compiled) = c.compiled_flow(&w.flow, flow, Some(&profile), &mut profiles) {
+            flows.insert(key, compiled);
+        }
     }
     c.context = 0;
 
@@ -355,7 +359,14 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         let workloads = test
             .flows
             .iter()
-            .map(|w| c.workload(w, test.duration.0))
+            .map(|w| {
+                let mut workload = c.workload(w, test.duration.0);
+                // Only compiled for the selected test: the runner refuses another test's.
+                if let Some(profile) = own_profile(w) {
+                    workload.flow = variant_key(&w.flow, &profile);
+                }
+                workload
+            })
             .collect();
         tests.insert(
             id.clone(),
@@ -377,12 +388,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
     let http = &base.http;
     let settings = c.contexts[0].route.clone();
     let auth = c.auth(&http.auth);
-    let client_certificate = http.client_certificate.as_ref().map(|cert| {
-        (
-            loaded.dir_of(0).join(&cert.cert),
-            loaded.dir_of(0).join(&cert.key),
-        )
-    });
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
@@ -390,8 +395,6 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
         name: plan.name.clone(),
         http: settings,
         auth,
-        client_certificate,
-        verify_certificates: http.verify_certificates == Some(true),
         vars: c.slots.keys().cloned().collect(),
         slots: c
             .slots
@@ -429,7 +432,69 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
     })
 }
 
+/// The id under which a flow compiled for a flow entry's own `profile` is kept; the line
+/// break keeps it apart from the ids plans give their flows.
+pub(crate) fn variant_key(flow: &str, profile: &str) -> String {
+    format!("{flow}\nprofile {profile}")
+}
+
 impl Compiler<'_> {
+    /// `flow` compiled to run with `profile`, which is compiled into `profiles` when new. None
+    /// when it does not compile; the reason is in `errors`.
+    fn compiled_flow(
+        &mut self,
+        id: &str,
+        flow: &m::Flow,
+        profile: Option<&str>,
+        profiles: &mut IndexMap<String, Profile>,
+    ) -> Option<Flow> {
+        let plan = self.plan;
+        if let Some(name) = profile
+            && !profiles.contains_key(name)
+        {
+            let compiled = self.profile(&plan.profiles[name]);
+            profiles.insert(name.to_owned(), compiled);
+        }
+        let settings = plan.effective(profile, Some(flow));
+        let cookies = settings.cookies;
+        let dir = self.loaded.dir_of(0);
+        let tls = TlsSettings {
+            verify_certificates: settings.http.verify_certificates == Some(true),
+            client_certificate: settings
+                .http
+                .client_certificate
+                .as_ref()
+                .map(|cert| (dir.join(&cert.cert), dir.join(&cert.key))),
+        };
+        let variables = flow
+            .overrides
+            .iter()
+            .flat_map(|o| o.variables.iter())
+            .map(|(key, value)| (self.slot(key), self.tpl(&value.as_text())))
+            .collect();
+        self.context = self.context_for(settings);
+        let [setup, steps, teardown] = self.flow(id, flow)?;
+        let on_error = match flow.on_error.unwrap_or_default() {
+            m::OnError::Stop => OnError::NextIteration,
+            m::OnError::Continue => OnError::Continue,
+            m::OnError::StopUser => OnError::StopUser,
+            m::OnError::StopTest => OnError::StopTest,
+        };
+        Some(Flow {
+            name: flow.name.clone().unwrap_or_else(|| id.to_owned()),
+            setup,
+            teardown,
+            steps,
+            profile: profile.map(str::to_owned),
+            variables,
+            cookies,
+            route: self.contexts[self.context].route.clone(),
+            on_error,
+            browser: flow.browser.unwrap_or(false),
+            tls,
+        })
+    }
+
     /// The context with these settings, added when new.
     fn context_for(&mut self, settings: m::Effective) -> usize {
         if let Some(index) = self

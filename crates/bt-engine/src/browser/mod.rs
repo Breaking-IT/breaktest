@@ -28,13 +28,16 @@ pub const CLIENT: &str = include_str!("playwright-client.js");
 pub struct Config {
     /// Browser server endpoints; a user takes `user id % count`.
     pub endpoints: Vec<url::Url>,
-    /// The run does not check certificates (the default; not with `--verify-tls` or the
-    /// profile's `http.verifyCertificates`): the browser accepts any certificate too, unless
-    /// a context's own `ignoreHTTPSErrors` says otherwise.
+    /// The run does not check certificates (the default; not with `--verify-tls`): the browser
+    /// accepts any certificate too, unless a context's own `ignoreHTTPSErrors` says otherwise,
+    /// as it does for a flow whose profile sets `http.verifyCertificates`.
     pub ignore_https_errors: bool,
     /// `--viewport`: the page size of every browser flow of the run, instead of what its
     /// settings say.
     pub viewport: Option<BrowserViewport>,
+    /// `--network`: the throttling of every browser flow of the run, instead of its `network`
+    /// setting. A flow's `vu.browserNetwork()` still sets its own.
+    pub network: Option<bt_plan::model::BrowserNetwork>,
     /// `--filmstrip`: a validation that shows every exchange also captures the frames of its
     /// pages.
     pub filmstrip: bool,
@@ -63,6 +66,7 @@ impl Config {
             endpoints,
             ignore_https_errors,
             viewport: None,
+            network: None,
             filmstrip: false,
         })
     }
@@ -73,7 +77,8 @@ impl Config {
     }
 
     /// What the glue starts a user's context with, as JSON: the `newContext` options of the
-    /// flow's settings as `context`, and its default timeouts in milliseconds.
+    /// flow's settings as `context`, its default timeouts in milliseconds, and the throttling
+    /// of its pages as `network` (latency in milliseconds, throughput in bytes per second).
     pub(crate) fn context_options(&self, settings: &BrowserSettings) -> String {
         let mut context = serde_json::to_value(&settings.context)
             .ok()
@@ -118,6 +123,14 @@ impl Config {
             serde_json::json!({ "context": context, "identity": settings.chrome_identity() });
         if let Some(filter) = request_filter(settings) {
             options["filter"] = filter;
+        }
+        // The throttling of the user's pages, as DevTools takes it; none without.
+        if let Some(conditions) = self
+            .network
+            .or(settings.network)
+            .and_then(|n| n.conditions())
+        {
+            options["network"] = serde_json::json!(conditions);
         }
         for (key, value) in [
             ("timeout", ms(settings.timeout)),

@@ -24,6 +24,15 @@ pub use error::Error;
 pub use json::{from_json, from_json_text};
 pub use load::{Buffers, Loaded, load, load_buffers, load_text};
 
+/// The product version this build states and compares (bt, Studio, its updater): the release's
+/// version when the installer scripts build it (they set `BT_RELEASE_VERSION` to their
+/// `--version`), else the workspace's Cargo.toml. Cargo rebuilds what reads it when the
+/// variable changes (rustc records `option_env!` reads in its dep-info).
+pub const VERSION: &str = match option_env!("BT_RELEASE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// Loads a TypeScript project (its folder or `breaktest.config.ts`) or a packed project, and
 /// runs every static check on it.
 pub fn check(path: &std::path::Path) -> Loaded {

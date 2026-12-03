@@ -120,6 +120,22 @@ impl Checker<'_> {
                         format!("flow `{}` does not exist; defined: {known}", w.flow),
                     );
                 }
+                if let Some(profile) = &w.profile
+                    && !plan.profiles.contains_key(profile)
+                {
+                    let known = plan
+                        .profiles
+                        .keys()
+                        .map(|k| format!("`{k}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.error(
+                        0,
+                        &at(&here, &["profile"]),
+                        "unknown-profile",
+                        format!("profile `{profile}` does not exist; defined: {known}"),
+                    );
+                }
                 let name = w.name.clone().unwrap_or_else(|| {
                     plan.flows
                         .get(&w.flow)
