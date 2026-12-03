@@ -20,6 +20,7 @@ mod engine;
 mod file_limit;
 mod har_project;
 mod k6;
+mod log_limit;
 mod menu;
 mod pack_open;
 mod playwright;
@@ -762,22 +763,46 @@ fn start(
 
     let logs = app.clone();
     let log_thread = std::thread::spawn(move || {
+        let mut limit = log_limit::LogLimit::new(std::time::Instant::now());
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = logs.emit("bt-log", line);
+            let (skipped, show) = limit.line(std::time::Instant::now());
+            if let Some(note) = skipped {
+                let _ = logs.emit("bt-log", note);
+            }
+            if show {
+                let _ = logs.emit("bt-log", line);
+            }
+        }
+        if let Some(note) = limit.end() {
+            let _ = logs.emit("bt-log", note);
         }
     });
     let events = app;
     std::thread::spawn(move || {
         let mut created_run = None;
+        // Diagnostics become log lines in the window: the same limit as the log's.
+        let mut diagnostics = log_limit::LogLimit::new(std::time::Instant::now());
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
                 match event["type"].as_str() {
                     Some("runCreated") => created_run = event["id"].as_str().map(str::to_owned),
                     Some("savedRun") => created_run = None,
+                    Some("diagnostic") => {
+                        let (skipped, show) = diagnostics.line(std::time::Instant::now());
+                        if let Some(note) = skipped {
+                            let _ = events.emit("bt-log", note);
+                        }
+                        if !show {
+                            continue;
+                        }
+                    }
                     _ => (),
                 }
                 let _ = events.emit("bt-event", event);
             }
+        }
+        if let Some(note) = diagnostics.end() {
+            let _ = events.emit("bt-log", note);
         }
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
