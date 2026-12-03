@@ -547,47 +547,26 @@ declare module "breaktest" {
     export interface VU<S extends object = Record<string, unknown>> {
         /** Read a declared runtime secret supplied to this run. */
         secret(name: string): string;
-        /** Identifier of this virtual user, from 1, unique in the run's bt process. With
-         *  `newUserEachIteration` (the default) every iteration is a new user with a new id;
-         *  `vu.slot` is the number that stays. */
+        /** Identifier of this virtual user, from 1. With `newUserEachIteration` (the default)
+         *  each iteration is a new user with a new id; `vu.slot` stays. */
         readonly id: number;
-        /** The iterations this user ran before this one, from 0. Always 0 with
-         *  `newUserEachIteration` (the default), as every iteration is a new user; `vu.slotIteration`
-         *  counts across them. */
+        /** This user's iteration, from 0: always 0 with `newUserEachIteration`. */
         readonly iteration: number;
-        /** The number of this user's slot in its workload (the test's flow entry), from 1, as
-         *  JMeter's `__threadNum` and k6's `__VU`. A slot is one of the workload's users: it runs
-         *  iteration after iteration, and keeps its number when `newUserEachIteration` makes each
-         *  iteration a new user. A slot that starts takes the lowest free number of its workload
-         *  and frees it when it ends (after its last user's teardown), so numbers stay dense and
-         *  no higher than the workload's most users at once. Slots running at the same time never
-         *  share a number, on any worker thread: pick a row or a port by it.
-         *  In an open workload each arrival is a slot of one iteration, numbered among the
-         *  arrivals running with it. The test's setup and teardown flows and a validation's users
-         *  are slot 1. A `vu.background` branch has its user's.
-         * @example const port = 40000 + 2 * vu.slot;
-         */
+        /** This user's slot in its workload, from 1, like JMeter's `__threadNum`: kept across new
+         *  users, the lowest free number, never shared by slots running at the same time. Slot 1
+         *  in the test's setup and teardown flows and in validation. */
         readonly slot: number;
-        /** The iterations run under this slot number before this one, from 0, across the slot's
-         *  new users and the slots that held the number before it, as k6's `__ITER`. A failed
-         *  setup counts as an iteration. `vu.slot` and `vu.slotIteration` together are unique per
-         *  iteration of a workload. Setup sees the iteration it starts, teardown the last one;
-         *  the test's setup and teardown flows and a validation see 0. */
+        /** Iterations run under this slot number before this one, from 0, like k6's `__ITER`. */
         readonly slotIteration: number;
-        /** When the run started, before the test's setup flows, in epoch milliseconds
-         *  (`new Date(vu.testStartedAt)`). The same for every user of the run. */
+        /** When the run started, in epoch ms; the same for every user. */
         readonly testStartedAt: number;
-        /** When this user was made, in epoch milliseconds: with `newUserEachIteration` (the
-         *  default), when its iteration's user was. */
+        /** When this user was made, in epoch ms. */
         readonly userStartedAt: number;
-        /** When this user's setup or current iteration began, in epoch milliseconds. Teardown
-         *  sees its last iteration's, a `vu.background` branch the one it started in. */
+        /** When this user's setup or current iteration began, in epoch ms. */
         readonly iterationStartedAt: number;
-        /** The name of the flow this user runs: the flow's `name`, or its id. */
+        /** The name of the flow this user runs. */
         readonly flow: string;
-        /** The name of the test's flow entry this user belongs to, or the flow's name when the
-         *  entry has none, as the results name the workload. The test's setup and teardown flows
-         *  have the flow's name. */
+        /** This user's flow entry name in the test, else the flow's name. */
         readonly workload: string;
         /** Mutable state shared across this user’s iterations. */
         readonly state: S;
