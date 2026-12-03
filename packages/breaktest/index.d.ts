@@ -785,17 +785,10 @@ declare module "breaktest" {
          *  warning). Declare the columns with `csv<{ id: string; email: string }>(...)` so a misspelt `row.emial`
          *  is a type error; `bt validate` also throws for a column the file lacks, a load run gives `undefined`. */
         next(vu: VU<any>): Readonly<Row>;
-        /** The row this user holds: the first call takes the next row (as `next` would), every later call of
-         *  the same user, in any iteration, returns that same row. For data that belongs to a user for its
-         *  whole life, such as an account to log in with; with `newUserEachIteration` each iteration is a new
-         *  user and so gets a new row. `advance: "user"` in the options makes `next` behave the same.
-         *  @example const accounts = csv<{ user: string; password: string }>("data/accounts.csv");
-         *  // in the flow: const account = accounts.user(vu);
-         */
+        /** The row this user keeps for all its iterations: the first call takes the next row. */
         user(vu: VU<any>): Readonly<Row>;
     }
-    /** Open a project-relative CSV source. Call next(vu) to consume a row, or user(vu) for a row the
-     * user keeps for all its iterations.
+    /** Open a project-relative CSV source. Call next(vu) to consume a row.
      * @example const users = csv<{ email: string }>("data/users.csv")
      */
     export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
