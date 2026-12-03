@@ -117,6 +117,26 @@ test_install() {
   check "  current/bt back to the old bt" test "$("$WORK/$n/inst/current/bt")" = "bt 0.1.0 first"
   check "  bin link still the old bt" test "$("$WORK/$n/bin/bt")" = "bt 0.1.0 first"
 
+  # An interrupt right after the old copy is set aside (the stand-in signals the installer
+  # once the rename has happened): the old bt must be back, through both links.
+  for sig in INT TERM; do
+    mkdir -p "$WORK/$n.shim-$sig"
+    cat >"$WORK/$n.shim-$sig/mv" <<EOS
+#!/bin/sh
+for a; do last=\$a; done
+"$REAL_MV" "\$@" || exit 1
+case "\$last" in
+  */previous) kill -$sig "\$PPID" ;;
+esac
+EOS
+    chmod 755 "$WORK/$n.shim-$sig/mv"
+    check "reinstall interrupted by $sig after the move aside is an error" \
+      refused run_install "$sh" "$n" "$WORK/$n.shim-$sig" --version 0.1.0
+    check "  current/bt still the old bt" test "$("$WORK/$n/inst/current/bt")" = "bt 0.1.0 first"
+    check "  bin link still the old bt" test "$("$WORK/$n/bin/bt")" = "bt 0.1.0 first"
+    check "  no temporary folder left" test -z "$(ls -A "$WORK/$n/inst" | grep '^\.install\.')"
+  done
+
   # Without a failure the reinstall replaces it and leaves no backup.
   check "reinstall succeeds" run_install "$sh" "$n" "" --version 0.1.0
   check "  new bt" test "$("$WORK/$n/bin/bt")" = "bt 0.1.0 second"
@@ -154,7 +174,7 @@ test_publish() {
   check "a publish to an empty destination works" to "$WORK/$n.p1" pub 0.1.0
   check "  version folder and latest.json" test -f "$dest/0.1.0/release.json" -a -f "$dest/latest.json"
   check "  lock removed" test ! -e "$dest/.publish.lock"
-  check "  no staging left" test -z "$(ls -A "$dest" | grep '\.partial$')"
+  check "  no staging left" test ! -e "$dest/.publish-staging"
 
   # A lock held by someone else: refused at once, nothing touched, lock stays.
   mkdir "$dest/.publish.lock"
@@ -175,9 +195,9 @@ test_publish() {
 #!/bin/sh
 for a; do last=\$a; done
 case "\$last" in
-  "$dest/")
+  "$dest/.publish-staging/"*"/")
     "$REAL_CP" "\$@" || exit 1
-    ls -A "$dest" >>"$WORK/$n/during-upload"
+    ls -A "\$last" >>"$WORK/$n/during-upload"
     while [ ! -e "$WORK/$n/release-first" ]; do sleep 0.1; done
     exit 0 ;;
 esac
@@ -186,7 +206,11 @@ EOF
   chmod 755 "$WORK/$n/slow/cp"
   : >"$WORK/$n/during-upload"
   # Stale staging of a killed earlier run is cleaned by the next one holding the lock.
-  mkdir "$dest/.0.9.9.1234.partial"
+  mkdir -p "$dest/.publish-staging/9999.1.1/.0.9.9.partial"
+  # Unrelated hidden .partial entries in the destination must never be touched.
+  mkdir "$dest/.unrelated.partial"
+  echo keep >"$dest/.unrelated.partial/keep"
+  echo keep >"$dest/.foo.partial"
   (
     export PATH="$WORK/$n/slow:$env_path"
     bash "$HERE/publish.sh" 0.2.0 --dest "$dest" --artifacts "$art" --allow-missing >"$WORK/$n.pa" 2>&1
@@ -197,11 +221,11 @@ EOF
     i=$((i + 1))
   done
   check "the first publish holds the lock" test -f "$dest/.publish.lock/owner"
-  check "  it stages under its own name" bash -c "grep -Eq '^\.0\.2\.0\.[0-9.]+\.partial$' '$WORK/$n/during-upload'"
+  check "  it stages under its own name" bash -c "grep -qx '\.0\.2\.0\.partial' '$WORK/$n/during-upload'"
   check "a concurrent publish is refused" \
     refused to "$WORK/$n.pb" pub 0.2.0
   check "  names the lock" contains "$WORK/$n.pb" ".publish.lock"
-  check "  does not delete the first one's staging" bash -c "ls -A '$dest' | grep -Eq '^\.0\.2\.0\.[0-9.]+\.partial$'"
+  check "  does not delete the first one's staging" bash -c "ls -A '$dest'/.publish-staging/*/ | grep -qx '\.0\.2\.0\.partial'"
   check "  lock still the first one's" test -f "$dest/.publish.lock/owner"
   : >"$WORK/$n/release-first"
   check "the first publish finishes" wait "$first"
@@ -209,7 +233,8 @@ EOF
   check "  earlier version intact" test -f "$dest/0.1.0/release.json"
   check "  latest is 0.2.0" test "$(cat "$dest/latest.txt")" = 0.2.0
   check "  lock removed" test ! -e "$dest/.publish.lock"
-  check "  stale staging and own staging gone" test -z "$(ls -A "$dest" | grep '\.partial$')"
+  check "  staging (stale and own) gone" test ! -e "$dest/.publish-staging"
+  check "  unrelated .partial entries survived the publish" test "$(cat "$dest/.unrelated.partial/keep")" = keep -a "$(cat "$dest/.foo.partial")" = keep
 
   # Failure paths release the lock: a refused (already published) version.
   check "republishing a version is an error" refused to "$WORK/$n.pc" pub 0.2.0
@@ -219,12 +244,16 @@ EOF
   check "  no lock, no folder" test ! -e "$dest/.publish.lock" -a ! -e "$dest/0.3.0"
   # Promote takes the lock too.
   mkdir -p "$WORK/$n/prod"
+  mkdir "$WORK/$n/prod/.unrelated.partial"
+  echo keep >"$WORK/$n/prod/.unrelated.partial/keep"
+  echo keep >"$WORK/$n/prod/.foo.partial"
   mkdir "$WORK/$n/prod/.publish.lock"
   check "promote while the destination is locked is an error" \
     refused to "$WORK/$n.pe" promote "$dest" "$WORK/$n/prod"
   rm -rf "$WORK/$n/prod/.publish.lock"
   check "promote works" to "$WORK/$n.pf" promote "$dest" "$WORK/$n/prod"
-  check "  promoted, lock removed, no staging" test -f "$WORK/$n/prod/0.2.0/release.json" -a ! -e "$WORK/$n/prod/.publish.lock" -a -z "$(ls -A "$WORK/$n/prod" | grep '\.partial$')"
+  check "  unrelated .partial entries survived the promote" test "$(cat "$WORK/$n/prod/.unrelated.partial/keep")" = keep -a "$(cat "$WORK/$n/prod/.foo.partial")" = keep
+  check "  promoted, lock removed, no staging" test -f "$WORK/$n/prod/0.2.0/release.json" -a ! -e "$WORK/$n/prod/.publish.lock" -a ! -e "$WORK/$n/prod/.publish-staging"
 }
 
 for s in sh bash dash; do

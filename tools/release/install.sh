@@ -196,8 +196,11 @@ install_files() {
   if [ -e "$target" ]; then
     # A reinstall: the working copy goes aside, and stays there until the new one is fully in
     # place (current and the bin link set): finish() puts it back if anything fails before.
-    mv "$target" "$tmp/previous" || err "cannot move $target aside"
+    # backup is set before the move: an interrupt right after the rename (the trap runs when
+    # mv ends) must find the copy. A rename is all or nothing; finish() restores only when
+    # the backup folder exists, so before the rename the target is left alone.
     backup="$tmp/previous"
+    mv "$target" "$backup" || err "cannot move $target aside"
   fi
   mv "$tmp/unpack/$name" "$target" || err "cannot move the new version to $target"
 

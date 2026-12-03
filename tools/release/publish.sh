@@ -193,11 +193,15 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/bt-publish.XXXXXX")"
 ID="$$.$(date +%s).$RANDOM"
 LOCKED=false
 LOCK=".publish.lock"
-# This run's staging names at the destination (the remote scripts get them as PV, PJ, PT, PI).
-PV=".$V.$ID.partial"
-PJ=".latest.json.$ID.partial"
-PT=".latest.txt.$ID.partial"
-PI=".install.sh.$ID.partial"
+# This run's staging at the destination: <dest>/.publish-staging/<id>/, the only place the
+# publisher puts files before the renames (same file system as <dest>, so they are renames), and
+# the only place it ever deletes from. The remote scripts get these as STG, PV, PJ, PT, PI.
+STAGING_ROOT=".publish-staging"
+STG="$STAGING_ROOT/$ID"
+PV=".$V.partial"
+PJ=".latest.json.partial"
+PT=".latest.txt.partial"
+PI=".install.sh.partial"
 
 # The destination's lock: a folder, taken by mkdir (atomic, on the host where the files are),
 # with this run's id in <lock>/owner. Taken when the destination is going to change (not for
@@ -205,7 +209,7 @@ PI=".install.sh.$ID.partial"
 acquire_lock() {
   step "Locking $WHERE/$LOCK"
   {
-    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID"); WHO=$(q "${USER:-?}@$(hostname)")"
+    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID"); R=$(q "$STAGING_ROOT"); WHO=$(q "${USER:-?}@$(hostname)")"
     cat <<'EOF'
 [ -d "$D" ] || { echo "error: $D is not a folder (create it first)" >&2; exit 1; }
 cd "$D" || exit 1
@@ -216,9 +220,15 @@ if ! mkdir "$L" 2>/dev/null; then
   exit 1
 fi
 printf '%s\n%s\n%s\n' "$ID" "$WHO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$L/owner"
-for f in .*.partial; do
-  [ -e "$f" ] && rm -rf "$f"
-done
+# Leftovers of killed runs: the staging folders of the publisher, nothing else.
+if [ -d "$R" ] && [ ! -L "$R" ]; then
+  for f in "$R"/* "$R"/.[!.]*; do
+    [ -e "$f" ] && rm -rf "$f"
+  done
+else
+  mkdir "$R" || exit 1
+fi
+mkdir "$R/$ID" || exit 1
 exit 0
 EOF
   } >"$TMP/lock.sh"
@@ -230,12 +240,11 @@ release_lock() {
   [ "$LOCKED" = true ] || return 0
   LOCKED=false
   {
-    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID")"
+    echo "D=$(q "$DPATH"); L=$(q "$LOCK"); ID=$(q "$ID"); R=$(q "$STAGING_ROOT")"
     cat <<'EOF'
 cd "$D" || exit 1
-for f in .*."$ID".partial; do
-  [ -e "$f" ] && rm -rf "$f"
-done
+rm -rf "$R/$ID"
+rmdir "$R" 2>/dev/null
 if [ "$(sed -n 1p "$L/owner" 2>/dev/null)" = "$ID" ]; then
   rm -rf "$L"
 else
@@ -279,35 +288,35 @@ if [ "$PROMOTE" = true ]; then
   step "Promoting $V: ${FHOST:+$FHOST:}$FPATH/$V/ -> $WHERE/$V/ (latest: $LATEST)"
   {
     echo "set -e"
-    echo "F=$(q "$FPATH"); D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
+    echo "F=$(q "$FPATH"); D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; STG=$(q "$STG"); PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
     cat <<'EOF'
 [ -d "$F/$V" ] && [ -f "$F/$V/release.json" ] || { echo "error: $F/$V/ is not a published version (no release.json)" >&2; exit 1; }
 [ -d "$D" ] || { echo "error: $D is not a folder (create it first)" >&2; exit 1; }
 cd "$D" || exit 1
 [ ! -e "$V" ] || { echo "error: $D/$V already exists; a published version is never changed (bump the version)" >&2; exit 1; }
-rm -rf "$PV" "$PJ" "$PT" "$PI"
-trap 'rm -rf "$PV" "$PJ" "$PT" "$PI"' EXIT
-cp -pR "$F/$V" "$PV"
+rm -rf "$STG/$PV" "$STG/$PJ" "$STG/$PT" "$STG/$PI"
+trap 'rm -rf "$STG/$PV" "$STG/$PJ" "$STG/$PT" "$STG/$PI"' EXIT
+cp -pR "$F/$V" "$STG/$PV"
 if [ "$LATEST" = true ]; then
-  cp "$F/$V/release.json" "$PJ"
-  printf '%s\n' "$V" >"$PT"
+  cp "$F/$V/release.json" "$STG/$PJ"
+  printf '%s\n' "$V" >"$STG/$PT"
   if [ -f "$F/install.sh" ]; then
-    cp "$F/install.sh" "$PI"
+    cp "$F/install.sh" "$STG/$PI"
     echo "  install.sh from $F" >&2
   else
-    cat >"$PI" <<'BT_INSTALL_SH_END'
+    cat >"$STG/$PI" <<'BT_INSTALL_SH_END'
 @INSTALL_SH@
 BT_INSTALL_SH_END
     echo "  install.sh from the repository ($F has none)" >&2
   fi
-  chmod 644 "$PJ" "$PT" "$PI"
+  chmod 644 "$STG/$PJ" "$STG/$PT" "$STG/$PI"
 fi
 [ ! -e "$V" ] || { echo "error: $D/$V appeared meanwhile" >&2; exit 1; }
-mv "$PV" "$V"
+mv "$STG/$PV" "$V"
 if [ "$LATEST" = true ]; then
-  mv -f "$PJ" latest.json
-  mv -f "$PT" latest.txt
-  mv -f "$PI" install.sh
+  mv -f "$STG/$PJ" latest.json
+  mv -f "$STG/$PT" latest.txt
+  mv -f "$STG/$PI" install.sh
 fi
 trap - EXIT
 EOF
@@ -432,10 +441,10 @@ if [ "$DRY_RUN" = true ]; then
   cat "$VD/release.json" >&2
   echo >&2
   echo "Dry run: would" >&2
-  echo "  take the lock $WHERE/$LOCK; check that $WHERE/$V does not exist" >&2
+  echo "  take the lock $WHERE/$LOCK, stage in $WHERE/$STG; check that $WHERE/$V does not exist" >&2
   echo "  upload $(echo "$UPLOAD" | tr '\n' ' ')to $WHERE/" >&2
-  echo "  rename $PV to $V" >&2
-  [ "$LATEST" = true ] && echo "  rename $PJ, $PT, $PI to latest.json, latest.txt ($V), install.sh" >&2
+  echo "  rename $STG/$PV to $V" >&2
+  [ "$LATEST" = true ] && echo "  rename $STG/$PJ, $STG/$PT, $STG/$PI to latest.json, latest.txt ($V), install.sh" >&2
   exit 0
 fi
 
@@ -453,36 +462,36 @@ EOF
 } >"$TMP/check.sh"
 REMOTE_TOOL="$(at "$HOST" <"$TMP/check.sh")" || fail "the check at $WHERE failed (see above)"
 
-step "Uploading to $WHERE/$PV"
+step "Uploading to $WHERE/$STG"
 # Each entry by name: a trailing-slash source would give <dest> itself the staging folder's mode.
 set -f
 # shellcheck disable=SC2086 # the entries have no spaces (version and fixed names)
 if [ -z "$HOST" ]; then
-  for entry in $UPLOAD; do cp -pR "$UP/$entry" "$DPATH/"; done
+  for entry in $UPLOAD; do cp -pR "$UP/$entry" "$DPATH/$STG/"; done
 elif [ "$REMOTE_TOOL" = rsync ] && command -v rsync >/dev/null; then
-  (cd "$UP" && rsync -a -e "$SSH -o BatchMode=yes" $UPLOAD "$HOST:$DPATH/")
+  (cd "$UP" && rsync -a -e "$SSH -o BatchMode=yes" $UPLOAD "$HOST:$DPATH/$STG/")
 else
   # bsdtar (macOS) would add extended attributes GNU tar warns about.
   tar_opts=""
   ! tar --version 2>/dev/null | grep -q bsdtar || tar_opts="--no-xattrs --no-mac-metadata"
-  (cd "$UP" && COPYFILE_DISABLE=1 tar $tar_opts -cf - $UPLOAD) | $SSH -o BatchMode=yes "$HOST" "cd $(q "$DPATH") && tar -xf -"
+  (cd "$UP" && COPYFILE_DISABLE=1 tar $tar_opts -cf - $UPLOAD) | $SSH -o BatchMode=yes "$HOST" "cd $(q "$DPATH/$STG") && tar -xf -"
 fi
 set +f
 
 step "Putting $V in place (latest: $LATEST)"
 {
-  echo "D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
+  echo "D=$(q "$DPATH"); V=$(q "$V"); LATEST=$LATEST; STG=$(q "$STG"); PV=$(q "$PV"); PJ=$(q "$PJ"); PT=$(q "$PT"); PI=$(q "$PI")"
   cat <<'EOF'
 cd "$D" || exit 1
 if [ -e "$V" ]; then
-  rm -rf "$PV" "$PJ" "$PT" "$PI"
+  rm -rf "$STG/$PV" "$STG/$PJ" "$STG/$PT" "$STG/$PI"
   echo "error: $D/$V appeared meanwhile; nothing changed" >&2
   exit 1
 fi
-mv "$PV" "$V" || exit 1
+mv "$STG/$PV" "$V" || exit 1
 if [ "$LATEST" = true ]; then
-  mv -f "$PJ" latest.json && mv -f "$PT" latest.txt &&
-    mv -f "$PI" install.sh || { echo "error: $V is published, but latest.json, latest.txt or install.sh was not replaced" >&2; exit 1; }
+  mv -f "$STG/$PJ" latest.json && mv -f "$STG/$PT" latest.txt &&
+    mv -f "$STG/$PI" install.sh || { echo "error: $V is published, but latest.json, latest.txt or install.sh was not replaced" >&2; exit 1; }
 fi
 EOF
 } >"$TMP/finish.sh"
