@@ -63,6 +63,9 @@ version_check "$VERSION" || exit 1
 PKG_VERSION="$(version_macos "$VERSION")"
 FILE_VERSION="$(version_file "$VERSION")"
 step "Version $VERSION: package and bundle $PKG_VERSION, file $FILE_VERSION"
+# bt and Studio state and compare this version (bt --version, Studio's updater): bt_plan::VERSION
+# takes it instead of the workspace's.
+export BT_RELEASE_VERSION="$VERSION"
 has_target() {
   [ -d "$(rustc --print sysroot)/lib/rustlib/$1" ]
 }
@@ -146,7 +149,8 @@ chmod 755 "$APP/Contents/MacOS/bt"
 "$HERE/fetch-runtime.sh" "$NODE_PLATFORM" "$APP/Contents/Resources"
 install -m 755 "$MACOS/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 if [ "$ARCH" = "$HOST_ARCH" ] || [ "$ARCH" = universal ]; then
-  "$APP/Contents/MacOS/bt" --version >/dev/null || fail "the staged bt does not run"
+  said="$("$APP/Contents/MacOS/bt" --version)" || fail "the staged bt does not run"
+  [ "$said" = "bt $VERSION" ] || fail "the staged bt says '$said', not 'bt $VERSION' (built without BT_RELEASE_VERSION? rebuild, or drop --no-build)"
 fi
 
 # Signing, inside out, after every file is in place (anything added later breaks the seal):

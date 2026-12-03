@@ -30,6 +30,7 @@ mod recorded;
 mod recorder_settings;
 mod rules;
 mod translate;
+mod updater;
 mod validation_har;
 mod validation_window;
 
@@ -1104,6 +1105,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .manage(check::Checker::default())
         .manage(browser_support::Support::default())
+        .manage(updater::Updater::default())
         .setup(|app| {
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
@@ -1150,6 +1152,11 @@ fn main() {
             browser_support::browser_status,
             browser_support::browser_install,
             browser_support::browser_install_cancel,
+            updater::update_check,
+            updater::update_install,
+            updater::update_install_cancel,
+            updater::update_open_page,
+            updater::update_reported,
             read_file,
             create_project,
             list_files,
@@ -1280,6 +1287,48 @@ mod version_tests {
             workspace,
             "apps/studio/src-tauri/tauri.conf.json and the workspace Cargo.toml disagree"
         );
+    }
+
+    /// A release is built with `--version`, which reaches the executables only through
+    /// `BT_RELEASE_VERSION` (bt_plan::VERSION): without it Studio would compare the workspace
+    /// version with the site's and offer its own release again. Each build script sets it and
+    /// checks what the built bt says.
+    #[test]
+    fn the_installer_builds_give_the_release_version_to_cargo() {
+        let sh = r#"export BT_RELEASE_VERSION="$VERSION""#;
+        for (script, text, set, build, check) in [
+            (
+                "tools/installer/build-macos.sh",
+                include_str!("../../../../tools/installer/build-macos.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/linux/build-in-container.sh",
+                include_str!("../../../../tools/installer/linux/build-in-container.sh"),
+                sh,
+                "cargo build",
+                r#""bt $VERSION""#,
+            ),
+            (
+                "tools/installer/build-windows.ps1",
+                include_str!("../../../../tools/installer/build-windows.ps1"),
+                "$env:BT_RELEASE_VERSION = $Version",
+                "'cargo' @('build'",
+                r#""bt $Version""#,
+            ),
+        ] {
+            let at = |what: &str| {
+                text.find(what)
+                    .unwrap_or_else(|| panic!("{script} has no `{what}`"))
+            };
+            assert!(
+                at(set) < at(build),
+                "{script} sets BT_RELEASE_VERSION after it builds"
+            );
+            at(check);
+        }
     }
 }
 

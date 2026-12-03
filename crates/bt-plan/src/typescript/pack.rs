@@ -166,7 +166,7 @@ impl Project {
             "breaktest.resolved.json",
             &plan,
             &files,
-            env!("CARGO_PKG_VERSION"),
+            crate::VERSION,
             external.clone(),
         )?;
         let temporary = output.with_extension("btz.part");

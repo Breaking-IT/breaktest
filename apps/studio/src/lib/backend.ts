@@ -13,6 +13,8 @@ import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
+import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
+import { UPDATE, mockUpdate } from "./mock-update.ts";
 import { createIn, renameIn, renamedPath } from "./file-actions.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
@@ -336,6 +338,16 @@ export interface Backend {
   /** Runs `bt browser install` for the user (`--headless-only` with `headlessOnly`); resolves once it started, `onEvent` gets its progress and end. */
   browserInstall?(headlessOnly: boolean, onEvent: (event: InstallEvent) => void): Promise<void>;
   browserInstallCancel?(): Promise<void>;
+  /** Whether breaktest.io (or `BT_UPDATE_URL`) has a newer Studio; fails when it cannot be asked. */
+  updateCheck?(): Promise<UpdateCheck>;
+  /** Downloads, checks and installs `version`, then Studio starts again; resolves once it started, `onEvent` gets its progress and end. */
+  updateInstall?(version: string, onEvent: (event: UpdateEvent) => void): Promise<void>;
+  /** Stops an update that is still downloading. */
+  updateInstallCancel?(): Promise<void>;
+  /** Opens the site's download page or its list of changes in the browser. */
+  updateOpenPage?(page: "download" | "changes"): Promise<void>;
+  /** How the last install ended, once (its record is removed); null when there is none. */
+  updateReported?(): Promise<UpdateReport | null>;
   initialPath(): Promise<string | null>;
   pickPlan(defaultPath?:string): Promise<string | null>;
   /** A project folder or a packed project (`.btz`) to open. */
@@ -496,6 +508,14 @@ async function tauriBackend(): Promise<Transport> {
       try { await invoke("browser_install", { headlessOnly }); } catch (error) { stop(); throw error; }
     },
     browserInstallCancel: () => invoke("browser_install_cancel"),
+    updateCheck: () => invoke("update_check"),
+    updateInstall: async (version, onEvent) => {
+      const stop = await listen<UpdateEvent>("update-install", (e) => { onEvent(e.payload); if (e.payload.type === "done") stop(); });
+      try { await invoke("update_install", { version }); } catch (error) { stop(); throw error; }
+    },
+    updateInstallCancel: () => invoke("update_install_cancel"),
+    updateOpenPage: (page) => invoke("update_open_page", { page }),
+    updateReported: () => invoke("update_reported"),
     readFile,
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
@@ -698,6 +718,7 @@ function previewBackend(): Transport {
     // The engine's check as far as the preview knows it: which of its flows drive a browser.
     configurationCheck: async () => ({ browser: PREVIEW_BROWSER_USE }),
     ...(BROWSER_SUPPORT ? mockBrowserSupport(BROWSER_SUPPORT) : {}),
+    ...(UPDATE ? mockUpdate(UPDATE) : {}),
     // A stand-in for the engine's pattern check: it knows only the malformed cases of the table
     // that bt-plan's url_pattern.rs is tested with.
     browserPatternCheck: async (patterns) => patterns.map((pattern) => {
