@@ -447,7 +447,7 @@
     {:else if node.kind === "flow"}
       <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles} browserFlows={browserUse?.flows} check={api.browserPatternCheck} {computed} {onShowCode}/>
     {:else if node.kind === "test"}
-      <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
+      <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
     {:else if node.kind === "think"}

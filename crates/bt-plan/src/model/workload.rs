@@ -16,7 +16,8 @@ pub struct LoadTest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub max_users: Option<u32>,
-    /// Profile every flow of this test runs with. Defaults to the default profile.
+    /// Profile the flows of this test run with, unless a flow entry names its own. Defaults
+    /// to the default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds.
@@ -151,6 +152,10 @@ pub struct Workload {
     /// Name in the results. Defaults to the flow's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Profile this flow entry runs with, instead of the test's. Defaults to the test's
+    /// profile. `--profile` still wins: then every flow runs with that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// `closed` (default) or `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WorkloadModel>,

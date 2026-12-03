@@ -47,6 +47,7 @@ fn broken_plan_reports_every_problem_with_its_place() {
         ("out-of-range", "tests.one.duration"),
         ("unknown-profile", "tests.one.profile"),
         ("unknown-flow", "tests.one.flows[0].flow"),
+        ("unknown-profile", "tests.one.flows[1].profile"),
         ("duplicate-workload-name", "tests.one.flows[2]"),
         ("workload", "tests.one.flows[2].arrivals"),
         ("rate", "tests.one.flows[3].stages[0].rate"),

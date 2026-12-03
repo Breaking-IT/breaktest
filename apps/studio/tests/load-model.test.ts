@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setValue, addEntry, addStage, limitOf, loadSeries, plannedPeaks, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
+import { setValue, addEntry, addStage, entryProfileOptions, limitOf, loadSeries, plannedPeaks, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, testProfileOf, valueAt } from '../src/lib/load-model.ts';
 
 // A test's form model (typescript-forms.ts), as the test screen edits it.
 const plan: any = { version: 3, name: 'Shop', tests: { load: { duration: '10m', flows: [{ flow: 'browse' }] } } };
@@ -167,6 +167,32 @@ test('switching the model asks first only when set values would go', () => {
   assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'random', maxUsers: 5, stages: [{ rate: 2 }] }, 'closed'), ['arrivals', 'stages']);
   // Already that model: nothing goes.
   assert.deepEqual(modelSwitchLoses({ flow: 'a', loops: 3 }, 'closed'), []);
+});
+
+test('the question before a model switch names what goes', () => {
+  assert.deepEqual(modelSwitchQuestion('open', ['stages']), { title: 'Switch to the open model?', message: 'This removes the stages of this flow entry.', confirm: 'Switch to open' });
+  assert.equal(modelSwitchQuestion('open', ['loops', 'duration', 'stages']).message, 'This removes the loops, user duration and stages of this flow entry.');
+  assert.equal(modelSwitchQuestion('closed', ['arrivals', 'stages']).title, 'Switch to the closed model?');
+});
+
+test("a flow entry runs with the test's profile unless it picks its own", () => {
+  // The test's profile, else the project's default.
+  assert.equal(testProfileOf({ profile: 'prod' }, 'acc'), 'prod');
+  assert.equal(testProfileOf({}, 'acc'), 'acc');
+  assert.equal(testProfileOf({}, null), null);
+  const profiles = ['acc', 'prod'];
+  // The first choice is the fallback, written as no `profile`, and names the profile it means.
+  assert.deepEqual(entryProfileOptions({ flow: 'a' }, 'acc', profiles), [
+    { value: '', label: 'Test profile (acc)' }, { value: 'acc', label: 'acc' }, { value: 'prod', label: 'prod' },
+  ]);
+  assert.equal(entryProfileOptions({ flow: 'a' }, null, profiles)[0].label, 'Test profile');
+  assert.deepEqual(entryProfileOptions({ flow: 'a', profile: 'gone' }, 'acc', profiles).at(-1), { value: 'gone', label: 'gone (missing)' });
+  // Picking one writes it after the name; the test's profile again takes it out.
+  const picked = setValue({ tests: { load: { duration: '1m', flows: [{ flow: 'a', name: 'A', stages: [{ users: 2 }] }] } } }, [...entry, 'profile'], 'prod');
+  assert.deepEqual(Object.keys(at(picked)), ['flow', 'name', 'profile', 'stages']);
+  assert.equal('profile' in at(setValue(picked, [...entry, 'profile'], '')), false);
+  // Switching the model keeps the entry's profile.
+  assert.equal(at(setModel(picked, entry, 'open')).profile, 'prod');
 });
 
 test('a user with a duration of its own leaves that long after its start, or when its stage takes it away', () => {

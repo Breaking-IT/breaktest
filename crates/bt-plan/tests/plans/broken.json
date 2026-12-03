@@ -38,7 +38,8 @@
           "flow": "ghost"
         },
         {
-          "flow": "main"
+          "flow": "main",
+          "profile": "elsewhere"
         },
         {
           "flow": "main",
