@@ -10,7 +10,7 @@
   import Dropdown from "./Dropdown.svelte";
   import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark, type WaterfallGroup } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
-  import { metricsLine, pageMetricText, transactionMetrics, type PageMetric } from "./page-metrics";
+  import { metricsLine, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
   import { consoleCounts, transactionConsole } from "./browser-console";
   import type { BrowserConsoleEvent, Sample } from "./backend";
@@ -50,8 +50,9 @@
     autoScroll?: boolean;
     /** Page-load marks of browser transactions. */
     marks?: Mark[];
-    /** Page metrics of browser transactions: all of them in the heading's tooltip, CLS and
-     * INP in the heading (FCP and LCP are lines on the time axis). */
+    /** Page metrics of browser transactions: in the heading's tooltip (the heading itself shows
+     * only the response time; FCP and LCP are lines on the time axis, the transaction's details
+     * list them all). */
     metrics?: PageMetric[];
     /** The browser console: a transaction heading counts its errors and warnings. */
     consoleEntries?: BrowserConsoleEvent[];
@@ -248,14 +249,15 @@
       {@const strip = collapsed ? null : stripOf(group)}
       <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`} onpointermove={(event) => pointAt(event, group, strip?.frames)} onpointerleave={() => { if (hover?.group === group.id) hover = null; }}>
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
-        <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
+        <div class="group-heading" class:picked={picked !== null && picked === group.transaction} class:with-diff={hasDiff}>
           <button class="ghost twist" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name}`} title={collapsed ? "Show the requests" : "Hide the requests"} onclick={() => manual.set(group.id, !collapsed)}>{collapsed ? "▸" : "▾"}</button>
           <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? `Show the transaction's timing${values.length ? `\nPage metrics: ${metricsLine(values)}` : ""}${group.transaction.filtered?.length ? `\nNot recorded (browser block and ignore):\n${filteredLines(group.transaction.filtered).join("\n")}` : ""}` : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
             <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
             <strong class:bad={status === "failed"}>{group.name}</strong>
             {#if lightShot(group.transaction)}<span class="shot" role="img" aria-label="Has a screenshot" title="A screenshot of the page: select the transaction to see it">▣</span>{/if}
             {#if logged.errors || logged.warnings}<span class="logged" class:errors={logged.errors > 0} role="img" aria-label={`${logged.errors} console errors, ${logged.warnings} warnings`} title={`The browser console: ${logged.errors} ${logged.errors === 1 ? "error" : "errors"}, ${logged.warnings} ${logged.warnings === 1 ? "warning" : "warnings"}. Select the transaction and open its Console tab`}>{logged.errors ? `✕ ${logged.errors}` : `⚠ ${logged.warnings}`}</span>{/if}
-            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)} · <span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if}{#if group.transaction?.received} · <span title={`Received ${group.transaction.received.toLocaleString()} B over the transaction's requests and samples, its nested transactions' included: select the transaction for sent and received`}>{sizeText(group.transaction.received)}</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}{#each lines as line}<span class="legend" title={`${line.title}: the line on the time axis`}><i style:background={line.color}></i>{line.short} {ms(line.value ?? line.ms)}</span>{/each}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}> · {filteredSummary(group.transaction?.filtered)}</span>{/if}{#each values.filter((m) => m.name === "CLS" || m.name === "INP") as value (value.name)}<span class="legend value" title={value.name === "CLS" ? "Cumulative layout shift of the page load: a score" : "Interaction to next paint of the interactions in this transaction"}>{value.name} {pageMetricText(value)}</span>{/each}</span>
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)}{" · "}<span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if}{#if group.transaction?.received}{" · "}<span title={`Received ${group.transaction.received.toLocaleString()} B over the transaction's requests and samples, its nested transactions' included: select the transaction for sent and received`}>{sizeText(group.transaction.received)}</span>{/if}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}>{" · "}{filteredSummary(group.transaction?.filtered)}</span>{/if}{group.timed ? "" : " · not on a shared time axis"}</span>
+            <span class="total" class:bad={status === "failed"} title={`Response time of ${group.transaction ? "the transaction" : "the group"}${lines.length ? `\nLines on its time axis: ${lines.map((line) => `${line.short} ${ms(line.value ?? line.ms)}`).join(", ")}` : ""}`}>{ms(group.transaction?.ms ?? group.span)}</span>
           </button>
         </div>
         {#if !collapsed && strip?.frames.length}
@@ -324,6 +326,10 @@
   .group-name:disabled { opacity: 1; color: var(--text); }
   .group-name strong { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .summary { flex: 0 1 auto; min-width: 0; margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The response time, in a column of its own: under the requests' size column, so the
+     transactions' times line up. */
+  .total { flex: none; min-width: 52px; padding-left: 8px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .with-diff .total { margin-right: 56px; }
   .waterfall-cell { min-width: 0; }
   .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%) 52px; gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
   .sample.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 52px 48px; }
@@ -344,8 +350,6 @@
   .stream { flex: none; margin-right: 4px; color: var(--dim); font-size: 11px; }
   .logged { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
   .logged.errors { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
-  .legend { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; }
-  .legend i { width: 2px; height: 10px; }
   .paused { color: var(--warn); }
   .paused strong { color: var(--text); }
   .latest { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 11px; padding: 3px 10px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); box-shadow: 0 4px 14px #0005; }
