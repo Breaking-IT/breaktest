@@ -28,7 +28,7 @@
 #
 # Publishing collects the 13 files of the version (below), the repository's LICENSE as
 # LICENSE.txt, SHA256SUMS.txt (`<sha256>  <name>` of every file but itself and release.json,
-# which lists its checksum) and release.json, uploads them as <dest>/.<version>.<id>.partial/ and
+# which lists its checksum) and release.json, uploads them to <dest>/.publish-staging/<id>/ and
 # renames that to <dest>/<version>/. A version already there is refused: published folders are
 # never changed (Cloudflare caches .exe, .gz, .zst, ... for a long time), so a fix gets a new
 # version. Then, unless --no-latest (default for prereleases), latest.json (release.json's
@@ -59,9 +59,10 @@
 # <dest>/.publish.lock (mkdir, on the host where the files are) for its whole length and
 # removes it on every way out. A second run fails at once, naming the lock and the command that
 # clears it when no publish is running (a killed run, or a lost ssh connection, can leave one).
-# Every run also stages under names of its own (.<version>.<id>.partial, .latest.json.<id>.partial,
-# ...), so runs never touch each other's files. A failed run removes its own staging; leftovers
-# of a killed run are removed by the next run, once it holds the lock.
+# Every run also stages in a folder of its own, <dest>/.publish-staging/<id>/ (on the
+# destination's file system, so the final moves are renames). A run removes its own staging; the
+# next run removes a killed run's leftovers, once it holds the lock. Nothing outside
+# .publish-staging/ is ever deleted at the destination.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
