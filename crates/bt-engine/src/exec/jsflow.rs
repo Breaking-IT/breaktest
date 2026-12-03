@@ -12,6 +12,15 @@ use shape::Shape;
 pub(crate) use site::site_known;
 
 type Waiting<'a> = Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
+// Construct the operation in its own frame. Rare, large operation futures otherwise
+// increase the stack probed on every poll of the main JavaScript dispatcher.
+#[inline(never)]
+fn pending_operation<'a, F>(make: impl FnOnce() -> F) -> Waiting<'a>
+where
+    F: Future<Output = (Resolver, Settle, Option<Abort>)> + 'a,
+{
+    Box::pin(make())
+}
 fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
     if flow.phase == Phase::Setup {
         return Some(Abort::StopUser);
@@ -303,7 +312,7 @@ impl<'p> User<'p> {
                             continue;
                         }
                         let session = self.browser.as_deref().unwrap();
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let value = match session.connect(self.id).await {
                                 Ok(()) => Settle::Undefined,
                                 Err(error) => Settle::Reject(error),
@@ -527,7 +536,7 @@ impl<'p> User<'p> {
                             engine
                                 .borrow_mut()
                                 .flow_child(&parent, &self.script_call(), &ops);
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let child = match child {
                                 Ok(v) => v,
                                 Err(e) => return (resolver, Settle::Reject(e), None),
@@ -550,7 +559,7 @@ impl<'p> User<'p> {
                         key,
                         action,
                     } => {
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let result = self.control_js_background(&key, &action).await;
                             (
                                 resolver,
@@ -691,7 +700,7 @@ impl<'p> User<'p> {
                                 transaction.as_deref().or(outer),
                             );
                         }
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             if !skipped {
                                 let started = Instant::now();
                                 self.pause(duration).await;
@@ -711,7 +720,7 @@ impl<'p> User<'p> {
                     } => {
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let value = match self
                                 .next_socket_match(&socket_id, generation, handler, protocol)
                                 .await
@@ -752,7 +761,7 @@ impl<'p> User<'p> {
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let sample = self.socket_sample(&operation, tx.as_deref().or(outer));
                             let result = match &attempt {
                                 Some(attempt) => attempt.clone().scope(sample).await,
@@ -832,7 +841,7 @@ impl<'p> User<'p> {
                             .flatten();
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move{
+                        waiting.push(pending_operation(move || async move{
                             let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
                             if self.run_stopped() { return (resolver,Settle::Undefined,None); }
                             let mut handle=None;
