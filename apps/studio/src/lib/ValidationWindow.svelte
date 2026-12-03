@@ -6,6 +6,8 @@
   // that is selected come from the main window when asked for. It never starts the engine
   // itself; the buttons send commands.
   import { onMount } from "svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
+  import { appConfirmation } from "./confirm";
   import ValidationView from "./ValidationView.svelte";
   import { backend, isPreview, type Backend, type Sample } from "./backend";
   import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isPickMessage, isReplyMessage, isSearchMessage, isStateMessage, PendingEdits, RemoteSearch, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
@@ -103,6 +105,7 @@
 
 <svelte:window onkeydowncapture={(event) => openLocalFind(event, document.querySelector(".validation[data-local-find]"))} onkeydown={keydown} />
 
+<ConfirmDialog confirmation={appConfirmation} />
 <div class="window">
   {#if ended}
     <p class="dim waiting">The validation is shown in the Studio window again. This window can be closed.</p>

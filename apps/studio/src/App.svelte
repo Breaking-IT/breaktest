@@ -3,6 +3,8 @@
   import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
   import catalog from "./lib/agents.json";
+  import ConfirmDialog from "./lib/ConfirmDialog.svelte";
+  import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
@@ -1805,7 +1807,7 @@
   async function closeProject() {
     if (!api || plan === null) return;
     if (running) { message = "Stop the run before closing"; return; }
-    if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
+    if (dirty && !(await api.confirm({ title: "Close without saving your changes?", confirm: "Close without saving", danger: true }))) return;
     pendingRecordings.delete(plan);
     section="design"; lastRun=""; selectedTest=""; runTitle=""; description=""; reviewLast=false; plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
@@ -2158,7 +2160,7 @@
       if (status.planErrors) { message = status.uncertain?.length ? `${status.uncertain.length} request${status.uncertain.length === 1 ? " has" : "s have"} an id that cannot be read from the code: ${status.uncertain[0]}` : "Fix the project's errors before removing recordings"; return; }
       const count = status.orphaned.length;
       if (!count) { message = "No orphaned recordings"; return; }
-      if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
+      if (!(await api.confirm(unusedRecordingsQuestion(count)))) return;
       message = `Removed ${(await api.recordedClean(plan, currentBuffers())).length} orphaned recording(s)`;
     } catch (error) { message = String(error); }
   }
@@ -2203,11 +2205,10 @@
     });
     if (targets.some(n => absOf(n.file!) === project)) throw new Error("The open project manifest cannot be deleted.");
     const paths = targets.map(n => n.file + (n.kind === "folder" ? "/" : ""));
-    const prompt = paths.length === 1 ? "Delete " + paths[0] + "?" : "Delete these " + paths.length + " entries?\n" + paths.join("\n");
     // Files open in the editor close with them: their unsaved edits are lost too.
     const open = [...Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file]) => file), ...(path && text !== savedText ? [path] : [])];
     const unsaved = open.flatMap(file => { const relative = fileOf(file); return relative && targets.some(n => renamedPath(relative, n.file!, n.file!) !== null) ? [relative] : []; });
-    if (!await api.confirm(prompt + (directories.size ? "\nDirectories and all their contents will be deleted." : "") + (unsaved.length ? "\nUnsaved changes to " + unsaved.join(", ") + " will be lost." : "") + "\nThis cannot be undone.") || plan !== project) return;
+    if (!await api.confirm(deleteEntriesQuestion(paths, directories.size > 0, unsaved)) || plan !== project) return;
     const removed: string[] = [];
     try {
       ++selectSeq;
@@ -2258,7 +2259,7 @@
             updatedTests.length && "Remove this flow from: " + updatedTests.join(", "),
             removedTests.length && "Delete tests that would have no flows: " + removedTests.join(", ")
           ].filter(Boolean);
-          if (impact.length && !(await api.confirm(["Delete flow " + node.label + "?", ...impact].join("\n")))) return;
+          if (impact.length && !(await api.confirm({ title: `Delete flow ${node.label}?`, details: impact as string[], confirm: "Delete", danger: true }))) return;
           await editEntities(patches,nodeKey(node));
         } else await editEntities(deleteEntity(sources,node),nodeKey(node));
         offerUndo("Removed "+node.label,"");return;
@@ -2511,7 +2512,7 @@
         const chosen=new Set(nodes.map(nodeKey)), targets:TypeScriptNode[]=[];
         function visit(n:OutlineNode){if(chosen.has(nodeKey(n))) targets.push(n as TypeScriptNode);else n.children.forEach(visit);}
         checked.outline.forEach(visit);
-        if(!targets.length || !api || !await api.confirm(`Delete ${targets.length} selected plan elements and their children?`))return;
+        if(!targets.length || !api || !await api.confirm({ title: `Delete ${targets.length} selected plan elements?`, message: "Their children are deleted with them.", confirm: "Delete", danger: true }))return;
         await removeTargets(targets,await projectSources());
         offerUndo("Removed selected elements","");
       }catch(error){message=String(error);entityError=message;}
@@ -3235,6 +3236,7 @@
   />
 {/if}
 
+<ConfirmDialog confirmation={appConfirmation} />
 {#if starterOffer}
   <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

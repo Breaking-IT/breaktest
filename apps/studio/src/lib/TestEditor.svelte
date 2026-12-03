@@ -9,7 +9,7 @@
   import Dropdown from './Dropdown.svelte';
   import { addEntry, addStage, entryProfileOptions, formatDuration, limitOf, loadSeries, modelOf, modelSwitchLoses, modelSwitchQuestion, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, testProfileOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
-  import ConfirmDialog, { Confirmation } from './ConfirmDialog.svelte';
+  import { confirmInApp } from './confirm';
 
   let { onRenameTest, outline = [], data, path, onEdit, flows, profiles, focus = null }: { onRenameTest?: (from: string,to: string)=>void; outline?: OutlineNode[]; data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null } = $props();
 
@@ -28,7 +28,6 @@
   const open = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'open'));
   const defaultProfile = $derived(profiles.find(p => p.isDefault)?.id ?? (profiles.length === 1 ? profiles[0].id : null));
   const testProfile = $derived(testProfileOf(test, defaultProfile));
-  const confirmation = new Confirmation();
   let collapsed = $state<Record<number, boolean>>({});
   let error = $state('');
   let entryErrors = $state<Record<number, string>>({});
@@ -47,7 +46,7 @@
   // Switching the model takes the other model's settings out: ask first when any were set.
   async function switchModel(i: number, model: 'closed' | 'open') {
     const lost = modelSwitchLoses(entries[i], model);
-    if (lost.length && !(await confirmation.ask(modelSwitchQuestion(model, lost)))) return;
+    if (lost.length && !(await confirmInApp(modelSwitchQuestion(model, lost)))) return;
     act(() => setModel(data, entryPath(i), model), i);
   }
   function setMaxUsers(value: string, index?: number) {
@@ -224,7 +223,6 @@
     <ThresholdEditor outline={testOutline} test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
   {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
 
-  <ConfirmDialog {confirmation} />
 </div>
 
 <style>

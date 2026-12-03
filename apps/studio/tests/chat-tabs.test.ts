@@ -53,8 +53,8 @@ test('keyboard: new, close, next and previous tab', () => {
 });
 
 test('closing asks only while the agent works or waits for an answer', () => {
-  assert.match(closeQuestion('Fix', 'Claude Code', 'working')!, /still working.*stop Claude Code/);
-  assert.match(closeQuestion('Fix', 'Claude Code', 'permission')!, /permission request/);
+  assert.deepEqual(closeQuestion('Fix', 'Claude Code', 'working'), { title: 'Close "Fix" and stop Claude Code?', message: '"Fix" is still working.', confirm: 'Close and stop', danger: true });
+  assert.match(closeQuestion('Fix', 'Claude Code', 'permission')!.message!, /permission request/);
   assert.equal(closeQuestion('Fix', 'Codex', 'unread'), null);
   assert.equal(closeQuestion('Fix', 'Codex', 'idle'), null);
 });
