@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { chartIntervals, compactLiveTicks, formatChartMetric, rangePercentiles, runSeries, selectTicks, throughputInBits, timingDigits } from "../src/lib/live-chart.ts";
+import { chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -259,6 +259,40 @@ test("throughput unit switch scales measured rates and the duration-weighted ave
   assert.deepEqual(bits.values, [8,null,32]);
   assert.equal(bits.avg, 24);
   assert.deepEqual(sent.values, [1,null,4]);
+});
+
+test("throughput switches to Mi and Gi once its peak reaches 1,000 of the smaller unit", () => {
+  // 980,690 Kibit/s at the peak reads as Mibit/s: 957.7.
+  const peak = 980_690 / 8;
+  assert.deepEqual(throughputUnit(peak, true).unit, "Mibit/s");
+  assert.equal(Math.round(peak * throughputUnit(peak, true).factor * 10) / 10, 957.7);
+  assert.equal(throughputUnit(peak, false).unit, "MiB/s");
+  // Below 1,000 Kibit/s it stays in Kibit/s; at 1,000 it switches.
+  assert.equal(throughputUnit(999 / 8, true).unit, "Kibit/s");
+  assert.equal(throughputUnit(1000 / 8, true).unit, "Mibit/s");
+  assert.equal(throughputUnit(999, false).unit, "KiB/s");
+  // Gi from 1,000 Mi; nothing past Gi.
+  assert.equal(throughputUnit(1000 * 1024, false).unit, "GiB/s");
+  assert.equal(throughputUnit(1e12, true).unit, "Gibit/s");
+  assert.equal(throughputUnit(0, true).unit, "Kibit/s");
+});
+
+test("throughput series take the unit of their joint peak, maximums included", () => {
+  const received = { name: "Received", unit: "KiB/s" as const, values: [100, null, 2048], avg: 1024, max: 4096 };
+  const sent = { name: "Sent", unit: "KiB/s" as const, values: [1, 2], avg: 1.5, max: 2 };
+  assert.equal(throughputPeak([received, sent, { name: "VUs", unit: "VU" as const, values: [1e9] }]), 4096);
+  const unit = throughputUnit(throughputPeak([received, sent]), false);
+  assert.equal(unit.unit, "MiB/s");
+  const shown = inThroughputUnit(received, unit);
+  assert.deepEqual(shown.values, [100 / 1024, null, 2]);
+  assert.equal(shown.avg, 1);
+  assert.equal(shown.max, 4);
+  // Sent shares the unit, small as it is.
+  assert.equal(inThroughputUnit(sent, unit).unit, "MiB/s");
+  // and keeps three significant digits rather than reading 0.
+  assert.equal(formatChartMetric(0.001934, "Gibit/s", 0), (0.00193).toLocaleString(undefined, { maximumSignificantDigits: 3 }));
+  assert.equal(formatChartMetric(0, "Gibit/s", 0), "0");
+  assert.equal(formatChartMetric(957.71, "Mibit/s", 0), (957.71).toLocaleString(undefined, { maximumFractionDigits: 2 }));
 });
 
 test("resource comparisons preserve process, side, units and missing measurements", () => {

@@ -876,7 +876,10 @@ function previewBackend(): Transport {
           recentErrors.push({ type: "sample", kind: "request", ok: false, endMs: Date.now(), transaction: "Open homepage", name: row.name, ms: 30, connectMs: 2, url: "http://localhost:8080/" + row.name.toLowerCase(),
             status, errorType, error, startMs: 0, sent: 0, received: 0, requestHeaders: "GET / HTTP/1.1", responseHeaders: status ? "HTTP/1.1 500 Internal Server Error" : null, responseBody: null });
         });
-        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
+        // Network bytes of the tick: from about 100 KiB/s at the start to some 120 MiB/s at 20 users, so the
+        // throughput chart moves from Ki to Mi as it grows.
+        const receivedBytes = Math.round((0.1 + users * users * 0.3) * mib * (0.9 + Math.random() * 0.2)), sentBytes = Math.round(receivedBytes / 300);
+        onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, receivedBytes, sentBytes, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
         if (second >= 30) {
           clearInterval(timer);
           onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, minMs: 4 + i, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });
