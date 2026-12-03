@@ -75,24 +75,25 @@
   const filmFlows = $derived(filmByFlow(film));
   const stripOf = (group: WaterfallGroup) => (group.timed ? groupFilm(filmFlows.get(group.flowId ?? null), { flowId: group.flowId ?? null, start: group.start, span: group.span }) : null);
 
-  // Pointing at a group's strip or at its waterfall: the line at that time across the group,
-  // and beside the pointer the frame the page showed then.
+  // Pointing anywhere in a group's time column, from its strip down past its last request
+  // (the gaps between rows included): the line at that time across the group, and beside the
+  // pointer the frame the page showed then.
   const PREVIEW = 320;
   let vlist = $state<HTMLDivElement>();
   let hover = $state.raw<{ group: string; ms: number; frame: FilmFrame | null; line: number; lineTop: number; left: number; top: number } | null>(null);
   function pointAt(event: PointerEvent, group: WaterfallGroup, frames: FilmFrame[] | undefined) {
-    const cell = event.target instanceof Element ? event.target.closest(".waterfall-cell, .film-cell") : null;
-    if (!frames?.length || !cell || !vlist) { if (hover) hover = null; return; }
-    const box = cell.getBoundingClientRect(), section = (event.currentTarget as HTMLElement).getBoundingClientRect(), list = vlist.getBoundingClientRect();
+    const column = (event.currentTarget as HTMLElement).querySelector(".film-cell");
+    if (!frames?.length || !column || !vlist) { if (hover) hover = null; return; }
+    const box = column.getBoundingClientRect(), section = (event.currentTarget as HTMLElement).getBoundingClientRect(), list = vlist.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top) { if (hover) hover = null; return; }
     const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width)));
     const ms = fraction * group.span, frame = frameAt(frames, group.start + ms);
-    const strip = (event.currentTarget as HTMLElement).querySelector(".film-cell")?.getBoundingClientRect();
     // Beside the pointer, on the side with room, inside the list.
     const height = frame && frame.width > 0 ? (PREVIEW * frame.height) / frame.width + 22 : 120;
     const x = event.clientX - list.left, y = event.clientY - list.top;
     const left = x + 18 + PREVIEW <= list.width ? x + 18 : Math.max(0, x - 18 - PREVIEW);
     const top = Math.max(0, Math.min(y + 18, list.height - height - 4));
-    hover = { group: group.id, ms, frame, line: box.left - section.left + fraction * box.width, lineTop: strip ? strip.top - section.top : 0, left, top };
+    hover = { group: group.id, ms, frame, line: box.left - section.left + fraction * box.width, lineTop: box.top - section.top, left, top };
   }
   // Browser requests can be shown by their resource type.
   let typeFilter = $state("");
