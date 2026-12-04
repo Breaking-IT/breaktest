@@ -49,8 +49,8 @@ impl Client {
             self.tls.config.clone()
         };
         let start = Instant::now();
-        let mut tls = tokio_rustls::TlsConnector::from(config)
-            .connect(name, read_ahead::ReadAhead::new(tcp))
+        let tls = tokio_rustls::TlsConnector::from(config)
+            .connect(name, tcp)
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
         info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
@@ -60,7 +60,7 @@ impl Client {
         if !http2 {
             let (tcp, session) = tls.into_inner();
             return Ok(Conn {
-                transport: Transport::Lean(Box::new(LeanConn::from_tls(tcp.tcp, session))),
+                transport: Transport::Lean(Box::new(LeanConn::from_tls(tcp, session))),
                 info,
                 started,
                 h2_authority: None,
@@ -70,7 +70,6 @@ impl Client {
             &origin.host,
             tls.get_ref().1.peer_certificates().unwrap_or_default(),
         ));
-        tls.get_mut().0.enabled = true;
         let sender = h2_client::H2Client::handshake(tls).await?;
         Ok(Conn {
             transport: Transport::H2(sender),

@@ -268,7 +268,6 @@ fn check_upload_replay(second: SecondReply, payload: &str) {
         let body = format!("await vu.get('/one');\nawait vu.{method}('/two',{{body:{payload}}});");
         let result = run(&plan(&url, json!({}), &body));
         assert_eq!(result.requests(), 2);
-        eprintln!("upload {method}: connections {}, request lines {:?}", connections.load(Ordering::Relaxed), taken.lock().unwrap());
         assert_eq!(result.errors(), errors, "{method}: {result}");
         let seen = taken
             .lock()
