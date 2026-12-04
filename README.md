@@ -202,7 +202,8 @@ in the editor, untouched.
 
 The desktop **Chat** panel supports Codex, Claude Code, Pi, OpenCode, Cursor CLI,
 Antigravity CLI and GitHub Copilot CLI. Choose an installed, signed-in agent
-to read and edit project files and check and validate the project with BreakTest. See [agent chat setup and behavior](docs/AGENT-CHAT.md).
+to read and edit project files and check and validate the project with BreakTest. The panel opens beside
+the Run and Results tabs too, where the agent reads the run, the saved result or the comparison shown. See [agent chat setup and behavior](docs/AGENT-CHAT.md).
 
 Outside Studio, `bt mcp --root /path/to/project` serves the same tools over stdio MCP,
 `bt guide` prints the guide (layout, API how-to, repair recipe, declarations), and

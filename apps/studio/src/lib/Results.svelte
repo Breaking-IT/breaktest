@@ -33,6 +33,7 @@
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { runNotes } from "./run-notes.svelte";
+  import type { DashboardShown } from "./chat-view";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
   import StreamMessages from "./StreamMessages.svelte";
   import { trailKey, type Trail } from "./stream-trail";
@@ -40,7 +41,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onNavigate, onScatter, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
+    onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
     pending,
     phase,
     mode,
@@ -68,7 +69,9 @@
     trails = {},
     paused = false,
     held = "",
-  }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void;
+    /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
+    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -280,6 +283,7 @@
   let sharedZoom=$state<TimeRange|null>(null);
   const anyZoom=$derived(sharedZoom!==null || Object.keys(zooms).length>0);
   function zoomAll(range:TimeRange|null){zooms={};sharedZoom=range;}
+  $effect(()=>{const range=sharedZoom && storedRange(sharedZoom);untrack(()=>onZoom?.(range));});
   const errorRange = $derived<[number,number]|null>(sharedZoom && [
     Math.ceil(runStartMs + sharedZoom[0]*1000), Math.ceil(runStartMs + sharedZoom[1]*1000)
   ]);
@@ -371,6 +375,16 @@
   const liveSeconds = $derived(clockStart === undefined ? undefined : elapsed);
   const displayedSeconds = $derived(liveSeconds !== undefined ? Math.floor(liveSeconds) :
     (liveClockStart !== undefined ? last?.seconds : summary?.seconds) ?? last?.seconds ?? history?.seconds ?? 0);
+  /** What the dashboard of a load run shows now, for the chat (chat-view.ts): the tiles, the
+   * table and the errors as listed, of the zoomed range when there is one. */
+  export function shown(): DashboardShown {
+    return {
+      range: sharedZoom, offset: resultOffset, seconds: displayedSeconds,
+      users: history ? null : last?.users ?? 0, peakUsers: history?.peakVus ?? null,
+      requests: summary?.requests ?? last?.requests ?? 0, errors: summary?.errors ?? last?.errors ?? 0,
+      rows: table, ticks, errorList: visibleErrors, errorTypes, summary,
+    };
+  }
   let workloadElapsed = $state(0);
   const liveWorkload = $derived(running && !summary && !last?.finished ? workload : undefined);
   $effect(() => {

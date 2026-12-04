@@ -1,6 +1,7 @@
 //! Authenticated local bridge: the chat agent's MCP server reads Studio's state (the open
 //! project, its unsaved text), hands it the validations it runs, for the Results panel, and
-//! asks it to act (`action`: open, validate, save_http), which the main window does.
+//! asks it to act (`action`: open, validate, save_http) or to tell what it shows (`view`), which
+//! the main window does.
 #[path = "agent_chat.rs"]
 pub mod chat;
 
@@ -31,8 +32,17 @@ struct Inner {
     actions: u64,
 }
 /// What the chat may ask Studio to do (`action`), and how long Studio has to answer each:
-/// `validate` answers once the run has started.
-const ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
+/// `validate` and `run` answer once the run has started; `stop` ends the run the window has
+/// going (a load run or its validation); `view` changes nothing and answers with what the
+/// window shows (the tab, the live run's numbers, the saved run or comparison open).
+const ACTIONS: &[(&str, u64)] = &[
+    ("open", 5),
+    ("validate", 15),
+    ("save_http", 120),
+    ("view", 5),
+    ("run", 15),
+    ("stop", 10),
+];
 /// How long an action waits for one of another chat (tab) to finish. The agent server waits 5 s
 /// longer than the kind's time, so this fits inside its patience.
 const SLOT_WAIT: Duration = Duration::from_secs(4);
@@ -447,6 +457,54 @@ mod tests {
         );
         assert_eq!(failed, Err("Nothing to save".into()));
         assert!(bridge.0.lock().unwrap().pending.is_none());
+        // `view` is an action too: the window's answer goes back as it is.
+        let answering = bridge.clone();
+        let shown = action(
+            &bridge,
+            &ask("view", "/p/breaktest.config.ts"),
+            move |event| {
+                assert_eq!(event["kind"], "view");
+                answering.done(
+                    event["id"].as_u64().unwrap(),
+                    Ok(json!({"section":"results","results":{"shown":"list"}})),
+                )
+            },
+            None,
+        );
+        assert_eq!(shown.unwrap()["results"]["shown"], "list");
+        // So are `run` and `stop`: the parameters go to the window, its answer comes back.
+        for (kind, params, reply) in [
+            (
+                "run",
+                json!({"test":"smoke","name":"Baseline"}),
+                json!({"started":true,"state":"running"}),
+            ),
+            (
+                "stop",
+                json!({"force":true}),
+                json!({"stopping":true,"kind":"run","force":true}),
+            ),
+        ] {
+            let answering = bridge.clone();
+            let mut request = ask(kind, "/p/breaktest.config.ts");
+            for (key, value) in params.as_object().unwrap() {
+                request["params"][key] = value.clone();
+            }
+            let mut expected = params.clone();
+            expected["flow"] = json!("shop");
+            let answer = reply.clone();
+            let done = action(
+                &bridge,
+                &request,
+                move |event| {
+                    assert_eq!(event["kind"], kind);
+                    assert_eq!(event["params"], expected);
+                    answering.done(event["id"].as_u64().unwrap(), Ok(answer.clone()))
+                },
+                None,
+            );
+            assert_eq!(done.unwrap(), reply);
+        }
     }
     #[test]
     fn an_action_needs_the_token_the_open_project_and_a_known_kind() {
@@ -469,7 +527,10 @@ mod tests {
                 never,
                 None
             ),
-            Err("Unknown action \"delete\": Studio does open, validate, save_http".into())
+            Err(
+                "Unknown action \"delete\": Studio does open, validate, save_http, view, run, stop"
+                    .into()
+            )
         );
         assert!(bridge.0.lock().unwrap().pending.is_none());
     }
