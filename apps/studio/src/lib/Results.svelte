@@ -31,7 +31,8 @@
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
-  import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
+  import type { Annotation, Backend, GraphAnnotations, MetricsPrecision, Sample, Summary, Tick } from "./backend";
+  import { graphIdFor, toTimestamp } from "./annotation-graphs";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
   import StreamMessages from "./StreamMessages.svelte";
   import { trailKey, type Trail } from "./stream-trail";
@@ -197,6 +198,34 @@
   // The live clock starts at the first metric. DB windows use bundle origin.
   const resultOffset=$derived(!history && savedRun ? (runStartMs-savedRun.startMs)/1000 : 0);
   const storedRange=(range:TimeRange):TimeRange=>[range[0]+resultOffset,range[1]+resultOffset];
+  // Notes pinned to graphs, kept with the run in the project: they need both a project and a stored run.
+  let graphAnnotations = $state.raw<GraphAnnotations>({});
+  const canAnnotate = $derived(!!api && !!plan && !!resultId);
+  async function loadAnnotations() {
+    const backend=api, path=plan, id=resultId;
+    if (!backend || !path || !id) { graphAnnotations={}; return; }
+    try {
+      const loaded=await backend.resultAnnotations(path,id);
+      if (backend===api && path===plan && id===resultId) graphAnnotations=loaded ?? {};
+    } catch (error) { if (id===resultId) chartError=String(error); }
+  }
+  $effect(()=>{ void api; void plan; void resultId; graphAnnotations={}; untrack(loadAnnotations); });
+  const annotationsFor = (key:string):Annotation[] => graphAnnotations[graphIdFor(key)]?.annotations ?? [];
+  // Edit the stored run, show the change at once, and then take the stored state (also after a failure).
+  async function editAnnotations(key:string, change:(list:Annotation[])=>Annotation[], edit:import("./backend").HistoryEdit) {
+    const graph=graphIdFor(key), previous=graphAnnotations[graph];
+    graphAnnotations={...graphAnnotations,[graph]:{comment:previous?.comment ?? "",authors:previous?.authors ?? [],annotations:change(previous?.annotations ?? [])}};
+    try { await api!.editResult(plan!,edit); }
+    finally { await loadAnnotations(); }
+  }
+  const addAnnotation = (key:string, n:{t:number;value:number;yAxisIndex:number;text:string}) => {
+    const annotation={id:crypto.randomUUID(),text:n.text,timestamp:toTimestamp(runStartMs,n.t),value:n.value,yAxisIndex:n.yAxisIndex};
+    return editAnnotations(key,list=>[...list,annotation],{action:"addAnnotation",id:resultId!,graph:graphIdFor(key),annotation});
+  };
+  const updateAnnotation = (key:string, annotationId:string, text:string) =>
+    editAnnotations(key,list=>list.map(a=>a.id===annotationId ? {...a,text} : a),{action:"updateAnnotation",id:resultId!,graph:graphIdFor(key),annotationId,text});
+  const deleteAnnotation = (key:string, annotationId:string) =>
+    editAnnotations(key,list=>list.filter(a=>a.id!==annotationId),{action:"deleteAnnotation",id:resultId!,graph:graphIdFor(key),annotationId});
   let windowRows = $state.raw<MetricRow[]|null>(null);
   let windowError = $state("");
   $effect(()=>{
@@ -647,7 +676,7 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
+          <LiveChart annotations={annotationsFor(chart.key)} onAnnotate={canAnnotate ? n=>addAnnotation(chart.key,n) : undefined} onEditAnnotation={canAnnotate ? (id,text)=>updateAnnotation(chart.key,id,text) : undefined} onDeleteAnnotation={canAnnotate ? id=>deleteAnnotation(chart.key,id) : undefined} cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
             picked={chart.key==="error-types" ? errorTypes : undefined} onPick={chart.key==="error-types" ? names=>errorTypes=names : undefined} />
         {/each}
       </div>

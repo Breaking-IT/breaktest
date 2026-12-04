@@ -1002,6 +1002,19 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
     .map_err(|e| e.to_string())?
 }
 
+/// The graph annotations of the saved run `id` of the project at `path`.
+#[tauri::command]
+async fn result_annotations(path: String, id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(bt_results::annotations(
+            &bt_results::directory(Path::new(&path)),
+            &id,
+        )?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn error_range(
     running: State<Running>,
@@ -1179,6 +1192,7 @@ fn main() {
             result_library,
             transfer_result,
             edit_result,
+            result_annotations,
             scatter,
             open_recorder_store,
             note,

@@ -227,7 +227,14 @@ export type HistoryEdit =
   | {action:"rename"; id:string; name:string; description:string}
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
-  | {action:"delete"; ids:string[]};
+  | {action:"delete"; ids:string[]}
+  | {action:"addAnnotation"; id:string; graph:string; annotation:{id:string; text:string; timestamp:string; value:number; yAxisIndex:number}}
+  | {action:"updateAnnotation"; id:string; graph:string; annotationId:string; text:string}
+  | {action:"deleteAnnotation"; id:string; graph:string; annotationId:string};
+/** A note pinned to a point of a graph, in BreakTest enterprise's shape. */
+export type Annotation = {id:string; text:string; timestamp:string; value:number; yAxisIndex?:number; createdBy?:string; createdAt?:string; updatedBy?:string; updatedAt?:string};
+/** A run's notes per graph id. */
+export type GraphAnnotations = Record<string,{comment:string; authors:unknown[]; annotations:Annotation[]}>;
 export type RunRecord = {recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
@@ -384,6 +391,7 @@ export interface Backend {
   /** Pauses the running validation at its next step, or resumes it. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
+  resultAnnotations(path:string,id:string):Promise<GraphAnnotations>;
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   importResult(path:string):Promise<RunRecord|null>;
@@ -540,6 +548,7 @@ async function tauriBackend(): Promise<Transport> {
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
+    resultAnnotations: (path,id) => invoke("result_annotations", {path,id}),
     resultLibrary: () => invoke("result_library"),
     exportResult: async (path,run) => {
       const file = await dialog.save({defaultPath:resultFilename(run),filters:archiveFilter});
@@ -726,6 +735,7 @@ function previewBackend(): Transport {
       return known ? `\`${pattern}\` is not a pattern bt check accepts (${known.says}). The browser preview checks only the cases of bt check's own tests.` : null;
     }),
     editResult: async () => { throw new Error("Open a project to edit saved runs"); },
+    resultAnnotations: async () => ({}),
     resultLibrary: async () => PREVIEW,
     importResult: async () => {throw new Error("Open Studio to import a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},

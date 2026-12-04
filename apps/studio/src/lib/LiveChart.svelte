@@ -7,13 +7,23 @@
   import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, inThroughputUnit, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
+  import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
+  import type { Annotation } from "./backend";
+  let {annotations=[],onAnnotate,onEditAnnotation,onDeleteAnnotation,chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
     cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; note?:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
     /** The series picked in the legend, when the page keeps them (null: all), and its
      * handler of what the user picks. */
     picked?:string[]|null;onPick?:(names:string[]|null)=>void;
+    /** Notes pinned to this graph. They are shown as pins; without `onAnnotate` the chart is read-only. */
+    annotations?:Annotation[];
+    /** Cmd/Ctrl-click in the plot opens a note editor; saving calls this with the clicked time (seconds on
+     * the chart's clock), value and axis. A rejection is shown in the editor. */
+    onAnnotate?:(note:{t:number;value:number;yAxisIndex:number;text:string})=>void|Promise<void>;
+    /** Saving the text of an existing pin; deleting it. Without them the pin cannot be edited / deleted. */
+    onEditAnnotation?:(id:string,text:string)=>void|Promise<void>;
+    onDeleteAnnotation?:(id:string)=>void|Promise<void>;
   }=$props();
   let totalCpu = $state(false);
   const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
@@ -28,7 +38,7 @@
   }) : throughput ? rawSeries.map(s => inThroughputUnit(s, throughput)) : rawSeries);
   const clip=$props.id();
   function doubleClick(event:MouseEvent){
-    if((event.target as Element).closest("button,table,label,select"))return;
+    if(event.metaKey || event.ctrlKey || (event.target as Element).closest("button,table,label,select,form,[role=button]"))return;
     pointer=null;
     if(anyZoom)onReset();else if(expanded)closeLarge();else expanded=true;
   }
@@ -46,8 +56,9 @@
   let expanded = $state(false);
   let card:HTMLElement;
   let expandButton:HTMLButtonElement;
-  function openLarge(el:HTMLDialogElement) { pointer=null; el.showModal(); }
-  function closeLarge() { pointer=null; expanded=false; requestAnimationFrame(()=>expandButton?.focus()); }
+  function openLarge(el:HTMLDialogElement) { pointer=null; editing=null; pinTip=null; el.showModal(); }
+  function dialogCancel(event:Event) { if (editing) { event.preventDefault(); editing=null; } else closeLarge(); }
+  function closeLarge() { pointer=null; editing=null; pinTip=null; expanded=false; requestAnimationFrame(()=>expandButton?.focus()); }
   function shortcut(event:KeyboardEvent) {
     if(event.key.toLowerCase()!=="v" || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable=true]")) return;
@@ -200,12 +211,82 @@
   const y = (v:number,u:Unit) => bottom - v*pixelsPerUnit(u);
   let pointer = $state<{x:number;y:number;cx:number;cy:number}|null>(null);
   function hover(event:PointerEvent) {
-    if (event.buttons || event.pointerType === "touch") { pointer=null; return; }
+    if (event.buttons || event.pointerType === "touch" || editing) { pointer=null; return; }
     const transform=(event.currentTarget as SVGSVGElement).getScreenCTM();
     if(!transform) return;
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
     pointer=p.x>=left && p.x<=right && p.y>=top && p.y<=bottom ? {x:p.x,y:p.y,cx:event.clientX,cy:event.clientY} : null;
   }
+  // Notes pinned to the chart: placed by the time and value they were made at, on their own axis.
+  type Note = {id?:string; t:number; value:number; yAxisIndex:number; cx:number; cy:number};
+  let editing = $state<Note|null>(null);
+  let draft = $state(""), noteError = $state(""), saving = $state(false);
+  let pinTip = $state<{id:string;cx:number;cy:number}|null>(null);
+  let editorWidth = $state(0), editorHeight = $state(0), pinTipWidth = $state(0), pinTipHeight = $state(0);
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const pins = $derived(annotations.flatMap(a => {
+    const t = fromTimestamp(startMs, a.timestamp);
+    if (t === null || !Number.isFinite(a.value) || t < range[0] || t > range[1] || !axes.length) return [];
+    return [{a, t, unit:(axes[a.yAxisIndex ?? 0] ?? axes[0]).unit}];
+  }));
+  const pinTipPin = $derived(pinTip ? pins.find(p => p.a.id === pinTip!.id) : undefined);
+  function annotate(event:MouseEvent) {
+    if (!onAnnotate || event.button !== 0 || !(event.metaKey || event.ctrlKey) || !axes.length) return;
+    const transform=(event.currentTarget as SVGSVGElement).getScreenCTM();
+    if(!transform) return;
+    const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
+    if (p.x<left || p.x>right || p.y<top || p.y>bottom) return;
+    event.preventDefault();
+    const yAxisIndex=axisForClick(p.x,left,right,axes.length);
+    const t=range[0]+(p.x-left)*(range[1]-range[0])/(right-left);
+    const value=roundValue((bottom-p.y)/pixelsPerUnit(axes[yAxisIndex].unit));
+    pointer=null; pinTip=null; draft=""; noteError="";
+    editing={t,value,yAxisIndex,cx:event.clientX,cy:event.clientY};
+  }
+  function openPin(event:Event, a:Annotation) {
+    event.stopPropagation();
+    if (!onEditAnnotation && !onDeleteAnnotation) return;
+    const box=(event.currentTarget as Element).getBoundingClientRect();
+    pointer=null; pinTip=null; draft=a.text; noteError="";
+    editing={id:a.id,t:0,value:a.value,yAxisIndex:a.yAxisIndex ?? 0,cx:box.left+box.width/2,cy:box.bottom};
+  }
+  function showPin(event:Event, a:Annotation) {
+    if (editing) return;
+    const box=(event.currentTarget as Element).getBoundingClientRect();
+    pointer=null; pinTip={id:a.id,cx:box.right,cy:box.bottom};
+  }
+  async function saveNote(event:SubmitEvent) {
+    event.preventDefault();
+    const text=draft.trim();
+    if (!editing || !text || saving) return;
+    saving=true; noteError="";
+    try {
+      if (editing.id) await onEditAnnotation?.(editing.id,text);
+      else await onAnnotate?.({t:editing.t,value:editing.value,yAxisIndex:editing.yAxisIndex,text});
+      editing=null;
+    } catch (error) { noteError=String(error); }
+    finally { saving=false; }
+  }
+  async function deleteNote() {
+    if (!editing?.id || saving) return;
+    saving=true; noteError="";
+    try { await onDeleteAnnotation?.(editing.id); editing=null; }
+    catch (error) { noteError=String(error); }
+    finally { saving=false; }
+  }
+  function noteKey(event:KeyboardEvent) {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); editing=null; }
+    else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); (event.currentTarget as HTMLElement).closest("form")?.requestSubmit(); }
+  }
+  // The editor floats in the top layer, so it also shows above the enlarged dialog. A press outside it cancels.
+  function noteEditor(el:HTMLElement) {
+    const dismiss = (e:PointerEvent) => { if (!el.contains(e.target as Node)) editing=null; };
+    el.showPopover();
+    el.querySelector("textarea")?.focus();
+    window.addEventListener("pointerdown", dismiss, true);
+    return { destroy() { window.removeEventListener("pointerdown", dismiss, true); try { el.hidePopover(); } catch { /* gone */ } }};
+  }
+  function popup(el:HTMLElement) { el.showPopover(); return { destroy() { try { el.hidePopover(); } catch { /* gone */ } }}; }
   const hovered = $derived.by(()=>{
     if(!pointer || !times.length) return null;
     const px=pointer.x, py=pointer.y;
@@ -326,7 +407,9 @@
     {#if expanded && onTimeChange}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs{comparisonDigits ? "" : " and result tables"}">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
   {#if note}<p class="note dim">{note}</p>{/if}
   {#if times.length && rows.length}
-    <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
+    <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (Cmd/Ctrl-click is a pointer shortcut; pins and the chart's own controls are keyboard reachable) -->
+    <svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onclick={annotate} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
       {#each axes as {unit, scale},i}
         {@const labelX = i ? width - labelInset : labelInset}
         <text x={labelX} y={axisMidpoint} transform={`rotate(${i ? 90 : -90} ${labelX} ${axisMidpoint})`} text-anchor="middle" dominant-baseline="central">{unitLabel(unit)}</text>
@@ -387,6 +470,19 @@
         {/if}
       {/each}
       </g>
+      <g clip-path={"url(#"+clip+")"}>
+      {#each pins as {a,t,unit} (a.id)}
+        <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role (SVG group acting as the pin's button) -->
+        <g class="pin" role="button" tabindex="0" aria-label={"Note: "+a.text} transform={`translate(${x(t)} ${y(a.value,unit)})`}
+          onpointerdown={e=>{e.stopPropagation();pointer=null;}} onpointermove={e=>{e.stopPropagation();pointer=null;}}
+          onpointerenter={e=>showPin(e,a)} onpointerleave={()=>pinTip=null} onfocus={e=>showPin(e,a)} onblur={()=>pinTip=null}
+          onclick={e=>openPin(e,a)} ondblclick={e=>e.stopPropagation()}
+          onkeydown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();openPin(e,a);}}}>
+          <circle r="10" fill="transparent"/>
+          <path d="M0 -6.5L5.5 0L0 6.5L-5.5 0Z"/>
+        </g>
+      {/each}
+      </g>
       {#if cursor && cursor.time >= range[0] && cursor.time <= range[1]}
         {@const cx = x(cursor.time)}
         {@const cy = bottom - cursor.heightFraction*(bottom-top)}
@@ -407,7 +503,26 @@
       style:top={(pointer.cy+tipHeight+18<innerHeight ? pointer.cy+14 : Math.max(4,pointer.cy-tipHeight-12))+"px"}>
       <small>{timeLabel(hovered.at,startMs,absolute,!!hovered.closest.comparison && range[1]-range[0]<4)}</small>
       {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {unitLabel(item.unit)}</span></div>{/each}
-    </aside>{/if}</div>
+      {#if onAnnotate}<small class="hint">{mac ? "⌘" : "Ctrl"}-click to add a note</small>{/if}
+    </aside>{/if}
+    {#if pinTip && pinTipPin && !editing}{@const pin=pinTipPin}<aside class="pin-tip" popover="manual" use:popup bind:offsetWidth={pinTipWidth} bind:offsetHeight={pinTipHeight}
+      style:left={Math.max(4,Math.min(pinTip.cx+6,innerWidth-pinTipWidth-6))+"px"}
+      style:top={(pinTip.cy+pinTipHeight+10<innerHeight ? pinTip.cy+6 : Math.max(4,pinTip.cy-pinTipHeight-24))+"px"}>
+      <p>{pin.a.text}</p>
+      <small>{metric(pin.a.value,pin.unit)} {unitLabel(pin.unit)} · {timeLabel(pin.t,startMs,absolute,range[1]-range[0]<4)}{pin.a.createdBy ? " · "+pin.a.createdBy : ""}</small>
+    </aside>{/if}
+    {#if editing}<form class="annot-editor" popover="manual" use:noteEditor onsubmit={saveNote} bind:offsetWidth={editorWidth} bind:offsetHeight={editorHeight}
+      style:left={Math.max(4,Math.min(editing.cx+10,innerWidth-editorWidth-6))+"px"}
+      style:top={(editing.cy+editorHeight+16<innerHeight ? editing.cy+10 : Math.max(4,editing.cy-editorHeight-10))+"px"}>
+      <textarea bind:value={draft} rows="3" placeholder="Note" aria-label="Note" onkeydown={noteKey} disabled={saving}></textarea>
+      {#if noteError}<p class="bad" role="alert">{noteError}</p>{/if}
+      <div class="actions">
+        <small class="dim">Enter saves · Shift+Enter adds a line</small>
+        {#if editing.id && onDeleteAnnotation}<button type="button" onclick={deleteNote} disabled={saving}>Delete</button>{/if}
+        <button type="button" onclick={()=>editing=null} disabled={saving}>Cancel</button>
+        <button type="submit" class="primary" disabled={saving || !draft.trim()}>Save</button>
+      </div>
+    </form>{/if}</div>
     {#if pairs.size}
     <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}
       {#each stats as stat}{#each ["A","B"] as label,side}{@render sortHeader(stat,statNames[stat]+" ("+unitLabel(units[0])+")",side,label,statNames[stat])}{/each}{/each}
@@ -443,7 +558,7 @@
   {#if !expanded}{@render chart()}{/if}
 </figure>
 {#if expanded}
-  <dialog aria-label={title} use:openLarge oncancel={closeLarge}><figure ondblclick={doubleClick}>{@render chart()}</figure></dialog>
+  <dialog aria-label={title} use:openLarge oncancel={dialogCancel}><figure ondblclick={doubleClick}>{@render chart()}</figure></dialog>
 {/if}
 <style>
   .crosshair line{stroke:var(--accent);stroke-dasharray:4 3}
@@ -460,6 +575,15 @@
   figure:has(.empty-plot){align-self:start}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
+  aside small.hint{display:block;margin-top:3px;color:var(--dim)}
+  .pin{cursor:pointer;outline:none}
+  .pin path{fill:var(--accent);stroke:var(--bg);stroke-width:1.5;vector-effect:non-scaling-stroke}
+  .pin:hover path,.pin:focus-visible path{stroke:var(--text);stroke-width:2}
+  .pin-tip{max-width:min(320px,85vw)}.pin-tip p{margin:0 0 2px;white-space:pre-wrap;overflow-wrap:anywhere}.pin-tip small{color:var(--dim)}
+  .annot-editor{position:fixed;inset:auto;margin:0;z-index:1000;width:min(300px,85vw);padding:8px;display:grid;gap:6px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 32px #0008,0 1px 3px #0004;font-size:12px}
+  .annot-editor textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:3.5em;font:inherit}
+  .annot-editor p{margin:0}.annot-editor .bad{color:var(--bad)}
+  .annot-editor .actions{display:flex;align-items:center;gap:6px;justify-content:flex-end}.annot-editor .actions small{flex:1;font-size:10px}
   figcaption{display:flex;justify-content:space-between;align-items:center}
   /* Controls wrap under the title rather than out of a narrow panel. */
   figcaption{gap:6px;flex-wrap:wrap}figcaption>span{flex:1 1 8ch;min-width:0;overflow-wrap:anywhere}.zoom-all{margin-right:5px}
