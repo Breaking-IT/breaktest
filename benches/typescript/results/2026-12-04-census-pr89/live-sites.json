@@ -1,0 +1,776 @@
+{
+  "totalMallocBytes": 264114656,
+  "top": [
+    {
+      "count": 3312,
+      "bytes": 33914880,
+      "group": "h2 length-delimited frame reads",
+      "stack": [
+        "std::sys::thread::unix::Thread::new::thread_start",
+        "std::thread::lifecycle::spawn_unchecked::{closure}::call_once::{shim:vtable#0}",
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "tokio_util::codec::length_delimited::LengthDelimitedCodec::decode",
+        "bytes::bytes_mut::BytesMut::reserve_inner",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 24576000,
+      "group": "h2 stream store",
+      "stack": [
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "h2::proto::streams::store::Store::insert",
+        "slab::Slab::insert_at",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 20480000,
+      "group": "engine connection setup",
+      "stack": [
+        "bt_engine::exec::User::with_branches::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 20480000,
+      "group": "Tokio local task",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio::task::local::Context::spawn",
+        "_posix_memalign",
+        "_malloc_zone_memalign"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 20480000,
+      "group": "h2 send-frame queue",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "h2::proto::streams::send::Send::send_headers",
+        "h2::proto::streams::prioritize::Prioritize::queue_frame",
+        "slab::Slab::insert_at",
+        "<deduplicated_symbol>",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 3303,
+      "bytes": 16911360,
+      "group": "TLS deframer",
+      "stack": [
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "tokio_rustls::client::TlsStream::poll_fill_buf",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::msgs::deframer::buffers::DeframerVecBuffer::read",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 648,
+      "bytes": 13271040,
+      "group": "h2 length-delimited frame reads",
+      "stack": [
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "tokio_util::codec::length_delimited::LengthDelimitedCodec::decode",
+        "bytes::bytes_mut::BytesMut::reserve_inner",
+        "alloc::raw_vec::RawVecInner::reserve::do_reserve_and_handle",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 3549,
+      "bytes": 11841536,
+      "group": "h2 receive queue",
+      "stack": [
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::proto::connection::DynConnection::recv_frame",
+        "h2::proto::streams::recv::Recv::recv_data",
+        "h2::proto::streams::buffer::Deque::push_back",
+        "slab::Slab::insert_at",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 10240000,
+      "group": "engine connection setup",
+      "stack": [
+        "bt_engine::exec::User::with_branches::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 7168000,
+      "group": "h2 header encoding",
+      "stack": [
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_write::Encoder::buffer",
+        "h2::frame::headers::Headers::encode",
+        "h2::frame::headers::HeaderBlock::into_encoding",
+        "alloc::collections::vec_deque::VecDeque::grow",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 7168000,
+      "group": "Tokio local task",
+      "stack": [
+        "thread_start",
+        "_pthread_start",
+        "std::sys::thread::unix::Thread::new::thread_start",
+        "std::thread::lifecycle::spawn_unchecked::{closure}::call_once::{shim:vtable#0}",
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::Context::spawn",
+        "_posix_memalign",
+        "_malloc_zone_memalign"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 5120000,
+      "group": "other",
+      "stack": [
+        "thread_start",
+        "_pthread_start",
+        "std::sys::thread::unix::Thread::new::thread_start",
+        "std::thread::lifecycle::spawn_unchecked::{closure}::call_once::{shim:vtable#0}",
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::runner::run_controlled::{closure}::{closure}::{closure}::{closure}",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 234,
+      "bytes": 4792320,
+      "group": "recording histograms",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::record_http",
+        "bt_engine::metrics::Recorder::write",
+        "bt_engine::metrics::Stats::new",
+        "hdrhistogram::Histogram::resize",
+        "alloc::raw_vec::RawVecInner::reserve::do_reserve_and_handle",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 4096000,
+      "group": "other",
+      "stack": [
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 3875200,
+      "group": "other",
+      "stack": [
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_read::decode_frame",
+        "h2::frame::headers::HeaderBlock::load",
+        "alloc::collections::vec_deque::VecDeque::grow",
+        "<deduplicated_symbol>",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 697,
+      "bytes": 3573760,
+      "group": "TLS deframer",
+      "stack": [
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "tokio_rustls::client::TlsStream::poll_fill_buf",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::msgs::deframer::buffers::DeframerVecBuffer::read",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 3072000,
+      "group": "engine connection setup",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::client::TlsConnector::connect",
+        "rustls::conn::ConnectionCore::for_client",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 2560000,
+      "group": "engine connection setup",
+      "stack": [
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "h2::proto::streams::streams::Inner::new",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 2560000,
+      "group": "engine connection setup",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::conn::ConnectionCore::process_new_packets",
+        "rustls::client::tls13::ExpectFinished::handle",
+        "rustls::tls13::key_schedule::KeyScheduleSuite::derive_decrypter",
+        "rustls::crypto::ring::tls13::AeadAlgorithm::decrypter",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 2560000,
+      "group": "engine connection setup",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::conn::ConnectionCore::process_new_packets",
+        "rustls::client::tls13::ExpectFinished::handle",
+        "rustls::tls13::key_schedule::KeyScheduleSuite::set_encrypter",
+        "rustls::crypto::ring::tls13::AeadAlgorithm::encrypter",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 2048000,
+      "group": "engine connection setup",
+      "stack": [
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "bt_engine::http::Client::open::{closure}",
+        "tokio::net::tcp::stream::TcpStream::connect_addr::{closure}",
+        "tokio::net::tcp::stream::TcpStream::connect_mio::{closure}",
+        "<deduplicated_symbol>",
+        "tokio::runtime::io::registration_set::RegistrationSet::allocate",
+        "_posix_memalign",
+        "_malloc_zone_memalign"
+      ]
+    },
+    {
+      "count": 23295,
+      "bytes": 1914720,
+      "group": "other",
+      "stack": [
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::runner::run_controlled::{closure}::{closure}::{closure}::{closure}",
+        "bt_engine::runner::worker::Worker::iteration::{closure}",
+        "bt_engine::exec::User::iteration::{closure}",
+        "bt_engine::exec::User::with_branches::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::site_shape",
+        "bt_engine::exec::User::pooled",
+        "bt_engine::exec::User::rebind",
+        "bt_engine::program::request::HeaderTemplate::set_literal",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1792000,
+      "group": "h2 header encoding",
+      "stack": [
+        "std::thread::lifecycle::spawn_unchecked::{closure}::call_once::{shim:vtable#0}",
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_write::Encoder::buffer",
+        "h2::frame::headers::Headers::encode",
+        "h2::frame::headers::HeaderBlock::into_encoding",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 657,
+      "bytes": 1681920,
+      "group": "other",
+      "stack": [
+        "_pthread_start",
+        "std::sys::thread::unix::Thread::new::thread_start",
+        "std::thread::lifecycle::spawn_unchecked::{closure}::call_once::{shim:vtable#0}",
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::runner::run_controlled::{closure}::{closure}::{closure}::{closure}",
+        "bt_engine::runner::worker::Worker::iteration::{closure}",
+        "bt_engine::exec::User::iteration::{closure}",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 37,
+      "bytes": 1675264,
+      "group": "h2 length-delimited frame reads",
+      "stack": [
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "tokio_util::codec::length_delimited::LengthDelimitedCodec::decode",
+        "bytes::bytes_mut::BytesMut::reserve_inner",
+        "alloc::raw_vec::RawVecInner::reserve::do_reserve_and_handle",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 37345,
+      "bytes": 1600560,
+      "group": "other",
+      "stack": [
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_read::decode_frame",
+        "h2::frame::headers::HeaderBlock::load",
+        "h2::hpack::decoder::Decoder::decode_literal",
+        "bytes::bytes::Bytes::copy_from_slice",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1536000,
+      "group": "engine connection setup",
+      "stack": [
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::conn::ConnectionCore::process_new_packets",
+        "rustls::client::tls13::ExpectFinished::handle",
+        "alloc::boxed::box_new_uninit",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1536000,
+      "group": "engine connection setup",
+      "stack": [
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::conn::ConnectionCore::process_new_packets",
+        "rustls::client::tls13::ExpectCertificateOrCertReq::handle",
+        "rustls::client::tls13::ExpectCertificate::handle",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1536000,
+      "group": "other",
+      "stack": [
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "hashbrown::map::HashMap::rustc_entry",
+        "hashbrown::raw::RawTable::reserve_rehash",
+        "hashbrown::raw::RawTableInner::fallible_with_capacity",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 1,
+      "bytes": 1376256,
+      "group": "other",
+      "stack": [
+        "bt::commands::execute::execute",
+        "bt_engine::run_log::record",
+        "core::fmt::write",
+        "chrono::format::formatting::DelayedFormat::fmt",
+        "std::io::default_write_fmt::Adapter::write_str",
+        "zstd::stream::write::Encoder::write_all",
+        "ZSTD_compressStream",
+        "ZSTD_compressStream2",
+        "ZSTD_CCtx_init_compressStream2",
+        "ZSTD_compressBegin_internal",
+        "ZSTD_resetCCtx_internal",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1280000,
+      "group": "h2 header encoding",
+      "stack": [
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_write::Encoder::buffer",
+        "h2::frame::headers::Headers::encode",
+        "h2::frame::headers::HeaderBlock::into_encoding",
+        "h2::hpack::encoder::encode_str",
+        "bytes::bytes_mut::BytesMut::reserve_inner",
+        "alloc::raw_vec::RawVecInner::reserve::do_reserve_and_handle",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 37345,
+      "bytes": 1195040,
+      "group": "other",
+      "stack": [
+        "std::sys::backtrace::__rust_begin_short_backtrace",
+        "bt_engine::runner::run_controlled::{closure}::{closure}",
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::codec::framed_read::decode_frame",
+        "h2::frame::headers::HeaderBlock::load",
+        "h2::hpack::header::Header::clone",
+        "bytes::bytes::shallow_clone_vec",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4,
+      "bytes": 1048576,
+      "group": "other",
+      "stack": [
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::record_http",
+        "bt_engine::metrics::Recorder::write",
+        "<deduplicated_symbol>",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 1024000,
+      "group": "h2 stream store",
+      "stack": [
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "h2::proto::streams::store::Store::insert",
+        "indexmap::inner::Core::push_entry",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 1,
+      "bytes": 901120,
+      "group": "local database",
+      "stack": [
+        "bt_writer_db::Lane::post",
+        "bt_writer_db::Lane::request",
+        "bt_local_db::engine::live::service::Embedded::dispatch",
+        "bt_local_db::engine::live::service::Service::dispatch",
+        "bt_local_db::engine::live::service::Service::dispatch::{closure}",
+        "bt_local_db::engine::live::State::accept_decoded",
+        "bt_local_db::engine::live::State::accept_prepared_records",
+        "bt_local_db::engine::storage::live::LiveFiles::prepared_raw",
+        "alloc::raw_vec::RawVecInner::reserve::do_reserve_and_handle",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 896000,
+      "group": "engine connection setup",
+      "stack": [
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "bt_engine::http::Client::connect::{closure}",
+        "tokio_rustls::common::Stream::read_io",
+        "rustls::conn::ConnectionCore::process_new_packets",
+        "rustls::msgs::message::MessagePayload::new",
+        "rustls::msgs::handshake::CertificatePayloadTls13::read",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 4000,
+      "bytes": 816640,
+      "group": "h2 stream store",
+      "stack": [
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "core::pin::Pin::poll",
+        "bt_engine::http::Client::once::{closure}::{closure}",
+        "h2::proto::streams::store::Store::insert",
+        "hashbrown::raw::RawTable::reserve_rehash",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 23823,
+      "bytes": 762336,
+      "group": "other",
+      "stack": [
+        "bt_engine::runner::worker::Worker::iteration::{closure}",
+        "bt_engine::exec::User::iteration::{closure}",
+        "bt_engine::exec::User::with_branches::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+        "futures_util::stream::stream::next::Next::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::prepare",
+        "bytes::bytes::shallow_clone_vec",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    },
+    {
+      "count": 451,
+      "bytes": 704000,
+      "group": "other",
+      "stack": [
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::http::h2_client::H2Client::handshake::{closure}::{closure}",
+        "h2::proto::connection::Connection::poll",
+        "h2::proto::connection::DynConnection::recv_frame",
+        "h2::proto::streams::recv::Recv::recv_headers",
+        "h2::proto::streams::buffer::Deque::push_back",
+        "slab::Slab::insert_at",
+        "alloc::raw_vec::RawVec::grow_one",
+        "alloc::raw_vec::RawVecInner::finish_grow",
+        "_realloc",
+        "_malloc_zone_realloc"
+      ]
+    },
+    {
+      "count": 1054,
+      "bytes": 674560,
+      "group": "other",
+      "stack": [
+        "tokio::task::local::LocalSet::run_until::{closure}",
+        "tokio::task::local::LocalSet::tick",
+        "tokio::runtime::task::raw::poll",
+        "bt_engine::runner::run_controlled::{closure}::{closure}::{closure}::{closure}",
+        "bt_engine::runner::worker::Worker::iteration::{closure}",
+        "bt_engine::exec::User::iteration::{closure}",
+        "bt_engine::exec::User::with_branches::{closure}::{closure}",
+        "core::pin::Pin::poll",
+        "bt_engine::exec::User::js_flow_inner::{closure}",
+        "bt_engine::exec::User::site_shape",
+        "bt_engine::exec::User::pooled",
+        "_malloc_zone_malloc_instrumented_or_legacy"
+      ]
+    }
+  ],
+  "groupBytes": {
+    "h2 length-delimited frame reads": 48925456,
+    "h2 stream store": 26416640,
+    "engine connection setup": 49093056,
+    "Tokio local task": 27697152,
+    "h2 send-frame queue": 20480000,
+    "TLS deframer": 20813248,
+    "h2 receive queue": 11841536,
+    "h2 header encoding": 10240000,
+    "other": 34653952,
+    "recording histograms": 5160960,
+    "local database": 2533712,
+    "V8 malloc": 6258944
+  }
+}
