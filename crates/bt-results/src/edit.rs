@@ -58,6 +58,10 @@ pub struct NewAnnotation {
     pub timestamp: String,
     pub value: f64,
     pub y_axis_index: u8,
+    /// Seconds on a graph whose time axis is elapsed time (a comparison), as enterprise stores
+    /// a note on a value x-axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_value: Option<f64>,
 }
 
 /// UTC ISO 8601 with milliseconds, like `2026-12-04T10:11:12.345Z`.
@@ -156,7 +160,7 @@ fn annotation_edit(root: &Path, edit: Edit) -> Result<()> {
             if note.y_axis_index > 1 {
                 return Err("Invalid annotation axis".into());
             }
-            if note.timestamp.is_empty() {
+            if note.timestamp.is_empty() || note.x_value.is_some_and(|x| !x.is_finite()) {
                 return Err("Invalid annotation time".into());
             }
             annotate(root, &id, &graph, true, |list| {
@@ -164,11 +168,15 @@ fn annotation_edit(root: &Path, edit: Edit) -> Result<()> {
                     return Err("Annotation already exists".into());
                 }
                 let (by, at) = (user(), iso_utc(millis()));
-                list.push(json!({
+                let mut stored = json!({
                     "id":note.id,"text":text,"timestamp":note.timestamp,"value":note.value,
                     "yAxisIndex":note.y_axis_index,
                     "createdBy":by,"createdAt":at
-                }));
+                });
+                if let Some(x) = note.x_value {
+                    stored["xValue"] = json!(x);
+                }
+                list.push(stored);
                 Ok(())
             })
         }
@@ -717,6 +725,15 @@ mod tests {
         }
         assert_eq!(notes(root, "r1"), json!([]));
         assert!(!root.join("index.json").exists());
+        // A comparison's note: kept on test A under enterprise's "comparison:<B>:<graph>",
+        // with the elapsed second it was made at.
+        let mut compared = add("r1", "n3", "compared");
+        compared["graph"] = json!("comparison:r2:virtualUsers");
+        compared["annotation"]["xValue"] = json!(12.5);
+        act(root, compared).unwrap();
+        let stored = &super::super::annotations(root, "r1").unwrap()["comparison:r2:virtualUsers"];
+        assert_eq!(stored["annotations"][0]["xValue"], 12.5);
+        assert_eq!(notes(root, "r1"), json!([]));
     }
 
     #[test]
@@ -857,5 +874,120 @@ mod tests {
         assert_eq!(notes(fresh.path(), &id)[0]["text"], "during the run");
         let index = fs::read_to_string(fresh.path().join("index.json")).unwrap();
         assert!(!index.contains("graphAnnotations"));
+    }
+
+    fn two_runs(root: &Path) -> Vec<String> {
+        let ids: Vec<String> = (0..2)
+            .map(|n| {
+                let live = start(root);
+                let id = live.0.id().to_owned();
+                act(root, add(&id, "n1", &format!("note {n}"))).unwrap();
+                finish(live);
+                id
+            })
+            .collect();
+        assert_ne!(ids[0], ids[1]);
+        ids
+    }
+
+    fn zip_of(file: &Path, entries: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
+        for (name, body) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn several_runs_round_trip_through_one_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("both.btresult");
+        super::super::export_many(root, &ids, &file).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap();
+        assert_eq!(zip.len(), 3);
+        assert_eq!(zip.by_index(0).unwrap().name(), "results.json");
+        drop(zip);
+        let fresh = tempfile::tempdir().unwrap();
+        let records = super::super::import_all(fresh.path(), &file).unwrap();
+        let got: Vec<&str> = records.iter().map(|r| r.id()).collect();
+        assert_eq!(got, ids);
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(notes(fresh.path(), id)[0]["text"], format!("note {n}"));
+        }
+        let again = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(super::super::list(fresh.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn import_all_reads_a_single_run_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("one.btresult");
+        super::super::export(root, &ids[0], &file).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        let records = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id(), ids[0]);
+    }
+
+    #[test]
+    fn export_many_rejects_bad_requests_and_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("bad.btresult");
+        let twice = vec![ids[0].clone(), ids[0].clone()];
+        assert!(super::super::export_many(root, &twice, &file).is_err());
+        assert!(super::super::export_many(root, &[], &file).is_err());
+        let wrong = root.join("bad.zip");
+        assert!(super::super::export_many(root, &ids, &wrong).is_err());
+        let missing = vec![ids[0].clone(), "nope".to_owned()];
+        let error = super::super::export_many(root, &missing, &file).unwrap_err();
+        assert!(error.message().starts_with("nope: "));
+        assert!(!file.exists() && !wrong.exists());
+    }
+
+    #[test]
+    fn import_all_rejects_malformed_multi_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("results");
+        let file = tmp.path().join("bad.btresult");
+        let list = |ids: &[&str]| {
+            let runs: Vec<Value> = ids.iter().map(|id| json!({"id":id,"name":"x"})).collect();
+            json!({"format":"breaktest-results-v1","runs":runs}).to_string()
+        };
+        let cases: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (list(&["a"]), vec![("a.btresult", "x"), ("extra.txt", "x")]),
+            (list(&["a"]), vec![("b.btresult", "x")]),
+            (
+                list(&["a", "A"]),
+                vec![("a.btresult", "x"), ("A.btresult", "x")],
+            ),
+            (list(&["../a"]), vec![("../a.btresult", "x")]),
+            (list(&[]), vec![]),
+            (
+                json!({"format":"other","runs":[{"id":"a"}]}).to_string(),
+                vec![("a.btresult", "x")],
+            ),
+        ];
+        for (index, entries) in cases {
+            let mut all = vec![("results.json", index.as_str())];
+            all.extend(entries);
+            zip_of(&file, &all);
+            assert!(super::super::import_all(&root, &file).is_err(), "{all:?}");
+        }
+        // A listed run that is not a run archive names itself in the error.
+        zip_of(
+            &file,
+            &[("results.json", &list(&["a"])), ("a.btresult", "x")],
+        );
+        let error = super::super::import_all(&root, &file).unwrap_err();
+        assert!(error.message().starts_with("a: "), "{error}");
     }
 }

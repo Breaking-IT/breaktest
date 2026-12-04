@@ -16,7 +16,8 @@
     /** The series picked in the legend, when the page keeps them (null: all), and its
      * handler of what the user picks. */
     picked?:string[]|null;onPick?:(names:string[]|null)=>void;
-    /** Notes pinned to this graph. They are shown as pins; without `onAnnotate` the chart is read-only. */
+    /** Notes pinned to this graph. They are shown as pins; without `onAnnotate` the chart is read-only.
+     * A note with `xValue` is placed at that second of the chart's clock, else by its timestamp. */
     annotations?:Annotation[];
     /** Cmd/Ctrl-click in the plot opens a note editor; saving calls this with the clicked time (seconds on
      * the chart's clock), value and axis. A rejection is shown in the editor. */
@@ -225,9 +226,10 @@
   let editorWidth = $state(0), editorHeight = $state(0), pinTipWidth = $state(0), pinTipHeight = $state(0);
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   // Numbered in the order they were made, as enterprise numbers its pins.
+  const comparing = $derived(rawSeries.some(s => s.comparison));
   const pins = $derived(annotations.flatMap((a,i) => {
-    const t = fromTimestamp(startMs, a.timestamp);
-    if (t === null || !Number.isFinite(a.value) || t < range[0] || t > range[1] || !axes.length) return [];
+    const t = a.xValue ?? fromTimestamp(startMs, a.timestamp);
+    if (t === null || !Number.isFinite(t) || !Number.isFinite(a.value) || t < range[0] || t > range[1] || !axes.length) return [];
     return [{a, n:i+1, t, unit:(axes[a.yAxisIndex ?? 0] ?? axes[0]).unit}];
   }));
   const pinTipPin = $derived(pinTip ? pins.find(p => p.a.id === pinTip!.id) : undefined);
@@ -242,7 +244,7 @@
     let yAxisIndex=0, value=roundValue((bottom-p.y)/pixelsPerUnit(axes[0].unit));
     // With two y-axes a free click is ambiguous, so the note goes on the nearest line at
     // that time, with that line's axis and value: it stays on the line when the axes rescale.
-    const near=axes.length > 1 && !stacked ? samplesAt(p.x,p.y)?.closest : undefined;
+    const near=(axes.length > 1 || comparing) && !stacked ? samplesAt(p.x,p.y)?.closest : undefined;
     const axis=near ? axes.findIndex(a => a.unit === near.unit) : -1;
     if (near && axis >= 0) { t=near.time; yAxisIndex=axis; value=roundValue(near.value); }
     else if (axes.length > 1) { yAxisIndex=axisForClick(p.x,left,right,axes.length); value=roundValue((bottom-p.y)/pixelsPerUnit(axes[yAxisIndex].unit)); }
@@ -524,7 +526,6 @@
       <textarea bind:value={draft} rows="3" placeholder="Note" aria-label="Note" onkeydown={noteKey} disabled={saving}></textarea>
       {#if noteError}<p class="bad" role="alert">{noteError}</p>{/if}
       <div class="actions">
-        <small class="dim">Enter saves · Shift+Enter adds a line</small>
         {#if editing.id && onDeleteAnnotation}<button type="button" onclick={deleteNote} disabled={saving}>Delete</button>{/if}
         <button type="button" onclick={()=>editing=null} disabled={saving}>Cancel</button>
         <button type="submit" class="primary" disabled={saving || !draft.trim()}>Save</button>
@@ -591,7 +592,7 @@
   .annot-editor{position:fixed;inset:auto;margin:0;z-index:1000;width:min(300px,85vw);padding:8px;display:grid;gap:6px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 32px #0008,0 1px 3px #0004;font-size:12px}
   .annot-editor textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:3.5em;font:inherit}
   .annot-editor p{margin:0}.annot-editor .bad{color:var(--bad)}
-  .annot-editor .actions{display:flex;align-items:center;gap:6px;justify-content:flex-end}.annot-editor .actions small{flex:1;font-size:10px}
+  .annot-editor .actions{display:flex;align-items:center;gap:6px;justify-content:flex-end}
   figcaption{display:flex;justify-content:space-between;align-items:center}
   /* Controls wrap under the title rather than out of a narrow panel. */
   figcaption{gap:6px;flex-wrap:wrap}figcaption>span{flex:1 1 8ch;min-width:0;overflow-wrap:anywhere}.zoom-all{margin-right:5px}

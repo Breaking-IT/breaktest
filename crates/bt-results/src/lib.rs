@@ -420,6 +420,22 @@ pub fn export(root: &Path, id: &str, file: &Path) -> Result<(), Error> {
     Ok(archive::export_file(root, id, file)?)
 }
 
+/// Writes several saved runs to one portable archive `file` (`.btresult`) that
+/// [`import_all`] reads back.
+pub fn export_many(root: &Path, ids: &[String], file: &Path) -> Result<(), Error> {
+    Ok(archive::export_many(root, ids, file)?)
+}
+
+/// Adds every run of the archive `file`, a single run's or several, to the results directory
+/// `root` and gives their records in archive order. Stops at the first run that fails; the
+/// runs before it stay, and importing again is safe.
+pub fn import_all(root: &Path, file: &Path) -> Result<Vec<RunRecord>, Error> {
+    Ok(archive::import_all(root, file)?
+        .into_iter()
+        .map(RunRecord::from_value)
+        .collect())
+}
+
 /// Adds the run in the archive `file` to the results directory `root` (created when missing)
 /// and gives its record. Importing the same run again changes nothing.
 pub fn import(root: &Path, file: &Path) -> Result<RunRecord, Error> {

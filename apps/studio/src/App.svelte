@@ -188,6 +188,8 @@
   let historyScatter: RawPoint[] = [], liveScatter: RawPoint[] = [];
   let scatterCommands = Promise.resolve();
   let savedRun=$state<{id:string;startMs:number}|null>(null);
+  // The stored run the engine is writing, from the moment it is created: notes can be pinned during the run.
+  let liveRunId=$state<string|null>(null);
   let scatterVersion=0;
   function selectScatter(key:string|null,range?:[number,number]) {
     const version=++scatterVersion;
@@ -1964,7 +1966,7 @@
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; scatterVersion++; savedRun=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; scatterVersion++; savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
@@ -2862,6 +2864,7 @@
       else if (runMode === "validate") queueValidation(event);
       else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
       else if(event.type==="savedRun") savedRun=event;
+      else if(event.type==="runCreated") liveRunId=event.id;
       else if(event.type==="runClock") { runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
       else if(event.type==="errorHistory") errorHistory=event;
       else if(event.type==="scatterHistory") {
@@ -3013,7 +3016,7 @@
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
-          } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
+          } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
