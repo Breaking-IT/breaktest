@@ -48,11 +48,21 @@ pub enum Failure {
     /// A kept-alive connection turned out to be closed before any reply; safe to retry on a
     /// new connection.
     Stale,
-    /// A kept-alive connection failed while the request body was being written. The server
-    /// may have acted on the part it received, so only a request that is safe to repeat is
-    /// sent again.
+    /// The reused connection failed during or after an upload, before a response arrived.
+    /// The server may have acted on the request. Only an idempotent method can be retried.
     Upload(String),
     Error(String),
+}
+
+impl Failure {
+    /// A successful socket write only means the kernel accepted the body.
+    fn before_reply(body: &[u8], message: impl Into<String>) -> Self {
+        if body.is_empty() {
+            Self::Stale
+        } else {
+            Self::Upload(message.into())
+        }
+    }
 }
 
 impl From<String> for Failure {
@@ -352,7 +362,7 @@ impl LeanConn {
                 Ok(read) => read,
                 Err(Received::Io(e)) => {
                     return Err(if reused && received == 0 {
-                        Failure::Stale
+                        Failure::before_reply(body, e)
                     } else {
                         Failure::Error(e)
                     });
@@ -363,7 +373,10 @@ impl LeanConn {
             sent += read.sent;
             if read.eof && !parser.done() {
                 if reused && parser.first_byte.is_none() {
-                    return Err(Failure::Stale);
+                    return Err(Failure::before_reply(
+                        body,
+                        "the server closed the connection before replying to the request",
+                    ));
                 }
                 parser.end_of_stream()?;
             }
