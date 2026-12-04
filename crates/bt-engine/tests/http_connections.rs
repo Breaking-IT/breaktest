@@ -236,6 +236,7 @@ fn an_upload_the_server_hung_up_on_is_sent_again_only_when_it_is_safe_to_repeat(
         );
         let result = run(&plan(&url, json!({}), &body));
         assert_eq!(result.requests(), 2);
+        eprintln!("upload {method}: connections {}, request lines {:?}", connections.load(Ordering::Relaxed), taken.lock().unwrap());
         assert_eq!(result.errors(), errors, "{method}: {result}");
         let seen = taken
             .lock()
