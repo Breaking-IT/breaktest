@@ -30,7 +30,7 @@
 {#if split || frames.length}
   <h5>Main thread</h5>
   {#if split}
-    <div class="heading"><span class="dim">Task time</span><strong>{formatMs(split.taskMs)}</strong></div>
+    <div class="heading" title="The time the page's main thread worked in this transaction: script, layout, style and the browser's other work"><span class="dim">CPU time</span><strong>{formatMs(split.taskMs)}</strong></div>
     {#if segments.length}<TimingBar {segments} total={segments.reduce((sum, part) => sum + part.ms, 0)} />{/if}
     <div class="legend">{#each split.parts as part (part.key)}<span title={part.title ?? `${part.label}: ${part.ms.toFixed(1)} ms`}><i style:background={part.color}></i>{part.label} <b>{formatMs(part.ms)}</b> <span class="dim">{formatPercent(part.percent)}</span></span>{/each}</div>
   {/if}

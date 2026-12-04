@@ -7,7 +7,7 @@ import { applyAction, emptyValidation, lightAction, lightState, MAX_LONG_FRAMES 
 import { inspectorTabs, transactionTab, type InspectorTab, type TabFacts } from '../src/lib/inspector-tabs.ts';
 import {
   blockingMs, cpuSplit, formatBytes, formatCount, formatMs, formatPercent, longFrameCause, longFrameRows, MAX_LONG_FRAME_ROWS,
-  pageBadge, pageRows, pageWeight, transactionLongFrames, transactionStats, urlFile, type WeighedRequest,
+  pageRows, pageWeight, transactionLongFrames, transactionStats, urlFile, type WeighedRequest,
 } from '../src/lib/page-stats.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { BrowserLongFrameEvent, BrowserStatsEvent, EngineEvent } from '../src/lib/backend.ts';
@@ -146,17 +146,6 @@ test('the main thread split: other is what script, layout and style leave of the
   const none = cpuSplit({ taskMs: 0, scriptMs: 0, layoutMs: 0, styleMs: 0 });
   assert.deepEqual(none.parts.map((p) => p.percent), [0, 0, 0, 0]);
   assert.equal(cpuSplit({ taskMs: NaN, scriptMs: -5, layoutMs: 0, styleMs: 0 }).taskMs, 0);
-});
-
-test('a transaction heading shows the main thread’s time, or the blocking time without stats', () => {
-  assert.equal(pageBadge(null, []), null, 'nothing to show');
-  const both = pageBadge(stats('a', { cpu: { taskMs: 321.4, scriptMs: 263, layoutMs: 8, styleMs: 2 } }), [frame('a', 1, 248.8)]);
-  assert.equal(both?.text, 'CPU 321 ms');
-  assert.match(both!.title, /worked 321 ms in this transaction, 249 ms blocking in 1 long frame\. Select the transaction and open its Page tab/);
-  assert.match(pageBadge(stats('a'), [])!.title, /no long frames/);
-  const framesOnly = pageBadge(null, [frame('a', 1, 60), frame('a', 2, 40)]);
-  assert.equal(framesOnly?.text, 'Blocked 100 ms');
-  assert.match(framesOnly!.title, /100 ms blocking in 2 long frames/);
 });
 
 test('blocking time is the sum over the transaction’s long frames only', () => {

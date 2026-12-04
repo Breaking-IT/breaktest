@@ -13,8 +13,7 @@
   import { metricsLine, transactionMetrics, type PageMetric } from "./page-metrics";
   import { filteredLines, filteredSummary } from "./request-filter";
   import { consoleCounts, transactionConsole } from "./browser-console";
-  import { pageBadge, transactionLongFrames, transactionStats } from "./page-stats";
-  import type { BrowserConsoleEvent, BrowserLongFrameEvent, BrowserStatsEvent, Sample } from "./backend";
+  import type { BrowserConsoleEvent, Sample } from "./backend";
 
   let {
     samples,
@@ -31,8 +30,6 @@
     marks = [],
     metrics = [],
     consoleEntries = [],
-    stats = {},
-    longFrames = [],
     paused = false,
     held = "",
     film = [],
@@ -59,9 +56,6 @@
     metrics?: PageMetric[];
     /** The browser console: a transaction heading counts its errors and warnings. */
     consoleEntries?: BrowserConsoleEvent[];
-    /** Page stats by transaction id and the long frames: a transaction heading shows its main thread's time. */
-    stats?: Record<string, BrowserStatsEvent>;
-    longFrames?: BrowserLongFrameEvent[];
     /** The validation is paused; `held`: where its flow holds. */
     paused?: boolean;
     held?: string;
@@ -252,7 +246,6 @@
       {@const lines = groupMarks(group, marksBy, metrics)}
       {@const values = transactionMetrics(metrics, group.transactionId)}
       {@const logged = consoleCounts(transactionConsole(consoleEntries, group.transactionId))}
-      {@const page = pageBadge(transactionStats(stats, group.transactionId), transactionLongFrames(longFrames, group.transactionId))}
       {@const strip = collapsed ? null : stripOf(group)}
       <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`} onpointermove={(event) => pointAt(event, group, strip?.frames)} onpointerleave={() => { if (hover?.group === group.id) hover = null; }}>
         {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
@@ -263,7 +256,6 @@
             <strong class:bad={status === "failed"}>{group.name}</strong>
             {#if lightShot(group.transaction)}<span class="shot" role="img" aria-label="Has a screenshot" title="A screenshot of the page: select the transaction to see it">▣</span>{/if}
             {#if logged.errors || logged.warnings}<span class="logged" class:errors={logged.errors > 0} role="img" aria-label={`${logged.errors} console errors, ${logged.warnings} warnings`} title={`The browser console: ${logged.errors} ${logged.errors === 1 ? "error" : "errors"}, ${logged.warnings} ${logged.warnings === 1 ? "warning" : "warnings"}. Select the transaction and open its Console tab`}>{logged.errors ? `✕ ${logged.errors}` : `⚠ ${logged.warnings}`}</span>{/if}
-            {#if page}<span class="page-stats" title={page.title}>{page.text}</span>{/if}
             <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if group.requests.some((r) => !r.ok)}{" · "}<span class:bad={failed(group)} title={failed(group) ? undefined : "Failed requests of the browser: they fail only themselves, not the transaction"}>{group.requests.filter((r) => !r.ok).length} failed</span>{/if}{#if group.transaction?.received}{" · "}<span title={`Received ${group.transaction.received.toLocaleString()} B over the transaction's requests and samples, its nested transactions' included: select the transaction for sent and received`}>{sizeText(group.transaction.received)}</span>{/if}{#if filteredSummary(group.transaction?.filtered)}<span class="filtered" title={`Requests the flow's browser block and ignore patterns kept out of the results, not listed:\n${filteredLines(group.transaction?.filtered).join("\n")}`}>{" · "}{filteredSummary(group.transaction?.filtered)}</span>{/if}{group.timed ? "" : " · not on a shared time axis"}</span>
             <span class="total" class:bad={status === "failed"} title={`Response time of ${group.transaction ? "the transaction" : "the group"}${lines.length ? `\nLines on its time axis: ${lines.map((line) => `${line.short} ${ms(line.value ?? line.ms)}`).join(", ")}` : ""}`}>{ms(group.transaction?.ms ?? group.span)}</span>
           </button>
@@ -357,7 +349,6 @@
   .shot { flex: none; color: var(--dim); font-size: 11px; }
   .stream { flex: none; margin-right: 4px; color: var(--dim); font-size: 11px; }
   .logged { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
-  .page-stats { flex: none; padding: 0 5px; border-radius: 999px; font: 10px var(--mono); color: var(--dim); background: var(--raised); white-space: nowrap; }
   .logged.errors { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
   .paused { color: var(--warn); }
   .paused strong { color: var(--text); }
