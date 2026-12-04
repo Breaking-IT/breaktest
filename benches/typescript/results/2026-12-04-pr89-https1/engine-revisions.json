@@ -1,0 +1,10 @@
+{
+  "baseline": {
+    "gitRevision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "sha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab"
+  },
+  "current": {
+    "gitRevision": "5ead49cd271a31ea08ad9257d238fe1c600f40ca",
+    "sha256": "e587ad34824c17622b3f1ee9c12cbfcd599c7db48e19082fdd8d98119cfdcad1"
+  }
+}
