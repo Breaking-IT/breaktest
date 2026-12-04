@@ -395,95 +395,93 @@ impl LeanConn {
         buffers: &Buffers,
         feed: &mut dyn FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<Arrived, Received> {
-        loop {
-            // The buffer is borrowed inside one poll only and handed back before returning
-            // `Pending`, so a waiting connection holds none. `poll_read` clears readiness
-            // after a short read; `try_read` would leave it set and cost a read that fails
-            // with `EAGAIN` on the next check.
-            let tcp = &mut self.tcp;
-            let read = std::future::poll_fn(|cx| {
-                let mut net = buffers.take();
-                let mut buf = ReadBuf::new(&mut net);
-                match Pin::new(&mut *tcp).poll_read(cx, &mut buf) {
-                    Poll::Ready(Ok(())) => {
-                        let n = buf.filled().len();
-                        Poll::Ready(Ok((net, n)))
-                    }
-                    Poll::Ready(Err(e)) => {
-                        buffers.put(net);
-                        Poll::Ready(Err(e))
-                    }
-                    Poll::Pending => {
-                        buffers.put(net);
-                        Poll::Pending
-                    }
+        // The buffer is borrowed inside one poll only and handed back before returning
+        // `Pending`, so a waiting connection holds none. `poll_read` clears readiness
+        // after a short read; `try_read` would leave it set and cost a read that fails
+        // with `EAGAIN` on the next check.
+        let tcp = &mut self.tcp;
+        let read = std::future::poll_fn(|cx| {
+            let mut net = buffers.take();
+            let mut buf = ReadBuf::new(&mut net);
+            match Pin::new(&mut *tcp).poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(())) => {
+                    let n = buf.filled().len();
+                    Poll::Ready(Ok((net, n)))
                 }
-            })
-            .await;
-            let (net, n) = match read {
-                Ok(read) => read,
-                Err(e) => return Err(Received::Io(e.to_string())),
-            };
-            let at = Instant::now();
-            let mut eof = n == 0;
-            let fed = match self.tls.as_mut() {
-                None => feed(&net[..n]),
-                Some(tls) => {
-                    let mut slice = &net[..n];
-                    let mut outcome = Ok(());
-                    'records: while outcome.is_ok() {
-                        if !slice.is_empty() {
-                            outcome = tls
-                                .read_tls(&mut slice)
-                                .map_err(|e| e.to_string())
-                                .and_then(|_| {
-                                    tls.process_new_packets()
-                                        .map(|_| ())
-                                        .map_err(|e| e.to_string())
-                                });
-                        }
-                        loop {
-                            // Feed authenticated plaintext directly to the parser before
-                            // consuming it. No response data is cached or reused.
-                            let mut reader = tls.reader();
-                            match reader.fill_buf() {
-                                Ok([]) => {
-                                    eof = true;
-                                    break 'records;
-                                }
-                                Ok(plain) => {
-                                    let consumed = plain.len();
-                                    outcome = feed(plain);
-                                    reader.consume(consumed);
-                                }
-                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                                Err(e) => outcome = Err(e.to_string()),
+                Poll::Ready(Err(e)) => {
+                    buffers.put(net);
+                    Poll::Ready(Err(e))
+                }
+                Poll::Pending => {
+                    buffers.put(net);
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        let (net, n) = match read {
+            Ok(read) => read,
+            Err(e) => return Err(Received::Io(e.to_string())),
+        };
+        let at = Instant::now();
+        let mut eof = n == 0;
+        let fed = match self.tls.as_mut() {
+            None => feed(&net[..n]),
+            Some(tls) => {
+                let mut slice = &net[..n];
+                let mut outcome = Ok(());
+                'records: while outcome.is_ok() {
+                    if !slice.is_empty() {
+                        outcome = tls
+                            .read_tls(&mut slice)
+                            .map_err(|e| e.to_string())
+                            .and_then(|_| {
+                                tls.process_new_packets()
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                    }
+                    loop {
+                        // Feed authenticated plaintext directly to the parser before
+                        // consuming it. No response data is cached or reused.
+                        let mut reader = tls.reader();
+                        match reader.fill_buf() {
+                            Ok([]) => {
+                                eof = true;
+                                break 'records;
                             }
-                            if outcome.is_err() {
-                                break;
+                            Ok(plain) => {
+                                let consumed = plain.len();
+                                outcome = feed(plain);
+                                reader.consume(consumed);
                             }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => outcome = Err(e.to_string()),
                         }
-                        if slice.is_empty() {
+                        if outcome.is_err() {
                             break;
                         }
                     }
-                    outcome
+                    if slice.is_empty() {
+                        break;
+                    }
                 }
-            };
-            buffers.put(net);
-            fed.map_err(Received::Data)?;
-            let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
-                self.flush_tls().await.map_err(Received::Io)?
-            } else {
-                0
-            };
-            return Ok(Arrived {
-                bytes: n as u64,
-                sent,
-                eof,
-                at,
-            });
-        }
+                outcome
+            }
+        };
+        buffers.put(net);
+        fed.map_err(Received::Data)?;
+        let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
+            self.flush_tls().await.map_err(Received::Io)?
+        } else {
+            0
+        };
+        Ok(Arrived {
+            bytes: n as u64,
+            sent,
+            eof,
+            at,
+        })
     }
 }
 
