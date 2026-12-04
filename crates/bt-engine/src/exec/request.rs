@@ -143,9 +143,14 @@ struct Exchange {
 
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
-        let target = self.render(&request.url);
-        let mut url =
-            url::Url::parse(&target).map_err(|e| format!("`{target}` is not a valid URL: {e}"))?;
+        let mut url = match request.literal_url() {
+            Some(url) => url?,
+            None => {
+                let target = self.render(&request.url);
+                url::Url::parse(&target)
+                    .map_err(|e| format!("`{target}` is not a valid URL: {e}"))?
+            }
+        };
         if !request.query.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for (key, value) in &request.query {
