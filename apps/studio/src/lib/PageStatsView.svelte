@@ -1,13 +1,16 @@
 <script lang="ts">
-  // The "Page" tab of a browser transaction: what it cost the browser's main thread, the long
-  // frames that blocked it, the size of the pages' DOM and heap as it ended, and what its page
-  // load transferred. A section the transaction has nothing for is left out (page-stats.ts).
+  // The "Page" tab of a browser transaction: its page metrics (FCP, LCP, CLS, INP, …), what it
+  // cost the browser's main thread, the long frames that blocked it, the size of the pages' DOM
+  // and heap as it ended, what its page load transferred and what the flow's block and ignore
+  // patterns kept out. A section the transaction has nothing for is left out (page-stats.ts).
   import TimingBar from "./TimingBar.svelte";
   import type { BrowserLongFrameEvent, BrowserStatsEvent } from "./backend";
-  import { sizeText } from "./result-timing";
+  import type { FilteredCount } from "./request-filter";
+  import { MARKS, sizeText } from "./result-timing";
+  import { PAGE_METRICS, pageMetricText, type PageMetric } from "./page-metrics";
   import { blockingMs, cpuSplit, formatCount, formatMs, formatPercent, longFrameRows, pageRows, pageWeight, type WeighedRequest } from "./page-stats";
 
-  let { stats, frames, start, requests = [] }: {
+  let { stats, frames, start, requests = [], metrics = [], filtered = [] }: {
     stats: BrowserStatsEvent | null;
     /** The transaction's long frames. */
     frames: BrowserLongFrameEvent[];
@@ -15,7 +18,14 @@
     start: number | null;
     /** The transaction's requests, as the waterfall groups them. */
     requests?: WeighedRequest[];
+    /** The transaction's page metrics. */
+    metrics?: PageMetric[];
+    /** What the flow's block and ignore patterns kept out of the transaction, per pattern. */
+    filtered?: FilteredCount[];
   } = $props();
+
+  /** The waterfall's line of a page metric: its colour is the metric's swatch. */
+  const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
 
   const split = $derived(stats ? cpuSplit(stats.cpu) : null);
   const segments = $derived((split?.parts ?? []).filter((part) => part.ms > 0).map((part) => ({ key: part.key, label: part.label, ms: part.ms, color: part.color })));
@@ -26,6 +36,17 @@
   const scriptsTitle = (frame: BrowserLongFrameEvent) => [frame.page, ...(frame.scripts ?? []).map((script) => `${script.function || script.invoker || "script"} ${formatMs(script.durationMs)}${script.url ? ` · ${script.url}` : ""}`)].join("\n");
   const BLOCKING_TEXT = "Main-thread time over 50 ms per task, during this transaction";
 </script>
+
+{#if metrics.length}
+  <h5>Page metrics</h5>
+  <table class="stats page-metrics"><tbody>
+    {#each metrics as metric (metric.name)}
+      {@const line = MARKS[LINE_OF[metric.name] ?? ""]}
+      <tr title={`${PAGE_METRICS[metric.name]?.label ?? metric.name}: ${PAGE_METRICS[metric.name]?.explain ?? ""}${line ? " The line of this colour on the waterfall." : ""}`}><th scope="row"><i class="swatch" class:value={!line} style:background={line?.color}></i>{metric.name}</th><td><b>{pageMetricText(metric)}</b>{#if metric.element || metric.url}<div class="lcp-element">{metric.element ?? ""}{metric.element && metric.url ? " · " : ""}{metric.url ?? ""}</div>{/if}</td></tr>
+    {/each}
+  </tbody></table>
+  <p class="note dim">Measured in the browser bt drives: times from the navigation's start; CLS and INP once the page load is final. Comparable between runs on the same setup, not a measure of real users' devices.</p>
+{/if}
 
 {#if split || frames.length}
   <h5>Main thread</h5>
@@ -85,6 +106,14 @@
   </table>
 {/if}
 
+{#if filtered.length}
+  <h5>Blocked and ignored requests</h5>
+  <table class="stats filtered"><thead><tr><th scope="col">Pattern</th><th scope="col">Blocked</th><th scope="col">Ignored</th></tr></thead><tbody>
+    {#each filtered as count (count.pattern)}<tr><th scope="row"><code>{count.pattern}</code></th><td>{count.blocked}</td><td>{count.ignored}</td></tr>{/each}
+  </tbody></table>
+  <p class="note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
+{/if}
+
 <style>
   .dim { color: var(--dim); }
   h5 { margin: 10px 0 4px; font-size: 11px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -105,4 +134,8 @@
   .long-frames .cause { color: var(--text); }
   .dom thead th.page { font: 12px var(--mono); overflow-wrap: anywhere; }
   .dom tbody th { width: 30%; }
+  .page-metrics th { width: 22%; white-space: nowrap; }
+  .swatch { display: inline-block; width: 2px; height: 11px; margin-right: 6px; vertical-align: -1px; }
+  .swatch.value { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); vertical-align: 1px; }
+  .lcp-element { font: 11px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
 </style>

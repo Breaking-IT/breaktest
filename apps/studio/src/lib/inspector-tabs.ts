@@ -8,7 +8,8 @@ export type TabFacts = {
   transaction: boolean;
   /** A browser transaction with a screenshot (a light row says so too). */
   shot: boolean;
-  /** A browser transaction with page stats or a long frame. */
+  /** A browser transaction with something of its page: page metrics (FCP, LCP, …), page stats,
+   * a long frame, or requests its block and ignore patterns kept out. */
   page: boolean;
   /** A browser transaction whose pages logged something. */
   console: boolean;

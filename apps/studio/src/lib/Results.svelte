@@ -25,12 +25,11 @@
   import ConsoleList from "./ConsoleList.svelte";
   import PageStatsView from "./PageStatsView.svelte";
   import { inspectorTabs, transactionTab as shownTransactionTab, type InspectorTab } from "./inspector-tabs";
-  import { transactionLongFrames, transactionStats } from "./page-stats";
+  import { hasPageTab, transactionLongFrames, transactionStats } from "./page-stats";
   import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
-  import { ABORTED_TEXT, MARKS, phases, WaterfallBuilder } from "./result-timing";
+  import { ABORTED_TEXT, phases, WaterfallBuilder } from "./result-timing";
   // The waterfall line of each timed page metric, for the inspector's legend.
-  const LINE_OF: Record<string, string> = { FCP: "FCP", LCP: "LCP", DOMContentLoaded: "domContentLoaded", Load: "load" };
-  import { isScore, PAGE_METRICS, pageMetricOf, pageMetricText, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
+  import { isScore, pageMetricOf, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
@@ -131,13 +130,16 @@
   let transactionTab = $state<InspectorTab | null>(null);
   // A browser transaction with a screenshot shows it instead of the request and response,
   // which a transaction has none of. Its light row (detached window) says it has one. Its
-  // console and its page stats (see `inspectorTabs`) are tabs when there is something in them.
+  // console and its page (metrics, stats, blocked requests; see `inspectorTabs`) are tabs when
+  // there is something in them.
   const hasShot = $derived(picked?.kind === "transaction" && (!!picked.screenshot || (picked as { shot?: boolean }).shot === true));
   const txConsole = $derived(picked?.kind === "transaction" ? transactionConsole(consoleEntries, picked.transactionId) : []);
   const txCounts = $derived(consoleCounts(txConsole));
   const txStats = $derived(picked?.kind === "transaction" ? transactionStats(stats, picked.transactionId) : null);
   const txFrames = $derived(picked?.kind === "transaction" ? transactionLongFrames(longFrames, picked.transactionId) : []);
-  const hasPage = $derived(!!txStats || txFrames.length > 0);
+  const txMetrics = $derived(picked?.kind === "transaction" ? transactionMetrics(pageMetrics, picked.transactionId ?? undefined) : []);
+  const txFiltered = $derived(picked?.kind === "transaction" ? picked.filtered ?? [] : []);
+  const hasPage = $derived(hasPageTab({ stats: txStats, frames: txFrames.length, metrics: txMetrics.length, filtered: txFiltered.length }));
   // A WebSocket's handshake, or an event stream's request, has what the socket carried as its messages.
   const trail = $derived(detail?.kind === "request" && detail.requestId ? trails[trailKey(detail.flowId, detail.requestId)] ?? null : null);
   const tabs = $derived(inspectorTabs({ transaction: picked?.kind === "transaction", shot: hasShot, page: hasPage, console: txConsole.length > 0, trail: !!trail }));
@@ -566,7 +568,7 @@
                 {#if detail.screenshot}<ScreenshotView screenshot={detail.screenshot} error={detail.error} url={detail.url} failed={!detail.ok} />
                 {:else}<p class="dim">This transaction has no screenshot.</p>{/if}
               {:else if tab === 'page'}
-                <PageStatsView stats={txStats} frames={txFrames} start={detail.startMs ?? null} requests={txRequests} />
+                <PageStatsView stats={txStats} frames={txFrames} start={detail.startMs ?? null} requests={txRequests} metrics={txMetrics} filtered={txFiltered} />
               {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
                   <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
@@ -576,25 +578,7 @@
                 <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
                 {#if detail.kind === 'transaction'}
-                  {@const metrics = transactionMetrics(pageMetrics, detail.transactionId ?? undefined)}
                   <table class="response-stats"><tbody><tr title="The sum over every request and sample in the transaction, those of its nested transactions included (each counted once): headers and bodies as transferred"><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · sent {bytes(detail.sent)} + received {bytes(detail.received)}</td></tr></tbody></table>
-                  {#if metrics.length}
-                    <h5>Page metrics</h5>
-                    <table class="response-stats page-metrics"><tbody>
-                      {#each metrics as metric (metric.name)}
-                        {@const line = MARKS[LINE_OF[metric.name] ?? ""]}
-                        <tr title={`${PAGE_METRICS[metric.name]?.label ?? metric.name}: ${PAGE_METRICS[metric.name]?.explain ?? ""}${line ? " The line of this colour on the waterfall." : ""}`}><th scope="row"><i class="swatch" class:value={!line} style:background={line?.color}></i>{metric.name}</th><td><b>{pageMetricText(metric)}</b>{#if metric.element || metric.url}<div class="lcp-element">{metric.element ?? ""}{metric.element && metric.url ? " · " : ""}{metric.url ?? ""}</div>{/if}</td></tr>
-                      {/each}
-                    </tbody></table>
-                    <p class="timing-note dim">Measured in the browser bt drives: times from the navigation's start; CLS and INP once the page load is final. Comparable between runs on the same setup, not a measure of real users' devices.</p>
-                  {/if}
-                {/if}
-                {#if detail.kind === 'transaction' && detail.filtered?.length}
-                  <h5>Blocked and ignored requests</h5>
-                  <table class="response-stats filtered"><thead><tr><th scope="col">Pattern</th><th scope="col">Blocked</th><th scope="col">Ignored</th></tr></thead><tbody>
-                    {#each detail.filtered as count (count.pattern)}<tr><th scope="row"><code>{count.pattern}</code></th><td>{count.blocked}</td><td>{count.ignored}</td></tr>{/each}
-                  </tbody></table>
-                  <p class="timing-note dim">Requests that started in this transaction and matched the flow's <code>browser.block</code> (not sent) or <code>browser.ignore</code> (sent, not recorded) patterns. They have no rows and count toward nothing.</p>
                 {/if}
                 {#if detail.kind === "request"}<table class="response-stats"><tbody>{#if detail.resourceType}<tr title="Sent by the browser, not by a line of the flow: it has no source location"><th scope="row">Browser request</th><td>{detail.resourceType}{detail.protocol ? ` · ${detail.protocol}` : ""}</td></tr>{/if}{#if detail.aborted}<tr title={ABORTED_TEXT}><th scope="row">Status</th><td class="aborted">Aborted after its response · its body may be incomplete</td></tr>{/if}{#if detail.attemptedIp}<tr><th scope="row">Destination IP</th><td>{detail.attemptedIp}</td></tr>{/if}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
@@ -727,10 +711,6 @@
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
   .response-stats th,.response-stats td { padding:4px 8px;text-align:left;border-bottom:1px solid var(--line); }
   .response-stats th { color:var(--dim);font-weight:normal;width:36%; }
-  .page-metrics th { width:22%; white-space:nowrap; }
-  .swatch { display:inline-block; width:2px; height:11px; margin-right:6px; vertical-align:-1px; }
-  .swatch.value { width:6px; height:6px; border-radius:50%; background:var(--dim); vertical-align:1px; }
-  .lcp-element { font:11px var(--mono); color:var(--dim); overflow-wrap:anywhere; }
   .unit { margin-left:6px; font-size:10px; }
   .response-stats td { font:12px/1.5 var(--mono);overflow-wrap:anywhere; }
 

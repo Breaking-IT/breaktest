@@ -2,7 +2,9 @@
 // `browserLongFrame` events of a validation), as the "Page" tab of its details shows it: the
 // main thread's time split into script, layout, style and the rest, the long frames that
 // blocked it, the size of the DOM and the heap at the transaction's end, and what its page
-// load transferred. Everything here is pure; the tab itself is PageStatsView.svelte.
+// load transferred. The tab also shows the transaction's page metrics (page-metrics.ts) and
+// what its block and ignore patterns kept out. Everything here is pure; the tab itself is
+// PageStatsView.svelte.
 
 import type { BrowserLongFrameEvent, BrowserPageStats, BrowserStatsEvent, LongFrameScript, Sample } from "./backend.ts";
 
@@ -22,6 +24,13 @@ export function transactionLongFrames(frames: readonly BrowserLongFrameEvent[] |
 /** A transaction's blocking time: the time over 50 ms per task, summed over its long frames. */
 export function blockingMs(frames: readonly Pick<BrowserLongFrameEvent, "blockingMs">[]): number {
   return frames.reduce((sum, frame) => sum + (Number.isFinite(frame.blockingMs) ? frame.blockingMs : 0), 0);
+}
+
+/** Whether a transaction has a Page tab: when it has anything the tab shows of its page, which
+ * is its page metrics (FCP, LCP, …), its page stats, a long frame, or requests the flow's block
+ * and ignore patterns kept out. */
+export function hasPageTab(page: { stats: BrowserStatsEvent | null; frames: number; metrics: number; filtered: number }): boolean {
+  return !!page.stats || page.frames > 0 || page.metrics > 0 || page.filtered > 0;
 }
 
 // ---- The main thread's time -----------------------------------------------------------------

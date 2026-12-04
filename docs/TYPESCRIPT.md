@@ -1510,7 +1510,7 @@ has nothing to do.
 transaction the requests started in, per pattern, block patterns first:
 `filtered: [{ "pattern": "*.doubleclick.net", "blocked": 2, "ignored": 0 }, …]` in the
 transaction's event. Studio shows the totals in the transaction's heading (`2 blocked · 1
-ignored`), each pattern in its tooltip, and a table in the inspector's *Metadata* tab. What was
+ignored`), each pattern in its tooltip, and a table in the inspector's *Page* tab. What was
 blocked or ignored outside any transaction is one line in the log as the iteration ends. Counts
 need `capture` (the requests are seen on its DevTools session). A run counts nothing.
 
@@ -1632,7 +1632,7 @@ DevTools session: with `capture: false` there are none.
 In a validation the page metrics are custom samples too, and Studio shows them on their
 transaction rather than as rows: FCP, LCP, DOMContentLoaded and Load as lines on its waterfall
 (their values in the lines' tooltips and the heading), CLS and INP in the heading, all of them in
-the transaction inspector's *Page metrics* legend, with LCP's element and image URL. A
+the *Page metrics* of the transaction inspector's *Page* tab, with LCP's element and image URL. A
 validation also shows the lifecycle times the selection did not name when one of them is
 selected (they come for nothing); it switches on nothing the selection does not need. The event
 of a page metric's sample has `pageMetric: { metric, page, value, unit: "ms" | "score", url?, element?, navigationStartMs? }` (`metric` the metric's own name, `page` its page's path, the last for a time from the navigation's start, on the clock of the events' `startMs`).

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { applyAction, emptyValidation, lightAction, lightState, MAX_LONG_FRAMES } from '../src/lib/validation-state.ts';
 import { inspectorTabs, transactionTab, type InspectorTab, type TabFacts } from '../src/lib/inspector-tabs.ts';
 import {
-  blockingMs, cpuSplit, formatBytes, formatCount, formatMs, formatPercent, longFrameCause, longFrameRows, MAX_LONG_FRAME_ROWS,
+  blockingMs, cpuSplit, formatBytes, formatCount, formatMs, formatPercent, hasPageTab, longFrameCause, longFrameRows, MAX_LONG_FRAME_ROWS,
   pageRows, pageWeight, transactionLongFrames, transactionStats, urlFile, type WeighedRequest,
 } from '../src/lib/page-stats.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
@@ -118,6 +118,16 @@ test('the Page tab comes after the screenshot and before the console, when the t
   assert.deepEqual(inspectorTabs(facts({ shot: true, page: true, console: true })), ['screenshot', 'page', 'console', 'metadata', 'variables']);
   // Never for a request, whatever its transaction has.
   assert.ok(!inspectorTabs(facts({ transaction: false, page: true })).includes('page'));
+});
+
+test('a transaction has a Page tab for its page metrics, stats, long frames or blocked requests', () => {
+  const none = { stats: null, frames: 0, metrics: 0, filtered: 0 };
+  assert.equal(hasPageTab(none), false);
+  assert.equal(hasPageTab({ ...none, stats: stats('a') }), true);
+  assert.equal(hasPageTab({ ...none, frames: 1 }), true);
+  // Page metrics alone (LCP without stats) keep their place: they are shown nowhere else.
+  assert.equal(hasPageTab({ ...none, metrics: 2 }), true);
+  assert.equal(hasPageTab({ ...none, filtered: 1 }), true);
 });
 
 test('the tab shown: the one chosen when there is one, else the screenshot, else the metadata', () => {
