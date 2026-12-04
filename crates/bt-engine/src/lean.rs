@@ -1041,13 +1041,10 @@ mod tests {
     #[test]
     fn a_probe_finds_a_hang_up_the_reactor_has_not_seen_yet() {
         let (close, hang_up) = std::sync::mpsc::channel::<()>();
-        let (closed, did_close) = std::sync::mpsc::channel::<()>();
         let addr = plain_server(move |mut socket| {
             read_head(&mut socket);
             socket.write_all(REPLY).unwrap();
             hang_up.recv().unwrap();
-            drop(socket);
-            closed.send(()).unwrap();
         });
         runtime().block_on(async {
             let buffers = Buffers::default();
@@ -1058,12 +1055,14 @@ mod tests {
             assert!(conn.is_alive(false));
             assert!(!reported_readable(&mut conn));
             close.send(()).unwrap();
-            // The current-thread reactor cannot process the FIN during this wait.
-            did_close
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+            // The kernel may deliver the loopback FIN after the peer's close returns.
+            // Keep the reactor stopped while polling for it through the real socket.
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while conn.is_alive(true) {
+                assert!(Instant::now() < deadline, "a real read should see the FIN");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             assert!(conn.is_alive(false), "the reactor has reported nothing yet");
-            assert!(!conn.is_alive(true), "a real read sees the FIN");
         });
     }
 
