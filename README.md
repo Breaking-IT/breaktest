@@ -309,8 +309,9 @@ metadata alongside the portable Enterprise bundle in `data/`. A graceful stop dr
 the writers and seals completed samples. After an abrupt termination, Results marks the run as interrupted and allows deletion once the writer lock is free.
 Zooming a historical chart in Auto mode targets about 500 intervals. At five seconds or less, latency charts use observed timestamps and rate charts use 100 ms buckets. After clearing raw requests, the table uses overlapping one-second aggregates and leaves request percentiles blank.
 
-Reported per-series P50, P95 and P99 use successful timings at the database’s whole-millisecond resolution. Millisecond mode rounds elapsed times to the nearest millisecond. Microsecond mode truncates them to whole milliseconds for these percentiles. The CLI and Studio interpolate between adjacent samples at rank `p × (n − 1)` (zero-based). A series with only failures has no reported percentiles. Thresholds evaluate all completed samples at the configured histogram precision. The overall values use Enterprise's
-count-weighted per-series statistics. The catalog records peak VUs, counts, errors and peak
+Reported per-series P50, P95 and P99 use successful timings at the database’s whole-millisecond resolution. Millisecond mode rounds elapsed times to the nearest millisecond. Microsecond mode truncates them to whole milliseconds for these percentiles. The CLI and Studio interpolate between adjacent samples at rank `p × (n − 1)` (zero-based). A series with only failures has no reported percentiles. Thresholds evaluate all completed samples at the configured histogram precision.
+Newly calculated overall percentiles pool successful timings across sampler series or across transaction series and use the same interpolation. They are unavailable for aggregate-only imports without a latency distribution. Existing saved runs retain the overall percentiles recorded by the version that finalized them.
+The catalog records peak VUs, counts, errors and peak
 passed requests and transactions per rolling minute.
 
 To move a run to Enterprise, pass `results/RUN_ID/data` to Enterprise's

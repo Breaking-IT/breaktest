@@ -166,7 +166,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
             &super::archive::bundle_dir(root, id),
         );
     }
-    let (_, detail) = native::statistics(&db, id)?;
+    let detail = native::statistics(&db, id)?;
     let requests = detail["requests"].as_array().ok_or("missing requests")?;
     let transactions = detail["transactions"]
         .as_array()

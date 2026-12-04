@@ -2289,6 +2289,59 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
 }
 
 #[test]
+fn saved_overall_p95_pools_fast_and_slow_samples() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = project(
+        tmp.path(),
+        "localhost",
+        // Custom samplers use the same stored request distribution and give exact timings.
+        r#"
+        for (let i = 0; i < 80; i++) vu.sample("Fast", 5);
+        for (let i = 0; i < 20; i++) vu.sample("Slow", 105);
+        "#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load"])
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let root = tmp.path().join("results");
+    let runs = bt_results::list(&root).unwrap();
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    let detail = bt_results::statistics(&root, run.id()).unwrap();
+    let samplers: Vec<_> = detail
+        .requests
+        .iter()
+        .map(|r| (r.name.as_str(), r.count, r.p95))
+        .collect();
+    assert_eq!(
+        samplers,
+        [("Fast", 80, Some(5.0)), ("Slow", 20, Some(105.0))]
+    );
+    let overall = run.totals().unwrap().requests;
+    assert_eq!(overall.count, 100);
+    assert_eq!(overall.p95, Some(105.0));
+    assert_eq!(
+        bt_results::record(&root, run.id())
+            .unwrap()
+            .totals()
+            .unwrap()
+            .requests
+            .p95,
+        Some(105.0)
+    );
+}
+
+#[test]
 fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
     let tmp = tempfile::tempdir().unwrap();
     let plan = project(
@@ -2379,6 +2432,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         assert_eq!(record["description"], "comparison");
         assert_eq!(record["status"], "finished");
         assert_eq!(record["maxVus"], 1);
+        assert_eq!(record["totals"]["requests"]["p95"], 19.5);
         let id = record["id"].as_str().unwrap();
         let shown = results(&root, &["show", id]);
         assert_eq!(shown["run"], *record);
