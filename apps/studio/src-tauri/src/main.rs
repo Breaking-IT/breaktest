@@ -29,6 +29,7 @@ mod record;
 mod recorded;
 mod recorder_settings;
 mod rules;
+mod save_as;
 mod translate;
 mod updater;
 mod validation_har;
@@ -528,13 +529,16 @@ fn convert_jmx(path: &str) -> Result<JmxImported, String> {
 }
 
 /// Packs the project of `plan` into the archive `out` with the engine (`bt pack`); without
-/// `include_data` its CSV data files are left out (`--no-data`). The engine's JSON report is
-/// the result, its errors the failure.
+/// `include_data` its CSV data files are left out (`--no-data`). With `include_results` its
+/// saved runs are packed too, at their place in the project folder (`results/`), so unpacking
+/// the archive gives the project with its results. The engine's JSON report is the result
+/// (with `results`: the runs packed and those left out), its errors the failure.
 #[tauri::command]
 async fn export_pack(
     plan: String,
     out: String,
     include_data: bool,
+    include_results: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let engine = engine();
@@ -548,13 +552,48 @@ async fn export_pack(
         if !include_data {
             command.arg("--no-data");
         }
+        // The saved runs stay as they are while the engine reads them.
+        let results = bt_results::directory(Path::new(&plan));
+        let held = if include_results == Some(true) {
+            bt_results::hold(&results)?
+        } else {
+            None
+        };
+        let runs = held.as_ref().map(|held| held.runs()).transpose()?;
+        if let Some(runs) = &runs {
+            for pattern in result_patterns(runs, results.join("index.json").is_file()) {
+                command.arg("--include").arg(pattern);
+            }
+        }
         let output = command
             .output()
             .map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
-        pack_report(output.status.success(), &output.stdout, &output.stderr)
+        let mut report = pack_report(output.status.success(), &output.stdout, &output.stderr)?;
+        if let (Some(runs), Some(report)) = (runs, report.as_object_mut()) {
+            report.insert(
+                "results".into(),
+                serde_json::json!({"runs": runs.saved.len(), "leftOut": runs.writing}),
+            );
+        }
+        Ok(report)
     })
     .await
     .map_err(|e| format!("packing stopped: {e}"))?
+}
+
+/// What `bt pack --include` takes to pack saved runs: each run's folder (a run the engine is
+/// still writing is not among them) and, with any run, the catalog. The store's locks and
+/// staging are hidden files, which `--include` never packs.
+fn result_patterns(runs: &bt_results::HeldRuns, catalog: bool) -> Vec<String> {
+    let mut patterns: Vec<String> = runs
+        .saved
+        .iter()
+        .map(|id| format!("results/{id}/**"))
+        .collect();
+    if catalog && !patterns.is_empty() {
+        patterns.push("results/index.json".into());
+    }
+    patterns
 }
 
 /// The result of `bt --format json pack`: its report when it packed, else its errors.
@@ -1201,6 +1240,8 @@ fn main() {
             k6_import,
             playwright_import,
             export_pack,
+            save_as::save_as_target,
+            save_as::save_as,
             pack_open::pack_unpack_target,
             pack_open::pack_unpack,
             pack_open::pack_import,
@@ -1361,6 +1402,22 @@ mod script_file_tests {
 #[cfg(test)]
 mod pack_tests {
     use super::*;
+
+    #[test]
+    fn saved_runs_are_packed_by_folder_with_the_catalog() {
+        let runs = |saved: &[&str]| bt_results::HeldRuns {
+            saved: saved.iter().map(|id| (*id).to_owned()).collect(),
+            writing: vec!["live".into()],
+        };
+        assert_eq!(
+            result_patterns(&runs(&["a-1", "b_2"]), true),
+            ["results/a-1/**", "results/b_2/**", "results/index.json"]
+        );
+        assert_eq!(result_patterns(&runs(&["a-1"]), false), ["results/a-1/**"]);
+        // Without a run to pack there is nothing to include: no pattern that matches no file.
+        assert!(result_patterns(&runs(&[]), true).is_empty());
+    }
+
     #[test]
     fn the_pack_report_is_the_result_and_its_errors_the_failure() {
         let packed = pack_report(
