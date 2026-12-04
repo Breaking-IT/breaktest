@@ -224,10 +224,11 @@
   let pinTip = $state<{id:string;cx:number;cy:number}|null>(null);
   let editorWidth = $state(0), editorHeight = $state(0), pinTipWidth = $state(0), pinTipHeight = $state(0);
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const pins = $derived(annotations.flatMap(a => {
+  // Numbered in the order they were made, as enterprise numbers its pins.
+  const pins = $derived(annotations.flatMap((a,i) => {
     const t = fromTimestamp(startMs, a.timestamp);
     if (t === null || !Number.isFinite(a.value) || t < range[0] || t > range[1] || !axes.length) return [];
-    return [{a, t, unit:(axes[a.yAxisIndex ?? 0] ?? axes[0]).unit}];
+    return [{a, n:i+1, t, unit:(axes[a.yAxisIndex ?? 0] ?? axes[0]).unit}];
   }));
   const pinTipPin = $derived(pinTip ? pins.find(p => p.a.id === pinTip!.id) : undefined);
   function annotate(event:MouseEvent) {
@@ -237,9 +238,14 @@
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
     if (p.x<left || p.x>right || p.y<top || p.y>bottom) return;
     event.preventDefault();
-    const yAxisIndex=axisForClick(p.x,left,right,axes.length);
-    const t=range[0]+(p.x-left)*(range[1]-range[0])/(right-left);
-    const value=roundValue((bottom-p.y)/pixelsPerUnit(axes[yAxisIndex].unit));
+    let t=range[0]+(p.x-left)*(range[1]-range[0])/(right-left);
+    let yAxisIndex=0, value=roundValue((bottom-p.y)/pixelsPerUnit(axes[0].unit));
+    // With two y-axes a free click is ambiguous, so the note goes on the nearest line at
+    // that time, with that line's axis and value: it stays on the line when the axes rescale.
+    const near=axes.length > 1 && !stacked ? samplesAt(p.x,p.y)?.closest : undefined;
+    const axis=near ? axes.findIndex(a => a.unit === near.unit) : -1;
+    if (near && axis >= 0) { t=near.time; yAxisIndex=axis; value=roundValue(near.value); }
+    else if (axes.length > 1) { yAxisIndex=axisForClick(p.x,left,right,axes.length); value=roundValue((bottom-p.y)/pixelsPerUnit(axes[yAxisIndex].unit)); }
     pointer=null; pinTip=null; draft=""; noteError="";
     editing={t,value,yAxisIndex,cx:event.clientX,cy:event.clientY};
   }
@@ -287,9 +293,10 @@
     return { destroy() { window.removeEventListener("pointerdown", dismiss, true); try { el.hidePopover(); } catch { /* gone */ } }};
   }
   function popup(el:HTMLElement) { el.showPopover(); return { destroy() { try { el.hidePopover(); } catch { /* gone */ } }}; }
-  const hovered = $derived.by(()=>{
-    if(!pointer || !times.length) return null;
-    const px=pointer.x, py=pointer.y;
+  const hovered = $derived(pointer ? samplesAt(pointer.x,pointer.y) : null);
+  /** The samples under plot position (px,py): up to ten, plus the series closest to py. */
+  function samplesAt(px:number, py:number) {
+    if(!times.length) return null;
     const [from,to] = untrack(() => range);
     const at = untrack(() => from + (px-left)*(to-from)/(right-left));
     const lastTime = untrack(() => endpoint.current.time);
@@ -323,7 +330,7 @@
     const shown=ranked.slice(0,10);
     if(!shown.includes(closest)) shown.push(closest);
     return {shown,closest,at:closest.comparison ? at : closest.time,last:!stacked && !closest.comparison && closest.time===times.at(-1)};
-  });
+  }
   const localCursor = $derived.by(() => {
     if (!pointer || !times.length || !rows.length || right <= left || bottom <= top) return null;
     const time = hovered ? (hovered.last ? endpoint.current.time : hovered.at)
@@ -424,7 +431,7 @@
         {@const half = labelWidth(t.label) / 2}
         {#if t.seconds <= range[1]}<text x={Math.max(half, Math.min(width - half, x(t.seconds)))} y={bottom + 17} text-anchor="middle">{t.label}</text>{/if}
       {/each}
-      <defs><clipPath id={clip+"-axis"}><rect x="0" y={top-9} {width} height={bottom-top+18}/></clipPath><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath></defs>
+      <defs><clipPath id={clip+"-axis"}><rect x="0" y={top-9} {width} height={bottom-top+18}/></clipPath><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath><clipPath id={clip+"-pins"}><rect x={left-9} y="0" width={right-left+18} height={bottom+2}/></clipPath></defs>
       <g clip-path={"url(#"+clip+")"}>
       <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}
@@ -470,16 +477,16 @@
         {/if}
       {/each}
       </g>
-      <g clip-path={"url(#"+clip+")"}>
-      {#each pins as {a,t,unit} (a.id)}
+      <g clip-path={"url(#"+clip+"-pins)"}>
+      {#each pins as {a,n,t,unit} (a.id)}
         <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role (SVG group acting as the pin's button) -->
         <g class="pin" role="button" tabindex="0" aria-label={"Note: "+a.text} transform={`translate(${x(t)} ${y(a.value,unit)})`}
           onpointerdown={e=>{e.stopPropagation();pointer=null;}} onpointermove={e=>{e.stopPropagation();pointer=null;}}
           onpointerenter={e=>showPin(e,a)} onpointerleave={()=>pinTip=null} onfocus={e=>showPin(e,a)} onblur={()=>pinTip=null}
           onclick={e=>openPin(e,a)} ondblclick={e=>e.stopPropagation()}
           onkeydown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();openPin(e,a);}}}>
-          <circle r="10" fill="transparent"/>
-          <path d="M0 -6.5L5.5 0L0 6.5L-5.5 0Z"/>
+          <path d="M0 0C-2.6-4.6-8-8.4-8-14.5a8 8 0 1 1 16 0C8-8.4 2.6-4.6 0 0Z"/>
+          <text y="-14.5" text-anchor="middle" dominant-baseline="central">{n}</text>
         </g>
       {/each}
       </g>
@@ -577,8 +584,9 @@
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
   aside small.hint{display:block;margin-top:3px;color:var(--dim)}
   .pin{cursor:pointer;outline:none}
-  .pin path{fill:var(--accent);stroke:var(--bg);stroke-width:1.5;vector-effect:non-scaling-stroke}
-  .pin:hover path,.pin:focus-visible path{stroke:var(--text);stroke-width:2}
+  .pin path{fill:#e91e63;stroke:#c2185b;stroke-width:1}
+  .pin text{fill:#fff;font-size:9.5px;font-weight:700;pointer-events:none}
+  .pin:hover path,.pin:focus-visible path{stroke:var(--text);stroke-width:1.5}
   .pin-tip{max-width:min(320px,85vw)}.pin-tip p{margin:0 0 2px;white-space:pre-wrap;overflow-wrap:anywhere}.pin-tip small{color:var(--dim)}
   .annot-editor{position:fixed;inset:auto;margin:0;z-index:1000;width:min(300px,85vw);padding:8px;display:grid;gap:6px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 32px #0008,0 1px 3px #0004;font-size:12px}
   .annot-editor textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:3.5em;font:inherit}
