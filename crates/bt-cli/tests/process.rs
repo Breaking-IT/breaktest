@@ -326,6 +326,7 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
         vu.sample("Shared", 120);
       });
       vu.sample("Shared", 150);
+      vu.sample("Failed only", 999, false);
     "#,
         "{ flow: main, loops: 1 }",
     );
@@ -385,6 +386,9 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
             .any(|row| row["parent"] == "First" && row["p50Ms"].is_number())
     );
     let rows = summary["rows"].as_array().unwrap();
+    let failed = rows.iter().find(|r| r["name"] == "Failed only").unwrap();
+    assert_eq!(failed["errors"], 1);
+    assert!(failed["p50Ms"].is_null() && failed["p95Ms"].is_null() && failed["p99Ms"].is_null());
     assert_eq!(rows.iter().filter(|row| row["name"] == "Shared").count(), 3);
     for parent in [Some("First"), Some("Second"), None] {
         let matches =
@@ -402,8 +406,12 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
         for tick in &ticks {
             assert_eq!(tick["latencyBins"], serde_json::json!([[tick["maxMs"], 1]]));
         }
-        assert_eq!(row["p50Ms"], ticks[0]["maxMs"], "{row}");
-        assert_eq!(row["p95Ms"], ticks[count - 1]["maxMs"], "{row}");
+        if parent == Some("First") {
+            assert_eq!(row["p50Ms"], 36.0);
+            assert!((row["p95Ms"].as_f64().unwrap() - 57.6).abs() < 1e-10);
+        } else {
+            assert_eq!(row["p50Ms"], ticks[0]["maxMs"], "{row}");
+        }
         for percentile in ["p50Ms", "p95Ms", "p99Ms"] {
             assert_eq!(row[percentile], ticks[count - 1][percentile], "{row}");
         }
@@ -849,12 +857,7 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
             .unwrap();
         assert_eq!(aggregate["avgMs"].as_f64().unwrap(), csv_us as f64 / 1000.0);
         for field in ["p50Ms", "p95Ms", "p99Ms"] {
-            // HDR percentiles have three significant digits; they must still use network-only samples.
-            let value = aggregate[field].as_f64().unwrap();
-            assert!(
-                (value - event["ms"].as_f64().unwrap()).abs()
-                    < event["ms"].as_f64().unwrap() * 0.002 + 0.001
-            );
+            assert_eq!(aggregate[field], (csv_us / 1000) as f64);
         }
         let stats = &event["responseStats"];
         assert_eq!(stats["encodedBytes"], 43);
@@ -2300,7 +2303,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
     "#,
         "{ flow: main, loops: 1 }",
     );
-    let run = |name: &str| {
+    let run = |name: &str, json: bool| {
         Command::new(env!("CARGO_BIN_EXE_bt"))
             .arg("run")
             .arg(&plan)
@@ -2313,19 +2316,42 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
                 "comparison",
             ])
             .env_remove("BT_DB_URL")
-            .stdout(Stdio::null())
+            .args(json.then_some("--events"))
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let children = [run("Baseline"), run("Repeat")];
-    for child in children {
+    let children = [(run("Baseline", false), false), (run("Repeat", true), true)];
+    for (child, json) in children {
         let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        if !json {
+            let text = String::from_utf8(output.stdout).unwrap();
+            let row = text.lines().find(|line| line.starts_with("Page ")).unwrap();
+            let cells: Vec<_> = row.split_whitespace().collect();
+            assert!(
+                cells
+                    .windows(6)
+                    .any(|w| w == ["15.00", "ms", "19.50", "ms", "19.90", "ms"]),
+                "{row}"
+            );
+            continue;
+        }
+        let summary = events(output.stdout).pop().unwrap();
+        let row = summary["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "Page")
+            .unwrap();
+        assert_eq!(row["count"], 3);
+        assert_eq!(row["errors"], 1);
+        assert_eq!(row["p95Ms"], 19.5);
     }
     // `bt --format json results <args> --results-dir <root>`.
     let results = |root: &Path, args: &[&str]| {

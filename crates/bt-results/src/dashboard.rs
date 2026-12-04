@@ -504,7 +504,7 @@ fn window_stats(
         let quantile = |pct: f64| {
             let position = n.checked_sub(1)? as f64 * pct;
             let (low, high) = (at(position.floor() as u64)?, at(position.ceil() as u64)?);
-            Some(low + (high - low) * position.fract())
+            Some((high - low).mul_add(position.fract(), low))
         };
         let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
         result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],
