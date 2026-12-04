@@ -1,0 +1,16 @@
+{
+  "baseline": {
+    "calls": 43407438,
+    "bytes": 39721516230,
+    "requests": 286793,
+    "callsPerRequest": 151.35459373136723,
+    "bytesPerRequest": 138502.391027675
+  },
+  "current": {
+    "calls": 44009823,
+    "bytes": 39076467251,
+    "requests": 286741,
+    "callsPerRequest": 153.4828399147663,
+    "bytesPerRequest": 136277.9206705703
+  }
+}
