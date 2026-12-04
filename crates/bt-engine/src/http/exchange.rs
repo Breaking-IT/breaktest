@@ -187,7 +187,10 @@ impl Client {
                         force_dedicated = false;
                         None
                     } else {
-                        match self.checkout(&origin) {
+                        // A request that cannot be sent again must not meet a socket the
+                        // server closed a moment ago: its upload would fail as an error.
+                        let probe = !request.method.is_idempotent() && !request.body.is_empty();
+                        match self.checkout(&origin, probe) {
                             Some(conn) => Some(conn),
                             // Boxed: it runs only before a new connection.
                             None => {

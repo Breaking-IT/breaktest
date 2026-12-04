@@ -3,7 +3,9 @@
 use super::*;
 
 impl Client {
-    pub(super) fn checkout(&self, origin: &Origin) -> Option<Conn> {
+    /// `probe`: read the socket for real instead of trusting the reactor's readiness (see
+    /// `LeanConn::is_alive`).
+    pub(super) fn checkout(&self, origin: &Origin, probe: bool) -> Option<Conn> {
         let mut idle = self.idle.borrow_mut();
         let conns = &mut idle.get_mut(origin)?.connections;
         loop {
@@ -12,7 +14,7 @@ impl Client {
                 Transport::H2(sender) => !sender.is_closed(),
                 Transport::H3(_) => origin.version == Versions::Http3,
                 // Drop sockets the server already closed, so no request is spent finding out.
-                Transport::Lean(lean) => !lean.closed && lean.is_alive(),
+                Transport::Lean(lean) => !lean.closed && lean.is_alive(probe),
             };
             if usable {
                 return match &conn.transport {
@@ -84,7 +86,7 @@ impl Client {
             .ok()?,
         };
         // Another request may have established or rejected an alias while DNS was pending.
-        if let Some(conn) = self.checkout(origin) {
+        if let Some(conn) = self.checkout(origin, false) {
             return Some(conn);
         }
         if self.dedicated.borrow().contains(origin) {
