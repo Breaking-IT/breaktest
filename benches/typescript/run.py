@@ -55,6 +55,7 @@ def cpu(text):
     for part in text.split(':'):value=value*60+float(part)
     return value+(int(days)*86400 if days else 0)
 def add_baseline_arguments(parser):
+    parser.add_argument('--binary-revision', help='git revision used to build --binary when the harness lives in another worktree')
     parser.add_argument('--baseline',type=pathlib.Path,help='compare this baseline binary with --binary on the same TypeScript project')
     parser.add_argument('--baseline-revision',help='git commit used to build --baseline; required with that option')
 
@@ -62,7 +63,7 @@ def comparison_setup(parser,args):
     """Labels are ['current'] alone, or ['baseline','current'] with --baseline."""
     if bool(args.baseline)!=bool(args.baseline_revision):
         parser.error('--baseline and --baseline-revision must be supplied together')
-    current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    current=subprocess.check_output(['git','rev-parse','--verify',(args.binary_revision or 'HEAD')+'^{commit}'],cwd=ROOT,text=True).strip()
     variants={}
     if args.baseline:
         try:baseline=subprocess.check_output(['git','rev-parse','--verify',args.baseline_revision+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.PIPE).strip()
