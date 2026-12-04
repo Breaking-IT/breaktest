@@ -946,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_leaves_no_readiness_behind_so_the_next_check_reads_nothing() {
+    fn an_idle_connection_is_reusable_after_a_short_read() {
         let addr = plain_server(|mut socket| {
             read_head(&mut socket);
             socket.write_all(REPLY).unwrap();
@@ -957,7 +957,8 @@ mod tests {
             let mut conn = plain_conn(addr, &buffers).await;
             let reply = request(&mut conn, &buffers).await;
             assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
-            // A short read cleared readiness: `is_alive` answers without a `recv`.
+            // These selectors clear readiness on a short read, avoiding the idle probe.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             assert!(!reported_readable(&mut conn));
             assert!(conn.is_alive(false));
             assert!(!reported_readable(&mut conn));
@@ -984,7 +985,7 @@ mod tests {
                 let reply = request(&mut conn, &buffers).await;
                 assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
                 assert_eq!(reply.received, REPLY.len() as u64);
-                assert!(!reported_readable(&mut conn));
+                assert!(conn.is_alive(false));
             }
             assert!(buffers.free.borrow().len() <= 8);
         });
@@ -1026,19 +1027,28 @@ mod tests {
 
     #[test]
     fn a_probe_finds_a_hang_up_the_reactor_has_not_seen_yet() {
-        let (closed, hang_up) = std::sync::mpsc::channel::<()>();
+        let (close, hang_up) = std::sync::mpsc::channel::<()>();
+        let (closed, did_close) = std::sync::mpsc::channel::<()>();
         let addr = plain_server(move |mut socket| {
             read_head(&mut socket);
             socket.write_all(REPLY).unwrap();
             hang_up.recv().unwrap();
+            drop(socket);
+            closed.send(()).unwrap();
         });
         runtime().block_on(async {
             let buffers = Buffers::default();
             let mut conn = plain_conn(addr, &buffers).await;
             request(&mut conn, &buffers).await;
-            closed.send(()).unwrap();
-            // Blocks the only thread, so the reactor cannot process the FIN meanwhile.
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            // Level-triggered selectors can retain readiness after a short read.
+            // Drain that flag while the peer is known to be open.
+            assert!(conn.is_alive(false));
+            assert!(!reported_readable(&mut conn));
+            close.send(()).unwrap();
+            // The current-thread reactor cannot process the FIN during this wait.
+            did_close
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
             assert!(conn.is_alive(false), "the reactor has reported nothing yet");
             assert!(!conn.is_alive(true), "a real read sees the FIN");
         });

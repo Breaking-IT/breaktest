@@ -524,7 +524,7 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
                 }
             })
     });
-    let url = format!("https://localhost:{}", rx.recv().unwrap());
+    let url = format!("https://127.0.0.1:{}", rx.recv().unwrap());
     let body = "const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
     for (http, warm_up) in [
         (json!({}), true),
