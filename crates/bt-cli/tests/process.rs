@@ -2900,10 +2900,15 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
         dashboard(&original)["runErrors"].as_array().unwrap().len(),
         1
     );
+    // Studio keeps the run it shows open between reads; an edit of it is read anew.
+    bt_results::prepare(&root, &original).unwrap();
+    assert_eq!(series(&original, "Warmup").len(), 1);
     edit(
         json!({"action":"trim","id":original,"start":start,"end":duration,"copy":false}),
         true,
     );
+    assert!(series(&original, "Warmup").is_empty());
+    assert_eq!(series(&original, "Measure").len(), 1);
     let trimmed = dashboard(&original);
     assert!(
         trimmed["finalStatistics"]["requests"]

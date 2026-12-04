@@ -142,18 +142,71 @@ pub(super) fn scatter(
     series: &ScatterSeries,
     range: Option<[f64; 2]>,
 ) -> Result<Vec<ScatterPoint>> {
-    let db = Embedded::open(root, native::key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     let window = Window::open(&db, id, &metadata(root, id)?, 1)?;
     let (start, end) = match range {
         Some(r) => window.range(r)?,
         None => (window.origin / 1000 * 1000, window.end),
     };
-    native::scatter_points(&db, &format!("/runs/{id}/query"), series, start, end)
+    let (kind, name, parent) = series;
+    if kind != "request" && kind != "custom" {
+        return native::scatter_points(&db, &format!("/runs/{id}/query"), series, start, end);
+    }
+    // A request and a custom sample may share a name: the store marks a custom sample that
+    // has no HTTP status with this response code.
+    let custom = kind == "custom";
+    let wanted = |sampler: &str, transaction: Option<&str>, code: Option<&str>| {
+        sampler == name.as_str()
+            && transaction == parent.as_deref()
+            && (code == Some("CUSTOM")) == custom
+    };
+    series_points(start, end, native::SCATTER_LIMIT, |left, right, visit| {
+        db.visit_series_timings(id, left, right, &wanted, visit)
+    })
+}
+
+/// The earliest `limit` samples from `start` to `end` that `scan` visits, by completion
+/// time. Consecutive windows, each twice as long as the one before, are read until `limit`
+/// is reached, so a dense series stops early and a sparse one takes a few reads.
+fn series_points(
+    start: i64,
+    end: i64,
+    limit: usize,
+    mut scan: impl FnMut(i64, i64, &mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>,
+) -> Result<Vec<ScatterPoint>> {
+    let mut found = Vec::<(i64, i64, bool)>::new();
+    let (mut left, mut span) = (start, SECOND);
+    while left < end && found.len() < limit {
+        let right = left.saturating_add(span).min(end);
+        scan(left, right, &mut |at, ok, ms| {
+            // A sample without a response time has no place on the chart.
+            if let Some(ms) = ms {
+                found.push((at, ms, ok));
+                // Earlier windows are all earlier: keeping the earliest is the same here.
+                if found.len() >= 2 * limit {
+                    found.sort_by_key(|p| p.0);
+                    found.truncate(limit);
+                }
+            }
+        })?;
+        left = right;
+        span = span.saturating_mul(2);
+    }
+    found.sort_by_key(|p| p.0);
+    found.truncate(limit);
+    Ok(found
+        .into_iter()
+        .map(|(at, ms, ok)| ScatterPoint {
+            at_ms: at / 1000 + PG_EPOCH_MS,
+            duration_us: ms * 1000,
+            ok,
+        })
+        .collect())
 }
 
 /// The dashboard (`range` none), or the statistics of a time window.
 pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool) -> Result<Value> {
-    let db = Embedded::open(root, native::key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     let metadata = metadata(root, id)?;
     let custom = custom_keys(&db, id, &metadata)?;
     if let Some(range) = range {
@@ -201,13 +254,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
                 "avgMs":r["avg"],"minMs":r["min"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
         }
     }
-    let errors = latest_errors(
-        &db,
-        &format!("/runs/{id}/query"),
-        w.origin / 1000 * 1000,
-        w.end,
-        &[],
-    )?;
+    let errors = latest_errors(&db, id, w.origin / 1000 * 1000, w.end, &[])?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
     if let Ok(hardware) = db.admin(
@@ -241,7 +288,7 @@ const LATEST_ERRORS: usize = 20;
 /// counts them), so that a rare type is listed though newer errors are of others.
 pub(super) fn latest_errors(
     db: &Embedded,
-    path: &str,
+    id: &str,
     start: i64,
     end: i64,
     types: &[String],
@@ -249,6 +296,7 @@ pub(super) fn latest_errors(
     if end <= start {
         return Ok(Vec::new());
     }
+    let path = &format!("/runs/{id}/query");
     let latest = |filters: Option<Value>| -> Result<Vec<Value>> {
         let mut query = json!({"table":"requests_error",
             "start_us":start,"end_us":end,"latest":true,"limit":LATEST_ERRORS});
@@ -260,13 +308,24 @@ pub(super) fn latest_errors(
     let found = if types.is_empty() {
         latest(None)?
     } else {
-        // The codes and messages of the wanted types, from the chart's own grouping.
-        let groups = db.admin(
-            path,
-            &json!({"table":"error_groups","start_us":start,"end_us":end,
-                "group_by":"type","bucket_us":(end - start + SECOND - 1) / SECOND * SECOND}),
-        )?;
-        let pairs = rows(&groups)?.iter().map(|r| (r[1].clone(), r[2].clone()));
+        // The codes and messages of the wanted types, which the chart groups them by.
+        let pairs: Vec<(Value, Value)> = match db.error_pairs(id, start, end)? {
+            Some(pairs) => pairs
+                .into_iter()
+                .map(|(code, message)| (json!(code), json!(message)))
+                .collect(),
+            None => {
+                let groups = db.admin(
+                    path,
+                    &json!({"table":"error_groups","start_us":start,"end_us":end,
+                        "group_by":"type","bucket_us":(end - start + SECOND - 1) / SECOND * SECOND}),
+                )?;
+                rows(&groups)?
+                    .iter()
+                    .map(|r| (r[1].clone(), r[2].clone()))
+                    .collect()
+            }
+        };
         let mut found = Vec::new();
         for filters in type_filters(pairs, types) {
             found.extend(latest(Some(filters))?);
@@ -356,7 +415,7 @@ fn error_row(r: &Value) -> Value {
 /// The screenshot of a failed browser transaction: the `browser_screenshots` row its error
 /// row (at `at_us`, the store's time) names by `hash`, as `{ mimeType, base64 }`.
 pub(super) fn screenshot(root: &Path, id: &str, hash: &str, at_us: i64) -> Result<Option<Value>> {
-    let db = Embedded::open(root, native::key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     let answer = db.admin(
         &format!("/runs/{id}/query"),
         &json!({"table":"browser_screenshots","start_us":at_us,"end_us":at_us + 1,
@@ -373,10 +432,10 @@ pub(super) fn window_errors(
     range: [f64; 2],
     types: &[String],
 ) -> Result<Vec<Value>> {
-    let db = Embedded::open(root, native::key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     let w = Window::open(&db, id, &metadata(root, id)?, 1)?;
     let (start, end) = w.range(range)?;
-    latest_errors(&db, &format!("/runs/{id}/query"), start, end, types)
+    latest_errors(&db, id, start, end, types)
 }
 
 fn custom_keys(
@@ -766,7 +825,7 @@ fn chart_ticks(
 pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -> Result<Value> {
     let _view = super::edit::read_publication(root)?;
     super::check_bundle(root, id)?;
-    let db = Embedded::open(root, native::key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     let metadata = metadata(root, id)?;
     let mut w = Window::open(&db, id, &metadata, 1)?;
     let (start, end) = w.range(range)?;
@@ -867,6 +926,50 @@ mod tests {
             ]
         );
         assert!(type_filters(pairs, &types(&["DNS"])).is_empty());
+    }
+
+    #[test]
+    fn a_series_keeps_its_earliest_samples_and_stops_reading_once_it_has_enough() {
+        // One sample every 100 ms over a minute, visited out of order within each read,
+        // and every tenth without a response time.
+        let samples: Vec<(i64, Option<i64>)> = (0..600)
+            .rev()
+            .map(|n| (n * SECOND / 10, (n % 10 != 9).then_some(n)))
+            .collect();
+        let mut reads = Vec::new();
+        let points = series_points(0, 60 * SECOND, 25, |from, to, visit| {
+            reads.push((from, to));
+            for &(at, ms) in samples.iter().filter(|(at, _)| (from..to).contains(at)) {
+                visit(at, ms.is_some_and(|ms| ms % 2 == 0), ms);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let expected: Vec<_> = (0..600).filter(|n| n % 10 != 9).take(25).collect();
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| p.duration_us / 1000)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            points
+                .iter()
+                .all(|p| p.ok == (p.duration_us / 1000 % 2 == 0))
+        );
+        assert_eq!(points[3].at_ms, 300 + PG_EPOCH_MS);
+        // Windows of 1 and 2 seconds hold 27 timed samples: the rest of the minute is not read.
+        assert_eq!(reads, [(0, SECOND), (SECOND, 3 * SECOND)]);
+        // A sparse series reads to the end, in a few reads.
+        let mut count = 0;
+        let few = series_points(0, 60 * SECOND, 25, |_, _, visit| {
+            count += 1;
+            visit(count, true, Some(1));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((few.len(), count), (6, 6));
     }
 
     #[test]
