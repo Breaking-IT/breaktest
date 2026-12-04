@@ -51,8 +51,18 @@ export const PACK_LIMIT = 2 * 1024 ** 3;
 /** Whether the saved runs alone are more than a pack holds. */
 export const overPackLimit = (summary: ResultsSummary) => summary.bytes !== null && summary.bytes >= PACK_LIMIT;
 
-/** The folder a path is in, as the path writes it. */
-export const parentFolder = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
+/** The folder a path is in, as the path writes it: empty for a bare name, the root for a folder
+ *  directly in it (`/shop`, `C:\shop`). */
+export function parentFolder(path: string): string {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (at < 0) return "";
+  const parent = path.slice(0, at);
+  return parent === "" || /^[A-Za-z]:$/.test(parent) ? path.slice(0, at + 1) : parent;
+}
+
+/** The name Save As proposes for the project of `folder`: the folder's own name with `-copy`,
+ *  which is free beside it. */
+export const copyName = (folder: string) => `${folder.split(/[\\/]/).filter(Boolean).pop() || "project"}-copy`;
 
 const perProject = ["bt-run-setup:", "bt-validation-target:", "bt-ignored-problems:"];
 const thresholdRuns = "bt-threshold-runs:";

@@ -283,10 +283,10 @@ export interface Backend {
    *  files are left out of the archive and read from beside it when it runs. With
    *  `includeResults` the saved runs are packed too, so unpacking gives them back. */
   exportPack(plan: string, out: string, includeData: boolean, includeResults?: boolean): Promise<PackExported>;
-  /** Where Save As writes the project of `plan` for a `chosen` folder: that folder when it is
-   *  new or empty, else (`nested`) a folder named after the project inside it. Refused: a
-   *  folder that holds files, and the project's own folder or one inside it. */
-  saveAsTarget(plan: string, chosen: string): Promise<{ folder: string; nested: boolean }>;
+  /** Where Save As writes the project of `plan`: the folder `name` in the folder `location`.
+   *  Refused, with why: a name that is not one folder name, a folder that holds files, and the
+   *  project's own folder or one inside it. */
+  saveAsTarget(plan: string, location: string, name: string): Promise<string>;
   /** Writes the project of `plan` into `folder` (from `saveAsTarget`): its files, `buffers`
    *  (unsaved text by file path) in place of the files they belong to, and with
    *  `includeResults` its saved runs. The folder the project is in is only read. `onProgress`
@@ -483,7 +483,7 @@ async function tauriBackend(): Promise<Transport> {
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     pickSavePack: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Packed projects", extensions: ["btz"] }] }),
     exportPack: (plan, out, includeData, includeResults = false) => invoke("export_pack", { plan, out, includeData, includeResults }),
-    saveAsTarget: (plan, chosen) => invoke("save_as_target", { plan, chosen }),
+    saveAsTarget: (plan, location, name) => invoke("save_as_target", { plan, location, name }),
     saveAs: async (plan, folder, buffers, includeResults, onProgress) => {
       const stop = onProgress ? await listen<{ copied: number; total: number }>("save-as-progress", (event) => onProgress(event.payload.copied, event.payload.total)) : undefined;
       try { return await invoke<ProjectSavedAs>("save_as", { plan, folder, buffers, includeResults }); }
@@ -813,13 +813,19 @@ function previewBackend(): Transport {
     exportPack: async (_plan, out, includeData, includeResults) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }), ...(includeResults ? { results: { runs: 0, leftOut: [] } } : {}) }),
     // The stand-in keeps its files in memory: the copy is the project's files under the new
     // folder, with the unsaved text in place.
-    saveAsTarget: async (plan, chosen) => {
-      const from = plan.replace(/\/[^/]*$/, "");
-      return chosen === from || chosen.startsWith(from + "/") ? { folder: `${from}-copy`, nested: false } : { folder: chosen, nested: false };
+    saveAsTarget: async (plan, location, name) => {
+      const from = plan.replace(/\/[^/]*$/, ""), typed = name.trim();
+      if (!typed) throw new Error("Enter a name for the project's folder");
+      if (typed === "." || typed === ".." || /[\\/:]/.test(typed)) throw new Error(`\`${typed}\` is not a folder name: use a name without \`/\`, \`\\\`, \`:\` or \`..\``);
+      const folder = location ? `${location}/${typed}` : typed;
+      if (folder === from) throw new Error(`${folder} is the folder the project is in; choose another name or location`);
+      if (folder.startsWith(from + "/")) throw new Error(`${folder} is inside the project's own folder; choose a location outside it`);
+      if ([...files.keys()].some((path) => path.startsWith(folder + "/"))) throw new Error(`${folder} already exists and is not empty; choose another name or location`);
+      return folder;
     },
     saveAs: async (plan, folder, buffers, _includeResults, onProgress) => {
       const from = plan.replace(/\/[^/]*$/, "");
-      if ([...files.keys()].some((path) => path.startsWith(folder + "/"))) throw new Error(`${folder} already exists and is not empty; choose another folder`);
+      if ([...files.keys()].some((path) => path.startsWith(folder + "/"))) throw new Error(`${folder} already exists and is not empty; choose another name or location`);
       const copied = [...files].filter(([path]) => path.startsWith(from + "/")).map(([path, text]): [string, string] => [folder + path.slice(from.length), buffers[path] ?? text]);
       for (const [path, text] of Object.entries(buffers)) if (path.startsWith(from + "/") && !files.has(path)) copied.push([folder + path.slice(from.length), text]);
       const bytes = copied.reduce((sum, [, text]) => sum + text.length, 0);

@@ -17,15 +17,6 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
-/// Where the project would be saved, for a folder the user chose.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Target {
-    folder: String,
-    /// The chosen folder holds files, so the project gets a folder of its own inside it.
-    nested: bool,
-}
-
 /// What [`save`] wrote.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,46 +93,55 @@ fn refused(source: &Path, folder: &Path) -> Result<(), String> {
     let real = resolved(folder);
     if real == source {
         return Err(format!(
-            "{} is the folder the project is in; choose another folder",
+            "{} is the folder the project is in; choose another name or location",
             folder.display()
         ));
     }
     if real.starts_with(source) {
         return Err(format!(
-            "{} is inside the project's own folder; choose a folder outside it",
+            "{} is inside the project's own folder; choose a location outside it",
             folder.display()
         ));
     }
     if in_use(folder)? {
         return Err(format!(
-            "{} already exists and is not empty; choose another folder",
+            "{} already exists and is not empty; choose another name or location",
             folder.display()
         ));
     }
     Ok(())
 }
 
-/// The folder the project of `source` is saved into for a `chosen` one: the chosen folder when
-/// it is empty or new, else a folder named after the project inside it.
-fn target(source: &Path, chosen: &Path) -> Result<(PathBuf, bool), String> {
-    let nested = in_use(chosen)?;
-    let folder = if nested {
-        chosen.join(source.file_name().ok_or("the project folder has no name")?)
-    } else {
-        chosen.to_owned()
-    };
+/// The folder the project of `source` is saved as: the new folder `name` in the folder
+/// `location`. The name is one folder name, as typed; a folder of that name that holds files is
+/// refused, an empty one is used.
+fn target(source: &Path, location: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the project's folder".into());
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\', ':', '\0']) {
+        return Err(format!(
+            "`{name}` is not a folder name: use a name without `/`, `\\`, `:` or `..`"
+        ));
+    }
+    if location.as_os_str().is_empty() {
+        return Err("Choose where to save the project".into());
+    }
+    if std::fs::symlink_metadata(location).is_ok() && !location.is_dir() {
+        return Err(format!("{} is not a folder", location.display()));
+    }
+    let folder = location.join(name);
     refused(source, &folder)?;
-    Ok((folder, nested))
+    Ok(folder)
 }
 
+/// Where the project of `plan` is saved as `name` in the folder `location`, or why it cannot.
 #[tauri::command]
-pub fn save_as_target(plan: String, chosen: String) -> Result<Target, String> {
+pub fn save_as_target(plan: String, location: String, name: String) -> Result<String, String> {
     let source = project_root(Path::new(&plan))?;
-    let (folder, nested) = target(&source, Path::new(&chosen))?;
-    Ok(Target {
-        folder: folder.to_string_lossy().into_owned(),
-        nested,
-    })
+    let folder = target(&source, Path::new(&location), &name)?;
+    Ok(folder.to_string_lossy().into_owned())
 }
 
 enum Kind {
@@ -606,45 +606,73 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_holds_files_gets_the_project_in_a_folder_of_its_own() {
+    fn the_project_is_saved_as_a_named_folder_in_the_chosen_location() {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path()).canonicalize().unwrap();
-        let fresh = dir.path().join("fresh");
-        assert_eq!(target(&root, &fresh).unwrap(), (fresh.clone(), false));
-        // An empty folder is the project folder itself, also with a file manager's file in it.
-        fs::create_dir(&fresh).unwrap();
+        let location = dir.path().join("backups");
+        // The location need not exist yet; the name is taken as typed, without its edges.
+        let fresh = location.join("shop v2");
+        assert_eq!(target(&root, &location, "  shop v2 ").unwrap(), fresh);
+        // An empty folder of that name is used, also with a file manager's file in it.
+        fs::create_dir_all(&fresh).unwrap();
         fs::write(fresh.join(".DS_Store"), "").unwrap();
-        assert_eq!(target(&root, &fresh).unwrap(), (fresh.clone(), false));
+        assert_eq!(target(&root, &location, "shop v2").unwrap(), fresh);
         save(&plan(&root), &fresh, &HashMap::new(), false, &mut quiet()).unwrap();
         assert!(fresh.join("breaktest.config.ts").is_file());
         assert!(!fresh.join(".DS_Store").exists());
-        // Now it holds a project: the next one gets a folder of its own there, once.
-        assert_eq!(target(&root, &fresh).unwrap(), (fresh.join("shop"), true));
-        fs::create_dir(fresh.join("shop")).unwrap();
-        fs::write(fresh.join("shop/kept.txt"), "kept").unwrap();
-        let error = target(&root, &fresh).unwrap_err();
+        // Now it holds a project: the same name is refused, another name beside it is free.
+        let error = target(&root, &location, "shop v2").unwrap_err();
         assert!(error.contains("not empty"), "{error}");
+        assert_eq!(
+            target(&root, &location, "shop v3").unwrap(),
+            location.join("shop v3")
+        );
         // Saving into a folder that holds files is refused, and its files stay.
+        fs::write(fresh.join("kept.txt"), "kept").unwrap();
         let error = save(&plan(&root), &fresh, &HashMap::new(), false, &mut quiet()).unwrap_err();
         assert!(error.contains("not empty"), "{error}");
-        assert_eq!(text(fresh.join("shop/kept.txt")), "kept");
+        assert_eq!(text(fresh.join("kept.txt")), "kept");
+    }
+
+    #[test]
+    fn a_name_is_one_folder_name_and_the_location_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path()).canonicalize().unwrap();
+        for (name, says) in [
+            ("", "Enter a name"),
+            ("   ", "Enter a name"),
+            ("..", "not a folder name"),
+            ("a/b", "not a folder name"),
+            ("a\\b", "not a folder name"),
+            ("c:copy", "not a folder name"),
+        ] {
+            let error = target(&root, dir.path(), name).unwrap_err();
+            assert!(error.contains(says), "{name:?}: {error}");
+        }
+        let error = target(&root, Path::new(""), "copy").unwrap_err();
+        assert!(error.contains("Choose where"), "{error}");
+        fs::write(dir.path().join("file.txt"), "").unwrap();
+        let error = target(&root, &dir.path().join("file.txt"), "copy").unwrap_err();
+        assert!(error.contains("is not a folder"), "{error}");
     }
 
     #[test]
     fn the_projects_own_folder_and_folders_inside_it_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path()).canonicalize().unwrap();
-        for (chosen, says) in [
-            (root.join("data/copy"), "inside the project's own folder"),
-            (root.join("copies/a"), "inside the project's own folder"),
-            // The folder that holds the project: a folder named after it there is the project.
+        for (location, name, says) in [
+            (root.join("data"), "copy", "inside the project's own folder"),
+            (root.join("copies"), "a", "inside the project's own folder"),
+            (root.clone(), "copy", "inside the project's own folder"),
+            // The project's own name, where the project is.
             (
                 root.parent().unwrap().to_owned(),
+                "shop",
                 "the folder the project is in",
             ),
         ] {
-            let error = target(&root, &chosen).unwrap_err();
-            assert!(error.contains(says), "{}: {error}", chosen.display());
+            let error = target(&root, &location, name).unwrap_err();
+            assert!(error.contains(says), "{}: {error}", location.display());
         }
         let error = save(
             &plan(&root),

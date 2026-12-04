@@ -292,12 +292,13 @@ The single compressed `.btresult` file includes the saved dashboard, run metadat
 `bt results import`). The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
 
 **File › Save** (⌘S) saves the file in the editor, **Save All** (⌥⌘S) every changed file.
-**File › Save As…** (⇧⌘S) saves the whole project into another folder and continues there:
-every file in the project folder, with the unsaved changes in place of the files they belong
-to, and the saved runs (`results/`) when **Include results** is ticked, as it is by default.
-The folder the project was in is only read, so it stays as it was on disk, unsaved changes
-not included. A folder that holds files is never written into: the project then gets a folder
-of its own inside it, named after the project. The copy is written beside its place and moved
+**File › Save As…** (⇧⌘S) saves the whole project as a new folder and continues there. You
+give the folder its name and choose where it goes (it proposes `<project>-copy` beside the
+project). Every file in the project folder goes along, with the unsaved changes in place of
+the files they belong to, and the saved runs (`results/`) when **Include results** is ticked,
+as it is by default. The folder the project was in is only read, so it stays as it was on
+disk, unsaved changes not included. A folder that holds files is never written into: another
+name or location is asked for. The copy is written beside its place and moved
 there when it is complete, so a copy that fails leaves nothing and Studio stays in the open
 project. Not copied, since they are made again where needed: Studio's own `.bt/` folder (chat
 history included), `node_modules/` (the editor support is set up again), cache folders (those

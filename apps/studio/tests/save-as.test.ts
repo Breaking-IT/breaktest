@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { carryProjectSettings, isProjectPlan, overPackLimit, parentFolder, resultsLabel, resultsSummary, savedAsNotes, sizeLabel, unsavedBuffers } from "../src/lib/save-as.ts";
+import { carryProjectSettings, copyName, isProjectPlan, overPackLimit, parentFolder, resultsLabel, resultsSummary, savedAsNotes, sizeLabel, unsavedBuffers } from "../src/lib/save-as.ts";
 import { menuDispatcher } from "../src/lib/app-menu.ts";
 
 test("a project has a folder to save as, a plan in one file does not", () => {
@@ -54,7 +54,18 @@ test("runs larger than a pack holds are told before packing", () => {
 test("the folder a path is in", () => {
   assert.equal(parentFolder("/work/shop"), "/work");
   assert.equal(parentFolder("C:\\work\\shop"), "C:\\work");
-  assert.equal(parentFolder("shop"), "shop");
+  // A bare name is in no folder; a folder directly in the root is in the root.
+  assert.equal(parentFolder("shop"), "");
+  assert.equal(parentFolder("/shop"), "/");
+  assert.equal(parentFolder("C:\\shop"), "C:\\");
+});
+
+test("Save As proposes the project's folder name with -copy, beside the project", () => {
+  assert.equal(copyName("/work/shop"), "shop-copy");
+  assert.equal(copyName("C:\\work\\Shop tests\\"), "Shop tests-copy");
+  assert.equal(copyName(""), "project-copy");
+  // The proposal is a sibling of the project: its location is the folder the project is in.
+  assert.equal(`${parentFolder("/work/shop")}/${copyName("/work/shop")}`, "/work/shop-copy");
 });
 
 function storage(entries: Record<string, string>) {
