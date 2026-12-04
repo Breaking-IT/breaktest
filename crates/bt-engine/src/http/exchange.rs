@@ -12,7 +12,17 @@ impl Client {
         mode: BodyMode,
         follow: bool,
     ) -> Result<Response, String> {
-        let started = Instant::now();
+        self.send_from(request, mode, follow, Instant::now()).await
+    }
+
+    /// `send`, with the time the caller started: the response timeout counts from there.
+    pub async fn send_from(
+        &self,
+        request: &mut Prepared,
+        mode: BodyMode,
+        follow: bool,
+        started: Instant,
+    ) -> Result<Response, String> {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
@@ -150,6 +160,7 @@ impl Client {
                 )
             }
         };
+        let mut acquired = None;
         let mut permit = match gate {
             Some(gate) => {
                 let waiting = Instant::now();
@@ -157,14 +168,20 @@ impl Client {
                     .acquire_owned()
                     .await
                     .map_err(|_| "connection pool closed")?;
-                request.queued.set(request.queued.get() + waiting.elapsed());
+                // The same reading ends the wait and starts the timeout below.
+                let now = *acquired.insert(Instant::now());
+                request
+                    .queued
+                    .set(request.queued.get() + now.saturating_duration_since(waiting));
                 Some(permit)
             }
             None => None,
         };
-        let remaining = request
-            .response_timeout
-            .saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
+        let now = acquired.unwrap_or_else(Instant::now);
+        let remaining = request.response_timeout.saturating_sub(
+            now.saturating_duration_since(started)
+                .saturating_sub(request.queued.get()),
+        );
         // A cell: the pinned exchange below still borrows it when the timeout is reported.
         let connecting = std::cell::Cell::new(true);
         // Pinned in place, not moved into the timeout: it is most of this future's size.
@@ -218,10 +235,13 @@ impl Client {
                 if let Some(peer) = conn.info.destination {
                     attempted_peer(peer);
                 }
-                let mut begin = if connect.is_some() {
-                    conn.started
-                } else {
+                // A reused connection's `begin` is read where sending starts, except for
+                // HTTP/3, which retries from it before that.
+                let mut begin = if connect.is_none() && matches!(&conn.transport, Transport::H3(_))
+                {
                     Instant::now()
+                } else {
+                    conn.started
                 };
                 let mut reused = connect.is_none();
                 let mut stats = ResponseStats {
@@ -314,7 +334,10 @@ impl Client {
                         begin = Instant::now();
                     }
                     stats.started = Some(begin);
-                    stats.sending(begin.elapsed());
+                    // The gap is only reported with a capture.
+                    if capture {
+                        stats.sending(begin.elapsed());
+                    }
                     match lean
                         .exchange(
                             &self.net.buffers,
@@ -447,7 +470,9 @@ impl Client {
                     begin = Instant::now();
                 }
                 stats.started = Some(begin);
-                stats.sending(begin.elapsed());
+                if self.capture.get() {
+                    stats.sending(begin.elapsed());
+                }
                 let result = match &mut conn.transport {
                     Transport::Lean(_) | Transport::H3(_) => {
                         unreachable!("handled above")
@@ -483,8 +508,8 @@ impl Client {
                     force_dedicated = true;
                     continue;
                 }
-                let latency = begin.elapsed();
                 let mut last_received = Instant::now();
+                let latency = last_received.saturating_duration_since(begin);
                 let (parts, mut body) = response.into_parts();
                 let mut received: u64 = 20 + header_bytes(&parts.headers);
                 let want_body = mode.keeps(parts.status.as_u16());

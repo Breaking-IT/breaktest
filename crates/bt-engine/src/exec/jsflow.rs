@@ -851,7 +851,8 @@ impl<'p> User<'p> {
                             let mut sample_failed=false;
                             let keep = after.is_some() || (!discard && !extracted_only);
                             let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
-                                let hook_started=Instant::now();
+                                // Timed only when an `after` runs: the value is reported as its duration.
+                                let hook_started=(after.is_some()&&!prepared.is_preflight).then(Instant::now);
                                 responded=true;
                                 // The user's `vu.vars` keeps each extracted name that has a value. A
                                 // `which: "all"` extractor always gives a list: its matches (taken, not
@@ -907,7 +908,7 @@ impl<'p> User<'p> {
                                 let mut set=crate::http::SampleOverride::default();
                                 match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems,&mut set){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
-                                crate::exec::request::Hooked{after:after.map(|_|hook_started.elapsed()),set}
+                                crate::exec::request::Hooked{after:hook_started.map(|started|started.elapsed()),set}
                             };
                             {
                                 let mut vars=self.vars.borrow_mut();
