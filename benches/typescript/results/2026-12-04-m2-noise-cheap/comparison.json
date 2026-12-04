@@ -1,0 +1,123 @@
+{
+  "native": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 30.339196666666666,
+        "instructionsPerRequest": 113706.12576333333,
+        "cyclesPerRequest": 76097.82939333333,
+        "peakRssMiB": 102.21875,
+        "averageRssMiB": 86.76331018518519,
+        "requests": 300000,
+        "startupMs": 49.970541,
+        "requestP99Ms": 3.0,
+        "requestsPerSecond": 9246.305085950915
+      },
+      "current": {
+        "cpuUsPerRequest": 30.051486666666666,
+        "instructionsPerRequest": 113853.27582,
+        "cyclesPerRequest": 74906.92426666667,
+        "peakRssMiB": 100.90625,
+        "averageRssMiB": 85.06079545454546,
+        "requests": 300000,
+        "startupMs": 54.873208999999996,
+        "requestP99Ms": 3.0,
+        "requestsPerSecond": 9244.993304954276
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -0.9483112000658322,
+      "instructionsPerRequest": 0.12941260260062037,
+      "cyclesPerRequest": -1.5649659604758615,
+      "peakRssMiB": -1.2840110058086163,
+      "averageRssMiB": -1.9622519323040266,
+      "requests": 0.0,
+      "startupMs": 9.811116513627493,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": -0.014187083212646723
+    }
+  },
+  "saturation": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 15.824527230257264,
+        "instructionsPerRequest": 107369.90724793613,
+        "cyclesPerRequest": 59238.81591578139,
+        "peakRssMiB": 211.3125,
+        "averageRssMiB": 108.80859375,
+        "requests": 500032,
+        "startupMs": 48.675667,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 129331.24442254289
+      },
+      "current": {
+        "cpuUsPerRequest": 15.416793325227186,
+        "instructionsPerRequest": 107504.44220969858,
+        "cyclesPerRequest": 58120.555346457826,
+        "peakRssMiB": 215.90625,
+        "averageRssMiB": 110.169921875,
+        "requests": 500032,
+        "startupMs": 45.625,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 132447.77064449465
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -2.5765945427454584,
+      "instructionsPerRequest": 0.12530043585841089,
+      "cyclesPerRequest": -1.8877159376604946,
+      "peakRssMiB": 2.1739130434782705,
+      "averageRssMiB": 1.2511218811703362,
+      "requests": 0.0,
+      "startupMs": -6.267334765027455,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": 2.4097241435098615
+    }
+  },
+  "startup": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 28445.5,
+        "instructionsPerRequest": 242401562.5,
+        "cyclesPerRequest": 104048446.0,
+        "peakRssMiB": 37.4609375,
+        "averageRssMiB": 28.265625,
+        "requests": 1.0,
+        "startupMs": 42.4488125,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 469.5010478526755
+      },
+      "current": {
+        "cpuUsPerRequest": 30139.0,
+        "instructionsPerRequest": 242568907.5,
+        "cyclesPerRequest": 107758550.5,
+        "peakRssMiB": 36.7734375,
+        "averageRssMiB": 28.3740234375,
+        "requests": 1.0,
+        "startupMs": 44.1459585,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 497.16098439755
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": 5.953490007206774,
+      "instructionsPerRequest": 0.06903627116676692,
+      "cyclesPerRequest": 3.565747152052623,
+      "peakRssMiB": -1.8352450469238835,
+      "averageRssMiB": 0.38349917081259566,
+      "requests": 0.0,
+      "startupMs": 3.998100064636656,
+      "requestP99Ms": null,
+      "requestsPerSecond": 5.8913471378564175
+    },
+    "p95Ms": {
+      "baseline": 42.543125,
+      "current": 45.836375
+    }
+  }
+}

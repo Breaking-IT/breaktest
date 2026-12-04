@@ -1,0 +1,1 @@
+BreakTest DB run: /Users/jvangaalen/git/breakingit/breaktest-rs/.claude/worktrees/bt-benchmarks/benches/typescript/results/2026-12-04-m2-main-vs-pr82-cheap/startup-1-baseline/results/bt-2e9b41ba4c0b886f915dcb594c10b391b85f54be7acc144d

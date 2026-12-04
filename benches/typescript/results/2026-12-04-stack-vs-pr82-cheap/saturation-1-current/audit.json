@@ -1,0 +1,13 @@
+{
+  "before": {
+    "requests": 2750144,
+    "connections": 8216
+  },
+  "after": {
+    "requests": 3250176,
+    "connections": 8281
+  },
+  "expectedRequests": 500032,
+  "observedRequests": 500032,
+  "summaryRequests": 500032
+}

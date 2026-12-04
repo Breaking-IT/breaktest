@@ -1,0 +1,123 @@
+{
+  "native": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 31.87039,
+        "instructionsPerRequest": 112599.99994333333,
+        "cyclesPerRequest": 68299.88499,
+        "peakRssMiB": 115.1875,
+        "averageRssMiB": 99.69289772727272,
+        "requests": 300000,
+        "startupMs": 134.23904100000001,
+        "requestP99Ms": 3.0,
+        "requestsPerSecond": 9248.341874835125
+      },
+      "current": {
+        "cpuUsPerRequest": 26.83517,
+        "instructionsPerRequest": 88757.17733666666,
+        "cyclesPerRequest": 58718.99686666667,
+        "peakRssMiB": 111.546875,
+        "averageRssMiB": 92.43380681818182,
+        "requests": 300000,
+        "startupMs": 113.43170900000001,
+        "requestP99Ms": 3.0,
+        "requestsPerSecond": 9239.669283072266
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -15.799053604301672,
+      "instructionsPerRequest": -21.174798062758192,
+      "cyclesPerRequest": -14.027678267300313,
+      "peakRssMiB": -3.160607704829088,
+      "averageRssMiB": -7.281452414944756,
+      "requests": 0.0,
+      "startupMs": -15.500209063621062,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": -0.09377455851256045
+    }
+  },
+  "saturation": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 15.503833754639704,
+        "instructionsPerRequest": 107596.53404982081,
+        "cyclesPerRequest": 60508.85855505247,
+        "peakRssMiB": 231.625,
+        "averageRssMiB": 111.623046875,
+        "requests": 500032,
+        "startupMs": 114.10012499999999,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 132031.31938936387
+      },
+      "current": {
+        "cpuUsPerRequest": 13.816851721489824,
+        "instructionsPerRequest": 82795.04432916293,
+        "cyclesPerRequest": 53593.55064875848,
+        "peakRssMiB": 224.03125,
+        "averageRssMiB": 115.478515625,
+        "requests": 500032,
+        "startupMs": 90.37041599999999,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 148706.54956527494
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -10.881063741057151,
+      "instructionsPerRequest": -23.0504541244553,
+      "cyclesPerRequest": -11.428587600941565,
+      "peakRssMiB": -3.278467350242853,
+      "averageRssMiB": 3.4540078038879374,
+      "requests": 0.0,
+      "startupMs": -20.797268188794714,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": 12.62975349563491
+    }
+  },
+  "startup": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 33837.0,
+        "instructionsPerRequest": 252908300.5,
+        "cyclesPerRequest": 102930455.0,
+        "peakRssMiB": 37.0625,
+        "averageRssMiB": 25.373958333333334,
+        "requests": 1.0,
+        "startupMs": 52.838083,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 495.02907076828683
+      },
+      "current": {
+        "cpuUsPerRequest": 36669.0,
+        "instructionsPerRequest": 240235093.5,
+        "cyclesPerRequest": 98301512.0,
+        "peakRssMiB": 37.0234375,
+        "averageRssMiB": 27.92013888888889,
+        "requests": 1.0,
+        "startupMs": 54.58597949999999,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 430.6909139941201
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": 8.369536306410152,
+      "instructionsPerRequest": -5.010988953286644,
+      "cyclesPerRequest": -4.497155870922754,
+      "peakRssMiB": -0.1053962900505856,
+      "averageRssMiB": 10.034621016188394,
+      "requests": 0.0,
+      "startupMs": 3.308024062871473,
+      "requestP99Ms": null,
+      "requestsPerSecond": -12.99684413974187
+    },
+    "p95Ms": {
+      "baseline": 58.074374999999996,
+      "current": 55.777291999999996
+    }
+  }
+}

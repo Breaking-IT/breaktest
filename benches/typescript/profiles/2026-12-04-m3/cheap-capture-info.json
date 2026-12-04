@@ -1,0 +1,24 @@
+{
+  "pid": 94162,
+  "cmd": [
+    "xctrace",
+    "record",
+    "--template",
+    "Time Profiler",
+    "--attach",
+    "94162",
+    "--time-limit",
+    "20s",
+    "--output",
+    "/private/tmp/claude-501/-Users-jvangaalen-git-breakingit-breaktest-rs/2535948f-483f-48a1-9166-131991cc73cc/scratchpad/m3/cheap/cpu.trace",
+    "--no-prompt"
+  ],
+  "clientAgeAtFirstSeenS": 0,
+  "secondsAfterClientStartAtAttach": 5.010048707947135,
+  "secondsAfterClientStartAtEnd": 35.62699649995193,
+  "wallStart": 1796388022.23661,
+  "rc": 0,
+  "clientAliveAtEnd": false,
+  "stdout": "Starting recording with the Time Profiler template. Attaching to: bt (94162). Time limit: 20.0 s\nCtrl-C to stop the recording\nReached specified time limit, ending recording...\nRecording completed. Saving output file...\nOutput file saved as: cpu.trace\n",
+  "stderr": ""
+}

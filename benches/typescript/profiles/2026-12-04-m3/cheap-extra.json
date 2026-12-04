@@ -1,0 +1,279 @@
+{
+ "SipHash (sip::Hasher::write / hash_one)": {
+  "percent": 1.7037482461415114,
+  "callers": [
+   [
+    "std::hash::random::RandomState::hash_one",
+    1.2627781118460615
+   ],
+   [
+    "hashbrown::map::HashMap::rustc_entry",
+    0.12026458208057728
+   ],
+   [
+    "bt_engine::script::flow::engine::global_function",
+    0.10022048506714773
+   ],
+   [
+    "indexmap::map::IndexMap::entry",
+    0.06013229104028864
+   ],
+   [
+    "bt_engine::exec::User::site_shape",
+    0.06013229104028864
+   ],
+   [
+    "bt_engine::http::Client::once::{closure}::{closure}",
+    0.020044097013429546
+   ],
+   [
+    "bt_local_db::engine::live::full::Decoded::decode",
+    0.020044097013429546
+   ],
+   [
+    "bt_engine::http::Client::checkin",
+    0.020044097013429546
+   ]
+  ]
+ },
+ "clock reads (mach_absolute_time, clock_gettime*)": {
+  "percent": 6.273802365203447,
+  "callers": [
+   [
+    "bt_engine::http::Client::send::{closure}",
+    1.7638805371818
+   ],
+   [
+    "bt_engine::runner::run_controlled::{closure}::{closure}::{closure}::{closure}",
+    1.4632190819803568
+   ],
+   [
+    "bt_engine::exec::User::request_with_hook::{closure}",
+    0.841852074564041
+   ],
+   [
+    "bt_engine::http::Client::once::{closure}::{closure}",
+    0.661455201443175
+   ],
+   [
+    "bt_engine::script::Engine::flow_start",
+    0.30066145520144316
+   ],
+   [
+    "bt_engine::lean::LeanConn::exchange::{closure}",
+    0.2605732611745841
+   ],
+   [
+    "bt_engine::exec::User::js_flow_inner::{closure}::{closure}::{closure}::{closure}",
+    0.1803968731208659
+   ],
+   [
+    "bt_engine::runner::worker::Worker::wait_until::{closure}",
+    0.1803968731208659
+   ],
+   [
+    "bt_engine::exec::User::record_http",
+    0.1803968731208659
+   ],
+   [
+    "bt_engine::exec::User::send_http::{closure}",
+    0.14030867909400682
+   ]
+  ]
+ },
+ "pthread_mutex_lock/unlock": {
+  "percent": 1.062337141711766,
+  "callers": [
+   [
+    "tokio::runtime::io::scheduled_io::Readiness::poll",
+    0.24052916416115455
+   ],
+   [
+    "tokio::sync::notify::NotifiedProject::poll_notified",
+    0.10022048506714773
+   ],
+   [
+    "tokio::sync::notify::NotifiedProject::drop_notified",
+    0.08017638805371818
+   ],
+   [
+    "bt_engine::script::runtime::Watch::end",
+    0.08017638805371818
+   ],
+   [
+    "bt_engine::script::Engine::flow_resume",
+    0.08017638805371818
+   ],
+   [
+    "core::ptr::drop_glue",
+    0.06013229104028864
+   ],
+   [
+    "tokio::runtime::io::scheduled_io::ScheduledIo::wake",
+    0.06013229104028864
+   ],
+   [
+    "tokio::runtime::time::handle::Handle::reregister",
+    0.06013229104028864
+   ]
+  ]
+ },
+ "memcmp": {
+  "percent": 1.1224694327520546,
+  "callers": [
+   [
+    "hashbrown::map::HashMap::rustc_entry",
+    0.7817197835237523
+   ],
+   [
+    "url::host::Host::parse_cow",
+    0.10022048506714773
+   ],
+   [
+    "bt_engine::script::flow::engine::global_function",
+    0.08017638805371818
+   ],
+   [
+    "bt_local_db::engine::live::full::Decoded::decode::id",
+    0.06013229104028864
+   ],
+   [
+    "bt_engine::http::Client::checkout",
+    0.04008819402685909
+   ],
+   [
+    "bt_engine::http::Client::send::{closure}",
+    0.020044097013429546
+   ],
+   [
+    "bt_local_db::engine::live::full::Decoded::decode",
+    0.020044097013429546
+   ],
+   [
+    "indexmap::map::IndexMap::entry",
+    0.020044097013429546
+   ]
+  ]
+ },
+ "drop_glue leaf": {
+  "percent": 1.1224694327520546,
+  "callers": [
+   [
+    "core::ptr::drop_glue",
+    0.24052916416115455
+   ],
+   [
+    "bt_engine::exec::User::js_flow_inner::{closure}",
+    0.16035277610743637
+   ],
+   [
+    "bt_engine::exec::User::request_with_hook::{closure}",
+    0.14030867909400682
+   ],
+   [
+    "bt_engine::exec::User::js_flow_inner::{closure}::{closure}",
+    0.14030867909400682
+   ],
+   [
+    "bt_engine::http::Client::once::{closure}::{closure}",
+    0.14030867909400682
+   ],
+   [
+    "bt_engine::runner::worker::Worker::wait_until::{closure}",
+    0.08017638805371818
+   ],
+   [
+    "bt_engine::http::Client::send::{closure}",
+    0.06013229104028864
+   ],
+   [
+    "bt_engine::exec::User::with_branches::{closure}::{closure}",
+    0.04008819402685909
+   ]
+  ]
+ },
+ "v8 gc frames (inclusive, first match)": [
+  [
+   "v8::internal::ScavengerJobTask::ProcessItems",
+   0.08017638805371818
+  ],
+  [
+   "v8::internal::ScavengerCollector::CollectGarbage",
+   0.06013229104028864
+  ],
+  [
+   "v8::internal::Scavenger::Process",
+   0.06013229104028864
+  ],
+  [
+   "v8::internal::Heap::PerformGarbageCollection",
+   0.020044097013429546
+  ],
+  [
+   "v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::",
+   0.020044097013429546
+  ]
+ ],
+ "bt-db-writer leaf top": [
+  [
+   "bt_writer_db::pump",
+   0.5211465223491683
+  ],
+  [
+   "bt_local_db::engine::live::full::Decoded::decode",
+   0.1803968731208659
+  ],
+  [
+   "_platform_memmove",
+   0.16035277610743637
+  ],
+  [
+   "bt_local_db::engine::live::full::Decoded::decode::id",
+   0.16035277610743637
+  ],
+  [
+   "core::str::converts::from_utf8",
+   0.12026458208057728
+  ],
+  [
+   "_platform_memcmp",
+   0.08017638805371818
+  ]
+ ],
+ "libz leaf parents": [],
+ "syscall __recvfrom": {
+  "percent": 19.522950491080376,
+  "callers": [
+   [
+    "bt_engine::lean::LeanConn::exchange::{closure}",
+    14.030867909400682
+   ],
+   [
+    "bt_engine::lean::LeanConn::is_alive",
+    5.492082581679695
+   ]
+  ]
+ },
+ "syscall kevent": {
+  "percent": 1.683704149128082,
+  "callers": [
+   [
+    "tokio::runtime::io::driver::Driver::turn",
+    1.683704149128082
+   ]
+  ]
+ },
+ "syscall __sendto": {
+  "percent": 18.821407095610343,
+  "callers": [
+   [
+    "tokio::net::tcp::stream::TcpStream::try_write",
+    18.821407095610343
+   ]
+  ]
+ },
+ "syscall writev": {
+  "percent": 0.0,
+  "callers": []
+ }
+}

@@ -3,7 +3,7 @@
 startup, and an optional 30-minute retention soak. Measures --binary alone, or compares it with
 --baseline (built from --baseline-revision) in alternating pairs."""
 import argparse, hashlib, json, os, pathlib, platform, resource, statistics, subprocess, time, urllib.request
-from run import cpu, sha, capture_source, add_baseline_arguments, comparison_setup, clock_discontinuity
+from run import Counters, cpu, sha, capture_source, add_baseline_arguments, comparison_setup, clock_discontinuity
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 def cheap_source(case,base,users,ramp,loops,pacing,hard_stop):
     """The breaktest.config.ts of one cheap case: one GET of /data per iteration."""
@@ -12,7 +12,7 @@ def cheap_source(case,base,users,ramp,loops,pacing,hard_stop):
     # Continuously novel URLs challenge request-shape caches during the soak.
     target="`/data/${vu.id}/${vu.iteration}`" if case=='soak' else "'/data'"
     load=f',loops:{loops}'+(f",pacing:'{pacing}ms'" if pacing else '')
-    return f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'1.1'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}]{load}}}]}}}}}});"
+    return f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'1.1'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}],newUserEachIteration:false{load}}}]}}}}}});"
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -46,9 +46,9 @@ def main():
         if inputs.setdefault((case,index,warmup),source)!=source:raise RuntimeError('TypeScript inputs differ within a pair')
         path.write_text(source);cmd=[str(variants[kind]['path']),'--format','json','run',str(path),'--test','many','--workers',str(a.workers),'--quiet'];(run_dir/'command.json').write_text(json.dumps(cmd))
         with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
-            child=subprocess.Popen(cmd,stdout=stdout,stderr=stderr);start=time.monotonic();wall_start=time.time();samples=[]
+            child=subprocess.Popen(cmd,stdout=stdout,stderr=stderr);counters=Counters();start=time.monotonic();wall_start=time.time();samples=[]
             while True:
-                pid,status,usage=os.wait4(child.pid,os.WNOHANG)
+                pid,status,usage=counters.wait4(child.pid)
                 if pid:child.returncode=os.waitstatus_to_exitcode(status);break
                 try:
                     values=subprocess.check_output(['ps','-o','rss=,time=','-p',str(child.pid)],text=True).split()
@@ -60,14 +60,14 @@ def main():
                 time.sleep(.01 if case=='startup' else .5)
             elapsed=time.monotonic()-start
         if clock_discontinuity(wall_start,start):raise RuntimeError('host sleep/clock discontinuity invalidated the run')
-        (run_dir/'usage.json').write_text(json.dumps({'userSeconds':usage.ru_utime,'systemSeconds':usage.ru_stime,'maxRssRaw':usage.ru_maxrss,'maxRssUnit':'bytes' if platform.system()=='Darwin' else 'KiB','elapsedSeconds':elapsed,'wallSeconds':time.time()-wall_start,'exitCode':child.returncode},indent=2))
+        (run_dir/'usage.json').write_text(json.dumps({'userSeconds':usage.ru_utime,'systemSeconds':usage.ru_stime,'maxRssRaw':usage.ru_maxrss,'maxRssUnit':'bytes' if platform.system()=='Darwin' else 'KiB','elapsedSeconds':elapsed,'wallSeconds':time.time()-wall_start,'exitCode':child.returncode}|{'instructions':counters.instructions,'cycles':counters.cycles},indent=2))
         (run_dir/'resources.json').write_text(json.dumps(samples))
         if child.returncode:raise RuntimeError((run_dir/'stderr.txt').read_text())
         summaries=[v for line in (run_dir/'stdout.jsonl').read_text().splitlines() if line.startswith('{') and (v:=json.loads(line)).get('type')=='summary'];assert summaries
         summary=summaries[-1];after=stats();answered=after['requests']-before['requests']
         (run_dir/'audit.json').write_text(json.dumps({'before':before,'after':after,'expectedRequests':users*loops,'observedRequests':answered,'summaryRequests':summary['requests']},indent=2))
         assert summary['requests']==answered==users*loops and summary['errors']==0 and summary.get('scriptErrors',0)==0,(summary,answered,users*loops)
-        row={'case':case,'kind':kind,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(path),'index':index,'warmup':warmup,'requests':answered,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/answered,'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),'averageRssMiB':statistics.mean([s['rssMiB'] for s in samples if s['seconds']>=min(5,seconds/2)] or [s['rssMiB'] for s in samples] or [usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024)]),'seconds':elapsed,'wallSeconds':time.time()-wall_start,'startupMs':summary.get('startupMs'),'summary':summary}
+        row={'case':case,'kind':kind,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(path),'index':index,'warmup':warmup,'requests':answered,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/answered,**counters.record(answered),'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),'averageRssMiB':statistics.mean([s['rssMiB'] for s in samples if s['seconds']>=min(5,seconds/2)] or [s['rssMiB'] for s in samples] or [usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024)]),'seconds':elapsed,'wallSeconds':time.time()-wall_start,'startupMs':summary.get('startupMs'),'summary':summary}
         row['requestsPerSecond']=answered/summary['seconds']
         row['requestP99Ms']=max((v['p99Ms'] for v in summary['rows'] if v['kind']=='request'),default=0)
         if case=='soak':
@@ -78,7 +78,7 @@ def main():
                 row['soakGrowthMiB']=statistics.median(late)-statistics.median(early)
                 row['soakBudgetMiB']=max(statistics.median(early)*.05,16)
                 row['soakGrowthPass']=row['soakGrowthMiB']<=row['soakBudgetMiB']
-        records.append(row);(out/'runs.json').write_text(json.dumps(records,indent=2));print(json.dumps({k:row[k] for k in ['case','kind','index','requests','cpuUsPerRequest','peakRssMiB']}),flush=True)
+        records.append(row);(out/'runs.json').write_text(json.dumps(records,indent=2));print(json.dumps({k:row[k] for k in ['case','kind','index','requests','cpuUsPerRequest','instructionsPerRequest','cyclesPerRequest','peakRssMiB']}),flush=True)
     try:
         for _ in range(100):
             try:stats();break
@@ -96,7 +96,7 @@ def main():
         for case in ['native','hook','body','saturation','startup','soak']:
             chosen=[r for r in records if r['case']==case and not r['warmup']]
             if not chosen:continue
-            metrics=['cpuUsPerRequest','peakRssMiB','averageRssMiB','requests','startupMs','requestP99Ms','requestsPerSecond']
+            metrics=['cpuUsPerRequest','instructionsPerRequest','cyclesPerRequest','peakRssMiB','averageRssMiB','requests','startupMs','requestP99Ms','requestsPerSecond']
             kinds=[kind for kind in labels if any(r['kind']==kind for r in chosen)]
             medians={kind:{field:statistics.median(values) if (values:=[r[field] for r in chosen if r['kind']==kind and r[field] is not None]) else None for field in metrics} for kind in kinds}
             comparison[case]={'comparisonMode':comparison_metadata['comparisonMode'],'relativePercentDefinition':comparison_metadata['relativePercentDefinition'],'medians':medians,'relativePercent':{f:100*(medians[labels[1]][f]/medians[labels[0]][f]-1) if medians[labels[0]][f] and medians[labels[1]][f] is not None else None for f in metrics} if len(kinds)==2 else {}}

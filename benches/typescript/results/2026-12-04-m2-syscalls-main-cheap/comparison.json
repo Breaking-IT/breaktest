@@ -1,0 +1,20 @@
+{
+  "native": {
+    "comparisonMode": "single-binary",
+    "relativePercentDefinition": null,
+    "medians": {
+      "current": {
+        "cpuUsPerRequest": 31.27843,
+        "instructionsPerRequest": 126232.80156333333,
+        "cyclesPerRequest": 77719.76435666667,
+        "peakRssMiB": 122.5625,
+        "averageRssMiB": 107.27372685185185,
+        "requests": 300000,
+        "startupMs": 49.609333,
+        "requestP99Ms": 4.0,
+        "requestsPerSecond": 9242.188772575986
+      }
+    },
+    "relativePercent": {}
+  }
+}

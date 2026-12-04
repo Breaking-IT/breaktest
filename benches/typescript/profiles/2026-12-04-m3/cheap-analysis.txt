@@ -1,0 +1,196 @@
+# cheap: 4989 running samples, 4989 ms weight, window 20.4 s
+
+## thread kinds
+  97.4%    4860    2 thr  load worker threads
+   1.8%      88    1 thr  results writer thread (bt-db-writer)
+   0.5%      25    8 thr  local DB engine threads (bt-db-checkpoints + pool)
+   0.1%       7    1 thr  reporter thread
+   0.1%       6    3 thr  V8 platform/helper threads
+   0.1%       3    1 thr  script watchdog
+v8 helper split (samples): {"GC (scavenge/mark/sweep) frames": 5, "other": 1}
+cores: {"(P Core)": 50.4, "(E Core)": 49.6}
+
+## categories
+  40.1%    2003  socket and event-loop syscalls
+           19.6%  recvfrom
+           18.8%  sendto
+            1.7%  kevent
+            0.0%  open
+   0.0%       0  TLS and crypto
+   0.0%       0  gzip and other content decoding
+   0.0%       0  HTTP/2 framing and HPACK (h2 crate, bt_engine::http::h2_client)
+   2.9%     147  HTTP/1.1 lean connection and transport read-ahead (bt_engine::lean, http::read_ahead)
+            1.3%  core::ptr::drop_glue
+            0.6%  bt_engine::lean::LeanConn::exchange::{closure}
+            0.5%  bt_engine::lean::Parser::head
+            0.2%  bt_engine::lean::LeanConn::is_alive
+            0.1%  bt_engine::lean::Parser::feed
+            0.1%  bt_engine::lean::LeanConn::write::{closure}
+   1.8%      92  JavaScript execution in V8 (JIT code, interpreter, builtins)
+            0.8%  JIT code
+            0.2%  builtins/interpreter: Builtins_AsyncFunctionAwait
+            0.2%  builtins/interpreter: Builtins_FulfillPromise
+            0.1%  builtins/interpreter: Builtins_JSEntry
+            0.1%  builtins/interpreter: Builtins_CallApiCallbackOptimizedNoProfiling
+            0.1%  builtins/interpreter: Builtins_RecordWriteSaveFP
+   0.3%      14  V8 garbage collection
+            0.2%  load worker threads
+            0.1%  V8 platform/helper threads
+   5.7%     285  V8 other (compile, IC, runtime, handles, microtasks)
+            0.3%  v8::internal::(anonymous namespace)::Invoke
+            0.3%  v8::base::Time::Now
+            0.3%  v8::internal::GlobalHandles::Create
+            0.2%  v8::Function::Call
+            0.2%  Builtins_RunMicrotasks
+            0.2%  v8::internal::Factory::AllocateRaw
+   5.0%     250  Rust side of the script bridge
+            1.3%  bt_engine::exec::User::js_flow_inner::{closure}
+            0.4%  exec::User::js_flow_inner::{closure}::{closure}
+            0.4%  unsafe extern "C" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn
+            0.3%  bt_engine::exec::User::seed_vars
+            0.3%  bt_engine::script::Engine::flow_resume
+            0.3%  User::js_flow_inner::{closure}::{closure}::{closure}
+            0.2%  bt_engine::script::flow::engine::global_function
+            0.2%  bt_engine::script::Engine::flow_start
+            0.2%  js_flow_inner::{closure}::{closure}::{closure}::{closure}
+            0.2%  bt_engine::script::Engine::flow_state
+            0.2%  bt_engine::script::runtime::Watch::end
+            0.2%  bt_engine::script::flow::ops
+            0.1%  bt_engine::script::runtime::Watch::start
+            0.1%  bt_engine::script::Engine::flow_close
+  12.0%     601  request preparation and HTTP client outside the transport
+            2.5%  bt_engine::http::Client::send::{closure}
+            1.2%  http::Client::once::{closure}::{closure}
+            1.0%  bt_engine::exec::User::request_with_hook::{closure}
+            0.8%  url::parser::Parser::after_double_slash
+            0.7%  bt_engine::exec::User::send_http::{closure}
+            0.5%  idna::uts46::Uts46::process_innermost
+            0.5%  url::host::Host::parse_cow
+            0.4%  bt_engine::http::Client::headers
+            0.4%  idna::uts46::Uts46::to_ascii_from_cow
+            0.3%  httparse::parse_headers_iter_uninit
+            0.3%  bt_engine::exec::User::record_http
+            0.3%  url::parser::Parser::parse_host
+            0.2%  httparse::Response::parse_with_config_and_uninit_headers
+            0.2%  http::header::map::HeaderMap::try_insert2
+   0.2%       9  checks and extraction (regex, assert, extract, UTF-8, JSON)
+            0.2%  core::str::converts::from_utf8
+   5.1%     254  metrics and results (metrics, sink, writer, local DB, hdrhistogram, zstd)
+            1.3%  core::hash::sip::Hasher::write
+            1.0%  hashbrown::map::HashMap::rustc_entry
+            0.5%  bt_writer_db::pump
+            0.4%  std::hash::random::RandomState::hash_one
+            0.2%  engine::live::full::Decoded::decode
+            0.2%  bt_engine::metrics::Recorder::write
+   6.7%     335  allocation (malloc, free, realloc, calloc, VM)
+            1.9%  _xzm_xzone_malloc_tiny
+            1.6%  _xzm_free_main
+            0.6%  <deduplicated_symbol>
+            0.5%  _malloc_zone_malloc
+            0.3%  _free
+            0.2%  _xzm_xzone_malloc_small_freelist
+  10.1%     502  memmove/memcpy/bzero/memset
+            8.9%  memmove
+            1.1%  memset
+            0.1%  bzero
+   6.5%     324  tokio runtime and timers
+            1.2%  tokio::sync::notify::NotifiedProject::poll_notified
+            1.1%  runtime::time::handle::Handle::process_at_time
+            0.4%  runtime::io::scheduled_io::Readiness::poll
+            0.3%  tokio::time::sleep::Sleep::poll
+            0.3%  tokio::runtime::task::raw::poll
+            0.3%  io::registration::Registration::readiness::{closure}
+   3.5%     173  other and unattributed
+
+## bridge inclusive (any frame in stack)
+  86.77%  js_flow_inner
+   2.79%  pending_operation
+   2.20%  flow_resume
+   1.20%  record_http
+   0.80%  flow_close
+   0.68%  sleep
+   0.66%  flow_state
+   0.48%  global_function
+   0.26%  site_shape
+   0.18%  Watch::end
+   0.14%  Watch::start
+   0.12%  store_vars
+clock leaf: {"percent": 6.033273201042293, "byOwner": {"http": 3.387452395269593, "other": 1.6636600521146523, "lean": 0.38083784325516135, "v8other": 0.32070555221487274, "bridge": 0.1803968731208659, "allocation": 0.08017638805371818, "tokio": 0.020044097013429546}}
+
+## other: top nearest frames
+   1.92%  run_controlled::{closure}::{closure}::{closure}::{closure}
+   0.42%  exec::User::with_branches::{closure}::{closure}
+   0.36%  runner::worker::Worker::wait_until::{closure}
+   0.16%  bt_engine::exec::User::iteration::{closure}
+   0.12%  bt_engine::exec::background::Backgrounds::poll
+   0.12%  bt_engine::exec::RunStop::wait::{closure}
+   0.10%  runner::worker::Worker::iteration::{closure}
+   0.10%  bt_engine::exec::User::evaluate
+   0.06%  reporter::Reporter::spawn::{closure}::{closure}
+   0.06%  bt_engine::program::Tpl::segment_into
+   0.02%  bt_engine::runner::run_controlled::{closure}::{closure}
+   0.02%  bt_engine::exec::User::render
+
+## top leaf
+ 19.52%  [syscalls] __recvfrom
+ 18.82%  [syscalls] __sendto
+  8.92%  [copy] _platform_memmove
+  4.87%  [http] mach_absolute_time
+  1.92%  [allocation] _xzm_xzone_malloc_tiny
+  1.68%  [syscalls] kevent
+  1.60%  [allocation] _xzm_free_main
+  1.28%  [metrics] core::hash::sip::Hasher::write
+  1.16%  [bridge] bt_engine::exec::User::js_flow_inner::{closure}
+  1.12%  [tokio] runtime::time::handle::Handle::process_at_time
+  1.12%  [metrics] _platform_memcmp
+  1.12%  [lean] core::ptr::drop_glue
+  1.06%  [copy] _platform_memset
+  1.06%  [tokio] tokio::sync::notify::NotifiedProject::poll_notified
+  0.82%  [js] V8 JIT code (unsymbolicated addresses, all)
+  0.72%  [allocation] <deduplicated_symbol>
+  0.58%  [http] bt_engine::http::Client::send::{closure}
+  0.58%  [tokio] pthread_mutex_lock
+  0.58%  [http] _tlv_get_addr
+  0.56%  [http] http::Client::once::{closure}::{closure}
+  0.54%  [http] clock_gettime
+  0.52%  [metrics] bt_writer_db::pump
+  0.50%  [http] idna::uts46::Uts46::process_innermost
+  0.50%  [allocation] _malloc_zone_malloc
+  0.48%  [http] bt_engine::exec::User::send_http::{closure}
+  0.48%  [tokio] pthread_mutex_unlock
+  0.46%  [other] run_controlled::{closure}::{closure}::{closure}::{closure}
+  0.42%  [lean] bt_engine::lean::Parser::head
+  0.42%  [metrics] std::hash::random::RandomState::hash_one
+  0.38%  [http] url::parser::Parser::after_double_slash
+  0.36%  [http] idna::uts46::Uts46::to_ascii_from_cow
+  0.34%  [v8other] v8::internal::(anonymous namespace)::Invoke
+  0.34%  [bridge] unsafe extern "C" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn
+  0.32%  [allocation] _free
+  0.32%  [bridge] bt_engine::exec::User::seed_vars
+  0.32%  [v8other] v8::internal::GlobalHandles::Create
+  0.32%  [lean] bt_engine::lean::LeanConn::exchange::{closure}
+  0.30%  [http] httparse::parse_headers_iter_uninit
+  0.30%  [bridge] stream::stream::next::Next::poll
+  0.30%  [http] std::sys::pal::unix::time::Timespec::sub_timespec
+
+## allocation: 6.71% of samples
+   1.00%  bt_engine::http::Client::headers
+   0.50%  bt_engine::exec::User::js_flow_inner::{closure}
+   0.48%  bt_engine::http::Client::send::{closure}
+   0.44%  futures_util::stream::futures_unordered::FuturesUnordered::release_task
+   0.42%  bt_engine::exec::jsflow::pending_operation
+   0.42%  http::header::map::HeaderMap::try_with_capacity
+   0.42%  http::Client::once::{closure}::{closure}
+   0.40%  bt_engine::exec::User::request_with_hook::{closure}
+  by owner: http 3.27%, bridge 1.76%, metrics 0.54%, other 0.50%, v8other 0.24%, allocation 0.16%, lean 0.16%, v8gc 0.04%
+
+## memmove: 8.92% of samples
+   3.41%  bt_engine::exec::User::send_http::{closure}
+   2.24%  bt_engine::exec::jsflow::pending_operation
+   1.46%  User::js_flow_inner::{closure}::{closure}::{closure}
+   0.76%  bt_engine::http::Client::send::{closure}
+   0.28%  bt_engine::exec::User::request_with_hook::{closure}
+   0.26%  bt_engine::exec::User::js_flow_inner::{closure}
+   0.06%  bt_writer_db::Lane::send
+   0.06%  bt_engine::http::Client::http11_head
+  by owner: http 4.61%, bridge 4.01%, metrics 0.20%, v8other 0.06%, lean 0.04%

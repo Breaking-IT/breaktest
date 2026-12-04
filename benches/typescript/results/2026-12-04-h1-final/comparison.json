@@ -1,0 +1,123 @@
+{
+  "native": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 14.984439999999998,
+        "instructionsPerRequest": 97754.40134333333,
+        "cyclesPerRequest": 53930.52351666667,
+        "peakRssMiB": 108.53125,
+        "averageRssMiB": 94.58465909090908,
+        "requests": 300000,
+        "startupMs": 50.674625,
+        "requestP99Ms": 2.0,
+        "requestsPerSecond": 9200.804028428904
+      },
+      "current": {
+        "cpuUsPerRequest": 14.846386666666668,
+        "instructionsPerRequest": 94374.65386666666,
+        "cyclesPerRequest": 53417.06859333333,
+        "peakRssMiB": 107.890625,
+        "averageRssMiB": 95.50260416666667,
+        "requests": 300000,
+        "startupMs": 52.69525,
+        "requestP99Ms": 2.0,
+        "requestsPerSecond": 9201.508187001653
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -0.9213112624384401,
+      "instructionsPerRequest": -3.457386501500137,
+      "cyclesPerRequest": -0.9520673819801928,
+      "peakRssMiB": -0.5902677800172729,
+      "averageRssMiB": 0.9705010142028625,
+      "requests": 0.0,
+      "startupMs": 3.987449339782989,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": 0.007653228680593038
+    }
+  },
+  "saturation": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 14.141634935364136,
+        "instructionsPerRequest": 94364.84864168693,
+        "cyclesPerRequest": 53161.937769982724,
+        "peakRssMiB": 214.1875,
+        "averageRssMiB": 114.986328125,
+        "requests": 500032,
+        "startupMs": 47.502125,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 145494.45777563317
+      },
+      "current": {
+        "cpuUsPerRequest": 13.696595417893256,
+        "instructionsPerRequest": 90778.30548644887,
+        "cyclesPerRequest": 51650.42466882119,
+        "peakRssMiB": 224.828125,
+        "averageRssMiB": 105.34375,
+        "requests": 500032,
+        "startupMs": 47.656875,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 149840.461974513
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -3.1470160239956746,
+      "instructionsPerRequest": -3.800719448887724,
+      "cyclesPerRequest": -2.843224240059561,
+      "peakRssMiB": 4.967901955062737,
+      "averageRssMiB": -8.38584750225061,
+      "requests": 0.0,
+      "startupMs": 0.32577489954397354,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": 2.98705824628851
+    }
+  },
+  "startup": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 26878.0,
+        "instructionsPerRequest": 237619496.0,
+        "cyclesPerRequest": 101403760.0,
+        "peakRssMiB": 37.390625,
+        "averageRssMiB": 26.27734375,
+        "requests": 1.0,
+        "startupMs": 44.886270499999995,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 617.2433450389271
+      },
+      "current": {
+        "cpuUsPerRequest": 28249.5,
+        "instructionsPerRequest": 241191258.0,
+        "cyclesPerRequest": 104983311.0,
+        "peakRssMiB": 37.4296875,
+        "averageRssMiB": 28.7021484375,
+        "requests": 1.0,
+        "startupMs": 44.0105205,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 502.88987518321693
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": 5.102686211771701,
+      "instructionsPerRequest": 1.5031434962727186,
+      "cyclesPerRequest": 3.5299982959211773,
+      "peakRssMiB": 0.10447137484328461,
+      "averageRssMiB": 9.227738962390376,
+      "requests": 0.0,
+      "startupMs": -1.9510420229722492,
+      "requestP99Ms": null,
+      "requestsPerSecond": -18.526480807743408
+    },
+    "p95Ms": {
+      "baseline": 48.695457999999995,
+      "current": 46.499208
+    }
+  }
+}

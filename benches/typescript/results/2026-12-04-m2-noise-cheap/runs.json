@@ -1,0 +1,1922 @@
+[
+  {
+    "case": "native",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "a8811070d510072b470b65ce7f756e8202ae6246593eba2120763e8dd41f079f",
+    "index": 0,
+    "warmup": true,
+    "requests": 100000,
+    "cpuUsPerRequest": 35.95757,
+    "instructions": 11981142984,
+    "cycles": 8403319125,
+    "instructionsPerRequest": 119811.42984,
+    "cyclesPerRequest": 84033.19125,
+    "cpuSeconds": 3.595757,
+    "peakRssMiB": 81.046875,
+    "averageRssMiB": 75.5875,
+    "seconds": 12.70631045801565,
+    "wallSeconds": 12.708154201507568,
+    "startupMs": 50.262415999999995,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 12.070051542,
+      "requests": 100000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 100000,
+          "errors": 0,
+          "avgMs": 0.41384,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 2.0,
+          "maxMs": 7.0,
+          "perSecond": 8284.96876355758,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 100000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.41384,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 7.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 100000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 100000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.41384,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 7.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 100000.0
+          }
+        }
+      ],
+      "startupMs": 50.262415999999995,
+      "csv": null,
+      "written": {
+        "requestRows": 100000,
+        "batches": 16
+      }
+    },
+    "requestsPerSecond": 8284.96876355758,
+    "requestP99Ms": 2.0
+  },
+  {
+    "case": "native",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "a8811070d510072b470b65ce7f756e8202ae6246593eba2120763e8dd41f079f",
+    "index": 0,
+    "warmup": true,
+    "requests": 100000,
+    "cpuUsPerRequest": 26.33596,
+    "instructions": 11782160905,
+    "cycles": 8447286557,
+    "instructionsPerRequest": 117821.60905,
+    "cyclesPerRequest": 84472.86557,
+    "cpuSeconds": 2.633596,
+    "peakRssMiB": 84.046875,
+    "averageRssMiB": 79.27678571428571,
+    "seconds": 12.314003250095993,
+    "wallSeconds": 12.319573163986206,
+    "startupMs": 83.343458,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 12.058924958,
+      "requests": 100000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 100000,
+          "errors": 0,
+          "avgMs": 0.35794,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 2.0,
+          "maxMs": 13.0,
+          "perSecond": 8292.613176405835,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 100000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.35794,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 13.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 100000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 100000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.35794,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 13.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 100000.0
+          }
+        }
+      ],
+      "startupMs": 83.343458,
+      "csv": null,
+      "written": {
+        "requestRows": 100000,
+        "batches": 16
+      }
+    },
+    "requestsPerSecond": 8292.613176405835,
+    "requestP99Ms": 2.0
+  },
+  {
+    "case": "native",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 1,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 29.190573333333333,
+    "instructions": 33951187184,
+    "cycles": 22868648513,
+    "instructionsPerRequest": 113170.62394666667,
+    "cyclesPerRequest": 76228.82837666667,
+    "cpuSeconds": 8.757172,
+    "peakRssMiB": 104.203125,
+    "averageRssMiB": 86.76331018518519,
+    "seconds": 32.648237582994625,
+    "wallSeconds": 32.65210199356079,
+    "startupMs": 52.407083,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.453470042,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.6816233333333334,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 38.0,
+          "perSecond": 9244.003787938604,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6816233333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 38.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6816233333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 38.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 52.407083,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9244.003787938604,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "native",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 1,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 29.74941,
+    "instructions": 34053853208,
+    "cycles": 22416036085,
+    "instructionsPerRequest": 113512.84402666667,
+    "cyclesPerRequest": 74720.12028333334,
+    "cpuSeconds": 8.924823,
+    "peakRssMiB": 106.921875,
+    "averageRssMiB": 86.95994318181818,
+    "seconds": 33.09472612501122,
+    "wallSeconds": 33.09689688682556,
+    "startupMs": 54.454875,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.434406125,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.7100133333333334,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 15.0,
+          "perSecond": 9249.437120686605,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.7100133333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 15.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.7100133333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 15.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 54.454875,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9249.437120686605,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "native",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 2,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 30.405000000000005,
+    "instructions": 34155982746,
+    "cycles": 22472077280,
+    "instructionsPerRequest": 113853.27582,
+    "cyclesPerRequest": 74906.92426666667,
+    "cpuSeconds": 9.121500000000001,
+    "peakRssMiB": 100.90625,
+    "averageRssMiB": 83.87818287037037,
+    "seconds": 32.6166932079941,
+    "wallSeconds": 32.6190619468689,
+    "startupMs": 54.873208999999996,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.450522584,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.6709266666666667,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 12.0,
+          "perSecond": 9244.843414260376,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6709266666666667,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 12.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6709266666666667,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 12.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 54.873208999999996,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9244.843414260376,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "native",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 2,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 30.531136666666665,
+    "instructions": 34168178049,
+    "cycles": 22757293864,
+    "instructionsPerRequest": 113893.92683,
+    "cyclesPerRequest": 75857.64621333333,
+    "cpuSeconds": 9.159341,
+    "peakRssMiB": 102.21875,
+    "averageRssMiB": 87.39265046296296,
+    "seconds": 32.68446862511337,
+    "wallSeconds": 32.689640045166016,
+    "startupMs": 49.007584,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.444165875,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.6585633333333333,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 21.0,
+          "perSecond": 9246.65473465497,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6585633333333333,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 21.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6585633333333333,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 21.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 49.007584,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9246.65473465497,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "native",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 3,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 30.339196666666666,
+    "instructions": 34111837729,
+    "cycles": 22829348818,
+    "instructionsPerRequest": 113706.12576333333,
+    "cyclesPerRequest": 76097.82939333333,
+    "cpuSeconds": 9.101759,
+    "peakRssMiB": 102.109375,
+    "averageRssMiB": 83.8972800925926,
+    "seconds": 32.66594829107635,
+    "wallSeconds": 32.669883012771606,
+    "startupMs": 49.970541,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.44539275,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.66846,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 10.0,
+          "perSecond": 9246.305085950915,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.66846,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 10.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.66846,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 10.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 49.970541,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9246.305085950915,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "native",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "5e386d15dc6d16f05e9d1866fd69b8daf7d98e38328781c7fea37d09b9bdf9a8",
+    "index": 3,
+    "warmup": false,
+    "requests": 300000,
+    "cpuUsPerRequest": 30.051486666666666,
+    "instructions": 34157823209,
+    "cycles": 22925311338,
+    "instructionsPerRequest": 113859.41069666667,
+    "cyclesPerRequest": 76417.70446,
+    "cpuSeconds": 9.015446,
+    "peakRssMiB": 97.484375,
+    "averageRssMiB": 85.06079545454546,
+    "seconds": 33.156666666967794,
+    "wallSeconds": 33.16006827354431,
+    "startupMs": 55.378833,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 32.449996458,
+      "requests": 300000,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 300000,
+          "errors": 0,
+          "avgMs": 0.6872033333333334,
+          "minMs": 0.0,
+          "p50Ms": 1.0,
+          "p95Ms": 2.0,
+          "p99Ms": 3.0,
+          "maxMs": 12.0,
+          "perSecond": 9244.993304954276,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6872033333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 12.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 300000,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.6872033333333334,
+            "p50Ms": 1.0,
+            "p75Ms": 1.0,
+            "p90Ms": 2.0,
+            "p95Ms": 2.0,
+            "p99Ms": 3.0,
+            "maxMs": 12.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 300000.0
+          }
+        }
+      ],
+      "startupMs": 55.378833,
+      "csv": null,
+      "written": {
+        "requestRows": 300000,
+        "batches": 36
+      }
+    },
+    "requestsPerSecond": 9244.993304954276,
+    "requestP99Ms": 3.0
+  },
+  {
+    "case": "saturation",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "e1cbb5ffa4f9e242a3fcd434f9ec5dfcd8002b36c998a6a57e695f411c8431eb",
+    "index": 0,
+    "warmup": true,
+    "requests": 125056,
+    "cpuUsPerRequest": 17.17632100818833,
+    "instructions": 13867398775,
+    "cycles": 7938006060,
+    "instructionsPerRequest": 110889.51169875896,
+    "cyclesPerRequest": 63475.61140609007,
+    "cpuSeconds": 2.148002,
+    "peakRssMiB": 123.984375,
+    "averageRssMiB": 42.526041666666664,
+    "seconds": 1.5252034161239862,
+    "wallSeconds": 1.5287389755249023,
+    "startupMs": 51.1,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 1.095557,
+      "requests": 125056,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 125056,
+          "errors": 0,
+          "avgMs": 0.42788830603889455,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 2.0,
+          "maxMs": 5.0,
+          "perSecond": 114148.32820200137,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 125056,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.42788830603889455,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 5.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 125056.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 125056,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.42788830603889455,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 2.0,
+            "maxMs": 5.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 125056.0
+          }
+        }
+      ],
+      "startupMs": 51.1,
+      "csv": null,
+      "written": {
+        "requestRows": 125056,
+        "batches": 10
+      }
+    },
+    "requestsPerSecond": 114148.32820200137,
+    "requestP99Ms": 2.0
+  },
+  {
+    "case": "saturation",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "e1cbb5ffa4f9e242a3fcd434f9ec5dfcd8002b36c998a6a57e695f411c8431eb",
+    "index": 0,
+    "warmup": true,
+    "requests": 125056,
+    "cpuUsPerRequest": 17.055447159672468,
+    "instructions": 13776640996,
+    "cycles": 7884571656,
+    "instructionsPerRequest": 110163.77459698055,
+    "cyclesPerRequest": 63048.327597236435,
+    "cpuSeconds": 2.132886,
+    "peakRssMiB": 129.609375,
+    "averageRssMiB": 44.177083333333336,
+    "seconds": 1.5275515420362353,
+    "wallSeconds": 1.5314750671386719,
+    "startupMs": 50.993291000000006,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 1.031794417,
+      "requests": 125056,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 125056,
+          "errors": 0,
+          "avgMs": 0.47905738229273287,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 3.0,
+          "perSecond": 121202.43910953436,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 125056,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.47905738229273287,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 3.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 125056.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 125056,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.47905738229273287,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 3.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 125056.0
+          }
+        }
+      ],
+      "startupMs": 50.993291000000006,
+      "csv": null,
+      "written": {
+        "requestRows": 125056,
+        "batches": 11
+      }
+    },
+    "requestsPerSecond": 121202.43910953436,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 1,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.758043485216946,
+    "instructions": 53665904397,
+    "cycles": 29621303600,
+    "instructionsPerRequest": 107324.93999784013,
+    "cyclesPerRequest": 59238.81591578139,
+    "cpuSeconds": 7.879526,
+    "peakRssMiB": 211.3125,
+    "averageRssMiB": 108.80859375,
+    "seconds": 4.0623884168453515,
+    "wallSeconds": 4.063763856887817,
+    "startupMs": 54.129375,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.847633791,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.3063603929348522,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 4.0,
+          "perSecond": 129958.31390441181,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.3063603929348522,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.3063603929348522,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 54.129375,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 29
+      }
+    },
+    "requestsPerSecond": 129958.31390441181,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 1,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.708674644822729,
+    "instructions": 53674389034,
+    "cycles": 29417442621,
+    "instructionsPerRequest": 107341.9081858761,
+    "cyclesPerRequest": 58831.12005031678,
+    "cpuSeconds": 7.854839999999999,
+    "peakRssMiB": 199.0625,
+    "averageRssMiB": 110.169921875,
+    "seconds": 4.07496733404696,
+    "wallSeconds": 4.076346158981323,
+    "startupMs": 43.630874999999996,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.8578173749999998,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.32710506527582234,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 4.0,
+          "perSecond": 129615.25945742831,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.32710506527582234,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.32710506527582234,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 43.630874999999996,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 29
+      }
+    },
+    "requestsPerSecond": 129615.25945742831,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 2,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.270596681812364,
+    "instructions": 53784581552,
+    "cycles": 29062137531,
+    "instructionsPerRequest": 107562.27911813644,
+    "cyclesPerRequest": 58120.555346457826,
+    "cpuSeconds": 7.635787,
+    "peakRssMiB": 215.90625,
+    "averageRssMiB": 106.21484375,
+    "seconds": 4.07014129194431,
+    "wallSeconds": 4.071594953536987,
+    "startupMs": 49.204,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.775314583,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.2429864488672725,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 16.0,
+          "perSecond": 132447.77064449465,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.2429864488672725,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 16.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.2429864488672725,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 16.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 49.204,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 29
+      }
+    },
+    "requestsPerSecond": 132447.77064449465,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 2,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.94693339626264,
+    "instructions": 53688389461,
+    "cycles": 29866603715,
+    "instructionsPerRequest": 107369.90724793613,
+    "cyclesPerRequest": 59729.38474937604,
+    "cpuSeconds": 7.973977,
+    "peakRssMiB": 216.734375,
+    "averageRssMiB": 95.11458333333333,
+    "seconds": 4.5843644589185715,
+    "wallSeconds": 4.588019847869873,
+    "startupMs": 48.675667,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.904112875,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.305126471905798,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 8.0,
+          "perSecond": 128078.26413061892,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.305126471905798,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 8.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.305126471905798,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 8.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 48.675667,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 29
+      }
+    },
+    "requestsPerSecond": 128078.26413061892,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 3,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.824527230257264,
+    "instructions": 53745165434,
+    "cycles": 29607711726,
+    "instructionsPerRequest": 107483.45192707666,
+    "cyclesPerRequest": 59211.633907429925,
+    "cpuSeconds": 7.91277,
+    "peakRssMiB": 208.078125,
+    "averageRssMiB": 109.34765625,
+    "seconds": 4.063247415935621,
+    "wallSeconds": 4.064886808395386,
+    "startupMs": 46.603917,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.86628925,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.30685436132087546,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 4.0,
+          "perSecond": 129331.24442254289,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.30685436132087546,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.30685436132087546,
+            "p50Ms": 0.0,
+            "p75Ms": 1.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 46.603917,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 29
+      }
+    },
+    "requestsPerSecond": 129331.24442254289,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "saturation",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "b931337b030fef9b259acfe5f8e8d25cf5d4a5a9d92845e6c96c06acd1dbecfd",
+    "index": 3,
+    "warmup": false,
+    "requests": 500032,
+    "cpuUsPerRequest": 15.416793325227186,
+    "instructions": 53755661247,
+    "cycles": 29018170755,
+    "instructionsPerRequest": 107504.44220969858,
+    "cyclesPerRequest": 58032.627421845005,
+    "cpuSeconds": 7.70889,
+    "peakRssMiB": 227.34375,
+    "averageRssMiB": 113.369140625,
+    "seconds": 4.056908583967015,
+    "wallSeconds": 4.058342933654785,
+    "startupMs": 45.625,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 3.770774875,
+      "requests": 500032,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 500032,
+          "errors": 0,
+          "avgMs": 0.2477681428388583,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 1.0,
+          "p99Ms": 1.0,
+          "maxMs": 4.0,
+          "perSecond": 132607.2270490558,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.2477681428388583,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 500032,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.2477681428388583,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 1.0,
+            "p95Ms": 1.0,
+            "p99Ms": 1.0,
+            "maxMs": 4.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 500032.0
+          }
+        }
+      ],
+      "startupMs": 45.625,
+      "csv": null,
+      "written": {
+        "requestRows": 500032,
+        "batches": 27
+      }
+    },
+    "requestsPerSecond": 132607.2270490558,
+    "requestP99Ms": 1.0
+  },
+  {
+    "case": "startup",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "ff2c8748b0a9c16ddccc743e7f6cb1bcfa703b67fcda9759ee3816918d43602e",
+    "index": 0,
+    "warmup": false,
+    "requests": 1,
+    "cpuUsPerRequest": 33011.0,
+    "instructions": 246223112,
+    "cycles": 115862783,
+    "instructionsPerRequest": 246223112.0,
+    "cyclesPerRequest": 115862783.0,
+    "cpuSeconds": 0.033011,
+    "peakRssMiB": 37.328125,
+    "averageRssMiB": 28.68359375,
+    "seconds": 0.13374070799909532,
+    "wallSeconds": 0.13514304161071777,
+    "startupMs": 45.836375,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 0.002115625,
+      "requests": 1,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 1,
+          "errors": 0,
+          "avgMs": 0.0,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 0.0,
+          "p99Ms": 0.0,
+          "maxMs": 0.0,
+          "perSecond": 472.67355982274745,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        }
+      ],
+      "startupMs": 45.836375,
+      "csv": null,
+      "written": {
+        "requestRows": 1,
+        "batches": 4
+      }
+    },
+    "requestsPerSecond": 472.67355982274745,
+    "requestP99Ms": 0.0
+  },
+  {
+    "case": "startup",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "ff2c8748b0a9c16ddccc743e7f6cb1bcfa703b67fcda9759ee3816918d43602e",
+    "index": 0,
+    "warmup": false,
+    "requests": 1,
+    "cpuUsPerRequest": 28526.0,
+    "instructions": 244032441,
+    "cycles": 104734624,
+    "instructionsPerRequest": 244032441.0,
+    "cyclesPerRequest": 104734624.0,
+    "cpuSeconds": 0.028526,
+    "peakRssMiB": 37.296875,
+    "averageRssMiB": 28.068359375,
+    "seconds": 0.1275627501308918,
+    "wallSeconds": 0.1287832260131836,
+    "startupMs": 42.543125,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 0.001980791,
+      "requests": 1,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 1,
+          "errors": 0,
+          "avgMs": 0.0,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 0.0,
+          "p99Ms": 0.0,
+          "maxMs": 0.0,
+          "perSecond": 504.84882049645825,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        }
+      ],
+      "startupMs": 42.543125,
+      "csv": null,
+      "written": {
+        "requestRows": 1,
+        "batches": 4
+      }
+    },
+    "requestsPerSecond": 504.84882049645825,
+    "requestP99Ms": 0.0
+  },
+  {
+    "case": "startup",
+    "kind": "baseline",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "d5c7bdd658227e454afbdd11a1d8e9124d855578",
+    "planSha256": "ff2c8748b0a9c16ddccc743e7f6cb1bcfa703b67fcda9759ee3816918d43602e",
+    "index": 1,
+    "warmup": false,
+    "requests": 1,
+    "cpuUsPerRequest": 28365.0,
+    "instructions": 240770684,
+    "cycles": 103362268,
+    "instructionsPerRequest": 240770684.0,
+    "cyclesPerRequest": 103362268.0,
+    "cpuSeconds": 0.028365,
+    "peakRssMiB": 37.625,
+    "averageRssMiB": 28.462890625,
+    "seconds": 0.12711158394813538,
+    "wallSeconds": 0.12843894958496094,
+    "startupMs": 42.3545,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 0.002303334,
+      "requests": 1,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 1,
+          "errors": 0,
+          "avgMs": 0.0,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 0.0,
+          "p99Ms": 0.0,
+          "maxMs": 0.0,
+          "perSecond": 434.1532752088928,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        }
+      ],
+      "startupMs": 42.3545,
+      "csv": null,
+      "written": {
+        "requestRows": 1,
+        "batches": 4
+      }
+    },
+    "requestsPerSecond": 434.1532752088928,
+    "requestP99Ms": 0.0
+  },
+  {
+    "case": "startup",
+    "kind": "current",
+    "binarySha256": "96a9e7e8dbc9bde758d4fb1a035a26717ba0eccf90e5ac80a0a76f9e6b3ed0ab",
+    "revision": "004ea02f7991a8501321b001d97622b894d5fc87",
+    "planSha256": "ff2c8748b0a9c16ddccc743e7f6cb1bcfa703b67fcda9759ee3816918d43602e",
+    "index": 1,
+    "warmup": false,
+    "requests": 1,
+    "cpuUsPerRequest": 27267.0,
+    "instructions": 238914703,
+    "cycles": 99654318,
+    "instructionsPerRequest": 238914703.0,
+    "cyclesPerRequest": 99654318.0,
+    "cpuSeconds": 0.027267,
+    "peakRssMiB": 36.21875,
+    "averageRssMiB": 28.064453125,
+    "seconds": 0.1225460828281939,
+    "wallSeconds": 0.12387299537658691,
+    "startupMs": 42.455542,
+    "summary": {
+      "type": "summary",
+      "metricsPrecision": "milliseconds",
+      "seconds": 0.001917,
+      "requests": 1,
+      "errors": 0,
+      "browserErrors": 0,
+      "scriptErrors": 0,
+      "interrupted": 0,
+      "droppedArrivals": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 1,
+          "errors": 0,
+          "avgMs": 0.0,
+          "minMs": 0.0,
+          "p50Ms": 0.0,
+          "p95Ms": 0.0,
+          "p99Ms": 0.0,
+          "maxMs": 0.0,
+          "perSecond": 521.6484089723526,
+          "reasons": {},
+          "parent": null
+        }
+      ],
+      "thresholds": [],
+      "thresholdBaseline": [
+        {
+          "scope": "request",
+          "name": "GET",
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        },
+        {
+          "scope": "request",
+          "name": null,
+          "count": 1,
+          "values": {
+            "minMs": 0.0,
+            "avgMs": 0.0,
+            "p50Ms": 0.0,
+            "p75Ms": 0.0,
+            "p90Ms": 0.0,
+            "p95Ms": 0.0,
+            "p99Ms": 0.0,
+            "maxMs": 0.0,
+            "failedCount": 0.0,
+            "errorPct": 0.0,
+            "peakRpm": 1.0
+          }
+        }
+      ],
+      "startupMs": 42.455542,
+      "csv": null,
+      "written": {
+        "requestRows": 1,
+        "batches": 4
+      }
+    },
+    "requestsPerSecond": 521.6484089723526,
+    "requestP99Ms": 0.0
+  }
+]

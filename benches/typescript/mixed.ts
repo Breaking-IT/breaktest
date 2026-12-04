@@ -29,5 +29,5 @@ export const purchase = flow({name:"Mixed HTTPS", onError:"stop"}, async vu => {
 export default defineProject({
     name:"Mixed gzip HTTPS TypeScript",
     profiles:{local:{http:{baseUrl:"https://127.0.0.1:18443",version:"2",maxConnectionsPerHost:10},headers:{"User-Agent":"benchmark-client","Accept":"application/octet-stream","Accept-Encoding":"gzip"},cookies:false}},
-    tests:{many:{duration:"HARDSTOP",profile:"local",flows:[{flow:purchase,stages:[{users:USERS,ramp:"RAMP"}],pacing:"26s"}]}},
+    tests:{many:{duration:"HARDSTOP",profile:"local",flows:[{flow:purchase,stages:[{users:USERS,ramp:"RAMP"}],pacing:"26s",newUserEachIteration:false}]}},
 });

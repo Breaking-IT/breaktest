@@ -1,0 +1,57 @@
+{
+  "cpuUsPerRequest": {
+    "baseline": [
+      14.019720737872774
+    ],
+    "current": [
+      13.774976401510303
+    ],
+    "diffPercent": [
+      -1.7457147751974822
+    ]
+  },
+  "instructionsPerRequest": {
+    "baseline": [
+      94451.57621312236
+    ],
+    "current": [
+      90898.74211650454
+    ],
+    "diffPercent": [
+      -3.761540292986898
+    ]
+  },
+  "cyclesPerRequest": {
+    "baseline": [
+      52650.959286605656
+    ],
+    "current": [
+      51765.201843082046
+    ],
+    "diffPercent": [
+      -1.6823196681032604
+    ]
+  },
+  "averageRssMiB": {
+    "baseline": [
+      115.794921875
+    ],
+    "current": [
+      103.921875
+    ],
+    "diffPercent": [
+      -10.253512574426093
+    ]
+  },
+  "peakRssMiB": {
+    "baseline": [
+      218.65625
+    ],
+    "current": [
+      218.796875
+    ],
+    "diffPercent": [
+      0.0643132771187549
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+["/private/tmp/claude-501/-Users-jvangaalen-git-breakingit-breaktest-rs/2535948f-483f-48a1-9166-131991cc73cc/scratchpad/c2/bt-final", "--format", "json", "run", "/Users/jvangaalen/git/breakingit/breaktest-rs/.claude/worktrees/bt-benchmarks/benches/typescript/results/2026-12-04-c2-final-cheap/native-0-current/breaktest.config.ts", "--test", "many", "--workers", "2", "--quiet"]

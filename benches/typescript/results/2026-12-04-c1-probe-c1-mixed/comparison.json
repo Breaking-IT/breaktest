@@ -1,0 +1,45 @@
+{
+  "requestP99Ms": {
+    "current": {
+      "T1-asset01": 2.0,
+      "T1-asset02": 2.0,
+      "T1-asset03": 2.0,
+      "T1-asset04": 2.0,
+      "T1-asset05": 2.0,
+      "T1-asset06": 2.0,
+      "T1-asset07": 2.0,
+      "T1-asset08": 2.0,
+      "T1-asset09": 2.0,
+      "T1-asset10": 2.0,
+      "T1-large": 2.0,
+      "T1-small1k": 1.0,
+      "T1-small4k": 2.0,
+      "T2-asset01": 2.0,
+      "T2-asset02": 2.0,
+      "T2-asset03": 2.0,
+      "T2-asset04": 2.0,
+      "T2-asset05": 2.0,
+      "T2-asset06": 2.0,
+      "T2-asset07": 2.0,
+      "T2-asset08": 2.0,
+      "T2-asset09": 2.0,
+      "T2-asset10": 2.0,
+      "T2-large": 2.0,
+      "T2-small1k": 2.0,
+      "T2-small4k": 2.0
+    }
+  },
+  "medians": {
+    "current": {
+      "cpuUsPerRequest": 91.15789288075821,
+      "instructionsPerRequest": 403247.39896627725,
+      "cyclesPerRequest": 239087.82611196826,
+      "averageRssMiB": 378.1398674242424,
+      "peakRssMiB": 451.625,
+      "requests": 453700
+    }
+  },
+  "relativePercent": null,
+  "comparisonMode": "single-binary",
+  "relativePercentDefinition": null
+}

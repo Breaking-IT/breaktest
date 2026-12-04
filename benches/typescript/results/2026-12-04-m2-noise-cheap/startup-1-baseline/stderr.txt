@@ -1,0 +1,1 @@
+BreakTest DB run: /Users/jvangaalen/git/breakingit/breaktest-rs/.claude/worktrees/bt-benchmarks/benches/typescript/results/2026-12-04-m2-noise-cheap/startup-1-baseline/results/bt-5ce70a9d99dee1c7bd3b048c707e460e55964250eaa13009

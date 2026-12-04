@@ -4,7 +4,7 @@ Without --baseline it measures --binary alone: one warmup run, then --pairs meas
 With --baseline and --baseline-revision it compares two binaries on the same TypeScript
 project: one warmup pair, then >=5 alternating measured pairs. Run only after builds finish.
 """
-import argparse, gzip, hashlib, json, os, pathlib, platform, random, resource, ssl
+import argparse, ctypes, gzip, hashlib, json, os, pathlib, platform, random, resource, ssl
 import statistics, subprocess, time, urllib.request, tarfile
 HERE=pathlib.Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -19,6 +19,37 @@ def capture_source(out):
             for file in candidates:
                 if file.is_file() and not any(part in {'node_modules','target','.git','results','__pycache__'} for part in file.parts):
                     archive.add(file,arcname=str(file.relative_to(ROOT)),recursive=False)
+class _RusageV4(ctypes.Structure):
+    _fields_=[('ri_uuid',ctypes.c_uint8*16)]+[(n,ctypes.c_uint64) for n in (
+        'ri_user_time ri_system_time ri_pkg_idle_wkups ri_interrupt_wkups ri_pageins ri_wired_size ri_resident_size '
+        'ri_phys_footprint ri_proc_start_abstime ri_proc_exit_abstime ri_child_user_time ri_child_system_time '
+        'ri_child_pkg_idle_wkups ri_child_interrupt_wkups ri_child_pageins ri_child_elapsed_abstime ri_diskio_bytesread '
+        'ri_diskio_byteswritten ri_cpu_time_qos_default ri_cpu_time_qos_maintenance ri_cpu_time_qos_background '
+        'ri_cpu_time_qos_utility ri_cpu_time_qos_legacy ri_cpu_time_qos_user_initiated ri_cpu_time_qos_user_interactive '
+        'ri_billed_system_time ri_serviced_system_time ri_logical_writes ri_lifetime_max_phys_footprint ri_instructions '
+        'ri_cycles ri_billed_energy ri_serviced_energy ri_interval_max_phys_footprint ri_runnable_time').split()]
+try:
+    _libproc=ctypes.CDLL('/usr/lib/libproc.dylib');_libproc.proc_pid_rusage.argtypes=[ctypes.c_int,ctypes.c_int,ctypes.c_void_p]
+except OSError:_libproc=None
+
+class Counters:
+    """Instructions retired and cycles of one child process (macOS proc_pid_rusage, RUSAGE_INFO_V4).
+    The reading is gone once the child is reaped, so wait4() here peeks with waitid(WNOWAIT) first and
+    reads the exited-but-unreaped child before reaping it. This replaces the plain
+    os.wait4(pid,WNOHANG) of the sampling loop; it adds no subprocess and no timing of its own."""
+    def __init__(self):self.instructions=self.cycles=None
+    def sample(self,pid):
+        if _libproc is None:return
+        r=_RusageV4()
+        if _libproc.proc_pid_rusage(pid,4,ctypes.byref(r))==0:self.instructions,self.cycles=r.ri_instructions,r.ri_cycles
+    def wait4(self,pid):
+        """Like os.wait4(pid,os.WNOHANG): (0,0,None) while the child lives, else (pid,status,rusage)."""
+        exited=os.waitid(os.P_PID,pid,os.WEXITED|os.WNOHANG|os.WNOWAIT) is not None
+        self.sample(pid)
+        return os.wait4(pid,0) if exited else (0,0,None)
+    def record(self,requests):
+        i,c=self.instructions,self.cycles
+        return {'instructions':i,'cycles':c,'instructionsPerRequest':i/requests if i is not None else None,'cyclesPerRequest':c/requests if c is not None else None}
 def cpu(text):
     days,_,text=text.rpartition('-');value=0.
     for part in text.split(':'):value=value*60+float(part)
@@ -101,7 +132,7 @@ def main():
               'rustc':subprocess.check_output(['rustc','-Vv'],text=True),'binarySha256':variants[labels[-1]]['sha256'],'serverSha256':sha(server_binary),
               'sourceHashes':{str(p.relative_to(ROOT)):sha(p) for p in source_paths},'lockSha256':sha(ROOT/'Cargo.lock'),
               'harnessSha256':sha(pathlib.Path(__file__)),'httpVersion':'2','requestsPerIteration':26,'pacingSeconds':26,
-              'measurement':'wait4 user+system CPU, maxrss; ps every 0.5s; server audit and protocol counters',
+              'measurement':'wait4 user+system CPU, maxrss; instructions and cycles from proc_pid_rusage (last reading, taken from the unreaped child); ps every 0.5s; server audit and protocol counters',
               'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
     metadata.update(comparison_metadata)
     metadata['templateSha256']=hashlib.sha256(ts.encode()).hexdigest()
@@ -132,10 +163,10 @@ def main():
             cmd=[str(variants[kind]['path']),'--format','json','run',str(plan),'--test','many','--workers',str(args.workers),'--insecure','--quiet']
             (run_dir/'command.json').write_text(json.dumps(cmd))
             with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
-                proc=subprocess.Popen(cmd,stdout=stdout,stderr=stderr)
+                proc=subprocess.Popen(cmd,stdout=stdout,stderr=stderr);counters=Counters()
                 samples=[];started=time.monotonic();wall_start=time.time()
                 while True:
-                    pid,status,usage=os.wait4(proc.pid,os.WNOHANG)
+                    pid,status,usage=counters.wait4(proc.pid)
                     if pid:
                         proc.returncode=os.waitstatus_to_exitcode(status);break
                     try:
@@ -150,7 +181,7 @@ def main():
                 elapsed=time.monotonic()-started
             if clock_discontinuity(wall_start,started):raise RuntimeError('host sleep/clock discontinuity invalidated the run')
             (run_dir/'resources.json').write_text(json.dumps(samples))
-            (run_dir/'usage.json').write_text(json.dumps({'userSeconds':usage.ru_utime,'systemSeconds':usage.ru_stime,'maxRssRaw':usage.ru_maxrss,'maxRssUnit':'bytes' if platform.system()=='Darwin' else 'KiB','elapsedSeconds':elapsed,'wallSeconds':time.time()-wall_start,'exitCode':proc.returncode},indent=2))
+            (run_dir/'usage.json').write_text(json.dumps({'userSeconds':usage.ru_utime,'systemSeconds':usage.ru_stime,'maxRssRaw':usage.ru_maxrss,'maxRssUnit':'bytes' if platform.system()=='Darwin' else 'KiB','elapsedSeconds':elapsed,'wallSeconds':time.time()-wall_start,'exitCode':proc.returncode}|{'instructions':counters.instructions,'cycles':counters.cycles},indent=2))
             if proc.returncode:raise RuntimeError(f'{tag} failed ({proc.returncode}): '+(run_dir/'stderr.txt').read_text()[-6000:])
             events=[json.loads(line) for line in (run_dir/'stdout.jsonl').read_text().splitlines() if line.startswith('{')]
             summary=next((v for v in reversed(events) if v.get('type')=='summary'),None)
@@ -162,12 +193,12 @@ def main():
             if audit['auditedUsers']!=args.users:raise RuntimeError('not every configured user reached audited requests')
             steady=[s['rssMiB'] for s in samples if ramp+5<=s['seconds']<=seconds]
             record={'kind':kind,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(plan),'normalizedPlanSha256':normalized_sha,'index':index,'warmup':warmup,'requests':count,'errors':summary['errors'],'seconds':elapsed,'wallSeconds':time.time()-wall_start,
-                    'cpuSeconds':usage.ru_utime+usage.ru_stime,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/count,
+                    'cpuSeconds':usage.ru_utime+usage.ru_stime,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/count,**counters.record(count),
                     'averageRssMiB':statistics.mean(steady or [s['rssMiB'] for s in samples]),
                     'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),
                     'summary':summary,'audit':audit}
             records.append(record);(out/'runs.json').write_text(json.dumps(records,indent=2))
-            print(json.dumps({k:record[k] for k in ['kind','index','warmup','requests','cpuUsPerRequest','averageRssMiB','peakRssMiB']}),flush=True)
+            print(json.dumps({k:record[k] for k in ['kind','index','warmup','requests','cpuUsPerRequest','instructionsPerRequest','cyclesPerRequest','averageRssMiB','peakRssMiB']}),flush=True)
         finally:
             server.terminate()
             try:server.wait(timeout=5)
@@ -178,7 +209,7 @@ def main():
         for kind in (labels if index%2 else labels[::-1]):
             run(kind,index);time.sleep(args.cooldown)
     measured=[r for r in records if not r['warmup']]
-    fields=['cpuUsPerRequest','averageRssMiB','peakRssMiB','requests']
+    fields=['cpuUsPerRequest','instructionsPerRequest','cyclesPerRequest','averageRssMiB','peakRssMiB','requests']
     medians={kind:{field:statistics.median(r[field] for r in measured if r['kind']==kind) for field in fields} for kind in labels}
     tails={kind:{name:statistics.median(row['p99Ms'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request' and row['name']==name) for name in sorted({row['name'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request'})} for kind in labels}
     result={'requestP99Ms':tails,'medians':medians,'relativePercent':{f:100*(medians[labels[1]][f]/medians[labels[0]][f]-1) for f in fields} if len(labels)==2 else None,'comparisonMode':comparison_metadata['comparisonMode'],'relativePercentDefinition':comparison_metadata['relativePercentDefinition']}

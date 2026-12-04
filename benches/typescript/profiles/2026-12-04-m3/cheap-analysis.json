@@ -1,0 +1,1512 @@
+{
+ "workload": "cheap",
+ "runningSamples": 4989,
+ "sampleWeightMs": 4989.0,
+ "windowSeconds": 20.438000375,
+ "cores": {
+  "(P Core)": 2513,
+  "(E Core)": 2476
+ },
+ "threadKinds": [
+  {
+   "kind": "load worker threads",
+   "threads": 2,
+   "samples": 4860,
+   "percent": 97.41431148526759
+  },
+  {
+   "kind": "results writer thread (bt-db-writer)",
+   "threads": 1,
+   "samples": 88,
+   "percent": 1.7638805371818
+  },
+  {
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "threads": 8,
+   "samples": 25,
+   "percent": 0.5011024253357387
+  },
+  {
+   "kind": "reporter thread",
+   "threads": 1,
+   "samples": 7,
+   "percent": 0.14030867909400682
+  },
+  {
+   "kind": "V8 platform/helper threads",
+   "threads": 3,
+   "samples": 6,
+   "percent": 0.12026458208057728
+  },
+  {
+   "kind": "script watchdog",
+   "threads": 1,
+   "samples": 3,
+   "percent": 0.06013229104028864
+  }
+ ],
+ "threads": [
+  {
+   "tid": "267650619",
+   "name": "bt",
+   "kind": "load worker threads",
+   "samples": 2454,
+   "percent": 49.18821407095611
+  },
+  {
+   "tid": "267650618",
+   "name": "bt",
+   "kind": "load worker threads",
+   "samples": 2406,
+   "percent": 48.22609741431149
+  },
+  {
+   "tid": "267650616",
+   "name": "bt-db-writer",
+   "kind": "results writer thread (bt-db-writer)",
+   "samples": 88,
+   "percent": 1.7638805371818
+  },
+  {
+   "tid": "267650617",
+   "name": "bt",
+   "kind": "reporter thread",
+   "samples": 7,
+   "percent": 0.14030867909400682
+  },
+  {
+   "tid": "267650587",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 6,
+   "percent": 0.12026458208057728
+  },
+  {
+   "tid": "267650583",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 5,
+   "percent": 0.10022048506714773
+  },
+  {
+   "tid": "267650577",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 3,
+   "percent": 0.06013229104028864
+  },
+  {
+   "tid": "267650542",
+   "name": "V8 DefaultWorke",
+   "kind": "V8 platform/helper threads",
+   "samples": 3,
+   "percent": 0.06013229104028864
+  },
+  {
+   "tid": "267650615",
+   "name": "bt-script-watchdog",
+   "kind": "script watchdog",
+   "samples": 3,
+   "percent": 0.06013229104028864
+  },
+  {
+   "tid": "267650579",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 3,
+   "percent": 0.06013229104028864
+  },
+  {
+   "tid": "267650585",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 3,
+   "percent": 0.06013229104028864
+  },
+  {
+   "tid": "267650580",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 2,
+   "percent": 0.04008819402685909
+  },
+  {
+   "tid": "267650544",
+   "name": "V8 DefaultWorke",
+   "kind": "V8 platform/helper threads",
+   "samples": 2,
+   "percent": 0.04008819402685909
+  },
+  {
+   "tid": "267650573",
+   "name": "bt-db-checkpoints",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 2,
+   "percent": 0.04008819402685909
+  },
+  {
+   "tid": "267650548",
+   "name": "V8 DefaultWorke",
+   "kind": "V8 platform/helper threads",
+   "samples": 1,
+   "percent": 0.020044097013429546
+  },
+  {
+   "tid": "267650586",
+   "name": "bt",
+   "kind": "local DB engine threads (bt-db-checkpoints + pool)",
+   "samples": 1,
+   "percent": 0.020044097013429546
+  }
+ ],
+ "v8HelperSplit": {
+  "GC (scavenge/mark/sweep) frames": 5,
+  "other": 1
+ },
+ "categories": [
+  {
+   "key": "syscalls",
+   "category": "socket and event-loop syscalls",
+   "samples": 2003,
+   "percent": 40.14832631789938,
+   "detail": [
+    {
+     "name": "recvfrom",
+     "samples": 979,
+     "percent": 19.623170976147524
+    },
+    {
+     "name": "sendto",
+     "samples": 939,
+     "percent": 18.821407095610343
+    },
+    {
+     "name": "kevent",
+     "samples": 84,
+     "percent": 1.683704149128082
+    },
+    {
+     "name": "open",
+     "samples": 1,
+     "percent": 0.020044097013429546
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 2002,
+    "local DB engine threads (bt-db-checkpoints + pool)": 1
+   }
+  },
+  {
+   "key": "tls",
+   "category": "TLS and crypto",
+   "samples": 0,
+   "percent": 0.0,
+   "by_thread_kind": {}
+  },
+  {
+   "key": "gzip",
+   "category": "gzip and other content decoding",
+   "samples": 0,
+   "percent": 0.0,
+   "by_thread_kind": {}
+  },
+  {
+   "key": "h2",
+   "category": "HTTP/2 framing and HPACK (h2 crate, bt_engine::http::h2_client)",
+   "samples": 0,
+   "percent": 0.0,
+   "by_thread_kind": {}
+  },
+  {
+   "key": "lean",
+   "category": "HTTP/1.1 lean connection and transport read-ahead (bt_engine::lean, http::read_ahead)",
+   "samples": 147,
+   "percent": 2.9464822609741432,
+   "detail": [
+    {
+     "name": "core::ptr::drop_glue",
+     "samples": 66,
+     "percent": 1.32291040288635
+    },
+    {
+     "name": "bt_engine::lean::LeanConn::exchange::{closure}",
+     "samples": 32,
+     "percent": 0.6414111044297455
+    },
+    {
+     "name": "bt_engine::lean::Parser::head",
+     "samples": 25,
+     "percent": 0.5011024253357387
+    },
+    {
+     "name": "bt_engine::lean::LeanConn::is_alive",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "bt_engine::lean::Parser::feed",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "bt_engine::lean::LeanConn::write::{closure}",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    },
+    {
+     "name": "bt_engine::lean::Buffers::put",
+     "samples": 2,
+     "percent": 0.04008819402685909
+    },
+    {
+     "name": "lean::LeanConn::exchange::{closure}::{closure}",
+     "samples": 1,
+     "percent": 0.020044097013429546
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 145,
+    "local DB engine threads (bt-db-checkpoints + pool)": 1,
+    "reporter thread": 1
+   }
+  },
+  {
+   "key": "js",
+   "category": "JavaScript execution in V8 (JIT code, interpreter, builtins)",
+   "samples": 92,
+   "percent": 1.8440569252355181,
+   "detail": [
+    {
+     "name": "JIT code",
+     "samples": 41,
+     "percent": 0.8218079775506114
+    },
+    {
+     "name": "builtins/interpreter: Builtins_AsyncFunctionAwait",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "builtins/interpreter: Builtins_FulfillPromise",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "builtins/interpreter: Builtins_JSEntry",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    },
+    {
+     "name": "builtins/interpreter: Builtins_CallApiCallbackOptimizedNoProfiling",
+     "samples": 5,
+     "percent": 0.10022048506714773
+    },
+    {
+     "name": "builtins/interpreter: Builtins_RecordWriteSaveFP",
+     "samples": 5,
+     "percent": 0.10022048506714773
+    },
+    {
+     "name": "builtins/interpreter: Builtins_AsyncFunctionAwaitResolveClosure",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "builtins/interpreter: Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "builtins/interpreter: Builtins_JSEntryTrampoline",
+     "samples": 2,
+     "percent": 0.04008819402685909
+    },
+    {
+     "name": "builtins/interpreter: Builtins_Call_ReceiverIsNullOrUndefined",
+     "samples": 2,
+     "percent": 0.04008819402685909
+    },
+    {
+     "name": "builtins/interpreter: Builtins_StringEqual",
+     "samples": 2,
+     "percent": 0.04008819402685909
+    },
+    {
+     "name": "builtins/interpreter: Builtins_CallFunction_ReceiverIsAny",
+     "samples": 1,
+     "percent": 0.020044097013429546
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 92
+   }
+  },
+  {
+   "key": "v8gc",
+   "category": "V8 garbage collection",
+   "samples": 14,
+   "percent": 0.28061735818801364,
+   "detail": [
+    {
+     "name": "load worker threads",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "V8 platform/helper threads",
+     "samples": 4,
+     "percent": 0.08017638805371818
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 10,
+    "V8 platform/helper threads": 4
+   }
+  },
+  {
+   "key": "v8other",
+   "category": "V8 other (compile, IC, runtime, handles, microtasks)",
+   "samples": 285,
+   "percent": 5.71256764882742,
+   "detail": [
+    {
+     "name": "v8::internal::(anonymous namespace)::Invoke",
+     "samples": 17,
+     "percent": 0.3407496492283023
+    },
+    {
+     "name": "v8::base::Time::Now",
+     "samples": 17,
+     "percent": 0.3407496492283023
+    },
+    {
+     "name": "v8::internal::GlobalHandles::Create",
+     "samples": 16,
+     "percent": 0.32070555221487274
+    },
+    {
+     "name": "v8::Function::Call",
+     "samples": 12,
+     "percent": 0.24052916416115455
+    },
+    {
+     "name": "Builtins_RunMicrotasks",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "v8::internal::Factory::AllocateRaw",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "v8::HandleScope::DeleteExtensions",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "v8::String::ValueView::ValueView",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "v8::data::String::to_rust_string_lossy",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "v8::internal::MicrotaskQueue::RunMicrotasks",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "v8__HandleScope__DESTRUCT",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "v8::internal::JSReceiver::GetContextForMicrotask",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 284,
+    "V8 platform/helper threads": 1
+   }
+  },
+  {
+   "key": "bridge",
+   "category": "Rust side of the script bridge",
+   "samples": 250,
+   "percent": 5.0110242533573865,
+   "detail": [
+    {
+     "name": "bt_engine::exec::User::js_flow_inner::{closure}",
+     "samples": 67,
+     "percent": 1.3429544998997796
+    },
+    {
+     "name": "exec::User::js_flow_inner::{closure}::{closure}",
+     "samples": 20,
+     "percent": 0.4008819402685909
+    },
+    {
+     "name": "unsafe extern \"C\" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn",
+     "samples": 18,
+     "percent": 0.3607937462417318
+    },
+    {
+     "name": "bt_engine::exec::User::seed_vars",
+     "samples": 16,
+     "percent": 0.32070555221487274
+    },
+    {
+     "name": "bt_engine::script::Engine::flow_resume",
+     "samples": 15,
+     "percent": 0.30066145520144316
+    },
+    {
+     "name": "User::js_flow_inner::{closure}::{closure}::{closure}",
+     "samples": 15,
+     "percent": 0.30066145520144316
+    },
+    {
+     "name": "bt_engine::script::flow::engine::global_function",
+     "samples": 12,
+     "percent": 0.24052916416115455
+    },
+    {
+     "name": "bt_engine::script::Engine::flow_start",
+     "samples": 12,
+     "percent": 0.24052916416115455
+    },
+    {
+     "name": "js_flow_inner::{closure}::{closure}::{closure}::{closure}",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "bt_engine::script::Engine::flow_state",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "bt_engine::script::runtime::Watch::end",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "bt_engine::script::flow::ops",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "bt_engine::script::runtime::Watch::start",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "bt_engine::script::Engine::flow_close",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    },
+    {
+     "name": "bt_engine::script::flow::engine::store_vars",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    },
+    {
+     "name": "bt_engine::exec::User::site_shape",
+     "samples": 5,
+     "percent": 0.10022048506714773
+    },
+    {
+     "name": "bt_engine::exec::jsflow::pending_operation",
+     "samples": 4,
+     "percent": 0.08017638805371818
+    },
+    {
+     "name": "bt_engine::script::flow::FlowOps::default",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "std::sys::backtrace::__rust_begin_short_backtrace",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "bt_engine::script::flow::promise",
+     "samples": 2,
+     "percent": 0.04008819402685909
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 247,
+    "script watchdog": 3
+   }
+  },
+  {
+   "key": "http",
+   "category": "request preparation and HTTP client outside the transport",
+   "samples": 601,
+   "percent": 12.046502305071156,
+   "detail": [
+    {
+     "name": "bt_engine::http::Client::send::{closure}",
+     "samples": 123,
+     "percent": 2.4654239326518343
+    },
+    {
+     "name": "http::Client::once::{closure}::{closure}",
+     "samples": 61,
+     "percent": 1.2226899178192023
+    },
+    {
+     "name": "bt_engine::exec::User::request_with_hook::{closure}",
+     "samples": 52,
+     "percent": 1.0422930446983365
+    },
+    {
+     "name": "url::parser::Parser::after_double_slash",
+     "samples": 42,
+     "percent": 0.841852074564041
+    },
+    {
+     "name": "bt_engine::exec::User::send_http::{closure}",
+     "samples": 33,
+     "percent": 0.661455201443175
+    },
+    {
+     "name": "idna::uts46::Uts46::process_innermost",
+     "samples": 25,
+     "percent": 0.5011024253357387
+    },
+    {
+     "name": "url::host::Host::parse_cow",
+     "samples": 23,
+     "percent": 0.46101423130887953
+    },
+    {
+     "name": "bt_engine::http::Client::headers",
+     "samples": 20,
+     "percent": 0.4008819402685909
+    },
+    {
+     "name": "idna::uts46::Uts46::to_ascii_from_cow",
+     "samples": 18,
+     "percent": 0.3607937462417318
+    },
+    {
+     "name": "httparse::parse_headers_iter_uninit",
+     "samples": 15,
+     "percent": 0.30066145520144316
+    },
+    {
+     "name": "bt_engine::exec::User::record_http",
+     "samples": 15,
+     "percent": 0.30066145520144316
+    },
+    {
+     "name": "url::parser::Parser::parse_host",
+     "samples": 14,
+     "percent": 0.28061735818801364
+    },
+    {
+     "name": "httparse::Response::parse_with_config_and_uninit_headers",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "http::header::map::HeaderMap::try_insert2",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "bt_engine::exec::User::prepare",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "http::header::map::hash_elem_using",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "http::header::map::HeaderMap::try_append2",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "http::header::name::HeaderName::from_bytes",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "url::parser::Parser::parse_path",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "bt_engine::http::Client::checkout",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "http::header::map::HeaderMap::try_with_capacity",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "url::host::parse_ipv4number",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "http::header::map::HeaderMap::try_reserve_one",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "bt_engine::http::Client::http11_head",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "http::header::name::StandardHeader::from_bytes",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 601
+   }
+  },
+  {
+   "key": "checks",
+   "category": "checks and extraction (regex, assert, extract, UTF-8, JSON)",
+   "samples": 9,
+   "percent": 0.1803968731208659,
+   "detail": [
+    {
+     "name": "core::str::converts::from_utf8",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    }
+   ],
+   "by_thread_kind": {
+    "results writer thread (bt-db-writer)": 6,
+    "load worker threads": 3
+   }
+  },
+  {
+   "key": "metrics",
+   "category": "metrics and results (metrics, sink, writer, local DB, hdrhistogram, zstd)",
+   "samples": 254,
+   "percent": 5.091200641411104,
+   "detail": [
+    {
+     "name": "core::hash::sip::Hasher::write",
+     "samples": 64,
+     "percent": 1.282822208859491
+    },
+    {
+     "name": "hashbrown::map::HashMap::rustc_entry",
+     "samples": 50,
+     "percent": 1.0022048506714774
+    },
+    {
+     "name": "bt_writer_db::pump",
+     "samples": 26,
+     "percent": 0.5211465223491683
+    },
+    {
+     "name": "std::hash::random::RandomState::hash_one",
+     "samples": 21,
+     "percent": 0.4209260372820205
+    },
+    {
+     "name": "engine::live::full::Decoded::decode",
+     "samples": 12,
+     "percent": 0.24052916416115455
+    },
+    {
+     "name": "bt_engine::metrics::Recorder::write",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "live::full::Decoded::decode::id",
+     "samples": 11,
+     "percent": 0.220485067147725
+    },
+    {
+     "name": "alloc::raw_vec::RawVecInner::finish_grow",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "sha2::sha256::compress256",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "indexmap::map::IndexMap::entry",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "ZSTD_decompressSequences",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    },
+    {
+     "name": "bt_local_db::engine::live::chart_aggregates::prepare",
+     "samples": 3,
+     "percent": 0.06013229104028864
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 165,
+    "results writer thread (bt-db-writer)": 68,
+    "local DB engine threads (bt-db-checkpoints + pool)": 19,
+    "reporter thread": 2
+   }
+  },
+  {
+   "key": "allocation",
+   "category": "allocation (malloc, free, realloc, calloc, VM)",
+   "samples": 335,
+   "percent": 6.714772499498897,
+   "detail": [
+    {
+     "name": "_xzm_xzone_malloc_tiny",
+     "samples": 96,
+     "percent": 1.9242333132892364
+    },
+    {
+     "name": "_xzm_free_main",
+     "samples": 80,
+     "percent": 1.6035277610743637
+    },
+    {
+     "name": "<deduplicated_symbol>",
+     "samples": 28,
+     "percent": 0.5612347163760273
+    },
+    {
+     "name": "_malloc_zone_malloc",
+     "samples": 25,
+     "percent": 0.5011024253357387
+    },
+    {
+     "name": "_free",
+     "samples": 16,
+     "percent": 0.32070555221487274
+    },
+    {
+     "name": "_xzm_xzone_malloc_small_freelist",
+     "samples": 9,
+     "percent": 0.1803968731208659
+    },
+    {
+     "name": "xzm_malloc_zone_malloc_type_realloc",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "_xzm_xzone_free_freelist",
+     "samples": 8,
+     "percent": 0.16035277610743637
+    },
+    {
+     "name": "_xzm_xzone_malloc_from_freelist_chunk",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "xzm_malloc_zone_size",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "_xzm_free_outlined",
+     "samples": 7,
+     "percent": 0.14030867909400682
+    },
+    {
+     "name": "_realloc",
+     "samples": 6,
+     "percent": 0.12026458208057728
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 327,
+    "results writer thread (bt-db-writer)": 4,
+    "local DB engine threads (bt-db-checkpoints + pool)": 2,
+    "reporter thread": 1,
+    "V8 platform/helper threads": 1
+   }
+  },
+  {
+   "key": "copy",
+   "category": "memmove/memcpy/bzero/memset",
+   "samples": 502,
+   "percent": 10.062136700741632,
+   "detail": [
+    {
+     "name": "memmove",
+     "samples": 445,
+     "percent": 8.919623170976147
+    },
+    {
+     "name": "memset",
+     "samples": 53,
+     "percent": 1.062337141711766
+    },
+    {
+     "name": "bzero",
+     "samples": 4,
+     "percent": 0.08017638805371818
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 490,
+    "results writer thread (bt-db-writer)": 10,
+    "local DB engine threads (bt-db-checkpoints + pool)": 2
+   }
+  },
+  {
+   "key": "tokio",
+   "category": "tokio runtime and timers",
+   "samples": 324,
+   "percent": 6.494287432351173,
+   "detail": [
+    {
+     "name": "tokio::sync::notify::NotifiedProject::poll_notified",
+     "samples": 58,
+     "percent": 1.1625576267789137
+    },
+    {
+     "name": "runtime::time::handle::Handle::process_at_time",
+     "samples": 57,
+     "percent": 1.142513529765484
+    },
+    {
+     "name": "runtime::io::scheduled_io::Readiness::poll",
+     "samples": 20,
+     "percent": 0.4008819402685909
+    },
+    {
+     "name": "tokio::time::sleep::Sleep::poll",
+     "samples": 16,
+     "percent": 0.32070555221487274
+    },
+    {
+     "name": "tokio::runtime::task::raw::poll",
+     "samples": 14,
+     "percent": 0.28061735818801364
+    },
+    {
+     "name": "io::registration::Registration::readiness::{closure}",
+     "samples": 14,
+     "percent": 0.28061735818801364
+    },
+    {
+     "name": "runtime::io::scheduled_io::ScheduledIo::wake",
+     "samples": 13,
+     "percent": 0.2605732611745841
+    },
+    {
+     "name": "tokio::runtime::task::waker::wake_by_val",
+     "samples": 13,
+     "percent": 0.2605732611745841
+    },
+    {
+     "name": "runtime::time::entry::TimerEntry::drop",
+     "samples": 12,
+     "percent": 0.24052916416115455
+    },
+    {
+     "name": "tokio::task::local::LocalSet::tick",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "runtime::time::handle::Handle::reregister",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    },
+    {
+     "name": "tokio::sync::notify::NotifiedProject::drop_notified",
+     "samples": 10,
+     "percent": 0.20044097013429546
+    }
+   ],
+   "by_thread_kind": {
+    "load worker threads": 324
+   }
+  },
+  {
+   "key": "other",
+   "category": "other and unattributed",
+   "samples": 173,
+   "percent": 3.4676287833233115,
+   "by_thread_kind": {
+    "load worker threads": 170,
+    "reporter thread": 3
+   }
+  }
+ ],
+ "bridgeInclusive": [
+  {
+   "name": "js_flow_inner",
+   "percent": 86.7708959711365
+  },
+  {
+   "name": "pending_operation",
+   "percent": 2.786129484866707
+  },
+  {
+   "name": "flow_resume",
+   "percent": 2.2048506714772502
+  },
+  {
+   "name": "record_http",
+   "percent": 1.2026458208057726
+  },
+  {
+   "name": "flow_close",
+   "percent": 0.8017638805371818
+  },
+  {
+   "name": "sleep",
+   "percent": 0.6814992984566046
+  },
+  {
+   "name": "flow_state",
+   "percent": 0.661455201443175
+  },
+  {
+   "name": "global_function",
+   "percent": 0.4810583283223091
+  },
+  {
+   "name": "site_shape",
+   "percent": 0.2605732611745841
+  },
+  {
+   "name": "Watch::end",
+   "percent": 0.1803968731208659
+  },
+  {
+   "name": "Watch::start",
+   "percent": 0.14030867909400682
+  },
+  {
+   "name": "store_vars",
+   "percent": 0.12026458208057728
+  }
+ ],
+ "clockLeaf": {
+  "percent": 6.033273201042293,
+  "byOwner": {
+   "http": 3.387452395269593,
+   "other": 1.6636600521146523,
+   "lean": 0.38083784325516135,
+   "v8other": 0.32070555221487274,
+   "bridge": 0.1803968731208659,
+   "allocation": 0.08017638805371818,
+   "tokio": 0.020044097013429546
+  }
+ },
+ "otherTopNearestFrames": [
+  {
+   "name": "run_controlled::{closure}::{closure}::{closure}::{closure}",
+   "percent": 1.9242333132892364
+  },
+  {
+   "name": "exec::User::with_branches::{closure}::{closure}",
+   "percent": 0.4209260372820205
+  },
+  {
+   "name": "runner::worker::Worker::wait_until::{closure}",
+   "percent": 0.3607937462417318
+  },
+  {
+   "name": "bt_engine::exec::User::iteration::{closure}",
+   "percent": 0.16035277610743637
+  },
+  {
+   "name": "bt_engine::exec::background::Backgrounds::poll",
+   "percent": 0.12026458208057728
+  },
+  {
+   "name": "bt_engine::exec::RunStop::wait::{closure}",
+   "percent": 0.12026458208057728
+  },
+  {
+   "name": "runner::worker::Worker::iteration::{closure}",
+   "percent": 0.10022048506714773
+  },
+  {
+   "name": "bt_engine::exec::User::evaluate",
+   "percent": 0.10022048506714773
+  },
+  {
+   "name": "reporter::Reporter::spawn::{closure}::{closure}",
+   "percent": 0.06013229104028864
+  },
+  {
+   "name": "bt_engine::program::Tpl::segment_into",
+   "percent": 0.06013229104028864
+  },
+  {
+   "name": "bt_engine::runner::run_controlled::{closure}::{closure}",
+   "percent": 0.020044097013429546
+  },
+  {
+   "name": "bt_engine::exec::User::render",
+   "percent": 0.020044097013429546
+  }
+ ],
+ "topLeaf": [
+  {
+   "symbol": "__recvfrom",
+   "category": "syscalls",
+   "samples": 974,
+   "percent": 19.522950491080376
+  },
+  {
+   "symbol": "__sendto",
+   "category": "syscalls",
+   "samples": 939,
+   "percent": 18.821407095610343
+  },
+  {
+   "symbol": "_platform_memmove",
+   "category": "copy",
+   "samples": 445,
+   "percent": 8.919623170976147
+  },
+  {
+   "symbol": "mach_absolute_time",
+   "category": "http",
+   "samples": 243,
+   "percent": 4.87071557426338
+  },
+  {
+   "symbol": "_xzm_xzone_malloc_tiny",
+   "category": "allocation",
+   "samples": 96,
+   "percent": 1.9242333132892364
+  },
+  {
+   "symbol": "kevent",
+   "category": "syscalls",
+   "samples": 84,
+   "percent": 1.683704149128082
+  },
+  {
+   "symbol": "_xzm_free_main",
+   "category": "allocation",
+   "samples": 80,
+   "percent": 1.6035277610743637
+  },
+  {
+   "symbol": "core::hash::sip::Hasher::write",
+   "category": "metrics",
+   "samples": 64,
+   "percent": 1.282822208859491
+  },
+  {
+   "symbol": "bt_engine::exec::User::js_flow_inner::{closure}",
+   "category": "bridge",
+   "samples": 58,
+   "percent": 1.1625576267789137
+  },
+  {
+   "symbol": "runtime::time::handle::Handle::process_at_time",
+   "category": "tokio",
+   "samples": 56,
+   "percent": 1.1224694327520546
+  },
+  {
+   "symbol": "_platform_memcmp",
+   "category": "metrics",
+   "samples": 56,
+   "percent": 1.1224694327520546
+  },
+  {
+   "symbol": "core::ptr::drop_glue",
+   "category": "lean",
+   "samples": 56,
+   "percent": 1.1224694327520546
+  },
+  {
+   "symbol": "_platform_memset",
+   "category": "copy",
+   "samples": 53,
+   "percent": 1.062337141711766
+  },
+  {
+   "symbol": "tokio::sync::notify::NotifiedProject::poll_notified",
+   "category": "tokio",
+   "samples": 53,
+   "percent": 1.062337141711766
+  },
+  {
+   "symbol": "V8 JIT code (unsymbolicated addresses, all)",
+   "category": "js",
+   "samples": 41,
+   "percent": 0.8218079775506114
+  },
+  {
+   "symbol": "<deduplicated_symbol>",
+   "category": "allocation",
+   "samples": 36,
+   "percent": 0.7215874924834637
+  },
+  {
+   "symbol": "bt_engine::http::Client::send::{closure}",
+   "category": "http",
+   "samples": 29,
+   "percent": 0.5812788133894569
+  },
+  {
+   "symbol": "pthread_mutex_lock",
+   "category": "tokio",
+   "samples": 29,
+   "percent": 0.5812788133894569
+  },
+  {
+   "symbol": "_tlv_get_addr",
+   "category": "http",
+   "samples": 29,
+   "percent": 0.5812788133894569
+  },
+  {
+   "symbol": "http::Client::once::{closure}::{closure}",
+   "category": "http",
+   "samples": 28,
+   "percent": 0.5612347163760273
+  },
+  {
+   "symbol": "clock_gettime",
+   "category": "http",
+   "samples": 27,
+   "percent": 0.5411906193625977
+  },
+  {
+   "symbol": "bt_writer_db::pump",
+   "category": "metrics",
+   "samples": 26,
+   "percent": 0.5211465223491683
+  },
+  {
+   "symbol": "idna::uts46::Uts46::process_innermost",
+   "category": "http",
+   "samples": 25,
+   "percent": 0.5011024253357387
+  },
+  {
+   "symbol": "_malloc_zone_malloc",
+   "category": "allocation",
+   "samples": 25,
+   "percent": 0.5011024253357387
+  },
+  {
+   "symbol": "bt_engine::exec::User::send_http::{closure}",
+   "category": "http",
+   "samples": 24,
+   "percent": 0.4810583283223091
+  },
+  {
+   "symbol": "pthread_mutex_unlock",
+   "category": "tokio",
+   "samples": 24,
+   "percent": 0.4810583283223091
+  },
+  {
+   "symbol": "run_controlled::{closure}::{closure}::{closure}::{closure}",
+   "category": "other",
+   "samples": 23,
+   "percent": 0.46101423130887953
+  },
+  {
+   "symbol": "bt_engine::lean::Parser::head",
+   "category": "lean",
+   "samples": 21,
+   "percent": 0.4209260372820205
+  },
+  {
+   "symbol": "std::hash::random::RandomState::hash_one",
+   "category": "metrics",
+   "samples": 21,
+   "percent": 0.4209260372820205
+  },
+  {
+   "symbol": "url::parser::Parser::after_double_slash",
+   "category": "http",
+   "samples": 19,
+   "percent": 0.38083784325516135
+  },
+  {
+   "symbol": "idna::uts46::Uts46::to_ascii_from_cow",
+   "category": "http",
+   "samples": 18,
+   "percent": 0.3607937462417318
+  },
+  {
+   "symbol": "v8::internal::(anonymous namespace)::Invoke",
+   "category": "v8other",
+   "samples": 17,
+   "percent": 0.3407496492283023
+  },
+  {
+   "symbol": "unsafe extern \"C\" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn",
+   "category": "bridge",
+   "samples": 17,
+   "percent": 0.3407496492283023
+  },
+  {
+   "symbol": "_free",
+   "category": "allocation",
+   "samples": 16,
+   "percent": 0.32070555221487274
+  },
+  {
+   "symbol": "bt_engine::exec::User::seed_vars",
+   "category": "bridge",
+   "samples": 16,
+   "percent": 0.32070555221487274
+  },
+  {
+   "symbol": "v8::internal::GlobalHandles::Create",
+   "category": "v8other",
+   "samples": 16,
+   "percent": 0.32070555221487274
+  },
+  {
+   "symbol": "bt_engine::lean::LeanConn::exchange::{closure}",
+   "category": "lean",
+   "samples": 16,
+   "percent": 0.32070555221487274
+  },
+  {
+   "symbol": "httparse::parse_headers_iter_uninit",
+   "category": "http",
+   "samples": 15,
+   "percent": 0.30066145520144316
+  },
+  {
+   "symbol": "stream::stream::next::Next::poll",
+   "category": "bridge",
+   "samples": 15,
+   "percent": 0.30066145520144316
+  },
+  {
+   "symbol": "std::sys::pal::unix::time::Timespec::sub_timespec",
+   "category": "http",
+   "samples": 15,
+   "percent": 0.30066145520144316
+  }
+ ],
+ "allocation": {
+  "samplesAttributed": 335,
+  "percent": 6.714772499498897,
+  "topContexts": [
+   {
+    "caller": "bt_engine::http::Client::headers",
+    "percent": 1.0022048506714774,
+    "shareOfAlloc": 14.925373134328357
+   },
+   {
+    "caller": "bt_engine::exec::User::js_flow_inner::{closure}",
+    "percent": 0.5011024253357387,
+    "shareOfAlloc": 7.462686567164178
+   },
+   {
+    "caller": "bt_engine::http::Client::send::{closure}",
+    "percent": 0.4810583283223091,
+    "shareOfAlloc": 7.164179104477612
+   },
+   {
+    "caller": "futures_util::stream::futures_unordered::FuturesUnordered::release_task",
+    "percent": 0.44097013429545,
+    "shareOfAlloc": 6.567164179104477
+   },
+   {
+    "caller": "bt_engine::exec::jsflow::pending_operation",
+    "percent": 0.4209260372820205,
+    "shareOfAlloc": 6.26865671641791
+   },
+   {
+    "caller": "http::header::map::HeaderMap::try_with_capacity",
+    "percent": 0.4209260372820205,
+    "shareOfAlloc": 6.26865671641791
+   },
+   {
+    "caller": "http::Client::once::{closure}::{closure}",
+    "percent": 0.4209260372820205,
+    "shareOfAlloc": 6.26865671641791
+   },
+   {
+    "caller": "bt_engine::exec::User::request_with_hook::{closure}",
+    "percent": 0.4008819402685909,
+    "shareOfAlloc": 5.970149253731343
+   },
+   {
+    "caller": "url::host::Host::parse_cow",
+    "percent": 0.38083784325516135,
+    "shareOfAlloc": 5.6716417910447765
+   },
+   {
+    "caller": "bt_engine::exec::User::iteration::{closure}",
+    "percent": 0.2605732611745841,
+    "shareOfAlloc": 3.880597014925373
+   },
+   {
+    "caller": "v8::data::String::to_rust_string_lossy",
+    "percent": 0.24052916416115455,
+    "shareOfAlloc": 3.582089552238806
+   },
+   {
+    "caller": "bt_engine::program::Tpl::segment_into",
+    "percent": 0.20044097013429546,
+    "shareOfAlloc": 2.9850746268656714
+   }
+  ],
+  "byOwner": [
+   {
+    "owner": "http",
+    "percent": 3.267187813189016
+   },
+   {
+    "owner": "bridge",
+    "percent": 1.7638805371818
+   },
+   {
+    "owner": "metrics",
+    "percent": 0.5411906193625977
+   },
+   {
+    "owner": "other",
+    "percent": 0.5011024253357387
+   },
+   {
+    "owner": "v8other",
+    "percent": 0.24052916416115455
+   },
+   {
+    "owner": "allocation",
+    "percent": 0.16035277610743637
+   },
+   {
+    "owner": "lean",
+    "percent": 0.16035277610743637
+   },
+   {
+    "owner": "v8gc",
+    "percent": 0.04008819402685909
+   },
+   {
+    "owner": "checks",
+    "percent": 0.020044097013429546
+   },
+   {
+    "owner": "js",
+    "percent": 0.020044097013429546
+   }
+  ]
+ },
+ "memmove": {
+  "samplesAttributed": 445,
+  "percent": 8.919623170976147,
+  "topContexts": [
+   {
+    "caller": "bt_engine::exec::User::send_http::{closure}",
+    "percent": 3.407496492283023,
+    "shareOfCopy": 38.20224719101123
+   },
+   {
+    "caller": "bt_engine::exec::jsflow::pending_operation",
+    "percent": 2.244938865504109,
+    "shareOfCopy": 25.168539325842698
+   },
+   {
+    "caller": "User::js_flow_inner::{closure}::{closure}::{closure}",
+    "percent": 1.4632190819803568,
+    "shareOfCopy": 16.40449438202247
+   },
+   {
+    "caller": "bt_engine::http::Client::send::{closure}",
+    "percent": 0.7616756865103227,
+    "shareOfCopy": 8.539325842696629
+   },
+   {
+    "caller": "bt_engine::exec::User::request_with_hook::{closure}",
+    "percent": 0.28061735818801364,
+    "shareOfCopy": 3.146067415730337
+   },
+   {
+    "caller": "bt_engine::exec::User::js_flow_inner::{closure}",
+    "percent": 0.2605732611745841,
+    "shareOfCopy": 2.9213483146067416
+   },
+   {
+    "caller": "bt_writer_db::Lane::send",
+    "percent": 0.06013229104028864,
+    "shareOfCopy": 0.6741573033707865
+   },
+   {
+    "caller": "bt_engine::http::Client::http11_head",
+    "percent": 0.06013229104028864,
+    "shareOfCopy": 0.6741573033707865
+   },
+   {
+    "caller": "live::full::Decoded::decode::id",
+    "percent": 0.04008819402685909,
+    "shareOfCopy": 0.44943820224719105
+   },
+   {
+    "caller": "bt_engine::lean::Parser::head",
+    "percent": 0.04008819402685909,
+    "shareOfCopy": 0.44943820224719105
+   },
+   {
+    "caller": "v8::data::String::to_rust_string_lossy",
+    "percent": 0.04008819402685909,
+    "shareOfCopy": 0.44943820224719105
+   },
+   {
+    "caller": "bt_writer_db::pump",
+    "percent": 0.04008819402685909,
+    "shareOfCopy": 0.44943820224719105
+   }
+  ],
+  "byOwner": [
+   {
+    "owner": "http",
+    "percent": 4.6101423130887955
+   },
+   {
+    "owner": "bridge",
+    "percent": 4.008819402685909
+   },
+   {
+    "owner": "metrics",
+    "percent": 0.20044097013429546
+   },
+   {
+    "owner": "v8other",
+    "percent": 0.06013229104028864
+   },
+   {
+    "owner": "lean",
+    "percent": 0.04008819402685909
+   }
+  ]
+ }
+}

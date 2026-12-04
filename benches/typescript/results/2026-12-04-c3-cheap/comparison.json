@@ -1,0 +1,123 @@
+{
+  "native": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 21.106446666666667,
+        "instructionsPerRequest": 96274.81013333333,
+        "cyclesPerRequest": 62718.67352,
+        "peakRssMiB": 113.453125,
+        "averageRssMiB": 97.69545454545455,
+        "requests": 300000,
+        "startupMs": 121.08137500000001,
+        "requestP99Ms": 4.0,
+        "requestsPerSecond": 9246.009487381742
+      },
+      "current": {
+        "cpuUsPerRequest": 22.35530333333333,
+        "instructionsPerRequest": 89047.51958666666,
+        "cyclesPerRequest": 59955.84925,
+        "peakRssMiB": 117.53125,
+        "averageRssMiB": 101.30369318181818,
+        "requests": 300000,
+        "startupMs": 121.8695,
+        "requestP99Ms": 3.0,
+        "requestsPerSecond": 9246.481812877246
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": 5.916944175349892,
+      "instructionsPerRequest": -7.50693824963915,
+      "cyclesPerRequest": -4.4051063502147825,
+      "peakRssMiB": 3.594546205756788,
+      "averageRssMiB": 3.693353650025566,
+      "requests": 0.0,
+      "startupMs": 0.6509052279923155,
+      "requestP99Ms": -25.0,
+      "requestsPerSecond": 0.0051084253823052705
+    }
+  },
+  "saturation": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 13.974795613080763,
+        "instructionsPerRequest": 89709.79328722962,
+        "cyclesPerRequest": 53316.32909293805,
+        "peakRssMiB": 222.8125,
+        "averageRssMiB": 107.27455357142857,
+        "requests": 500032,
+        "startupMs": 132.329542,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 146349.16948309715
+      },
+      "current": {
+        "cpuUsPerRequest": 13.299932804300525,
+        "instructionsPerRequest": 82918.83015087034,
+        "cyclesPerRequest": 50160.244496352236,
+        "peakRssMiB": 229.546875,
+        "averageRssMiB": 112.64732142857143,
+        "requests": 500032,
+        "startupMs": 114.762667,
+        "requestP99Ms": 1.0,
+        "requestsPerSecond": 152740.70303647505
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -4.829142604050318,
+      "instructionsPerRequest": -7.569923959824775,
+      "cyclesPerRequest": -5.919545944515992,
+      "peakRssMiB": 3.022440392706871,
+      "averageRssMiB": 5.008427141638405,
+      "requests": 0.0,
+      "startupMs": -13.275096954540967,
+      "requestP99Ms": 0.0,
+      "requestsPerSecond": 4.367317953325389
+    }
+  },
+  "startup": {
+    "comparisonMode": "revision-ab",
+    "relativePercentDefinition": "100 * (current / baseline - 1)",
+    "medians": {
+      "baseline": {
+        "cpuUsPerRequest": 39836.5,
+        "instructionsPerRequest": 292183560.0,
+        "cyclesPerRequest": 147259945.0,
+        "peakRssMiB": 36.84375,
+        "averageRssMiB": 26.281024639423077,
+        "requests": 1.0,
+        "startupMs": 77.0320625,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 354.3588791825051
+      },
+      "current": {
+        "cpuUsPerRequest": 29672.0,
+        "instructionsPerRequest": 242562510.0,
+        "cyclesPerRequest": 107449221.0,
+        "peakRssMiB": 36.5546875,
+        "averageRssMiB": 27.9248046875,
+        "requests": 1.0,
+        "startupMs": 45.1838545,
+        "requestP99Ms": 0.0,
+        "requestsPerSecond": 527.4541882898106
+      }
+    },
+    "relativePercent": {
+      "cpuUsPerRequest": -25.515544789326373,
+      "instructionsPerRequest": -16.982834352487185,
+      "cyclesPerRequest": -27.034319481784408,
+      "peakRssMiB": -0.7845631891433391,
+      "averageRssMiB": 6.254626943316199,
+      "requests": 0.0,
+      "startupMs": -41.34409357142682,
+      "requestP99Ms": null,
+      "requestsPerSecond": 48.84745924996461
+    },
+    "p95Ms": {
+      "baseline": 113.756833,
+      "current": 48.281292
+    }
+  }
+}

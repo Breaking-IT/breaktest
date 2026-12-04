@@ -1,0 +1,229 @@
+# mixed: 16090 running samples, 16090 ms weight, window 52.5 s
+
+## thread kinds
+  97.7%   15723    4 thr  load worker threads
+   1.0%     168    1 thr  results writer thread (bt-db-writer)
+   0.6%      96   10 thr  V8 platform/helper threads
+   0.4%      59   14 thr  local DB engine threads (bt-db-checkpoints + pool)
+   0.2%      37    1 thr  reporter thread
+   0.0%       7    1 thr  script watchdog
+v8 helper split (samples): {"GC (scavenge/mark/sweep) frames": 37, "other": 3, "compiler (TurboFan/Maglev)": 56}
+cores: {"(P Core)": 52.1, "(E Core)": 47.9}
+
+## categories
+  17.4%    2793  socket and event-loop syscalls
+            8.2%  recvfrom
+            4.7%  kevent
+            4.4%  writev
+            0.0%  write
+  11.4%    1830  TLS and crypto
+            9.2%  ring_core_0_17_14__aes_gcm_dec_kernel
+            0.5%  rustls::conn::ConnectionCore::process_new_packets
+            0.2%  rustls::msgs::message::outbound::read_opaque_message_header
+            0.2%  crypto::ring::tls13::Tls13MessageDecrypter::decrypt
+            0.2%  rustls::conn::connection::Reader::consume
+            0.2%  ring::aead::aes_gcm::open
+  14.5%    2335  gzip and other content decoding
+           14.2%  libz
+            0.2%  crc32fast::specialized::aarch64::State::update
+            0.0%  flate2::gz::GzHeaderParser::parse
+            0.0%  flate2::gz::bufread::MultiGzDecoder::read
+            0.0%  flate2::ffi::c::Inflate::make
+            0.0%  flate2::ffi::c::allocator::zalloc
+   8.5%    1372  HTTP/2 framing and HPACK (h2 crate, bt_engine::http::h2_client)
+            1.2%  h2::proto::connection::Connection::poll
+            1.2%  core::ptr::drop_glue
+            0.5%  h2::frame::headers::HeaderBlock::into_encoding
+            0.3%  slab::Slab::insert_at
+            0.3%  std::hash::random::RandomState::hash_one
+            0.3%  h2::codec::framed_read::decode_frame
+   0.7%     111  HTTP/1.1 lean connection and transport read-ahead (bt_engine::lean, http::read_ahead)
+            0.2%  bt_engine::http::read_ahead::ReadAhead::poll_read
+            0.1%  tokio_rustls::client::TlsStream::poll_fill_buf
+            0.1%  tokio_rustls::common::SyncReadAdapter::read
+            0.1%  tokio_rustls::common::Stream::read_io
+            0.1%  bt_engine::lean::Buffers::put
+   4.6%     748  JavaScript execution in V8 (JIT code, interpreter, builtins)
+            2.1%  JIT code
+            0.2%  builtins/interpreter: Builtins_GetProperty
+            0.2%  builtins/interpreter: Builtins_StringAdd_NoMapCheck
+            0.1%  builtins/interpreter: Builtins_AsyncFunctionAwait
+            0.1%  builtins/interpreter: Builtins_ResumeGeneratorTrampoline
+            0.1%  builtins/interpreter: Builtins_ObjectCreate
+   0.6%      95  V8 garbage collection
+            0.4%  load worker threads
+            0.2%  V8 platform/helper threads
+   6.1%     982  V8 other (compile, IC, runtime, handles, microtasks)
+            0.2%  Builtins_RunMicrotasks
+            0.2%  v8::Promise::Resolver::Resolve
+            0.2%  v8::internal::GlobalHandles::Create
+            0.1%  std::__Cr::optional<v8::internal::DirectHandle<v8::internal::InternalizedString>> v8::internal::StringTable::T
+            0.1%  v8::internal::JSReceiver::GetContextForMicrotask
+            0.1%  v8::base::OS::VSNPrintF
+   4.1%     657  Rust side of the script bridge
+            0.7%  bt_engine::exec::User::js_flow_inner::{closure}
+            0.5%  unsafe extern "C" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn
+            0.4%  exec::User::js_flow_inner::{closure}::{closure}
+            0.4%  User::js_flow_inner::{closure}::{closure}::{closure}
+            0.3%  bt_engine::exec::User::site_shape
+            0.2%  bt_engine::exec::User::rebind
+            0.2%  bt_engine::script::Engine::flow_resume
+            0.2%  js_flow_inner::{closure}::{closure}::{closure}::{closure}
+            0.1%  bt_engine::script::flow::request::request_string
+            0.1%  bt_engine::script::flow::request::request_json
+            0.1%  bt_engine::exec::jsflow::shape::flow_url
+            0.1%  bt_engine::exec::User::pooled
+            0.1%  bt_engine::script::Engine::flow_state
+            0.1%  bt_engine::script::runtime::Watch::end
+   6.2%     994  request preparation and HTTP client outside the transport
+            1.2%  http::Client::once::{closure}::{closure}
+            0.5%  url::parser::Parser::after_double_slash
+            0.4%  bt_engine::exec::User::request_with_hook::{closure}
+            0.4%  bt_engine::http::Client::send::{closure}
+            0.3%  bt_engine::exec::User::prepare
+            0.3%  bt_engine::exec::User::send_http::{closure}
+            0.2%  url::host::Host::parse_cow
+            0.2%  idna::uts46::Uts46::process_innermost
+            0.2%  http::header::name::parse_hdr
+            0.2%  url::parser::Parser::parse_path
+            0.2%  idna::uts46::Uts46::to_ascii_from_cow
+            0.1%  bt_engine::http::Client::checkout
+            0.1%  bt_engine::exec::User::record_http
+            0.1%  http::uri::Uri::from_shared
+   1.3%     207  checks and extraction (regex, assert, extract, UTF-8, JSON)
+            0.4%  bt_engine::exec::User::text_op
+            0.3%  core::str::converts::from_utf8
+            0.2%  regex_automata::dfa::onepass::DFA::try_search_slots_imp
+            0.1%  regex_automata::hybrid::search::find_rev
+            0.1%  regex_automata::hybrid::search::find_fwd
+            0.0%  util::prefilter::memmem::Memmem::find
+   2.5%     400  metrics and results (metrics, sink, writer, local DB, hdrhistogram, zstd)
+            0.5%  core::hash::sip::Hasher::write
+            0.3%  hashbrown::map::HashMap::rustc_entry
+            0.2%  indexmap::map::IndexMap::entry
+            0.2%  bt_writer_db::pump
+            0.2%  bt_engine::metrics::Recorder::write
+            0.1%  live::full::Decoded::decode::id
+   6.8%    1099  allocation (malloc, free, realloc, calloc, VM)
+            1.5%  _xzm_free_main
+            1.5%  _xzm_xzone_malloc_tiny
+            0.6%  <deduplicated_symbol>
+            0.5%  _xzm_xzone_malloc_small_freelist
+            0.3%  xzm_malloc_zone_size
+            0.3%  _xzm_free_outlined
+  11.1%    1780  memmove/memcpy/bzero/memset
+           10.4%  memmove
+            0.6%  memset
+            0.1%  bzero
+   3.0%     479  tokio runtime and timers
+            0.5%  tokio::runtime::time::Driver::park_internal
+            0.2%  runtime::time::handle::Handle::process_at_time
+            0.2%  tokio::runtime::task::waker::wake_by_val
+            0.2%  tokio::sync::notify::NotifiedProject::poll_notified
+            0.2%  tokio::task::local::LocalSet::tick
+            0.1%  tokio::runtime::task::raw::poll
+   1.3%     208  other and unattributed
+
+## bridge inclusive (any frame in stack)
+  49.81%  js_flow_inner
+  10.79%  flow_resume
+   2.72%  site_shape
+   2.25%  pooled
+   1.55%  rebind
+   1.45%  record_http
+   1.07%  flow_url
+   0.94%  pending_operation
+   0.83%  request_json
+   0.37%  response_object
+   0.34%  store_vars
+   0.34%  sleep
+   0.24%  request_string
+   0.21%  flow_close
+   0.18%  flow_state
+   0.14%  finish_js_tx
+   0.07%  global_function
+   0.06%  flow_response
+   0.06%  Watch::end
+   0.05%  Watch::start
+clock leaf: {"percent": 1.8334369173399627, "byOwner": {"http": 0.8638906152889994, "tokio": 0.329397141081417, "other": 0.23617153511497824, "allocation": 0.22374145431945305, "bridge": 0.15537600994406464, "v8other": 0.024860161591050343}}
+
+## other: top nearest frames
+   0.29%  bt_engine::runner::run_controlled::{closure}::{closure}
+   0.20%  run_controlled::{closure}::{closure}::{closure}::{closure}
+   0.12%  bt_engine::exec::User::iteration::{closure}
+   0.11%  bt_engine::exec::User::evaluate
+   0.10%  exec::User::with_branches::{closure}::{closure}
+   0.09%  alloc::vec::Vec::clone
+   0.07%  reporter::Reporter::spawn::{closure}::{closure}
+   0.06%  bt_engine::exec::RunStop::wait::{closure}
+   0.06%  runner::worker::Worker::iteration::{closure}
+   0.05%  bt_engine::exec::background::Backgrounds::poll
+   0.04%  bt_engine::program::Tpl::segment_into
+   0.04%  bt_engine::exec::User::render
+   0.02%  runner::worker::Worker::wait_until::{closure}
+   0.01%  bt_engine::program::flow::Delay::pick
+   0.01%  bt_engine::program::request::HeaderTemplate::set_literal
+
+## top leaf
+ 13.17%  [gzip] libz.1.dylib (unsymbolicated, all addresses)
+ 10.37%  [copy] _platform_memmove
+  9.21%  [tls] ring_core_0_17_14__aes_gcm_dec_kernel
+  8.23%  [syscalls] __recvfrom
+  4.71%  [syscalls] kevent
+  4.39%  [syscalls] writev
+  2.09%  [js] V8 JIT code (unsymbolicated addresses, all)
+  1.46%  [allocation] _xzm_xzone_malloc_tiny
+  1.44%  [allocation] _xzm_free_main
+  1.32%  [http] mach_absolute_time
+  1.04%  [gzip] inflate
+  0.99%  [h2] core::ptr::drop_glue
+  0.79%  [metrics] _platform_memcmp
+  0.78%  [h2] h2::proto::connection::Connection::poll
+  0.70%  [http] http::Client::once::{closure}::{closure}
+  0.67%  [allocation] <deduplicated_symbol>
+  0.59%  [bridge] bt_engine::exec::User::js_flow_inner::{closure}
+  0.55%  [copy] _platform_memset
+  0.50%  [h2] h2::frame::headers::HeaderBlock::into_encoding
+  0.50%  [tls] rustls::conn::ConnectionCore::process_new_packets
+  0.49%  [allocation] _xzm_xzone_malloc_small_freelist
+  0.48%  [metrics] core::hash::sip::Hasher::write
+  0.45%  [bridge] unsafe extern "C" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn
+  0.40%  [checks] &str::is_contained_in
+  0.36%  [h2] pthread_mutex_lock
+  0.35%  [allocation] xzm_malloc_zone_size
+  0.32%  [bridge] User::js_flow_inner::{closure}::{closure}::{closure}
+  0.31%  [v8other] _tlv_get_addr
+  0.31%  [bridge] stream::stream::next::Next::poll
+  0.30%  [h2] slab::Slab::insert_at
+  0.30%  [h2] pthread_mutex_unlock
+  0.29%  [http] clock_gettime
+  0.28%  [http] bt_engine::exec::User::prepare
+  0.27%  [allocation] _xzm_free_outlined
+  0.27%  [checks] core::str::converts::from_utf8
+  0.26%  [h2] h2::codec::framed_read::decode_frame
+  0.25%  [allocation] _free
+  0.23%  [h2] std::hash::random::RandomState::hash_one
+  0.23%  [http] url::parser::Parser::after_double_slash
+  0.22%  [h2] http::header::map::HeaderMap::try_append2
+
+## allocation: 6.83% of samples
+   0.85%  msgs::deframer::buffers::DeframerVecBuffer::read
+   0.52%  bytes::bytes_mut::BytesMut::reserve_inner
+   0.43%  bt_engine::exec::User::request_with_hook::{closure}
+   0.37%  rustls::common_state::CommonState::take_received_plaintext
+   0.35%  bt_engine::exec::User::pooled
+   0.35%  bt_engine::metrics::Recorder::write
+   0.27%  futures_util::stream::futures_unordered::FuturesUnordered::release_task
+   0.23%  unsafe extern "C" fn(_) - _ as v8::support::CFnFrom>::mapping::c_fn
+  by owner: bridge 1.60%, tls 1.46%, http 1.31%, h2 1.08%, metrics 0.55%, allocation 0.28%, v8other 0.21%, other 0.20%
+
+## memmove: 10.37% of samples
+   1.91%  h2::proto::connection::Connection::poll
+   1.22%  rustls::common_state::CommonState::take_received_plaintext
+   1.15%  bt_engine::http::read_ahead::ReadAhead::poll_read
+   1.08%  bt_engine::exec::User::send_http::{closure}
+   0.99%  msgs::deframer::buffers::DeframerVecBuffer::read
+   0.85%  bytes::bytes_mut::BytesMut::reserve_inner
+   0.77%  bt_engine::exec::jsflow::pending_operation
+   0.58%  User::js_flow_inner::{closure}::{closure}::{closure}
+  by owner: h2 3.00%, tls 2.54%, http 1.65%, bridge 1.60%, lean 1.15%, gzip 0.18%, metrics 0.14%, v8other 0.05%

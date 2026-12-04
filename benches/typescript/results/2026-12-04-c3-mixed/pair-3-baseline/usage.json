@@ -1,0 +1,11 @@
+{
+  "userSeconds": 29.139146,
+  "systemSeconds": 8.833905,
+  "maxRssRaw": 467730432,
+  "maxRssUnit": "bytes",
+  "elapsedSeconds": 130.57218250003643,
+  "wallSeconds": 130.57392692565918,
+  "exitCode": 0,
+  "instructions": 183950273531,
+  "cycles": 98722638702
+}
