@@ -124,21 +124,30 @@ fn idle_closing_server(delay: Duration, idle: Duration) -> (String, Arc<AtomicUs
                     };
                     count.fetch_add(1, Ordering::Relaxed);
                     tokio::spawn(async move {
+                        let mut reused = false;
                         loop {
                             let mut head = Vec::new();
                             let mut byte = [0];
-                            while !head.ends_with(b"\r\n\r\n") {
+                            // Only a connection that has served a response can time out idle.
+                            if reused {
                                 match tokio::time::timeout(idle, socket.read_exact(&mut byte)).await
                                 {
                                     Ok(Ok(_)) => head.push(byte[0]),
                                     _ => return,
                                 }
                             }
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
                             tokio::time::sleep(delay).await;
                             let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
                             if socket.write_all(reply).await.is_err() {
                                 return;
                             }
+                            reused = true;
                         }
                     });
                 }
