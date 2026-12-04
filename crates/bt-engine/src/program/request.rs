@@ -70,6 +70,25 @@ impl Clone for ParsedUrl {
 }
 
 impl Request {
+    /// Rebinding already resolved the path and query. Keep that parse for the send.
+    pub(crate) fn set_resolved_url(&mut self, url: url::Url) {
+        let text = url.as_str();
+        if self
+            .parsed_url
+            .url
+            .get()
+            .is_some_and(|(key, _)| &**key == text)
+            && matches!(self.url.0.as_slice(), [Seg::Text(current)] if &**current == text)
+        {
+            return;
+        }
+        self.url = Tpl::literal(text);
+        self.parsed_url = ParsedUrl {
+            seen: true.into(),
+            url: (Box::from(text), url).into(),
+        };
+    }
+
     /// The parsed address when the template has no variable parts; None when it has some.
     pub(crate) fn literal_url(&self) -> Option<Result<url::Url, String>> {
         let [Seg::Text(text)] = self.url.0.as_slice() else {
