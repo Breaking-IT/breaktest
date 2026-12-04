@@ -1,0 +1,11 @@
+{
+  "baseline": {
+    "gitRevision": "e923a7ab82adbd327ad5d23d88fd543ef6dd7298",
+    "sha256": "743a1711541d80930cf65ca510e4e2c1ba4d96e9f9ee0bfd7f8f0506dc7f96eb"
+  },
+  "current": {
+    "gitRevision": "5ead49cd271a31ea08ad9257d238fe1c600f40ca",
+    "sha256": "3f555246df20095bbfc899dc784616faf505cffbfb6f5ec4244a277bb042955b"
+  },
+  "instrumentation": "Both engines include followup-tools/h2-poll-probe.patch. Wrapper enables the kevent.c interposer."
+}

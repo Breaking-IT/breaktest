@@ -1,0 +1,8 @@
+BreakTest DB run: /Users/jvangaalen/git/breakingit/breaktest-rs/.claude/worktrees/bt-benchmarks/benches/typescript/results/2026-12-04-h2-polls/pair-1-current/results/bt-012c76703e6a829c9bbe8ff9258a51631c5f05f08ad4cae4
+BENCH_H2_POLLS 156962
+BENCH_H2_POLLS 157361
+BENCH_H2_POLLS 156954
+BENCH_H2_POLLS 157651
+BENCH_KEVENT 0 15242 7238 16004 8004 8000 0
+BENCH_KEVENT 1 8245 4495 4306 2647 1535 124
+BENCH_KEVENT 2 504149 66055 474783 362244 105884 6655
