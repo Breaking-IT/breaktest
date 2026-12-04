@@ -1,0 +1,38 @@
+{
+  "warmup-0-baseline": {
+    "1302": 4000
+  },
+  "warmup-0-current": {
+    "1301": 4000
+  },
+  "pair-1-baseline": {
+    "1302": 4000
+  },
+  "pair-1-current": {
+    "1301": 4000
+  },
+  "pair-2-current": {
+    "1301": 4000
+  },
+  "pair-2-baseline": {
+    "1302": 4000
+  },
+  "pair-3-baseline": {
+    "1302": 4000
+  },
+  "pair-3-current": {
+    "1301": 4000
+  },
+  "pair-4-current": {
+    "1301": 4000
+  },
+  "pair-4-baseline": {
+    "1302": 4000
+  },
+  "pair-5-baseline": {
+    "1302": 4000
+  },
+  "pair-5-current": {
+    "1301": 4000
+  }
+}
