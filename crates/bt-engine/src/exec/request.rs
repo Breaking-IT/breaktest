@@ -372,15 +372,14 @@ impl<'p> User<'p> {
                     crate::http::BodyMode::OnError => crate::http::BodyMode::ErrorPreview,
                     other => other,
                 };
-                let mut probe = self
-                    .send_http(
-                        main.preflight(flow_base, request.preflight_cors.as_deref()),
-                        body_mode,
-                        false,
-                        false,
-                        capture_peer,
-                    )
-                    .await;
+                let mut probe = std::pin::pin!(self.send_http(
+                    main.preflight(flow_base, request.preflight_cors.as_deref()),
+                    body_mode,
+                    false,
+                    false,
+                    capture_peer,
+                ))
+                .await;
                 let Ok(response) = &mut probe.outcome else {
                     break 'send probe;
                 };
@@ -402,15 +401,14 @@ impl<'p> User<'p> {
                     prior = Some((probe.excluded, response.connect));
                 }
             }
-            let mut main = self
-                .send_http(
-                    main,
-                    mode,
-                    request.follow_redirects,
-                    request.needs_wire,
-                    capture_peer,
-                )
-                .await;
+            let mut main = std::pin::pin!(self.send_http(
+                main,
+                mode,
+                request.follow_redirects,
+                request.needs_wire,
+                capture_peer,
+            ))
+            .await;
             if let Some((excluded, connect)) = prior {
                 main.excluded += excluded;
                 let total = sending.elapsed().saturating_sub(main.excluded);
@@ -504,11 +502,10 @@ impl<'p> User<'p> {
             self.client.capture.set(true);
         }
         let started = Instant::now();
-        let (outcome, attempted_ip, resolver_setup) = crate::http::measure_network_operation(
-            capture_peer,
-            self.client.send(&mut prepared, mode, follow_redirects),
-        )
-        .await;
+        let (outcome, attempted_ip, resolver_setup) = {
+            let send = std::pin::pin!(self.client.send(&mut prepared, mode, follow_redirects));
+            crate::http::measure_network_operation(capture_peer, send).await
+        };
         if wire {
             self.client.capture.set(false);
         }

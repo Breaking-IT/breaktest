@@ -327,6 +327,8 @@ tokio::task_local! {
     static ATTEMPTED_PEER: std::cell::Cell<Option<SocketAddr>>;
 }
 
+/// Each scope future below holds `operation`, so a large one is passed pinned (`Pin<&mut _>`),
+/// not by value.
 pub(crate) async fn measure_network_operation<F: Future>(
     capture_peer: bool,
     operation: F,

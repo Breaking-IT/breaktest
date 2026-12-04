@@ -19,7 +19,9 @@ fn pending_operation<'a, F>(make: impl FnOnce() -> F) -> Waiting<'a>
 where
     F: Future<Output = (Resolver, Settle, Option<Abort>)> + 'a,
 {
-    Box::pin(make())
+    // Allocated first, so the operation is built in place. `Box::pin(make())` builds it on
+    // the stack and then copies its full size, a request's included, to the heap.
+    Box::into_pin(Box::write(Box::new_uninit(), make()))
 }
 fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
     if flow.phase == Phase::Setup {
@@ -913,8 +915,9 @@ impl<'p> User<'p> {
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
                             let base=flow.base_tpl.as_ref().map(|base|self.render(base));
-                            let request=self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),!discard,Some(&mut hook));
-                            let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
+                            // Pinned where it is built: awaiting it by value would copy it.
+                            let result={let request=std::pin::pin!(self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),!discard,Some(&mut hook)));
+                            match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await}};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {
                                 flow_error_abort(flow, ops, result.err())
