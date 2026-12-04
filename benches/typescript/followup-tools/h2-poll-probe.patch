@@ -1,0 +1,24 @@
+diff --git a/crates/bt-engine/src/http/h2_client.rs b/crates/bt-engine/src/http/h2_client.rs
+index bdbe5cf8..5a0b3d6c 100644
+--- a/crates/bt-engine/src/http/h2_client.rs
++++ b/crates/bt-engine/src/http/h2_client.rs
+@@ -28,7 +28,18 @@ impl H2Client {
+         let closed = Rc::new(Cell::new(false));
+         let finished = closed.clone();
+         tokio::task::spawn_local(async move {
+-            let _ = connection.await;
++            struct Total(Cell<u64>);
++            impl Drop for Total {
++                fn drop(&mut self) {
++                    eprintln!("BENCH_H2_POLLS {}", self.0.get());
++                }
++            }
++            thread_local! { static POLLS: Total = const { Total(Cell::new(0)) }; }
++            let mut connection = std::pin::pin!(connection);
++            let _ = std::future::poll_fn(|cx| {
++                POLLS.with(|count| count.0.set(count.0.get() + 1));
++                std::future::Future::poll(connection.as_mut(), cx)
++            }).await;
+             finished.set(true);
+         });
+         Ok(Self { sender, closed })

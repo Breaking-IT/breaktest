@@ -100,8 +100,23 @@ def main():
     parser.add_argument('--cooldown',type=float,default=15)
     parser.add_argument('--warmup-seconds',type=int,default=35)
     add_baseline_arguments(parser)
+    parser.add_argument('--variant', action='append', nargs=3, metavar=('LABEL','REVISION','BINARY'),
+                        help='measure named revisions in balanced blocks of four (supply four variants)')
     args=parser.parse_args()
-    variants,labels,comparison_metadata=comparison_setup(parser,args)
+    if args.variant:
+        if len(args.variant)!=4 or len({v[0] for v in args.variant})!=4 or args.baseline or args.baseline_revision:
+            parser.error('--variant requires four distinct labels and replaces --baseline')
+        variants={}
+        for label,revision,binary_path in args.variant:
+            if not label.isalnum():
+                parser.error('variant labels must be alphanumeric')
+            revision=subprocess.check_output(['git','rev-parse','--verify',revision+'^{commit}'],cwd=ROOT,text=True).strip()
+            path=pathlib.Path(binary_path).resolve()
+            variants[label]={'path':path,'revision':revision,'sha256':sha(path)}
+        labels=list(variants)
+        comparison_metadata={'comparisonMode':'four-revision-blocks','binaries':variants,'relativePercentDefinition':None}
+    else:
+        variants,labels,comparison_metadata=comparison_setup(parser,args)
     assert args.users>0 and args.pairs>0 and args.seconds>args.ramp>=0
     out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
     binary=args.binary.resolve();server_binary=args.server.resolve()
@@ -206,7 +221,11 @@ def main():
             log.close()
     for kind in labels:run(kind,0,True);time.sleep(args.cooldown)
     for index in range(1,args.pairs+1):
-        for kind in (labels if index%2 else labels[::-1]):
+        order=labels if index%2 else labels[::-1]
+        if args.variant:
+            # Williams design: each build appears once per position and follows every other once.
+            order=[labels[(i+index-1)%4] for i in (0,1,3,2)]
+        for kind in order:
             run(kind,index);time.sleep(args.cooldown)
     measured=[r for r in records if not r['warmup']]
     fields=['cpuUsPerRequest','instructionsPerRequest','cyclesPerRequest','averageRssMiB','peakRssMiB','requests']

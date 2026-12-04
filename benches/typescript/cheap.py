@@ -5,31 +5,35 @@ startup, and an optional 30-minute retention soak. Measures --binary alone, or c
 import argparse, hashlib, json, os, pathlib, platform, resource, statistics, subprocess, time, urllib.request
 from run import Counters, cpu, sha, capture_source, add_baseline_arguments, comparison_setup, clock_discontinuity
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
-def cheap_source(case,base,users,ramp,loops,pacing,hard_stop):
+def cheap_source(case,base,users,ramp,loops,pacing,hard_stop,version="1.1",changing_url=False):
     """The breaktest.config.ts of one cheap case: one GET of /data per iteration."""
     hook=",after(r,s){if(r.status!==200)s.fail('status');}" if case=='hook' else ''
     if case in ['body','soak']:hook=",response:'keep',after(r,s){if(r.text().length!==256)s.fail('body length');}"
     # Continuously novel URLs challenge request-shape caches during the soak.
-    target="`/data/${vu.id}/${vu.iteration}`" if case=='soak' else "'/data'"
+    target="`/data/${vu.id}/${vu.iteration}`" if case=='soak' or changing_url else "'/data'"
     load=f',loops:{loops}'+(f",pacing:'{pacing}ms'" if pacing else '')
-    return f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'1.1'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}],newUserEachIteration:false{load}}}]}}}}}});"
+    return f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'{version}'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}],newUserEachIteration:false{load}}}]}}}}}});"
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--binary',type=pathlib.Path,default=ROOT/'target/release/bt');p.add_argument('--server',type=pathlib.Path,default=ROOT/'target/release/examples/bench_target')
     p.add_argument('--seconds',type=int,default=30);p.add_argument('--pairs',type=int,default=5);p.add_argument('--users',type=int,default=1000);p.add_argument('--workers',type=int,default=2);p.add_argument('--startup-runs',type=int,default=20);p.add_argument('--soak-seconds',type=int,default=0);p.add_argument('--cooldown',type=float,default=5)
     p.add_argument('--soak-kind',choices=['both','baseline','current'],default='both');p.add_argument('--cases',nargs='*',choices=['native','hook','body','saturation'],default=['native','hook','body','saturation']);p.add_argument('--saturation-users',type=int,default=64);p.add_argument('--saturation-requests',type=int,default=500000)
+    p.add_argument('--protocol',choices=['http1','https1','http3'],default='http1')
+    p.add_argument('--changing-url',action='store_true',help='use a different path for every user and iteration')
     add_baseline_arguments(p)
     a=p.parse_args();variants,labels,comparison_metadata=comparison_setup(p,a)
     if a.soak_kind!='both' and a.soak_kind not in labels:p.error('--soak-kind must name a comparison label: '+', '.join(labels))
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);binary=a.binary.resolve();server_bin=a.server.resolve();base='http://127.0.0.1:18080'
+    target_base=base if a.protocol=='http1' else 'https://127.0.0.1:18444'
+    version='3' if a.protocol=='http3' else '1.1'
     soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);resource.setrlimit(resource.RLIMIT_NOFILE,(min(65536,hard),hard))
     def stats():
         with urllib.request.urlopen(base+'/__stats',timeout=3) as r:return json.load(r)
     try:stats()
     except Exception:pass
     else:raise RuntimeError('port 18080 already has a fixture')
-    metadata={'platform':platform.platform(),'machine':platform.machine(),'args':vars(a),'binarySha256':variants[labels[-1]]['sha256'],'serverSha256':hashlib.sha256(server_bin.read_bytes()).hexdigest(),'gitHead':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'protocol':'HTTP/1.1, 256-byte response','methods':'wait4 process CPU/peak RSS, ps 0.5s; exact server-count deltas; paired comparison', 'harnessSha256':sha(pathlib.Path(__file__)), 'lockSha256':sha(ROOT/'Cargo.lock'), 'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
+    metadata={'platform':platform.platform(),'machine':platform.machine(),'args':vars(a),'binarySha256':variants[labels[-1]]['sha256'],'serverSha256':hashlib.sha256(server_bin.read_bytes()).hexdigest(),'gitHead':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'protocol':a.protocol,'methods':'wait4 process CPU/peak RSS, ps 0.5s; exact server-count deltas; paired comparison', 'harnessSha256':sha(pathlib.Path(__file__)), 'lockSha256':sha(ROOT/'Cargo.lock'), 'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
     metadata.update(comparison_metadata)
     metadata['gitStatus']=subprocess.check_output(['git','status','--short'],cwd=ROOT,text=True)
     metadata['harnessHashes']={name:sha(HERE/name) for name in ['cheap.py','run.py']}
@@ -41,10 +45,10 @@ def main():
         hard_stop=max(seconds+15,180) if case=='saturation' else (__import__('math').ceil(seconds*1.1)+15 if case=='soak' else seconds+15)
         ramp='2s' if pacing and users>1 else '0s'
         tag=f'{case}-{index}-{kind}';run_dir=out/tag;run_dir.mkdir();before=stats()
-        source=cheap_source(case,base,users,ramp,loops,pacing,hard_stop)
+        source=cheap_source(case,target_base,users,ramp,loops,pacing,hard_stop,version,a.changing_url)
         path=run_dir/'breaktest.config.ts'
         if inputs.setdefault((case,index,warmup),source)!=source:raise RuntimeError('TypeScript inputs differ within a pair')
-        path.write_text(source);cmd=[str(variants[kind]['path']),'--format','json','run',str(path),'--test','many','--workers',str(a.workers),'--quiet'];(run_dir/'command.json').write_text(json.dumps(cmd))
+        path.write_text(source);cmd=[str(variants[kind]['path']),'--format','json','run',str(path),'--test','many','--workers',str(a.workers),'--quiet']+(['--insecure'] if a.protocol!='http1' else []);(run_dir/'command.json').write_text(json.dumps(cmd))
         with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
             child=subprocess.Popen(cmd,stdout=stdout,stderr=stderr);counters=Counters();start=time.monotonic();wall_start=time.time();samples=[]
             while True:
