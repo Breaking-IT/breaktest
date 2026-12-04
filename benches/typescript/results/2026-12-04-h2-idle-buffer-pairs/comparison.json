@@ -1,0 +1,88 @@
+{
+  "requestP99Ms": {
+    "baseline": {
+      "T1-asset01": 2.0,
+      "T1-asset02": 2.0,
+      "T1-asset03": 2.0,
+      "T1-asset04": 2.0,
+      "T1-asset05": 2.0,
+      "T1-asset06": 3.0,
+      "T1-asset07": 2.0,
+      "T1-asset08": 3.0,
+      "T1-asset09": 3.0,
+      "T1-asset10": 3.0,
+      "T1-large": 2.0,
+      "T1-small1k": 2.0,
+      "T1-small4k": 2.0,
+      "T2-asset01": 2.0,
+      "T2-asset02": 2.0,
+      "T2-asset03": 2.0,
+      "T2-asset04": 2.0,
+      "T2-asset05": 2.0,
+      "T2-asset06": 3.0,
+      "T2-asset07": 3.0,
+      "T2-asset08": 3.0,
+      "T2-asset09": 3.0,
+      "T2-asset10": 3.0,
+      "T2-large": 2.0,
+      "T2-small1k": 2.0,
+      "T2-small4k": 2.0
+    },
+    "current": {
+      "T1-asset01": 2.0,
+      "T1-asset02": 2.0,
+      "T1-asset03": 2.0,
+      "T1-asset04": 2.0,
+      "T1-asset05": 2.0,
+      "T1-asset06": 3.0,
+      "T1-asset07": 2.0,
+      "T1-asset08": 3.0,
+      "T1-asset09": 3.0,
+      "T1-asset10": 3.0,
+      "T1-large": 2.0,
+      "T1-small1k": 2.0,
+      "T1-small4k": 2.0,
+      "T2-asset01": 2.0,
+      "T2-asset02": 2.0,
+      "T2-asset03": 2.0,
+      "T2-asset04": 3.0,
+      "T2-asset05": 2.0,
+      "T2-asset06": 3.0,
+      "T2-asset07": 3.0,
+      "T2-asset08": 3.0,
+      "T2-asset09": 3.0,
+      "T2-asset10": 3.0,
+      "T2-large": 2.0,
+      "T2-small1k": 2.0,
+      "T2-small4k": 2.0
+    }
+  },
+  "medians": {
+    "baseline": {
+      "cpuUsPerRequest": 93.06615837206469,
+      "instructionsPerRequest": 412692.9606071683,
+      "cyclesPerRequest": 179053.37122565147,
+      "averageRssMiB": 357.1988636363636,
+      "peakRssMiB": 374.078125,
+      "requests": 286793
+    },
+    "current": {
+      "cpuUsPerRequest": 93.38950021966068,
+      "instructionsPerRequest": 413808.2431319303,
+      "cyclesPerRequest": 177269.16393659826,
+      "averageRssMiB": 319.0958806818182,
+      "peakRssMiB": 344.515625,
+      "requests": 286806
+    }
+  },
+  "relativePercent": {
+    "cpuUsPerRequest": 0.3474322495437221,
+    "instructionsPerRequest": 0.2702451050100585,
+    "cyclesPerRequest": -0.9964667388499882,
+    "averageRssMiB": -10.667162422256505,
+    "peakRssMiB": -7.902760954011945,
+    "requests": 0.00453288608857072
+  },
+  "comparisonMode": "revision-ab",
+  "relativePercentDefinition": "100 * (current / baseline - 1)"
+}
