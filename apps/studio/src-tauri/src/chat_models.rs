@@ -329,11 +329,15 @@ fn parse_list(agent: &str, output: &str, catalog: &mut Catalog) -> usize {
 /// time limit with at most 2 MiB; nothing otherwise (its error output is never read).
 fn run_list(executable: &Path, args: &[&str]) -> Option<String> {
     let folder = tempfile::tempdir().ok()?;
+    run_list_in(executable, args, folder.path())
+}
+
+fn run_list_in(executable: &Path, args: &[&str], folder: &Path) -> Option<String> {
     let mut command = crate::agents::command(executable);
     command
         .args(args)
-        .current_dir(folder.path())
-        .env("PWD", folder.path())
+        .current_dir(folder)
+        .env("PWD", folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -372,6 +376,55 @@ fn run_list(executable: &Path, args: &[&str]) -> Option<String> {
     let bytes = reader.join().ok()?;
     (status?.success() && bytes.len() <= MAX_OUTPUT)
         .then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Override only visible primary profiles in this chat process so custom profiles and
+/// resumed sessions get the chosen budget while maintenance agents keep their own.
+pub(crate) fn opencode_step_overrides(
+    executable: &Path,
+    project: &Path,
+    legacy: bool,
+    steps: std::num::NonZeroU32,
+) -> Result<Value, String> {
+    let args: &[&str] = if legacy {
+        &["agent", "list"]
+    } else {
+        &["debug", "agents", "--standalone"]
+    };
+    let output = run_list_in(executable, args, project)
+        .ok_or("Could not list OpenCode profiles for the selected step limit")?;
+    let profiles = opencode_primary_profiles(&output, legacy);
+    if profiles.is_empty() {
+        return Err("OpenCode did not list a primary profile for the selected step limit".into());
+    }
+    Ok(Value::Object(
+        profiles
+            .into_iter()
+            .map(|name| (name, json!({"steps":steps})))
+            .collect(),
+    ))
+}
+
+fn opencode_primary_profiles(output: &str, legacy: bool) -> Vec<String> {
+    if legacy {
+        return output
+            .lines()
+            .filter_map(|line| {
+                let (id, mode) = line.trim().rsplit_once(" (")?;
+                (matches!(mode, "primary)" | "all)")
+                    && !matches!(id, "compaction" | "summary" | "title"))
+                .then(|| id.to_owned())
+            })
+            .collect();
+    }
+    serde_json::from_str::<Vec<Value>>(output)
+        .unwrap_or_default()
+        .iter()
+        .filter(|agent| {
+            agent["hidden"] != true && matches!(agent["mode"].as_str(), Some("primary" | "all"))
+        })
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The catalog of `agent` as `chat_models` returns it. `list` runs a list command and gives its
@@ -505,6 +558,35 @@ pub async fn chat_models(agent: String, refresh: bool) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn step_budget_discovers_the_active_projects_profiles() {
+        let project = tempfile::tempdir().unwrap();
+        let executable = project.path().join("opencode");
+        bt_test_support::write_script(&executable, "#!/bin/sh\ncat project-profiles.json\n");
+        std::fs::write(
+            project.path().join("project-profiles.json"),
+            r#"[{"id":"local","mode":"primary"}]"#,
+        )
+        .unwrap();
+        let overrides = opencode_step_overrides(
+            &executable,
+            project.path(),
+            false,
+            std::num::NonZeroU32::new(500).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(overrides, json!({"local":{"steps":500}}));
+    }
+
+    #[test]
+    fn step_budget_covers_custom_primary_profiles_and_skips_internal_agents() {
+        let v2 = r#"[{"id":"breaktest","mode":"primary","steps":40},{"id":"build","mode":"all"},{"id":"compaction","mode":"primary","hidden":true},{"id":"explore","mode":"subagent"}]"#;
+        assert_eq!(opencode_primary_profiles(v2, false), ["breaktest", "build"]);
+        let v1 = "breaktest (primary)\n  [permissions]\nbuild (all)\ncompaction (primary)\nexplore (subagent)";
+        assert_eq!(opencode_primary_profiles(v1, true), ["breaktest", "build"]);
+    }
 
     fn dirs(root: &Path) -> Dirs {
         Dirs {
