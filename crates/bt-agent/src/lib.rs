@@ -21,6 +21,7 @@ const MAX_EVENTS: usize = 50_000;
 /// changes nothing; `stop` ends the run Studio has going.
 const STUDIO_ACTIONS: &[(&str, u64)] = &[
     ("open", 5),
+    ("screenshot", 5),
     ("validate", 15),
     ("save_http", 120),
     ("view", 5),
@@ -431,6 +432,21 @@ impl Server {
                     None => results::list(events, args),
                 })
             }),
+            "run_screenshot" => {
+                let index = args["index"].as_u64().ok_or("Missing screenshot index")? as usize;
+                let shot = if self.source(args) == "studio" {
+                    self.studio_action("screenshot", &json!({"index":index,"run":args["run"]}))?
+                } else {
+                    self.with_events(args, |events| {
+                        events
+                            .get(index)
+                            .filter(|e| e["kind"] == "transaction")
+                            .map(|e| e["screenshot"].clone())
+                            .ok_or_else(|| format!("No transaction at index {index}"))
+                    })?
+                };
+                screenshot_image(shot)
+            }
             "run_log" => self.with_events(args, |events| Ok(report::log_page(events, args))),
             "run_event" => self.with_events(args, |events| {
                 let index = args["index"].as_u64().unwrap_or(u64::MAX) as usize;
@@ -439,7 +455,7 @@ impl Server {
                     .and_then(|e| e["rec"].as_str())
                     .map(|id| self.recording(id).is_ok());
                 let mut out = results::one(events, args, has)?;
-                // A transaction's screenshot is a file, never bytes in the answer.
+                // Image bytes are only returned by run_screenshot.
                 if let Some(shot) = out.get_mut("screenshot").and_then(Value::as_object_mut) {
                     shot.remove("base64");
                 }
@@ -546,7 +562,7 @@ impl Server {
             "studio_run" => self.studio_action("run", args),
             "studio_stop" => self.studio_action("stop", args),
             "results_list" | "result_show" | "result_chart" | "result_errors" | "result_log"
-            | "result_notes" => {
+            | "result_notes" | "result_screenshot" => {
                 // The saved runs are on disk, in the results directory Studio also uses.
                 let plan = self.plan.as_ref().ok_or("Call plan_open first")?;
                 saved::call(name, &bt_results::directory(plan), args)
@@ -950,6 +966,20 @@ impl Server {
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
+/// An MCP image content block. Only explicit screenshot reads return image bytes.
+fn screenshot_image(mut shot: Value) -> Result<Value> {
+    let mime = shot["mimeType"]
+        .as_str()
+        .filter(|m| matches!(*m, "image/png" | "image/jpeg" | "image/webp"))
+        .ok_or("No supported screenshot was retained")?
+        .to_owned();
+    let data = shot["base64"].take();
+    if data.as_str().is_none_or(str::is_empty) {
+        return Err("No screenshot bytes were retained for this transaction".into());
+    }
+    Ok(json!({"type":"image","mimeType":mime,"data":data}))
+}
+
 /// The tools of a server; `run_start` only with `--allow-load`.
 fn tools_for(server: &Server) -> Vec<Value> {
     tools_list(server.allow_load)
@@ -983,7 +1013,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "run_status",
-            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and a screenshot file path; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests, and for a browser transaction page {cpuMs, scriptMs, layoutMs, styleMs, blockingMs, longFrames, worst {ms, blockingMs, cause}, elements, nodes, listeners, heapMb}), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Events are referred to by `index` (run_event, run_events). May contain credentials.",
+            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and screenshot details; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests, and for a browser transaction page {cpuMs, scriptMs, layoutMs, styleMs, blockingMs, longFrames, worst {ms, blockingMs, cause}, elements, nodes, listeners, heapMb}), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Transactions with retained images include arguments for run_screenshot. Events are referred to by `index` (run_event, run_events). May contain credentials.",
             json!({"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
@@ -997,6 +1027,12 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
             "run_event",
             "Read one event in full: request line and headers, request body, response headers and body (in windows: maxBodyBytes, bodyOffset; `nextOffset` continues), the user's variables after the request (changedOnly for those it set), and whether it has a recording. parts limits to request, response and/or variables. May contain credentials.",
             json!({"index":{"type":"integer","minimum":0},"parts":{"type":"array","items":{"type":"string","enum":["request","response","variables"]}},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0},"changedOnly":{"type":"boolean"},"source":{"type":"string","enum":["agent","studio"]}}),
+            &["index"],
+        ),
+        tool(
+            "run_screenshot",
+            "Inspect one captured browser transaction as an image. Pass the run_screenshot arguments from run_status or run_events. Studio references include its validation run and original sample index.",
+            json!({"index":{"type":"integer","minimum":0},"run":{"type":"integer","minimum":0},"source":{"type":"string","enum":["agent","studio"]}}),
             &["index"],
         ),
         tool(
@@ -1085,9 +1121,15 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "result_errors",
-            "The errors of a saved load run or of a window of it (from/to): counts by error type over the range, then the store's latest error details grouped (name, status, error: count, first and last seconds) and the latest `limit` in detail (url, error text, response excerpt, whether a screenshot was saved). `types` keeps those error types.",
+            "The errors of a saved load run or of a window of it (from/to): counts by error type over the range, then the store's latest error details grouped (name, status, error: count, first and last seconds) and the latest `limit` in detail (url, error text, response excerpt, result_screenshot arguments when an image was saved). `types` keeps those error types.",
             json!({"id":s,"from":{"type":"number","minimum":0},"to":{"type":"number","minimum":0},"types":{"type":"array","items":s},"limit":{"type":"integer","minimum":1,"maximum":20}}),
             &["id"],
+        ),
+        tool(
+            "result_screenshot",
+            "Inspect a saved browser error as an image. Pass the result_screenshot arguments from result_errors.",
+            json!({"id":s,"hash":s,"atUs":{"type":"integer"}}),
+            &["id", "hash", "atUs"],
         ),
         tool(
             "result_log",
@@ -1299,13 +1341,18 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                                         Err(e) => (json!({"error":e}), true),
                                     };
                                     // A string answer (a whole declaration file) goes as it is, not JSON-escaped.
-                                    let text = match result {
-                                        Value::String(text) => text,
-                                        result => result.to_string(),
+                                    let content = if !is_error
+                                        && matches!(name, "run_screenshot" | "result_screenshot")
+                                    {
+                                        result
+                                    } else {
+                                        let text = match result {
+                                            Value::String(text) => text,
+                                            result => result.to_string(),
+                                        };
+                                        json!({"type":"text","text":text})
                                     };
-                                    Ok(
-                                        json!({"content":[{"type":"text","text":text}],"isError":is_error}),
-                                    )
+                                    Ok(json!({"content":[content],"isError":is_error}))
                                 }
                             } else {
                                 Err((-32602, "Missing tool name".into()))

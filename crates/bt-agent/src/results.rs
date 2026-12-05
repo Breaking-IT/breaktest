@@ -143,6 +143,9 @@ pub fn line(index: usize, event: &Value) -> Value {
         if event["sourceFile"].is_null() && !event["sourcePath"].is_null() {
             o.insert("sourcePath".into(), event["sourcePath"].clone());
         }
+        if let Some(args) = screenshot_args(index, event) {
+            o.insert("run_screenshot".into(), args);
+        }
         if let Some(ms) = event["ms"].as_f64() {
             o.insert("ms".into(), json!((ms * 10.0).round() / 10.0));
         }
@@ -196,6 +199,21 @@ fn window(text: &str, offset: usize, max: usize) -> Value {
         out["nextOffset"] = (start + part.len()).into();
     }
     out
+}
+
+/// Arguments for reading just this transaction's image. Studio bridges metadata with a
+/// stable sample position, while the agent keeps the captured event itself.
+pub fn screenshot_args(index: usize, event: &Value) -> Option<Value> {
+    let shot = &event["screenshot"];
+    if event["kind"] != "transaction" {
+        return None;
+    }
+    if shot["base64"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Some(json!({"source":"agent","index":index}));
+    }
+    Some(
+        json!({"source":"studio","run":shot["run"].as_u64()?,"index":shot["sampleIndex"].as_u64()?}),
+    )
 }
 
 /// Event lines, filtered and paged.

@@ -1960,6 +1960,20 @@ fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
         (shown["mimeType"].as_str(), shown["base64"].as_str()),
         (Some("image/webp"), Some(data))
     );
+    let mut agent = bt_agent::Server::new(&dir, PathBuf::from(env!("CARGO_BIN_EXE_bt")), false).unwrap();
+    agent
+        .call("plan_open", &serde_json::json!({"path":"."}))
+        .unwrap();
+    let errors = agent
+        .call("result_errors", &serde_json::json!({"id":id}))
+        .unwrap();
+    let reference = &errors["latest"][0]["result_screenshot"];
+    assert_eq!(reference["hash"], hash);
+    assert!(!errors.to_string().contains(data));
+    let image = agent.call("result_screenshot", reference).unwrap();
+    assert_eq!(image["type"], "image");
+    assert_eq!(image["mimeType"], "image/webp");
+    assert_eq!(image["data"].as_str(), Some(data));
     use base64::Engine;
     let image = base64::engine::general_purpose::STANDARD
         .decode(data)

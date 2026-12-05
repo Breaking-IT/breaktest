@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { appliedCounts, browserMissing, chatLoadRun, chatRun, chatStop, correlationFor, harDefaults, harOptions, opensRuns, openTarget, saveHttp, type SaveDeps } from '../src/lib/agent-actions.ts';
+import { appliedCounts, browserMissing, chatScreenshot, chatLoadRun, chatRun, chatStop, correlationFor, harDefaults, harOptions, opensRuns, openTarget, saveHttp, type SaveDeps } from '../src/lib/agent-actions.ts';
 import { exportEvents } from '../src/lib/validation-export.ts';
 import { applyAction, BRIDGE_LONG_FRAMES, bridgeIndices, bridgePageStats, bridgeSamples, emptyValidation, type ValidationItem, type ValidationOptions } from '../src/lib/validation-state.ts';
 import type { BrowserLongFrameEvent, BrowserStatsEvent, CorrelationProposal, EngineEvent, HarAnalysis, HarOptions, OutlineNode, RunRecord, Sample } from '../src/lib/backend.ts';
@@ -41,7 +41,7 @@ test('open names one flow, test, profile, file or result, and lists what exists 
 
 test('a result is the one the chat lists at that index, also when earlier failures come first', () => {
   const samples: ValidationItem[] = [{ flow: 'Shop' }, request({ name: 'GET /broken', ok: false, status: 500 }), ...Array.from({ length: 120 }, (_, i) => request({ name: `GET /${i}` }))];
-  const listedByBridge = bridgeSamples(samples);
+  const listedByBridge = bridgeSamples(samples, 1);
   const indices = bridgeIndices(samples);
   assert.equal(indices.length, listedByBridge.length);
   assert.deepEqual(indices.map((i) => (samples[i] as Sample).name), listedByBridge.map((s) => (s as Sample).name));
@@ -51,6 +51,20 @@ test('a result is the one the chat lists at that index, also when earlier failur
   assert.equal(last.kind === 'result' && last.index, samples.length - 1);
   assert.throws(() => openTarget({ result: 101 }, { outline, files: [], samples }), /has 101 results: `result` is their index, 0 to 100/);
   assert.throws(() => openTarget({ result: 0 }, { outline, files: [], samples: [{ flow: 'Shop' }, request({})] }), /where the flow `Shop` starts/);
+});
+
+test('a passed transaction screenshot is fetched on demand across a moving snapshot window', () => {
+  const shot = { mimeType: 'image/png', base64: 'aW1hZ2U=', size: 5, width: 10, height: 10 };
+  const samples = [...Array.from({ length: 110 }, () => request({})), request({ kind: 'transaction', screenshot: shot })];
+  const snapshot = bridgeSamples(samples, 3);
+  assert.ok(!JSON.stringify(snapshot).includes(shot.base64));
+  const last = snapshot.at(-1) as Sample;
+  assert.deepEqual(last.screenshot, { mimeType: shot.mimeType, size: 5, width: 10, height: 10, sampleIndex: 110, run: 3 });
+  samples.push(request({}));
+  const params = { run: 3, index: 110 };
+  assert.deepEqual(chatScreenshot({ samples, run: 3 }, params), { mimeType: shot.mimeType, base64: shot.base64 });
+  assert.throws(() => chatScreenshot({ samples, run: 4 }, params), /validation has changed/);
+  assert.throws(() => chatScreenshot({ samples, run: 3 }, { ...params, index: 111 }), /No screenshot/);
 });
 
 test('validate runs a target with the options for this run only', () => {
