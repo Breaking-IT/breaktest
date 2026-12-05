@@ -21,6 +21,7 @@ bt-writer-db.workspace = true
 bt-writer-csv.workspace = true
 bt-recorder.workspace = true
 bt-import.workspace = true
+bt-codegen.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true
 chrono = { workspace = true, features = ["clock"] }
@@ -41,7 +42,6 @@ signal-hook-registry = "1"
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
-bt-codegen.workspace = true
 bt-local-db.workspace = true
 bt-test-support.workspace = true
 

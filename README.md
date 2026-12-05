@@ -28,9 +28,12 @@ on; Chromium is downloaded when browser support is chosen. See [Installing](docs
 
 ```sh
 cargo build --release -p bt-cli          # target/release/bt
-bt init-types my-test                    # declarations and tsconfig.json for the editor
+bt init my-test                          # a starter project in my-test/, ready for the editor
+bt check my-test
 ```
 
+`bt init` writes the same starter as Studio's New Project; without a folder it uses the current
+one, named after it, and asks first when that folder already holds files. A fuller
 `my-test/breaktest.config.ts`:
 
 ```ts
@@ -101,6 +104,7 @@ browserless.
 
 | Command | What it does |
 |---|---|
+| `bt init [folder]` | Creates a starter project, as Studio's New Project: `breaktest.config.ts`, the example flow `flows/main.ts` and editor declarations. The folder (default: the current one) is made when missing; one that already holds files is used after you confirm (`--yes` skips the question, and is needed without a terminal); one that holds a project is refused. Named after the folder unless `--name` |
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
