@@ -21,8 +21,18 @@
   const takesFollowUps = (id:string) => !!(catalog.find(a => a.id === id) as {followUp?:boolean}|undefined)?.followUp;
   import {backend} from './backend';
   import {catalogHint, choiceArguments, effortOptions, modelOptions, OTHER, readChoice, REFRESH, storeChoice, validModel, type ModelCatalog, type ModelChoice} from './chat-model';
-  let {path, chatId, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, preview=false, sync, undoTurn, onReport, onAgent}: {
-    path:string; chatId:string; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; preview?:boolean;
+  import type {Section} from './chat-view';
+  // What an empty chat offers under each of Studio's tabs: the agent is told which one is shown.
+  const WELCOME:Record<Section,{title:string; text:string; about:string; suggestions:[label:string, message:string][]}>={
+    design:{title:'Work on this plan together', text:'Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.', about:'this plan',
+      suggestions:[['Explain this plan','Explain what this plan does.'],['Validate and fix failures','Validate the current plan and help me fix any failures.']]},
+    run:{title:'Ask about this run', text:'The agent reads what the Run tab shows: the load, the response times, the errors and the log, of the time range you zoomed to. It can start a test here, follow it and stop it when you ask.', about:'this run',
+      suggestions:[['Summarize this run','Summarize how this run is going: load, response times, errors and thresholds.'],['Explain the errors','Which errors does this run have, and what is their likely cause?'],['Run and watch a test','Start the load test selected on the Run tab, follow it, and stop it if the error rate passes 5%. Then summarize the result.']]},
+    results:{title:'Ask about these results', text:'The agent reads the saved runs: the one shown here with the time range you zoomed to, a comparison, or the list. It can open a run or a comparison for you.', about:'these results',
+      suggestions:[['Summarize what is shown','Summarize the results shown here: load, response times, errors and thresholds.'],['Compare with the previous run','Compare the run shown with the previous run of the same test and tell me what changed. Open the comparison.']]},
+  };
+  let {path, chatId, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
+    path:string; chatId:string; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; section?:Section; preview?:boolean;
     sync:()=>Promise<void>; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>;
     onReport:(report:TabReport)=>void; onAgent:(agent:string)=>void}=$props();
   let agent=$state(untrack(() => initialAgent));
@@ -249,9 +259,8 @@
   {#if permsOpen&&agent==='claude'&&!preview}<AgentPermissions {path} onClose={()=>permsOpen=false}/>{:else}
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={e=>{const t=e.currentTarget;follow=t.scrollHeight-t.scrollTop-t.clientHeight<70;}}>
     {#if !chat.turns.length}
-      <div class="welcome"><div class="mark">✦</div><h3>Work on this plan together</h3><p>Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.</p>
-        <button class="suggestion" onclick={()=>draft='Explain what this plan does.'}>Explain this plan</button>
-        <button class="suggestion" onclick={()=>draft='Validate the current plan and help me fix any failures.'}>Validate and fix failures</button>
+      <div class="welcome"><div class="mark">✦</div><h3>{WELCOME[section].title}</h3><p>{WELCOME[section].text}</p>
+        {#each WELCOME[section].suggestions as [name, message] (name)}<button class="suggestion" onclick={()=>draft=message}>{name}</button>{/each}
       </div>
     {/if}
     {#each chat.turns as turn (turn.id)}
@@ -313,7 +322,7 @@
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
   <form onsubmit={e=>{e.preventDefault();void submit();}}>
     {#if previewUrl}<div class="attachment"><img src={previewUrl} alt="Pasted screenshot"/><button type="button" disabled={sending} onclick={()=>screenshot=null}>Remove screenshot</button></div>{/if}
-    <textarea bind:this={composer} onpaste={paste} aria-label="Message" placeholder="Message about this plan or paste a screenshot…" rows="3" bind:value={draft} disabled={(preview&&!CHAT_DEMO)||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void submit();}e.stopPropagation();}}></textarea>
+    <textarea bind:this={composer} onpaste={paste} aria-label="Message" placeholder="Message about {WELCOME[section].about} or paste a screenshot…" rows="3" bind:value={draft} disabled={(preview&&!CHAT_DEMO)||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void submit();}e.stopPropagation();}}></textarea>
     <div class="composer-actions"><span class="hint">{mode==='turn' ? `Enter adds it to this turn: ${label(agent)} reads it at its next step` : mode==='queue' ? `Enter queues it: it is sent when ${label(agent)} finishes` : 'Enter to send · Shift+Enter for a new line'}</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop} title={queue.length || unreadFollowUps(chat.turns.at(-1)).length ? 'Stop this turn; messages the agent has not read return to the message box' : 'Stop this turn'}>Stop</button>{/if}<button class="primary" type="submit" disabled={loading||(!draft.trim()&&!screenshot)||(preview&&!CHAT_DEMO)||!agents.length}>{sending && !chat.running && !draft.trim() ? 'Connecting…' : mode==='queue' ? 'Queue' : 'Send'}</button></div>
   </form>
 </div>

@@ -1,14 +1,16 @@
 // What the chat's agent asks Studio to do over its bridge (the `action` method of bridge.rs):
-// show something (`open`), run a validation here (`validate`), and save the validation shown
-// as an HTTP flow (`save_http`). This module has what needs no window: the parameters, what
-// they name, the options of a save and the replies. App.svelte does the rest; a new action is
+// show something (`open`), say what it shows (`view`; chat-view.ts), run a validation here
+// (`validate`), start a load test on the Run tab (`run`), stop what runs here (`stop`), and
+// save the validation shown as an HTTP flow (`save_http`). This module has what needs no
+// window: the parameters, what they name, the options of a save and the replies. App.svelte does the rest; a new action is
 // one case there and one tool in bt-agent.
 //
 // No reply holds a validation's inputs (which carry real secrets): the save is fed by
 // `writeHar`, App.svelte's one use of them, and its reply is built from the analysis, the
 // proposals and the import report of the HAR, in which every secret is a token. A secret
 // proposal's value (that token) is left out as well.
-import type { Backend, CorrelationChoice, CorrelationProposal, HarAnalysis, HarDelay, HarOptions, HarProjectImported, OutlineNode } from "./backend.ts";
+import type { Backend, CorrelationChoice, CorrelationProposal, HarAnalysis, HarDelay, HarOptions, HarProjectImported, OutlineNode, RunRecord } from "./backend.ts";
+import { comparableRun, SECTIONS, type Section } from "./chat-view.ts";
 import { need, type BrowserStatus } from "./browser-support.ts";
 import { parseViewport } from "./browser-settings.ts";
 import { correlationChoice, groupProposals } from "./correlation-review.ts";
@@ -18,7 +20,7 @@ import { bridgeIndices, type ValidationItem, type ValidationOptions } from "./va
 
 /** An action as Studio's bridge hands it to the main window (`bt-agent-action`). */
 export type AgentAction = { id: number; kind: string; params: Record<string, unknown> };
-export const ACTION_KINDS = ["open", "validate", "save_http"];
+export const ACTION_KINDS = ["open", "view", "validate", "run", "stop", "save_http"];
 export const unknownKind = (kind: string) => `Unknown action "${kind}": Studio does ${ACTION_KINDS.join(", ")}`;
 
 type Kind = "string" | "boolean" | "number" | "object" | "array";
@@ -58,19 +60,52 @@ export function findFlow(name: string, flows: string[]): string {
 // ---- open -------------------------------------------------------------------------------
 
 /** What `open` shows: a node of the explorer (a flow, a test, a profile), a file at a line,
- * or a result of the validation (`index` in its samples). `opened` is the reply. */
+ * a result of the validation (`index` in its samples), a saved run or a comparison of two on
+ * the Results tab, or a tab as it is. `opened` is the reply. */
 export type OpenTarget =
   | { kind: "node"; node: OutlineNode; opened: Record<string, unknown> }
   | { kind: "file"; file: string; line: number | null; opened: Record<string, unknown> }
-  | { kind: "result"; index: number; opened: Record<string, unknown> };
+  | { kind: "result"; index: number; opened: Record<string, unknown> }
+  | { kind: "run"; id: string; opened: Record<string, unknown> }
+  | { kind: "compare"; ids: [string, string]; opened: Record<string, unknown> }
+  | { kind: "section"; section: Section; opened: Record<string, unknown> };
+
+/** Whether `open` names saved runs, which Studio then reads for `openTarget`'s `runs`. */
+export const opensRuns = (params: Record<string, unknown>) => "run" in params || "compare" in params;
+
+/** The saved run `id` names, or why not, with the latest runs there are. */
+function savedRun(id: unknown, runs: RunRecord[]): RunRecord {
+  const run = runs.find((r) => r.id === id);
+  if (run) return run;
+  if (!runs.length) throw new Error("The project has no saved runs");
+  const latest = [...runs].sort((a, b) => b.startedMs - a.startedMs).slice(0, 10).map((r) => `\`${r.id}\` (${r.name || r.test})`);
+  throw new Error(`No saved run \`${String(id)}\`: the latest are ${latest.join(", ")}${runs.length > 10 ? `; results_list has all ${runs.length}` : ""}`);
+}
 
 /** What the parameters of `open` name. `files` are the project's files relative to its folder;
- * `samples` the results of the validation shown, which the chat numbers as its bridge lists them. */
-export function openTarget(params: unknown, place: { outline: OutlineNode[]; files: string[]; samples: ValidationItem[] }): OpenTarget {
-  const p = checkParams(params, { flow: "string", test: "string", profile: "string", file: "string", line: "number", result: "number" });
-  const named = ["flow", "test", "profile", "file", "result"].filter((key) => key in p);
-  if (named.length !== 1) throw new Error("Name one thing to open: `flow`, `test`, `profile`, `file` (with `line`) or `result`");
+ * `samples` the results of the validation shown, which the chat numbers as its bridge lists
+ * them; `runs` the project's saved runs (needed for `run` and `compare`). */
+export function openTarget(params: unknown, place: { outline: OutlineNode[]; files: string[]; samples: ValidationItem[]; runs?: RunRecord[] }): OpenTarget {
+  const p = checkParams(params, { flow: "string", test: "string", profile: "string", file: "string", line: "number", result: "number", run: "string", compare: "array", section: "string" });
+  const named = ["flow", "test", "profile", "file", "result", "run", "compare", "section"].filter((key) => key in p);
+  if (named.length !== 1) throw new Error("Name one thing to open: `flow`, `test`, `profile`, `file` (with `line`), `result`, `run`, `compare` or `section`");
   if ("line" in p && !("file" in p)) throw new Error("`line` goes with `file`");
+  if (typeof p.section === "string") {
+    const section = SECTIONS.find((s) => s === p.section);
+    if (!section) throw new Error(`\`section\` is ${SECTIONS.join(", ")}`);
+    return { kind: "section", section, opened: { section } };
+  }
+  if (typeof p.run === "string") {
+    const run = savedRun(p.run, place.runs ?? []);
+    return { kind: "run", id: run.id, opened: { run: run.id, name: run.name, test: run.test, status: run.status } };
+  }
+  if (Array.isArray(p.compare)) {
+    if (p.compare.length !== 2) throw new Error("`compare` takes two saved runs' ids: Test A (the baseline), then Test B");
+    const [a, b] = p.compare.map((id) => savedRun(id, place.runs ?? []));
+    if (a.id === b.id) throw new Error("`compare` takes two different runs");
+    for (const run of [a, b]) if (!comparableRun(run)) throw new Error(`The run \`${run.id}\` (${run.name || run.test}) cannot be compared: it is ${run.status}${run.totals ? "" : " and has no totals"}`);
+    return { kind: "compare", ids: [a.id, b.id], opened: { compare: [{ run: a.id, name: a.name }, { run: b.id, name: b.name }] } };
+  }
   if (typeof p.flow === "string") {
     const flows = place.outline.filter((n) => n.kind === "flow");
     const id = findFlow(p.flow, flows.map((n) => n.detail));
@@ -132,6 +167,44 @@ export function browserMissing(status: BrowserStatus, headed: boolean): string {
     case "endpoint": return `The browser servers of BT_BROWSER_ENDPOINT are not usable: ${status.endpoint?.error ?? "unknown error"}`;
     default: return "";
   }
+}
+
+// ---- run, stop --------------------------------------------------------------------------
+
+/** A load test the chat starts in Studio, as Start test does: the test, and the name and
+ * description its saved run gets (without them, those of the Run tab's form for that test). */
+export type ChatLoadRun = { test: string; name?: string; description?: string };
+
+export function chatLoadRun(params: unknown, tests: string[]): ChatLoadRun {
+  const p = checkParams(params, { test: "string", name: "string", description: "string" });
+  if (!tests.length) throw new Error("The project has no tests: add one to `tests` in breaktest.config.ts");
+  if (typeof p.test !== "string" || !p.test) throw new Error(`Name the test to run with \`test\`: the tests are ${listed(tests)}`);
+  if (!tests.includes(p.test)) throw new Error(`No test \`${p.test}\`: the tests are ${listed(tests)}`);
+  const name = typeof p.name === "string" ? p.name.trim() : "";
+  return { test: p.test, ...(name ? { name } : {}), ...(typeof p.description === "string" ? { description: p.description.trim() } : {}) };
+}
+
+/** What runs in Studio, as its Stop button sees it: `agent` when it is a validation the chat ran
+ * itself (its own process, not Studio's). */
+export type Running = { running: boolean; mode: "validate" | "run" | null; agent: boolean; stopping: boolean; forceStopping: boolean };
+
+/** What `stop` does: how often Studio's Stop is pressed (the second press of a load test forces
+ * it), and the reply. A load test stopped without `force` lets its users finish their iteration
+ * and saves its results; forced, the engine is ended and its saved run may be incomplete. */
+export function chatStop(params: unknown, state: Running): { presses: number; reply: Record<string, unknown> } {
+  const p = checkParams(params, { force: "boolean" });
+  const force = p.force === true;
+  if (!state.running) throw new Error("Nothing is running in Studio: no load test and no validation");
+  if (state.agent) throw new Error("The validation Studio shows is this chat's own (validate), not Studio's: run_stop cancels it");
+  if (state.mode !== "run") {
+    return { presses: state.stopping ? 0 : 1, reply: { stopping: true, kind: "validate", force: false, note: "Studio's validation is being cancelled; run_status reads what it got to." } };
+  }
+  const follow = "studio_view {wait} answers once it has ended; it is then a saved run (result_show).";
+  if (force) {
+    return { presses: state.forceStopping ? 0 : state.stopping ? 1 : 2, reply: { stopping: true, kind: "run", force: true, note: `The load test is ended at once, as Force stop does: its saved run may be incomplete (a stop without force saves the results). ${follow}` } };
+  }
+  if (state.stopping) return { presses: 0, reply: { stopping: true, kind: "run", force: state.forceStopping, note: `The load test is already stopping${state.forceStopping ? "" : ": its users finish their iteration; force: true ends it at once"}. ${follow}` } };
+  return { presses: 1, reply: { stopping: true, kind: "run", force: false, note: `The load test is stopping: its users finish their iteration, then its results are saved; force: true ends it at once. ${follow}` } };
 }
 
 // ---- save_http --------------------------------------------------------------------------
