@@ -39,7 +39,7 @@ impl Fixture {
     // Use the real compiler installed by Studio without requiring permission to create
     // directory symlinks on Windows.
     fn local_tsc(&self, project: &str, package: &std::path::Path) {
-        let entry = package.join("bin/tsc").canonicalize().unwrap();
+        let entry = package.join("bin/tsc");
         self.write(
             &format!("{project}/node_modules/typescript/bin/tsc"),
             &format!("require({});", serde_json::to_string(&entry).unwrap()),
@@ -929,10 +929,7 @@ fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
         .collect();
     assert_eq!(orphans.len(), 1, "{report}");
     assert!(
-        orphans[0]["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("recorded/gone.json")
+        std::path::Path::new(orphans[0]["file"].as_str().unwrap()).ends_with("recorded/gone.json")
             && orphans[0]["severity"] == "warning",
         "{report}"
     );
@@ -1021,7 +1018,7 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
                 .unwrap()
                 .iter()
                 .any(|d| d["code"] == code
-                    && d["file"].as_str().unwrap().ends_with(file)
+                    && std::path::Path::new(d["file"].as_str().unwrap()).ends_with(file)
                     && d["line"] == line
                     && d["column"].as_u64().unwrap() > 0),
             "{good}"
@@ -1115,7 +1112,7 @@ fn check_finds_csv_and_pause_errors_in_their_sources() {
                 .any(|d| d["code"] == code
                     && d["line"] == line
                     && d["column"].as_u64().unwrap() > 1
-                    && d["file"].as_str().unwrap().ends_with(file)),
+                    && std::path::Path::new(d["file"].as_str().unwrap()).ends_with(file)),
             "{r}"
         );
     }

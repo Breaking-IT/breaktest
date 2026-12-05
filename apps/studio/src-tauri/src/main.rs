@@ -1507,9 +1507,7 @@ mod jmx_tests {
         assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
         assert!(
-            convert_jmx(&source.to_string_lossy())
-                .unwrap()
-                .path
+            Path::new(&convert_jmx(&source.to_string_lossy()).unwrap().path)
                 .ends_with("shop-plan-2/breaktest.config.ts")
         );
         // The command, which converts on a thread of its own. What TypeScript cannot say as the
@@ -1707,7 +1705,7 @@ mod typescript_import_tests {
         )
         .unwrap();
         assert_eq!(imported.requests, 2);
-        assert_eq!(imported.path, config.to_string_lossy());
+        assert_eq!(Path::new(&imported.path), config);
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(
             // Imported, which makes it a flow of the project: no test is added for it.

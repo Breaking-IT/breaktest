@@ -569,12 +569,18 @@ mod tests {
     #[test]
     fn scripts_in_the_project_run_and_others_are_asked() {
         let (dir, guard) = project();
-        let root = guard.root().display().to_string();
+        // Bash accepts forward slashes on Windows. Raw backslashes in an unquoted
+        // command are shell escapes, and correctly require confirmation.
+        let root = dir
+            .path()
+            .join("shop")
+            .display()
+            .to_string()
+            .replace('\\', "/");
         for allowed in [
             "node .bt/scratch/convert.js flows/x.ts",
             "node ./.bt/scratch/convert.js",
             "python3 .bt/scratch/convert.js --out data/bodies.json",
-            &format!("node {root}/.bt/scratch/convert.js"),
             &format!("node '{root}/.bt/scratch/convert.js' \"flows/x.ts\""),
         ] {
             assert_eq!(guard.decide(&bash(allowed)), Decision::Allow, "{allowed}");

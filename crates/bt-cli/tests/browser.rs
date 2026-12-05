@@ -3038,9 +3038,15 @@ fn many_users_page_metrics_are_accepted_by_the_results_store() {
         &dir,
         &site,
         r#"  const page = await vu.page();
-  await vu.transaction('Open', async () => { await page.goto('/metrics'); await page.waitForTimeout(250); });
-  await vu.transaction('Next', () => page.goto('/shop'));
-  await vu.sleep('100ms');"#,
+  const navigate = async (url) => {
+    await page.goto(url);
+    await page.evaluate(() => new Promise(resolve => {
+      const observer = new PerformanceObserver(() => { observer.disconnect(); resolve(true); });
+      observer.observe({type: 'largest-contentful-paint', buffered: true});
+    }));
+  };
+  await vu.transaction('Open', () => navigate('/metrics'));
+  await vu.transaction('Next', () => navigate('/shop'));"#,
         "{ flow: main, stages: [{ users: 20 }], loops: 4 }",
     );
     let output = bt()

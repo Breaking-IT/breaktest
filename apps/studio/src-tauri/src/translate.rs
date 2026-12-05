@@ -1131,7 +1131,7 @@ mod tests {
             "-c".into(),
             "model_reasoning_effort=\"high\"".into(),
             "--output-last-message".into(),
-            "/t/answer.txt".into(),
+            answer.to_string_lossy().into_owned(),
             "-".into()
         ]));
         // Without a choice Codex keeps its own effort, as before.

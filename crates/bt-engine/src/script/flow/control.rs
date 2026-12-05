@@ -152,7 +152,10 @@ fn decode_sleep(source: &str) -> Result<crate::program::Delay, String> {
         Delay::Fixed(duration) => duration,
         Delay::Random(_, maximum) | Delay::Gaussian(_, maximum) => maximum,
     };
-    if Instant::now().checked_add(maximum).is_none() {
+    // Tokio timers track deadlines in milliseconds. Windows Instant can represent
+    // durations larger than that timer range.
+    if u64::try_from(maximum.as_millis()).is_err() || Instant::now().checked_add(maximum).is_none()
+    {
         return Err("sleep duration exceeds the platform deadline range".into());
     }
     Ok(delay)
