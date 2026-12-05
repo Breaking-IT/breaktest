@@ -276,6 +276,12 @@ globalThis.__btCapture = (() => {
         else finish(p, r, endTs, received, error, done);
     }
 
+    function allowsError(record, value) {
+        return record.allowedErrors?.some(rule =>
+            (rule.method === undefined || rule.method === record.method) &&
+            (rule.value === undefined || rule.value === value));
+    }
+
     // `endTs` is on Chromium's monotonic clock, in seconds, as its events give it.
     function finish(p, r, endTs, received, error, done) {
         if (p.requests.get(r.id) === r) p.requests.delete(r.id);
@@ -312,6 +318,7 @@ globalThis.__btCapture = (() => {
         const notModified = status === 304;
         const bytes = received > 0 ? received : 0;
         const compression = headers && !notModified ? encoding(headers) : undefined;
+        const networkFailure = error && !allowsError(r, r.networkError) ? error : undefined;
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -327,7 +334,7 @@ globalThis.__btCapture = (() => {
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
             aborted: r.aborted || undefined,
-            error: error || (status >= 400 && !r.allowedStatuses?.includes(status) ? "status " + status : undefined),
+            error: networkFailure || (status >= 400 && !allowsError(r, status) ? "status " + status : undefined),
         };
         done.push(r);
     }
@@ -506,6 +513,7 @@ globalThis.__btCapture = (() => {
                 forget(p, e.requestId);
                 return;
             }
+            if (!cancelled && !e.corsErrorStatus && !blockedReason) r.networkError = e.errorText;
             if (!r.response) {
                 // Cancelled or blocked before a response: not a sample. Any other failure is,
                 // with the status and headers of a response that arrived and was refused

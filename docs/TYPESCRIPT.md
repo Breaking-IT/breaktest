@@ -1329,8 +1329,14 @@ Only such requests are samples, in a run and in a validation alike:
   ```
 
   Each request uses the rules in effect when it starts. A matching response keeps its status,
-  timing and bytes and counts as successful. Network failures, including CORS refusals, still
-  count as errors. Adding a duplicate or removing an absent rule returns `false`.
+  timing and bytes and counts as successful. For transport failures, supply the exact Chromium
+  error code, for example `{ url, networkError: "net::ERR_CONNECTION_RESET" }`. An optional
+  `method` narrows a network rule. The browser still reports the failed fetch to the page
+  and console. To allow every request error at an exact URL, use
+  `vu.allowedBrowserErrors.add({ url })`. Studio also skips network error console entries
+  for that URL while the URL-only rule is active. Remove it with
+  `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
+  removing an absent rule returns `false`.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):

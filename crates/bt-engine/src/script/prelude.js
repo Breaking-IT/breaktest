@@ -463,19 +463,25 @@ const browserErrorRules = new WeakMap();
 function updateBrowserErrorRule(vu, rule, add) {
     flowScope(vu);
     const url = typeof rule?.url === "string" && URL.parse(rule.url);
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.hash ||
-        typeof rule.method !== "string" || !rule.method.trim() ||
-        !Number.isInteger(rule.status) || rule.status < 400 || rule.status > 599)
-        throw new TypeError("allowedBrowserErrors requires a method, absolute HTTP URL without a fragment and status from 400 to 599");
-    const key = rule.method.trim().toUpperCase() + " " + url.href;
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.hash)
+        throw new TypeError("allowedBrowserErrors requires an absolute HTTP URL without a fragment");
+    const method = typeof rule.method === "string" ? rule.method.trim().toUpperCase() : undefined;
+    if ((rule.method !== undefined || rule.status !== undefined) && !method)
+        throw new TypeError("allowedBrowserErrors requires a nonempty method for HTTP status rules");
+    const value = rule.networkError ?? rule.status;
+    if (rule.networkError !== undefined
+        ? (rule.status !== undefined || typeof value !== "string" || !/^net::ERR_[A-Z0-9_]+$/.test(value))
+        : (value !== undefined && (!Number.isInteger(value) || value < 400 || value > 599)))
+        throw new TypeError("Specify either an HTTP status from 400 to 599 or an exact net::ERR_ networkError");
     let rules = browserErrorRules.get(vu.vars);
-    const statuses = rules?.get(key);
-    if (!!statuses?.includes(rule.status) === add) return false;
+    const entries = rules?.get(url.href) || [];
+    const index = entries.findIndex(entry => entry.method === method && entry.value === value);
+    if ((index >= 0) === add) return false;
     if (!rules) browserErrorRules.set(vu.vars, rules = new Map());
-    // In-flight requests keep the list that applied when their request started.
-    const next = add ? [...(statuses || []), rule.status] : statuses.filter(status => status !== rule.status);
-    if (next.length) rules.set(key, next);
-    else rules.delete(key);
+    // Each in-flight request holds the list that applied when it started.
+    const next = add ? [...entries, {method, value}] : entries.filter((_, i) => i !== index);
+    if (next.length) rules.set(url.href, next);
+    else rules.delete(url.href);
     if (!rules.size) browserErrorRules.delete(vu.vars);
     return true;
 }

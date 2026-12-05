@@ -394,7 +394,7 @@
         if (started) {
             // While the session is reset for a new user its requests are no one's.
             started.start = s.resetting ? {frame: undefined, root: undefined, vu: undefined} : {frame: owner(s), root: s.vu.__scope, vu: s.vu};
-            started.allowedStatuses = browserErrorRules.get(s.vu.vars)?.get(started.method + " " + started.url);
+            started.allowedErrors = browserErrorRules.get(s.vu.vars)?.get(started.url);
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
@@ -1137,6 +1137,10 @@
     const consoleEntry = (s, entry) => {
         // What the previous user's page logs while it is reset is no one's.
         if (s.resetting) return;
+        // Chromium also logs failed resources. A URL-only allowance covers every network
+        // error at this URL, even when the log entry has no method or request id.
+        if (entry.source === "network" && entry.level === "error" &&
+            browserErrorRules.get(s.vu.vars)?.get(entry.url)?.some(rule => rule.method === undefined && rule.value === undefined)) return;
         const frame = owner(s), holder = consoleHolder(s, frame);
         holder.consoleCount = (holder.consoleCount || 0) + 1;
         if (holder.consoleCount > CONSOLE_PER_TX) { holder.consoleDropped = (holder.consoleDropped || 0) + 1; return; }

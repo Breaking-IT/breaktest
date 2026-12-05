@@ -2250,6 +2250,68 @@ fn browser_error_rules_can_be_registered_and_removed_individually() {
 }
 
 #[test]
+fn allowed_browser_network_errors_match_the_url_and_chromium_code() {
+    if !browser_installed("allowed_browser_network_errors") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-allowed-network-errors");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const url = page.url() + 'licensing';
+  const rule = {url, networkError: 'net::ERR_CONNECTION_RESET'};
+  await page.route('**/licensing*', route => route.abort(
+    route.request().method() === 'GET' ? 'connectionrefused' : 'connectionreset'));
+  const fetchFailed = (target, method) => page.evaluate(async opts => {
+    try { await fetch(opts.target, {method: opts.method}); } catch { return; }
+    throw Error('expected a rejected fetch');
+  }, {target, method});
+  vu.allowedBrowserErrors.add(rule);
+  await vu.transaction('Allowed', () => fetchFailed(url, 'POST'));
+  await vu.transaction('Wrong code', () => fetchFailed(url, 'GET'));
+  await vu.transaction('Wrong URL', () => fetchFailed(url + '?other', 'POST'));
+  vu.allowedBrowserErrors.add({url});
+  await vu.transaction('Any network error', () => fetchFailed(url, 'GET'));
+  await vu.transaction('Other URL', () => fetchFailed(url + '?other', 'GET'));
+  vu.allowedBrowserErrors.remove({url});
+  await vu.transaction('Specific rule survives', () => fetchFailed(url, 'POST'));
+  vu.allowedBrowserErrors.remove(rule);
+  await vu.transaction('Removed', () => fetchFailed(url, 'POST'));
+  await page.unroute('**/licensing*');
+  await page.route('**/licensing', route => route.fulfill({status: 503, body: 'unavailable'}));
+  vu.allowedBrowserErrors.add({url});
+  await vu.transaction('Any HTTP error', () => page.goto(url));
+  vu.allowedBrowserErrors.remove({url});
+  await vu.transaction('HTTP error again', () => page.goto(url));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    for (name, ok) in [
+        ("Allowed", true),
+        ("Wrong code", false),
+        ("Wrong URL", false),
+        ("Any network error", true),
+        ("Other URL", false),
+        ("Specific rule survives", true),
+        ("Any HTTP error", true),
+        ("HTTP error again", false),
+        ("Removed", false),
+    ] {
+        let sample = events
+            .iter()
+            .find(|e| {
+                e["transaction"] == name
+                    && e["name"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("/licensing"))
+            })
+            .unwrap_or_else(|| panic!("{}", describe(&output)));
+        assert_eq!(sample["ok"], ok, "{sample}");
+    }
+}
+
+#[test]
 fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
     if !browser_installed("a_validation_with_a_viewport_sizes_the_page_and_its_screenshots") {
         return;
