@@ -1,5 +1,6 @@
-//! The starter project of Studio's New Project command: `breaktest.config.ts` with one profile
-//! and a smoke test, and the example flow `flows/main.ts`. The template is
+//! The starter project of Studio's New Project command and `bt init`:
+//! `breaktest.config.ts` with one profile and a smoke test, and the example flow
+//! `flows/main.ts`. The template is
 //! `packages/breaktest/templates/starter.json`, which Studio's frontend reads too.
 //!
 //! An import into a project that still holds the untouched starter replaces the example:
@@ -79,8 +80,8 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, Error> {
     {
         return Err("Enter a project name that can be used as a folder name.".into());
     }
-    let config = config(name)?;
-    let flow = flow()?;
+    // Read the template before anything is made on disk.
+    template()?;
     let folder = parent.join(name);
     fs::create_dir(&folder).map_err(|source| {
         if source.kind() == ErrorKind::AlreadyExists {
@@ -95,29 +96,81 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, Error> {
             }
         }
     })?;
+    write_into(&folder, name).inspect_err(|_| {
+        let _ = fs::remove_dir(&folder);
+    })
+}
+
+/// Writes the starter project `name` into `folder`, which may already hold other files (a
+/// repository, an editor's settings); returns its configuration. The folder is made when it
+/// is not there. A folder that already has a `breaktest.config.ts` or a `flows/main.ts` is
+/// left as it is.
+pub fn init(folder: &Path, name: &str) -> Result<PathBuf, Error> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err("Enter a project name.".into());
+    }
+    template()?;
+    let manifest = folder.join(bt_plan::typescript::MANIFEST);
+    if fs::symlink_metadata(&manifest).is_ok() {
+        return Err(Error::Invalid(format!(
+            "{} already holds a project ({}).",
+            folder.display(),
+            bt_plan::typescript::MANIFEST
+        )));
+    }
+    fs::create_dir_all(folder).map_err(|source| Error::Io {
+        action: "Cannot create",
+        path: folder.to_owned(),
+        source,
+    })?;
+    write_into(folder, name)
+}
+
+/// The starter's configuration and example flow written into the existing `folder`; on a
+/// failure, what was written here is taken out again.
+fn write_into(folder: &Path, name: &str) -> Result<PathBuf, Error> {
+    let config = config(name)?;
+    let flow = flow()?;
     let manifest = folder.join(bt_plan::typescript::MANIFEST);
     let flows = folder.join("flows");
     let main = folder.join(FLOW_FILE);
-    let result = fs::create_dir(&flows).and_then(|()| {
-        let result = write_new(&main, flow).and_then(|()| {
-            write_new(&manifest, &config).inspect_err(|_| {
-                let _ = fs::remove_file(&main);
-            })
-        });
-        if result.is_err() {
-            let _ = fs::remove_dir(&flows);
+    let failed = |path: &Path, source: io::Error| {
+        if source.kind() == ErrorKind::AlreadyExists {
+            Error::AlreadyExists {
+                path: path.to_owned(),
+            }
+        } else {
+            Error::Io {
+                action: "Cannot create project in",
+                path: folder.to_owned(),
+                source,
+            }
         }
-        result
-    });
-    if let Err(source) = result {
-        let _ = fs::remove_dir(&folder);
-        return Err(Error::Io {
-            action: "Cannot create project in",
-            path: folder,
-            source,
+    };
+    let made_flows = match fs::create_dir(&flows) {
+        Ok(()) => true,
+        Err(e)
+            if e.kind() == ErrorKind::AlreadyExists
+                && flows.symlink_metadata().is_ok_and(|meta| meta.is_dir()) =>
+        {
+            false
+        }
+        Err(source) => return Err(failed(&flows, source)),
+    };
+    let result = write_new(&main, flow)
+        .map_err(|source| failed(&main, source))
+        .and_then(|()| {
+            write_new(&manifest, &config)
+                .map_err(|source| failed(&manifest, source))
+                .inspect_err(|_| {
+                    let _ = fs::remove_file(&main);
+                })
         });
+    if result.is_err() && made_flows {
+        let _ = fs::remove_dir(&flows);
     }
-    Ok(manifest)
+    result.map(|()| manifest)
 }
 
 fn write_new(path: &Path, text: &str) -> io::Result<()> {
@@ -199,6 +252,49 @@ mod tests {
         assert!(error.to_string().contains("already exists"), "{error}");
         assert_eq!(fs::read_to_string(path).unwrap(), "existing project");
         assert!(create(parent.path(), "../elsewhere").is_err());
+    }
+
+    #[test]
+    fn init_writes_the_starter_beside_existing_files_and_never_over_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("repo");
+        fs::create_dir_all(folder.join("flows")).unwrap();
+        fs::write(folder.join("README.md"), "mine").unwrap();
+        fs::write(folder.join("flows/other.ts"), "mine").unwrap();
+
+        let path = init(&folder, "Shop").unwrap();
+        assert_eq!(path, folder.join("breaktest.config.ts"));
+        assert!(untouched(&folder, &fs::read_to_string(&path).unwrap()));
+        assert_eq!(
+            fs::read_to_string(folder.join("README.md")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("flows/other.ts")).unwrap(),
+            "mine"
+        );
+
+        fs::write(&path, "existing project").unwrap();
+        let error = init(&folder, "Shop").unwrap_err();
+        assert!(
+            error.to_string().contains("already holds a project"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "existing project");
+
+        // A folder with an example flow of its own keeps it, and gets no configuration.
+        let other = dir.path().join("other");
+        fs::create_dir_all(other.join("flows")).unwrap();
+        fs::write(other.join(FLOW_FILE), "mine").unwrap();
+        let error = init(&other, "Shop").unwrap_err();
+        assert!(matches!(error, Error::AlreadyExists { .. }), "{error}");
+        assert_eq!(fs::read_to_string(other.join(FLOW_FILE)).unwrap(), "mine");
+        assert!(!other.join("breaktest.config.ts").exists());
+
+        // A folder that is not there yet is made.
+        let fresh = dir.path().join("a/b");
+        init(&fresh, "Fresh").unwrap();
+        assert!(fresh.join(FLOW_FILE).is_file());
     }
 
     #[test]

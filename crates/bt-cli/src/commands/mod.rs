@@ -7,6 +7,7 @@ pub mod import;
 pub mod pack;
 pub mod record;
 pub mod results;
+pub mod starter;
 
 use std::process::ExitCode;
 
