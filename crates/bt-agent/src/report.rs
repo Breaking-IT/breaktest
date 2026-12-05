@@ -385,7 +385,7 @@ fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
         }
         (None, _) => {
             out["note"] =
-                "Studio shows screenshot metadata; use run_screenshot when its arguments are listed"
+                "Studio shows screenshot metadata here. The listed run_screenshot arguments let you view the image if helpful."
                     .into()
         }
         (Some(_), None) => out["note"] = "the screenshot was larger than 1 MiB and not kept".into(),
@@ -679,7 +679,7 @@ pub fn report(
         "passed" =>
             "Passed. run_events lists the requests (transaction: <name> for one transaction's waterfall); run_event {index} reads one.",
         _ =>
-            "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log; inspect a captured image with the listed run_screenshot arguments.",
+            "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log. If seeing the page would help explain a failure, you can inspect that transaction’s screenshot with the listed run_screenshot arguments.",
     });
     fit(out)
 }
