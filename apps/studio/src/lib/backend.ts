@@ -147,7 +147,7 @@ export type Tick = { logicalCpus?:number|null; browserResources?:BrowserResource
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number|null; p95Ms: number|null; p99Ms: number|null; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
-export type EngineEvent = ErrorHistory | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
+export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
   /** A validation paused and resumed by hand (`pause` and `resume` control lines), and where
    * a flow then holds: before a transaction (`name`), a sleep, or a browser call (`name`). */
   | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
@@ -251,7 +251,14 @@ export type HistoryEdit =
   | {action:"rename"; id:string; name:string; description:string}
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
-  | {action:"delete"; ids:string[]};
+  | {action:"delete"; ids:string[]}
+  | {action:"addAnnotation"; id:string; graph:string; annotation:{id:string; text:string; timestamp:string; value:number; yAxisIndex:number; xValue?:number}}
+  | {action:"updateAnnotation"; id:string; graph:string; annotationId:string; text:string}
+  | {action:"deleteAnnotation"; id:string; graph:string; annotationId:string};
+/** A note pinned to a point of a graph, in BreakTest enterprise's shape. */
+export type Annotation = {id:string; text:string; timestamp:string; value:number; yAxisIndex?:number; xValue?:number; createdBy?:string; createdAt?:string; updatedBy?:string; updatedAt?:string};
+/** A run's notes per graph id. */
+export type GraphAnnotations = Record<string,{comment:string; authors:unknown[]; annotations:Annotation[]}>;
 export type RunRecord = {recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
@@ -418,9 +425,16 @@ export interface Backend {
   /** Pauses the running validation at its next step, or resumes it. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
+  resultAnnotations(path:string,id:string):Promise<GraphAnnotations>;
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
-  importResult(path:string):Promise<RunRecord|null>;
+  /** Exports runs as .btresult files: one run to a file the user picks; several either into one
+   *  file the user picks (`oneFile`) or into a folder the user picks, each named by `resultFilename`.
+   *  Resolves to the number of runs written (0: cancelled). */
+  exportResults(path:string,runs:RunRecord[],oneFile?:boolean):Promise<number>;
+  /** Imports the .btresult files the user picks, one after the other, each holding one run or
+   *  several (a one-file export); a file that fails does not stop the rest. */
+  importResults(path:string):Promise<{imported:RunRecord[];failed:string[]}>;
   recoverRun(path:string,id:string):Promise<RunRecord>;
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
@@ -454,6 +468,11 @@ async function tauriBackend(): Promise<Transport> {
   const revisions = new Map<string, string>();
   const readFile = async (path: string, trackRevision = true) => { const text = await invoke<string>("read_file", { path }); if (trackRevision) revisions.set(path, text); return text; };
   const archiveFilter = [{name:"BreakTest result",extensions:["btresult"]}];
+  const exportResult = async (path:string, run:RunRecord) => {
+    const file = await dialog.save({defaultPath:resultFilename(run),filters:archiveFilter});
+    if (!file) return false;
+    await invoke("transfer_result",{path,id:run.id,file}); return true;
+  };
   return {
     chooseDataFile: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml", "yaml", "yml"] }] });
@@ -580,15 +599,32 @@ async function tauriBackend(): Promise<Transport> {
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
+    resultAnnotations: (path,id) => invoke("result_annotations", {path,id}),
     resultLibrary: () => invoke("result_library"),
-    exportResult: async (path,run) => {
-      const file = await dialog.save({defaultPath:resultFilename(run),filters:archiveFilter});
-      if (!file) return false;
-      await invoke("transfer_result",{path,id:run.id,file}); return true;
+    exportResult,
+    exportResults: async (path,runs,oneFile=false) => {
+      if (runs.length === 1) return await exportResult(path,runs[0]) ? 1 : 0;
+      if (oneFile) {
+        const file = await dialog.save({defaultPath:`breaktest-results-${runs.length}-runs.btresult`,filters:archiveFilter});
+        if (!file) return 0;
+        await invoke("transfer_result",{path,file,ids:runs.map(run => run.id)});
+        return runs.length;
+      }
+      const folder = await dialog.open({directory:true,multiple:false,title:`Export ${runs.length} results to`});
+      if (typeof folder !== "string") return 0;
+      const {join} = await import("@tauri-apps/api/path");
+      for (const run of runs) await invoke("transfer_result",{path,id:run.id,file:await join(folder,resultFilename(run))});
+      return runs.length;
     },
-    importResult: async path => {
-      const file = await dialog.open({multiple:false,filters:archiveFilter});
-      return file ? invoke<RunRecord>("transfer_result",{path,file}) : null;
+    importResults: async path => {
+      const picked = await dialog.open({multiple:true,filters:archiveFilter});
+      const files = picked == null ? [] : Array.isArray(picked) ? picked : [picked];
+      const imported:RunRecord[] = [], failed:string[] = [];
+      for (const file of files) {
+        try { imported.push(...await invoke<RunRecord[]>("transfer_result",{path,file})); }
+        catch (error) { failed.push(`${file.split(/[\\/]/).pop()}: ${String(error)}`); }
+      }
+      return {imported,failed};
     },
     recoverRun: (path,id) => invoke("result_history",{path,id,record:true}),
     history: (path,sizes) => invoke("result_history", {path,sizes}),
@@ -766,8 +802,10 @@ function previewBackend(): Transport {
       return known ? `\`${pattern}\` is not a pattern bt check accepts (${known.says}). The browser preview checks only the cases of bt check's own tests.` : null;
     }),
     editResult: async () => { throw new Error("Open a project to edit saved runs"); },
+    resultAnnotations: async () => ({}),
     resultLibrary: async () => PREVIEW,
-    importResult: async () => {throw new Error("Open Studio to import a result");},
+    importResults: async () => {throw new Error("Open Studio to import a result");},
+    exportResults: async () => {throw new Error("Open Studio to export a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
     recoverRun: async () => { throw Error("No stored preview run"); },
     history: async () => [],

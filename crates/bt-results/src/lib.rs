@@ -133,6 +133,7 @@ fn lock_catalog(root: &Path) -> Result<File> {
 fn catalog_entry(mut record: Value) -> Value {
     if let Some(fields) = record.as_object_mut() {
         fields.remove("thresholdBaseline");
+        fields.remove("graphAnnotations");
     }
     record
 }
@@ -142,7 +143,16 @@ fn persist(root: &Path, entry: &Value, write_metadata: bool) -> Result<()> {
     let _lock = lock_catalog(root)?;
     let mut list = catalog(root)?;
     if write_metadata {
-        atomic_json(&root.join(id).join("run.json"), entry)?;
+        let path = root.join(id).join("run.json");
+        let mut entry = entry.clone();
+        // Notes pinned while the run was live exist only on disk.
+        if entry["graphAnnotations"].is_null()
+            && let Ok(stored) = read(&path)
+            && stored["graphAnnotations"].is_object()
+        {
+            entry["graphAnnotations"] = stored["graphAnnotations"].clone();
+        }
+        atomic_json(&path, &entry)?;
     } else if !root.join(id).is_dir()
         || list
             .iter()
@@ -391,6 +401,16 @@ pub fn recover(root: &Path, id: &str) -> Result<RunRecord, Error> {
     Ok(RunRecord::from_value(catalog_entry(row)))
 }
 
+/// The graph annotations of a saved run, by graph: `{}` when it has none.
+pub fn annotations(root: &Path, id: &str) -> Result<Value, Error> {
+    let _view = edit::read_publication(root)?;
+    let row = edit::stored_record(root, id)?;
+    Ok(match &row["graphAnnotations"] {
+        notes @ Value::Object(_) => notes.clone(),
+        _ => json!({}),
+    })
+}
+
 /// Renames, trims, clears data of or deletes saved runs.
 pub fn edit(root: &Path, edit: Edit) -> Result<(), Error> {
     stores::forget(root);
@@ -410,11 +430,27 @@ pub fn export(root: &Path, id: &str, file: &Path) -> Result<(), Error> {
     Ok(archive::export_file(root, id, file)?)
 }
 
+/// Writes several saved runs to one portable archive `file` (`.btresult`) that
+/// [`import_all`] reads back.
+pub fn export_many(root: &Path, ids: &[String], file: &Path) -> Result<(), Error> {
+    Ok(archive::export_many(root, ids, file)?)
+}
+
+/// Adds every run of the archive `file`, a single run's or several, to the results directory
+/// `root` and gives their records in archive order. Stops at the first run that fails; the
+/// runs before it stay, and importing again is safe.
+pub fn import_all(root: &Path, file: &Path) -> Result<Vec<RunRecord>, Error> {
+    Ok(archive::import_all(root, file)?
+        .into_iter()
+        .map(RunRecord::from_value)
+        .collect())
+}
+
 /// Adds the run in the archive `file` to the results directory `root` (created when missing)
 /// and gives its record. Importing the same run again changes nothing.
 pub fn import(root: &Path, file: &Path) -> Result<RunRecord, Error> {
     let archive = File::open(file).map_err(|e| Error(format!("{}: {e}", file.display())))?;
-    Ok(RunRecord::from_value(archive::import(root, archive)?))
+    Ok(RunRecord::from_value(archive::import(root, archive, None)?))
 }
 
 /// A results directory held still while its files are read as they are, to copy or pack them:

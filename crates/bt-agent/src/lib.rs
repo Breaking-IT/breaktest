@@ -2,6 +2,7 @@
 //! Stdout is protocol only.
 mod report;
 mod results;
+mod saved;
 pub mod typescript;
 use serde_json::{Value, json};
 use std::{
@@ -16,8 +17,16 @@ const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const MAX_EVENTS: usize = 50_000;
 /// What Studio does for the chat (its bridge's `action`), and how long it takes at most:
-/// `validate` answers once the run has started.
-const STUDIO_ACTIONS: &[(&str, u64)] = &[("open", 5), ("validate", 15), ("save_http", 120)];
+/// `validate` and `run` answer once the run has started; `view` tells what Studio shows and
+/// changes nothing; `stop` ends the run Studio has going.
+const STUDIO_ACTIONS: &[(&str, u64)] = &[
+    ("open", 5),
+    ("validate", 15),
+    ("save_http", 120),
+    ("view", 5),
+    ("run", 15),
+    ("stop", 10),
+];
 /// How long `studio_validate` with `wait` follows the run before it answers.
 const STUDIO_WAIT: Duration = Duration::from_secs(60);
 type Result<T> = std::result::Result<T, String>;
@@ -509,7 +518,11 @@ impl Server {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                 }
-                self.status()
+                let mut status = self.status()?;
+                if status["state"] == "idle" {
+                    status["note"] = "Nothing of this session's own runs. A load test or validation in Studio is stopped with studio_stop.".into();
+                }
+                Ok(status)
             }
             "response_search" => {
                 string(args, "query")?;
@@ -523,6 +536,21 @@ impl Server {
             "correlation_suggest" => self.correlations(),
             "studio_open" => self.studio_action("open", args),
             "studio_save_http" => self.studio_action("save_http", args),
+            "studio_view" => {
+                // `wait` is ours: Studio is only asked what it shows, after the run has ended.
+                if let Some(seconds) = args["wait"].as_u64() {
+                    self.wait_for_load_run(Duration::from_secs(seconds));
+                }
+                self.studio_action("view", &json!({}))
+            }
+            "studio_run" => self.studio_action("run", args),
+            "studio_stop" => self.studio_action("stop", args),
+            "results_list" | "result_show" | "result_chart" | "result_errors" | "result_log"
+            | "result_notes" => {
+                // The saved runs are on disk, in the results directory Studio also uses.
+                let plan = self.plan.as_ref().ok_or("Call plan_open first")?;
+                saved::call(name, &bt_results::directory(plan), args)
+            }
             "studio_validate" => {
                 let mut params = args.clone();
                 let wait = params
@@ -710,6 +738,24 @@ impl Server {
                 return Ok(out);
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    /// Whether Studio has a load run going (setting up is not yet: nothing to follow). An
+    /// unreachable Studio has none.
+    fn load_run_going(&self) -> bool {
+        matches!(self.snapshot(), Ok(Some(snapshot))
+            if matches!(snapshot["view"]["run"]["state"].as_str(), Some("running" | "stopping")))
+    }
+    /// While Studio has a load run going, waits until it has ended or `limit` has passed; at
+    /// once when none is going.
+    fn wait_for_load_run(&self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while self.load_run_going() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_secs(1)));
         }
     }
     /// Runs `f` on the events of the validation `args` names (see [`Server::source`]).
@@ -979,7 +1025,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "run_stop",
-            "Cancel the active child process.",
+            "Cancel the validation (or run) this session itself started; a load test running in Studio is studio_stop's.",
             json!({}),
             &[],
         ),
@@ -997,9 +1043,63 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "studio_open",
-            "Show the user something in Studio, as a click would: a flow (id from plan_outline), a test, a profile, a project file (at `line`), or a result of Studio's validation (`result`: its index as run_events lists it with source \"studio\"). Name one. An unknown name gets the list of what exists.",
-            json!({"flow":s,"test":s,"profile":s,"file":s,"line":{"type":"integer","minimum":1},"result":{"type":"integer","minimum":0}}),
+            "Show the user something in Studio, as a click would: a flow (id from plan_outline), a test, a profile, a project file (at `line`), a result of Studio's validation (`result`: its index as run_events lists it with source \"studio\"), a saved load run on the Results tab (`run`: its id from results_list), two saved runs side by side (`compare`: two ids, the first is Test A), or just a tab (`section`). Name one. An unknown name gets the list of what exists.",
+            json!({"flow":s,"test":s,"profile":s,"file":s,"line":{"type":"integer","minimum":1},"result":{"type":"integer","minimum":0},"run":s,"compare":{"type":"array","items":s,"minItems":2,"maxItems":2},"section":{"type":"string","enum":["design","run","results"]}}),
             &[],
+        ),
+        tool(
+            "studio_view",
+            "What Studio shows the user right now: the tab (design, run, results); on Run the live load run's numbers (state, users, totals, per transaction and request statistics, a short timeline, latest errors, thresholds, log tail); on Results the saved runs listed, or the saved run or comparison open with the time range zoomed to. Call it first when the user refers to what they see (\"this run\", \"this spike\", \"these errors\", \"here\"); wait (seconds, up to 50): while a load run is going, answer when it ends or after that long, to follow a run without polling in a tight loop.",
+            json!({"wait":{"type":"integer","minimum":1,"maximum":50}}),
+            &[],
+        ),
+        tool(
+            "studio_run",
+            "Start the load test `test` in Studio, as its Start test button does (unsaved text is saved first), on the Run tab where the user sees it, saved in results/; `name` and `description` label the saved run. Returns once started: follow it with studio_view {wait}, stop it with studio_stop. A load test puts real load on the target: start one only when the user's request calls for it, and use validate for a single pass.",
+            json!({"test":s,"name":s,"description":s}),
+            &["test"],
+        ),
+        tool(
+            "studio_stop",
+            "Stop what runs in Studio: the load test on the Run tab, whoever started it, or Studio's own validation. A load test drains its iterations and saves its results; force: true ends it at once (its saved run may be incomplete). Then read it with studio_view or, once saved, result_show.",
+            json!({"force":{"type":"boolean"}}),
+            &[],
+        ),
+        tool(
+            "results_list",
+            "The project's saved load runs (results/), latest first: id, name, test, status, start, seconds, max users, request totals (count, errors, avg, p95), failed thresholds and script errors. `test` keeps one test's runs; limit (default 30). Not validations: those are run_*'s.",
+            json!({"test":s,"limit":{"type":"integer","minimum":1,"maximum":200}}),
+            &[],
+        ),
+        tool(
+            "result_show",
+            "One saved load run: its record and thresholds (observed, passed), then the final statistics per transaction and per request as a table (count, errors, avg, p50, p95, p99, max ms, per second), rows with errors, the busiest and the slowest kept. With from/to (seconds from the run start): the statistics of that window instead.",
+            json!({"id":s,"from":{"type":"number","minimum":0},"to":{"type":"number","minimum":0}}),
+            &["id"],
+        ),
+        tool(
+            "result_chart",
+            "A saved load run over time, at most about 60 intervals of the range (from/to, seconds from the run start; the width is in the answer): per interval users, requests/s, errors/s, avg and max response time, transactions/s and error types; with `series` (a transaction or request name) that series' count, errors, avg and max too. Find where a spike, drop or error burst is, then zoom with from/to.",
+            json!({"id":s,"from":{"type":"number","minimum":0},"to":{"type":"number","minimum":0},"series":s}),
+            &["id"],
+        ),
+        tool(
+            "result_errors",
+            "The errors of a saved load run or of a window of it (from/to): counts by error type over the range, then the store's latest error details grouped (name, status, error: count, first and last seconds) and the latest `limit` in detail (url, error text, response excerpt, whether a screenshot was saved). `types` keeps those error types.",
+            json!({"id":s,"from":{"type":"number","minimum":0},"to":{"type":"number","minimum":0},"types":{"type":"array","items":s},"limit":{"type":"integer","minimum":1,"maximum":20}}),
+            &["id"],
+        ),
+        tool(
+            "result_log",
+            "The engine log of a saved load run, paged (from: the `next` of the previous page; limit): level \"error\" for errors only, \"warn\" for warnings and errors.",
+            json!({"id":s,"level":{"type":"string","enum":["error","warn","info"]},"from":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}}),
+            &["id"],
+        ),
+        tool(
+            "result_notes",
+            "The notes the user pinned to a saved load run's graphs: per graph each note's text, time (seconds from the run start) and value.",
+            json!({"id":s}),
+            &["id"],
         ),
         tool(
             "studio_validate",
@@ -1040,6 +1140,8 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
     let valid = match schema["type"].as_str() {
         Some("string") => value.is_string(),
         Some("integer") => value.as_i64().is_some(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
         Some("object") => value.is_object(),
         Some("array") => value.is_array(),
         _ => true,
@@ -1047,9 +1149,9 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
     if !valid {
         return Err(format!("Expected {}", schema["type"]));
     }
-    if let Some(number) = value.as_i64()
-        && (schema["minimum"].as_i64().is_some_and(|min| number < min)
-            || schema["maximum"].as_i64().is_some_and(|max| number > max))
+    if let Some(number) = value.as_f64()
+        && (schema["minimum"].as_f64().is_some_and(|min| number < min)
+            || schema["maximum"].as_f64().is_some_and(|max| number > max))
     {
         return Err("Argument is outside the allowed range".into());
     }
@@ -1071,6 +1173,25 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
                 validate_arguments(&schema["additionalProperties"], value)?;
             }
         }
+    }
+    if let Some(items) = value.as_array()
+        && (schema["minItems"]
+            .as_u64()
+            .is_some_and(|min| (items.len() as u64) < min)
+            || schema["maxItems"]
+                .as_u64()
+                .is_some_and(|max| items.len() as u64 > max))
+    {
+        return Err(
+            match (schema["minItems"].as_u64(), schema["maxItems"].as_u64()) {
+                (Some(min), Some(max)) if min == max => format!("Expected exactly {min} items"),
+                (min, max) => format!(
+                    "Expected {} to {} items",
+                    min.unwrap_or(0),
+                    max.map_or("any".into(), |m| m.to_string())
+                ),
+            },
+        );
     }
     if let Some(items) = value.as_array()
         && schema["items"].is_object()

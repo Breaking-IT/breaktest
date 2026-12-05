@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-result-annotations"
+description = "Enables the result_annotations command without any pre-configured scope."
+commands.allow = ["result_annotations"]
+
+[[permission]]
+identifier = "deny-result-annotations"
+description = "Denies the result_annotations command without any pre-configured scope."
+commands.deny = ["result_annotations"]
