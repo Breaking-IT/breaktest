@@ -53,7 +53,7 @@
   import ExtractorReview from "./lib/ExtractorReview.svelte";
   import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
@@ -462,6 +462,19 @@
         }).catch(() => {});
         break;
       }
+      case "samplerRewrite":
+        void queued(async () => {
+          const project = plan;
+          const row = validation.samples[command.index];
+          if (!project || command.run !== validation.run || !row || "flow" in row || row.kind !== "request") return;
+          if (activeFile) await switchFile("");
+          if (project !== plan || activeFile || command.run !== validation.run) throw new Error(PLAN_CHANGED);
+          const next = insertSamplerRewrite(text, command.pattern, command.replacement);
+          const notice = next === text ? "This sampler name rewrite already exists." : "Added sampler name rewrite to the project configuration.";
+          if (next !== text) await showEdit(next, null);
+          dispatch({ type: "patch", fields: { notice } });
+        }).catch(error => dispatch({ type: "patch", fields: { notice: String(error) } }));
+        break;
       case "allowBrowserError":
         void queued(() => addValidationAllowance(command)).catch(error => {
           dispatch({ type: "patch", fields: { notice: String(error) } });

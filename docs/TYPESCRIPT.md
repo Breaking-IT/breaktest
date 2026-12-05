@@ -1939,6 +1939,27 @@ to another host than the page's document.
 - [`examples/`](../examples): a purchase flow, a shop with CSV and shared transactions, multipart
   uploads, and the 97-request BenchMark Rust reference flow.
 
+## Group request samples in load results
+
+Set `samplerNameRewrites` once in `breaktest.config.ts` to group changing request names across flows, users and releases. For example, both `GET /guide/12/thumbnail/7.jpg` and `GET /guide/47/thumbnail/9.jpg` will appear as `GET /guide/{channel}/thumbnail/{channel}.jpg` with these rules:
+
+```ts
+export default defineProject({
+  samplerNameRewrites: [
+    { pattern: "/bpk-token/[^/]+/", replacement: "/bpk-token/{token}/" },
+    { pattern: "/[0-9]+\\.svg$", replacement: "/{channel}.svg" },
+    { pattern: "/guide/[0-9]+/", replacement: "/guide/{channel}/" },
+    { pattern: "/img/booxmedia/.*?\\.jpg", replacement: "/img/booxmedia/../.jpg" },
+    { pattern: "/thumbnail/[0-9]+\\.jpg$", replacement: "/thumbnail/{channel}.jpg" },
+  ],
+  // ... profiles and tests
+});
+```
+
+Each pattern is a Rust regular expression on the **recorded request name**, including any method or host in that name. Every match is replaced with literal text. Rules run in list order, so multiple rules can simplify one name. Use the resulting name in request thresholds. The original URL is still used for traffic and error details.
+
+In Studio validation, right-click a request in the waterfall and choose **Add sampler name rewrite…**. Edit the expression and replacement, then save the project config. Validation continues to display the original names and URLs.
+
 ## End-of-run thresholds
 
 Set thresholds on individual tests in `breaktest.config.ts`. For example, these

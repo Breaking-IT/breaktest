@@ -1237,3 +1237,40 @@ export function editControlField(text:string,node:OutlineNode,name:string,input:
   }
   return next;
 }
+
+/** Append in declaration order. Leave computed configuration to the code editor. */
+export function insertSamplerRewrite(text: string, pattern: string, replacement: string): string {
+  const root = parse(text, "breaktest.config.ts");
+  const expr = root.statements.find(ts.isExportAssignment)?.expression;
+  const project = expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject" && expr.arguments[0];
+  if (!project || !ts.isObjectLiteralExpression(project)) throw new Error("Add samplerNameRewrites to defineProject in the code editor.");
+  const key = "samplerNameRewrites";
+  const prop = property(project, key);
+  const array = value(project, key);
+  if (prop && (!array || !ts.isArrayLiteralExpression(array)) || project.properties.some(p => p.name && ts.isComputedPropertyName(p.name))) {
+    throw new Error("Edit the computed samplerNameRewrites configuration in the code editor.");
+  }
+  const rule = `{ pattern: ${JSON.stringify(pattern)}, replacement: ${JSON.stringify(replacement)} }`;
+  const hasArray = array && ts.isArrayLiteralExpression(array);
+  if (hasArray && array.elements.some(e => {
+    const match = value(e, "pattern"), sub = value(e, "replacement");
+    return match && ts.isStringLiteralLike(match) && match.text === pattern && sub && ts.isStringLiteralLike(sub) && sub.text === replacement;
+  })) return text;
+  if (project.properties.some(ts.isSpreadAssignment)) throw new Error("Edit samplerNameRewrites in the code editor when the configuration uses spreads.");
+  const container = hasArray ? array : project;
+  const items = hasArray ? array.elements : project.properties;
+  const last = items.at(-1);
+  const close = container.end - 1;
+  const entry = hasArray ? rule : `${key}: [${rule}]`;
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const lineStart = text.lastIndexOf("\n", close - 1) + 1;
+  const multiline = /^[ \t]*$/.test(text.slice(lineStart, close));
+  const insertAt = multiline ? lineStart : close;
+  const indent = last ? lineIndent(text, last.getStart(root)) : lineIndent(text, close) + "  ";
+  const insertion = multiline ? indent + entry + "," + newline : " " + entry + (items.hasTrailingComma ? "," : "") + " ";
+  let before = text.slice(0, insertAt);
+  if (last && !items.hasTrailingComma) before = text.slice(0, last.end) + "," + text.slice(last.end, insertAt);
+  const next = before + insertion + text.slice(insertAt);
+  if (invalid(next)) throw new Error("The project configuration could not be edited.");
+  return next;
+}

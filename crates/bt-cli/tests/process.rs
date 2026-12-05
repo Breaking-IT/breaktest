@@ -2141,6 +2141,59 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
 }
 
 #[test]
+fn sampler_name_rewrites_group_load_results_and_preserve_validation_names() {
+    let (_dir, plan, _) = fixture();
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    edit_config(
+        &plan,
+        "profiles:",
+        "samplerNameRewrites: [{pattern:'/guide/[0-9]+/',replacement:'/guide/{channel}/'}, {pattern:'/thumb/[0-9]+',replacement:'/thumb/$id'}], profiles:",
+    );
+    write_flow(
+        &plan,
+        "for (const n of [1, 2]) await vu.get('/', {name: 'GET /guide/' + n + '/thumb/' + n});",
+    );
+    let run = |cmd, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg(cmd)
+            .arg(&plan)
+            .args(args)
+            .arg("--events")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        events(out.stdout)
+    };
+    let validation = run("validate", &[]);
+    for n in [1, 2] {
+        assert!(
+            validation
+                .iter()
+                .any(|e| e["type"] == "sample" && e["name"] == format!("GET /guide/{n}/thumb/{n}"))
+        );
+    }
+    let load = run("run", &["--test", "load"]);
+    let rows = load.last().unwrap()["rows"].as_array().unwrap();
+    let grouped = rows
+        .iter()
+        .find(|r| r["name"] == "GET /guide/{channel}/thumb/$id")
+        .unwrap();
+    assert_eq!(grouped["count"], 2);
+    assert!(!rows.iter().any(|r| r["name"] == "GET /guide/1/thumb/1"));
+    edit_config(&plan, "/guide/[0-9]+/", "(");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("check")
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}
+
+#[test]
 fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
     let (_dir, plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");

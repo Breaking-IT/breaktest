@@ -792,6 +792,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
   });"#,
         "{ flow: main, stages: [{ users: 2 }], loops: 1 }",
     );
+    let config = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, config.replace("profiles:", "samplerNameRewrites: [{ pattern: '^GET /$', replacement: 'Home document' }], profiles:")).unwrap();
     let output = validate(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     let events = lines(&output);
@@ -808,6 +810,7 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
         "{}",
         describe(&output)
     );
+    assert_eq!(row(&summary(&output), "GET /"), (1, 0));
     let output = run(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     assert_eq!(
@@ -816,6 +819,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
         "{}",
         describe(&output)
     );
+    assert_eq!(row(&summary(&output), "Home document"), (2, 0));
+    assert_eq!(row(&summary(&output), "GET /"), (0, 0));
     // Two users per browser: two browsers for two users at one.
     let output = run(&plan, &["--users-per-browser", "1"]);
     assert!(output.status.success(), "{}", describe(&output));

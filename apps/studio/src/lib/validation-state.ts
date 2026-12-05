@@ -477,6 +477,7 @@ export type ViewCommand =
   | { type: "options"; options: ValidationOptions }
   /** Show the request at this place in `samples` in the editor. */
   | { type: "navigate"; index: number }
+  | { type: "samplerRewrite"; run: number; index: number; pattern: string; replacement: string }
   | { type: "allowBrowserError"; list: "console" | "samples"; run: number; index: number; match: "url" | "status" }
   /** Save the browser flow with this id ("" for samples without one) as an HTTP flow. Its inputs
    * are the main window's, so the detached window asks for it there. */
@@ -846,6 +847,7 @@ export function isCommand(value: unknown): value is WireCommand {
     case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
     case "navigate": return place(value.index);
+    case "samplerRewrite": return place(value.index) && place(value.run) && typeof value.pattern === "string" && !!value.pattern && typeof value.replacement === "string" && !!value.replacement.trim();
     case "allowBrowserError": return (value.list === "samples" || value.list === "console") && place(value.index) && place(value.run) && (value.match === "url" || value.match === "status");
     case "saveHttp": return typeof value.flow === "string";
     case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);

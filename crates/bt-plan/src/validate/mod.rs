@@ -45,6 +45,16 @@ pub fn validate(loaded: &mut Loaded) {
             "a plan needs at least one flow",
         );
     }
+    for (index, rule) in plan.sampler_name_rewrites.iter().enumerate() {
+        if let Err(message) = rule.compile() {
+            c.error(
+                0,
+                &at(&[], &["samplerNameRewrites", &index.to_string()]),
+                "sampler-name-rewrite",
+                message,
+            );
+        }
+    }
     c.settings();
     c.profiles();
     for (id, flow) in &plan.flows {

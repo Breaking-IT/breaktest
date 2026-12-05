@@ -782,6 +782,8 @@ declare module "breaktest" {
         name?: string;
         /** Seed for reproducible native random choices. */
         seed?: number;
+        /** Ordered regex substitutions in request sample names during load runs. */
+        samplerNameRewrites?: readonly Native.SamplerNameRewrite[];
         /** Named environments supplying HTTP settings, headers, variables and data files. */
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */

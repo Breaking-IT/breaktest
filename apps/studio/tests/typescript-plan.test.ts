@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSource, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { parseSource, insertSamplerRewrite, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
 import { formModel } from "../src/lib/typescript-forms.ts";
 import { requestIds } from "../src/lib/request-ids.ts";
 import { scanVars } from "../src/lib/list-vars.ts";
@@ -124,4 +124,16 @@ test("insert the URL allowance before the owning transaction, retaining its comm
   assert.equal(after, script.replace('  //', '  user.allowedBrowserErrors.add({ url: "https://example.test/refresh?v=1", status: 401 });\n  //'));
   const next = typescriptOutline(after).outline[0].children[1];
   assert.equal(insertBrowserAllowance(after, next, url, 401), after);
+});
+
+test("adds project sampler rewrites in order and preserves an existing rule", () => {
+  const config = "export default defineProject({ tests: {}, });";
+  const first = insertSamplerRewrite(config, "/guide/[0-9]+/", "/guide/{channel}/");
+  const next = insertSamplerRewrite(first, "/thumbnail/[0-9]+", "/thumbnail/{id}");
+  assert.equal(insertSamplerRewrite(next, "/guide/[0-9]+/", "/guide/{channel}/"), next);
+  const commented = "export default defineProject({\n  tests: {} // keep this with tests\n});";
+  assert.ok(insertSamplerRewrite(commented, "a", "b").includes("tests: {}, // keep this with tests\n  samplerNameRewrites:"));
+  assert.ok(next.indexOf("/guide/") < next.indexOf("/thumbnail/"));
+  assert.equal(typescriptOutline(next).diagnostics.length, 0);
+  assert.throws(() => insertSamplerRewrite("export default defineProject({ samplerNameRewrites: rules });", "a", "b"), /code editor/);
 });
