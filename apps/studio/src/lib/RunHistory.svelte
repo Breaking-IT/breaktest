@@ -8,7 +8,8 @@
   import Results from "./Results.svelte";
   import {formatChartMetric,timingDigits} from "./live-chart";
   import RunComparison from "./RunComparison.svelte";
-  import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
+  import { ScatterLoader, type ScatterState } from "./scatter-load";
+  import type { Backend, RunDetail, RunRecord, ScatterSeries } from "./backend";
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
@@ -245,19 +246,11 @@
       return (runSort.ascending ? order : -order) || b.startedMs - a.startedMs;
     });
   }
-  let rawPoints = $state.raw(new Map<string,RawPoint[]>());
-  let scatterMessage = $state("");
-  let scatterVersion = 0;
+  let scatter = $state.raw<ScatterState>({points:new Map(),loading:false,message:""});
+  const scatterLoader = new ScatterLoader(state => scatter = state);
   function selectScatter(key:string|null,range?:[number,number]) {
-    const version=++scatterVersion;
-    if (!selected || !key) { rawPoints=new Map(); return; }
-    if (!rawPoints.has(key)) rawPoints=new Map();
-    scatterMessage="Loading stored samples…";
-    api.historicalScatter(plan,selected.id,JSON.parse(key) as ScatterSeries,range).then(points=>{
-      if(version!==scatterVersion) return;
-      rawPoints=new Map([[key,points]]);
-      scatterMessage="No raw samples are available for this series.";
-    }).catch(error=>{if(version===scatterVersion) { rawPoints=new Map(); scatterMessage=String(error); }});
+    const run = selected;
+    scatterLoader.select(key, run && key ? () => api.historicalScatter(plan,run.id,JSON.parse(key) as ScatterSeries,range) : null);
   }
 </script>
 
@@ -292,7 +285,7 @@
         <div class="dashboard" aria-busy={!data}>
           <Results bind:this={dashboard} onZoom={range=>zoom=range} {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
             history={{id:selected.id,scriptErrors:selected.scriptErrors,error:selected.error,thresholds:selected.thresholds,rawCleared:selected.rawCleared,peakVus:selected.maxVus,status:selected.status,intervalSeconds:data?.intervalSeconds ?? 1,seconds:selected.seconds,loading:!data}}
-            {rawPoints} {scatterMessage} runStartMs={data?.startMs ?? selected.startedMs} ticks={data?.ticks ?? []} summary={data?.summary ?? null}
+            rawPoints={scatter.points} scatterMessage={scatter.message} scatterLoading={scatter.loading} runStartMs={data?.startMs ?? selected.startedMs} ticks={data?.ticks ?? []} summary={data?.summary ?? null}
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>
             {#snippet historyHeading()}{#if selected}{@render heading(selected)}{/if}{/snippet}
             {#snippet historyAction()}{@render allRuns()}{/snippet}

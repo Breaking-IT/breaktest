@@ -9,6 +9,7 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
@@ -194,17 +195,18 @@
   let savedRun=$state<{id:string;startMs:number}|null>(null);
   // The stored run the engine is writing, from the moment it is created: notes can be pinned during the run.
   let liveRunId=$state<string|null>(null);
-  let scatterVersion=0;
+  // A saved run's samples, read for the period the scatter shows.
+  let savedScatterState=$state.raw<ScatterState>({points:new Map(),loading:false,message:""});
+  const savedScatter=new ScatterLoader(state=>{savedScatterState=state; rawPoints=state.points;});
   function selectScatter(key:string|null,range?:[number,number]) {
-    const version=++scatterVersion;
     if(savedRun && api && plan && key) {
       const offset=(metricStartMs-savedRun.startMs)/1000;
       const windowRange: [number,number]|undefined=range ? [range[0]+offset,range[1]+offset] : undefined;
-      api.historicalScatter(plan,savedRun.id,JSON.parse(key),windowRange).then(points=>{
-        if(version===scatterVersion) rawPoints=new Map([[key,points]]);
-      }).catch(e=>{if(version===scatterVersion)appendRunLog(String(e));});
+      const backend=api, path=plan, id=savedRun.id;
+      savedScatter.select(key,()=>backend.historicalScatter(path,id,JSON.parse(key),windowRange));
       return;
     }
+    savedScatter.select(null,null);
     scatterKey=key; rawPoints=new Map(); pendingPoints=[]; historyScatter=[]; liveScatter=[];
     scatterCommands=scatterCommands.then(async()=>{
       if(activeRun) await api?.scatter(key ? JSON.parse(key) : null);
@@ -2094,7 +2096,7 @@
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; scatterVersion++; savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
@@ -3147,7 +3149,7 @@
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
-          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
+          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>

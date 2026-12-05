@@ -11,6 +11,7 @@ mod dashboard_cache;
 mod edit;
 mod record;
 mod run;
+mod stores;
 
 pub use edit::Edit;
 pub use record::{
@@ -412,7 +413,16 @@ pub fn annotations(root: &Path, id: &str) -> Result<Value, Error> {
 
 /// Renames, trims, clears data of or deletes saved runs.
 pub fn edit(root: &Path, edit: Edit) -> Result<(), Error> {
+    stores::forget(root);
     Ok(edit::edit_history(root, edit)?)
+}
+
+/// Opens the saved run `id` for the reads of its results view (a period's statistics, chart,
+/// errors and samples), which then need not open it each. Studio calls it as it shows a run.
+pub fn prepare(root: &Path, id: &str) -> Result<(), Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    Ok(stores::prepare(root, id)?)
 }
 
 /// Writes one saved run to the portable archive `file` (`.btresult`).

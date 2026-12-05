@@ -978,10 +978,18 @@ async fn result_history(
             (Some(id), None, Some(range), None) => {
                 json(&bt_results::window_statistics(&root, &id, range)?)?
             }
-            (Some(id), None, None, _) => bt_results::dashboard(&root, &id)?
-                .into_json()
-                .get()
-                .to_owned(),
+            (Some(id), None, None, _) => {
+                // The run is shown: open it now for the zooms, errors and samples that follow,
+                // which otherwise wait for it the first time (the dashboard is cached apart).
+                let (dir, run) = (root.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let _ = bt_results::prepare(&dir, &run);
+                });
+                bt_results::dashboard(&root, &id)?
+                    .into_json()
+                    .get()
+                    .to_owned()
+            }
         };
         Ok(tauri::ipc::Response::new(text))
     })
