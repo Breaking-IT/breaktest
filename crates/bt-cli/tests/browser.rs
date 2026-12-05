@@ -154,10 +154,10 @@ fn site() -> HttpServer {
                         .header("X-Wire", "200")
                 }
             }
-            // A page whose content shifts after 200 ms and whose button takes 60 ms to answer.
+            // A page whose content shifts after 200 ms and whose button blocks for at least 150 ms.
             ("GET", "/metrics") => html(
                 "<h1>Metrics</h1><p id=t>Some text.</p>\
-                 <button id=slow onclick=\"let s=Date.now();while(Date.now()-s<60){};t.textContent='done'\">Slow</button>\
+                 <button id=slow onclick=\"const end=performance.now()+150;while(performance.now()<end){};t.textContent='done'\">Slow</button>\
                  <script>setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
                  document.body.insertBefore(d,document.body.firstChild)},200)</script>",
             ),
@@ -564,13 +564,18 @@ fn without_bt_browser_dir_both_folders_and_both_ways_to_install_are_named() {
         .arg(&plan)
         .env_remove("BT_BROWSER_DIR")
         .env("HOME", dir.join("home"))
+        .env("USERPROFILE", dir.join("home"))
         .env("BT_SYSTEM_BROWSER_DIR", dir.join("system"))
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     for part in [
-        dir.join("home/.bt/browser").display().to_string(),
+        dir.join("home")
+            .join(".bt")
+            .join("browser")
+            .display()
+            .to_string(),
         dir.join("system").display().to_string(),
         "`bt browser install`".into(),
         "--system".into(),
@@ -2899,7 +2904,7 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
     assert!(one("DOMContentLoaded", "Open") <= one("Load", "Open"));
     // A score times 1000: the page shifted.
     assert!(one("CLS", "Open") > 0.0);
-    // The click took 60 ms or more until the next paint.
+    // The slow click must register a substantial interaction latency.
     assert!(one("INP", "Click") >= 56.0);
     // The next page load: its own metrics, under its own transaction; no interaction on it.
     one("FCP", "Next");
@@ -4101,9 +4106,14 @@ fn a_refused_request_names_its_cause_and_the_console_explains_it() {
     let denied = request("/cors/denied");
     assert_eq!(denied["status"], 403, "{denied:#}");
     assert!(error("/cors/denied").contains("CORS: MissingAllowOriginHeader"));
+    // Chromium can report the refusal before the OPTIONS response has finished.
+    // In that order the status is available on the preflight sample only.
+    let custom = error("/cors/custom");
     assert_eq!(
-        error("/cors/custom"),
-        "net::ERR_FAILED · CORS: HeaderDisallowedByPreflightResponse (x-custom): the preflight does not allow this request header (Access-Control-Allow-Headers) · preflight OPTIONS 204"
+        custom
+            .strip_suffix(" · preflight OPTIONS 204")
+            .unwrap_or(&custom),
+        "net::ERR_FAILED · CORS: HeaderDisallowedByPreflightResponse (x-custom): the preflight does not allow this request header (Access-Control-Allow-Headers)"
     );
     // The preflight names the request it was sent for.
     let preflight = events
@@ -4116,6 +4126,7 @@ fn a_refused_request_names_its_cause_and_the_console_explains_it() {
                     .is_some_and(|u| u.ends_with("/cors/custom"))
         })
         .unwrap_or_else(|| panic!("no preflight: {}", describe(&output)));
+    assert_eq!(preflight["status"], 204, "{preflight:#}");
     assert_eq!(
         preflight["initiator"],
         serde_json::json!({"type": "preflight", "requestId": request("/cors/custom")["requestId"]}),

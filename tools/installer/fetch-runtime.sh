@@ -120,7 +120,10 @@ unpack() {
         fail "cannot unpack $archive: no bsdtar, unzip or python3"
       fi
       ;;
-    *) tar -xf "$archive" -C "$into" ;;
+    *)
+      # GNU tar interprets the colon in a Windows drive path as a remote host.
+      (cd "$(dirname "$archive")" && tar -xf "./$(basename "$archive")" -C "$into") || fail "cannot unpack $archive"
+      ;;
   esac
   local top
   top="$(find "$into" -mindepth 1 -maxdepth 1)"

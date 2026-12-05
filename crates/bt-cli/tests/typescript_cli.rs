@@ -36,6 +36,15 @@ impl Fixture {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     }
+    // Use the real compiler installed by Studio without requiring permission to create
+    // directory symlinks on Windows.
+    fn local_tsc(&self, project: &str, package: &std::path::Path) {
+        let entry = package.join("bin/tsc").canonicalize().unwrap();
+        self.write(
+            &format!("{project}/node_modules/typescript/bin/tsc"),
+            &format!("require({});", serde_json::to_string(&entry).unwrap()),
+        );
+    }
     fn bt(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_bt"))
             .args(args)
@@ -543,8 +552,7 @@ export default flow({{ name: "f" }}, async (vu) => {{
     let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/studio/node_modules/typescript");
     if tsc.is_dir() {
-        std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
-        std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+        f.local_tsc(".", &tsc);
     }
     let output = f.bt(&["check", "--typecheck", "flow.ts"]);
     let vars = std::fs::read_to_string(f.dir.join("vars.d.ts")).unwrap();
@@ -617,8 +625,7 @@ export default flow({{ name: "f" }}, async (vu) => {{
         eprintln!("apps/studio/node_modules/typescript is missing: the compiler check is skipped");
         return;
     }
-    std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
-    std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+    f.local_tsc(".", &tsc);
     let output = f.bt(&["check", "--typecheck", "flow.ts"]);
     assert!(
         output.status.success(),
@@ -1478,8 +1485,7 @@ fn converted_k6_browser_scripts_check_and_type_check() {
         }
         let types = f.bt(&["init-types", name]);
         assert!(types.status.success());
-        std::fs::create_dir_all(f.dir.join(name).join("node_modules")).unwrap();
-        std::os::unix::fs::symlink(&tsc, f.dir.join(name).join("node_modules/typescript")).unwrap();
+        f.local_tsc(name, &tsc);
         let typed = f.bt(&[
             "check",
             "--typecheck",
