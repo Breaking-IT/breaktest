@@ -328,16 +328,17 @@ fn parse_list(agent: &str, output: &str, catalog: &mut Catalog) -> usize {
 /// Runs a list command in an empty folder: its output when it exits successfully within the
 /// time limit with at most 2 MiB; nothing otherwise (its error output is never read).
 fn run_list(executable: &Path, args: &[&str]) -> Option<String> {
-    let folder = tempfile::tempdir().ok()?;
-    run_list_in(executable, args, folder.path())
+    run_list_with_env(executable, args, &[])
 }
 
-fn run_list_in(executable: &Path, args: &[&str], folder: &Path) -> Option<String> {
+fn run_list_with_env(executable: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
+    let folder = tempfile::tempdir().ok()?;
     let mut command = crate::agents::command(executable);
     command
         .args(args)
-        .current_dir(folder)
-        .env("PWD", folder)
+        .current_dir(folder.path())
+        .env("PWD", folder.path())
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -382,7 +383,6 @@ fn run_list_in(executable: &Path, args: &[&str], folder: &Path) -> Option<String
 /// resumed sessions get the chosen budget while maintenance agents keep their own.
 pub(crate) fn opencode_step_overrides(
     executable: &Path,
-    project: &Path,
     legacy: bool,
     steps: std::num::NonZeroU32,
 ) -> Result<Value, String> {
@@ -391,8 +391,12 @@ pub(crate) fn opencode_step_overrides(
     } else {
         &["debug", "agents", "--standalone"]
     };
-    let output = run_list_in(executable, args, project)
-        .ok_or("Could not list OpenCode profiles for the selected step limit")?;
+    let output = run_list_with_env(
+        executable,
+        args,
+        &[("OPENCODE_DISABLE_PROJECT_CONFIG", "1")],
+    )
+    .ok_or("Could not list OpenCode profiles for the selected step limit")?;
     let profiles = opencode_primary_profiles(&output, legacy);
     if profiles.is_empty() {
         return Err("OpenCode did not list a primary profile for the selected step limit".into());
@@ -561,23 +565,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn step_budget_discovers_the_active_projects_profiles() {
+    fn step_budget_uses_the_same_config_boundary_as_chat() {
         let project = tempfile::tempdir().unwrap();
         let executable = project.path().join("opencode");
-        bt_test_support::write_script(&executable, "#!/bin/sh\ncat project-profiles.json\n");
-        std::fs::write(
-            project.path().join("project-profiles.json"),
-            r#"[{"id":"local","mode":"primary"}]"#,
-        )
-        .unwrap();
-        let overrides = opencode_step_overrides(
+        std::fs::write(project.path().join("opencode.json"), "{}").unwrap();
+        bt_test_support::write_script(
             &executable,
-            project.path(),
-            false,
-            std::num::NonZeroU32::new(500).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(overrides, json!({"local":{"steps":500}}));
+            r#"#!/bin/sh
+test "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 && test ! -e opencode.json || exit 1
+echo '[{"id":"custom","mode":"primary"}]'
+"#,
+        );
+        let overrides =
+            opencode_step_overrides(&executable, false, std::num::NonZeroU32::new(500).unwrap())
+                .unwrap();
+        assert_eq!(overrides, json!({"custom":{"steps":500}}));
     }
 
     #[test]
