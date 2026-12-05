@@ -45,24 +45,10 @@ impl Buffers {
 }
 
 pub enum Failure {
-    /// A kept-alive connection turned out to be closed before any reply; safe to retry on a
-    /// new connection.
-    Stale,
-    /// The reused connection failed during or after an upload, before a response arrived.
-    /// The server may have acted on the request. Only an idempotent method can be retried.
-    Upload(String),
+    /// A reused connection failed before a reply. Even a request with no body
+    /// may already have reached the server, so replay depends on the method.
+    ReusedConnection(String),
     Error(String),
-}
-
-impl Failure {
-    /// A successful socket write only means the kernel accepted the body.
-    fn before_reply(body: &[u8], message: impl Into<String>) -> Self {
-        if body.is_empty() {
-            Self::Stale
-        } else {
-            Self::Upload(message.into())
-        }
-    }
 }
 
 impl From<String> for Failure {
@@ -152,9 +138,9 @@ impl LeanConn {
     /// way the connection must not be reused. What TLS itself sends between requests (a
     /// session ticket, a key update) is taken in and the connection stays. Costs no syscall
     /// until the reactor has reported the socket readable since the last read; a hang-up the
-    /// reactor has not seen yet is caught by the retry on `Failure::Stale`. A request that
+    /// reactor has not seen yet is caught by a retry for an idempotent request. A request that
     /// cannot be sent again (`probe`) always reads, so it also finds a hang-up that is in the
-    /// kernel but not yet seen by the reactor, which would fail its upload.
+    /// kernel but not yet seen by the reactor.
     pub fn is_alive(&mut self, probe: bool) -> bool {
         // Nobody waits on an idle socket, so the no-op waker replaces nothing that matters.
         // Unconstrained: a spent task budget must not read as "nothing has arrived".
@@ -343,14 +329,14 @@ impl LeanConn {
         self.closed = true; // until the response is complete and the connection is known to be reusable
         let mut sent = match self.write(head).await {
             Ok(n) => n,
-            Err(_) if reused => return Err(Failure::Stale),
+            Err(e) if reused => return Err(Failure::ReusedConnection(e)),
             Err(e) => return Err(Failure::Error(e)),
         };
         // Part of the body may have arrived before the write failed, and a server that
         // handles an upload as it comes in may have acted on it: the caller decides.
         sent += match self.write(body).await {
             Ok(n) => n,
-            Err(e) if reused => return Err(Failure::Upload(e)),
+            Err(e) if reused => return Err(Failure::ReusedConnection(e)),
             Err(e) => return Err(Failure::Error(e)),
         };
 
@@ -362,7 +348,7 @@ impl LeanConn {
                 Ok(read) => read,
                 Err(Received::Io(e)) => {
                     return Err(if reused && received == 0 {
-                        Failure::before_reply(body, e)
+                        Failure::ReusedConnection(e)
                     } else {
                         Failure::Error(e)
                     });
@@ -373,9 +359,8 @@ impl LeanConn {
             sent += read.sent;
             if read.eof && !parser.done() {
                 if reused && parser.first_byte.is_none() {
-                    return Err(Failure::before_reply(
-                        body,
-                        "the server closed the connection before replying to the request",
+                    return Err(Failure::ReusedConnection(
+                        "the server closed the connection before replying to the request".into(),
                     ));
                 }
                 parser.end_of_stream()?;
