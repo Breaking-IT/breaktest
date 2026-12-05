@@ -410,6 +410,22 @@ impl<'p> User<'p> {
                             .flatten();
                         self.show_browser_console(&record, tx.as_deref());
                     }
+                    Op::BrowserPageEvent {
+                        index,
+                        kind,
+                        record,
+                    } => {
+                        // A long frame comes after the frame was presented: its transaction
+                        // may have ended meanwhile.
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        self.show_browser_page_event(kind, &record, tx.as_deref());
+                    }
                     Op::BrowserSocket { index, record } => {
                         let tx = (index >= 0)
                             .then(|| {
@@ -1168,6 +1184,32 @@ impl<'p> User<'p> {
         let recorder = self.recorder.borrow();
         event.insert("type".into(), "browserConsole".into());
         event.insert("startMs".into(), recorder.origin_ms(at).into());
+        if let Some(tx) = tx {
+            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transaction".into(), tx.name.as_str().into());
+        }
+        if let Some((id, flow)) = self.validation_flow {
+            event.insert("flowId".into(), id.into());
+            event.insert("flowName".into(), flow.into());
+        }
+        recorder.show_event(serde_json::Value::Object(event));
+    }
+
+    /// Shows a validation's page stats (`browserStats`: `{ cpu, layouts, styleRecalcs, pages }`,
+    /// of the transaction that ended) or long animation frame (`browserLongFrame`: `{ page,
+    /// durationMs, blockingMs, scripts?, startMs }`, `startMs` the frame's start on the clock
+    /// of the samples'), as `script/browser.js` records them, with the transaction and flow as
+    /// a `browserConsole` event carries them: `transactionId?, transaction?, flowId?, flowName?`.
+    fn show_browser_page_event(&self, kind: &str, record: &str, tx: Option<&Tx>) {
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
+            return;
+        };
+        let recorder = self.recorder.borrow();
+        event.insert("type".into(), kind.into());
+        if let Some(epoch_ms) = event.remove("epochMs") {
+            let at = browser_instant(epoch_ms.as_f64());
+            event.insert("startMs".into(), recorder.origin_ms(at).into());
+        }
         if let Some(tx) = tx {
             event.insert("transactionId".into(), tx.id.as_str().into());
             event.insert("transaction".into(), tx.name.as_str().into());

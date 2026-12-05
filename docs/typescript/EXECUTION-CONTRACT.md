@@ -471,6 +471,23 @@ WebSocket. The rules below are what the implementation follows.
   end time is when the engine records it (the clock of results stores only moves forward); a
   validation event carries the navigation's start (`pageMetric.navigationStartMs`) to place
   the time on the waterfall.
+- **Page stats (validation only).** With capture on and every exchange shown (`INSPECT`), each
+  page's DevTools session also turns on `Performance` and installs the stats script
+  (`script/browser-stats.js`) with its own binding (`__btPageStat`) and isolated world
+  (`__bt_stats`), apart from INP's. A run sends none of it. `Performance.getMetrics` is read when
+  a transaction's own frame opens (sent, not awaited), at each main-frame document request and
+  commit, and as an own frame that used the browser closes: after `__browserTxMark` and before
+  the screenshot is asked for, with the main document's element count, the close waiting at
+  most 1 s and never failing the flow. Counters are added per page across renderer processes
+  (a reading below the one before is a new process counting from zero); the transaction's
+  `browserStats` event carries the growth between its two readings, summed over its pages, and
+  each page's state at its end, and is not sent when its scope ended meanwhile or no page gave
+  a reading. Each `browserLongFrame` belongs to the innermost own transaction of the current
+  scope whose open span (bt's wall clock at open and close) holds the frame's start (the page's
+  `performance.timeOrigin + startTime`), kept for 2 s after it closed, resolved by the engine
+  through open or ended transactions as marks are; at most 500 per scope. While a handed-over
+  session is reset nothing is attributed and the pages' totals count again from the next
+  reading.
 - **Settings.** The browser settings of a flow (the profile's, with the flow's overrides, and
   the profile's `http.baseUrl` as `baseURL` unless it is templated) are given to the session
   when the flow's scope is entered; the context is made from them on its first use.
