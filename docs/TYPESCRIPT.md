@@ -1337,6 +1337,12 @@ Only such requests are samples, in a run and in a validation alike:
   for that URL while the URL-only rule is active. Remove it with
   `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
   removing an absent rule returns `false`.
+
+  In Studio validation, right-click a browser request or a network entry in the browser console
+  to add a rule to the flow. Choose the HTTP status on a request to allow only that status, or
+  allow all errors for the exact URL. Studio inserts the registration before the owning
+  transaction. If it cannot identify the transaction, choose the step to insert it before.
+  The editor supports Undo, and the next validation uses the edited flow.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):

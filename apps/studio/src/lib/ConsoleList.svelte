@@ -4,8 +4,9 @@
   import type { BrowserConsoleEvent } from "./backend";
   import { consoleOffset, consoleSource } from "./browser-console";
 
-  let { entries, start = null, empty = "Nothing was logged." }: {
+  let { entries, onRequestMenu, start = null, empty = "Nothing was logged." }: {
     entries: BrowserConsoleEvent[];
+    onRequestMenu?: (event: MouseEvent, entry: BrowserConsoleEvent) => void;
     /** The transaction's start, on the clock of `startMs`, for each line's offset. */
     start?: number | null;
     empty?: string;
@@ -18,7 +19,7 @@
   <ol class="console" aria-label="Browser console">
     {#each entries as entry, i (i)}
       {@const source = consoleSource(entry)}
-      <li class={entry.level}>
+      <li class={entry.level} oncontextmenu={(event) => onRequestMenu?.(event, entry)}>
         <span class="level" aria-label={entry.level}>{entry.level === "error" ? "✕" : entry.level === "warning" ? "⚠" : "·"}</span>
         <span class="text">{entry.text}</span>
         <span class="where dim">{#if SOURCES[entry.source] ?? entry.source}<span class="tag">{SOURCES[entry.source] ?? entry.source}</span>{/if}{#if source}<span class="url" title={source}>{source}</span>{/if}{#if consoleOffset(entry, start)}<span class="at">{consoleOffset(entry, start)}</span>{/if}</span>

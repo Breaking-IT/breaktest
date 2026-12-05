@@ -1033,6 +1033,26 @@ export async function locateTypeScriptCall(text: string, sourcePath: string[]): 
   return candidates.sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start))[0]??null;
 }
 
+/** Register a browser rule immediately before a statement, preserving its leading comments. */
+export function insertBrowserAllowance(text: string, target: OutlineNode, url: string, status?: number): string {
+  const {root, syntax} = selected(text, target);
+  const slot = slotOf(root, target);
+  if (slot.array || target.disabled) throw new Error("Choose an enabled statement inside the flow or branch.");
+  const call = callOf(syntax);
+  const receiver = call && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "transaction"
+    && ts.isIdentifier(call.expression.expression) ? call.expression.expression.text : virtualUserAt(text, target, "before");
+  const rule = status === undefined ? `url: ${JSON.stringify(url)}` : `url: ${JSON.stringify(url)}, status: ${status}`;
+  const statement = `${receiver}.allowedBrowserErrors.add({ ${rule} });`;
+  const previous = slot.list[slot.index - 1];
+  if (previous?.getText(root) === statement) return text;
+  const item = slot.list[slot.index];
+  const at = own(text, item).start;
+  const indent = lineIndent(text, item.getStart(root));
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const suffix = text.slice(at);
+  return text.slice(0, at) + newline + indent + statement + (/^[ \t]*[\r\n]/.test(suffix) ? "" : newline + indent) + suffix;
+}
+
 export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string;name?:string} {
   if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
   const {root,syntax}=selected(text,node),call=vuCall(syntax,root);

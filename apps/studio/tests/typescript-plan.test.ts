@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSource, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { parseSource, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
 import { formModel } from "../src/lib/typescript-forms.ts";
 import { requestIds } from "../src/lib/request-ids.ts";
 import { scanVars } from "../src/lib/list-vars.ts";
@@ -111,4 +111,17 @@ test("registered credentials are one step, shown by the URL they cover and edite
   assert.deepEqual({ kind: auth.kind, label: auth.label, detail: auth.detail }, { kind: "auth", label: "Credentials https://${vu.vars.fedHost}/adfs/ls/", detail: "ntlm" });
   assert.equal(request.kind, "request");
   assert.equal(formModel(text, auth), null);
+});
+
+test("insert the URL allowance before the owning transaction, retaining its comment and receiver", () => {
+  const script = `export default flow({}, async user => {
+  // The page can refresh its credentials during navigation.
+  await user.transaction("Home", () => page.goto("/"));
+});`;
+  const target = typescriptOutline(script).outline[0].children[0];
+  const url = 'https://example.test/refresh?v=1';
+  const after = insertBrowserAllowance(script, target, url, 401);
+  assert.equal(after, script.replace('  //', '  user.allowedBrowserErrors.add({ url: "https://example.test/refresh?v=1", status: 401 });\n  //'));
+  const next = typescriptOutline(after).outline[0].children[1];
+  assert.equal(insertBrowserAllowance(after, next, url, 401), after);
 });

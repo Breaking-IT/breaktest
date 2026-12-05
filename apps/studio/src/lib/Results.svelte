@@ -8,7 +8,7 @@
   import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
   // live picture of a load run (in the dock).
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { prefersReducedMotion } from "svelte/motion";
   import { formatDuration } from "./load-model";
   import RunLog from "./RunLog.svelte";
@@ -31,7 +31,7 @@
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
-  import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
+  import type { Backend, BrowserConsoleEvent, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
   import StreamMessages from "./StreamMessages.svelte";
   import { trailKey, type Trail } from "./stream-trail";
@@ -39,7 +39,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
+    onAllowBrowserError, onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
     pending,
     phase,
     mode,
@@ -67,7 +67,7 @@
     trails = {},
     paused = false,
     held = "",
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -486,7 +486,25 @@
     event.preventDefault();
     split = clampSplit(split + step);
   }
+  let menu = $state.raw<{ row: Sample | BrowserConsoleEvent; x: number; y: number; run: number } | null>(null);
+  function openMenu(event: MouseEvent, row: Sample | BrowserConsoleEvent) {
+    if (!onAllowBrowserError || (row.type === "browserConsole" && (row.source !== "network" || !row.url))) return;
+    event.preventDefault();
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    menu = { row, run, x: Math.max(0, Math.min(event.clientX || rect.left, window.innerWidth - 254)),
+      y: Math.max(0, Math.min(event.clientY || rect.bottom, window.innerHeight - 90)) };
+    void tick().then(() => document.querySelector<HTMLButtonElement>(".allow-menu button")?.focus());
+  }
+  function allow(match: "url" | "status") {
+    if (menu && menu.run === run) onAllowBrowserError?.(menu.row, match);
+    menu = null;
+  }
+
+  function menuKey(event: KeyboardEvent) {
+    if (menu && event.key === "Escape") { event.stopPropagation(); menu = null; }
+  }
 </script>
+<svelte:window onkeydown={menuKey} />
 
 <div class="results">
   <div class="run-toolbar">
@@ -507,7 +525,7 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {film} {filmCut} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList bind:this={list} {samples} {marks} metrics={pageMetrics} {consoleEntries} {paused} {held} {film} {filmCut} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; bodyFind = null; }} {onNavigate} onRequestMenu={onAllowBrowserError ? openMenu : undefined} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
@@ -531,9 +549,9 @@
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
           {#if detail.error && !(tab === 'screenshot' && detail.screenshot)}<pre class="error">{detail.error}</pre>{/if}
           {#if related.length}
-            <div class="console-related"><h5>Browser console</h5><ConsoleList entries={related} start={detail.transactionStartMs ?? null} /></div>
+            <div class="console-related"><h5>Browser console</h5><ConsoleList onRequestMenu={onAllowBrowserError ? openMenu : undefined} entries={related} start={detail.transactionStartMs ?? null} /></div>
           {:else if detail.kind === "transaction" && !detail.ok && txCounts.errors && tab !== "console"}
-            <div class="console-related"><h5>Console errors in this transaction <button class="ghost link" onclick={() => selectTab("console")}>Show the console</button></h5><ConsoleList entries={txConsole.filter((e) => e.level === "error").slice(0, 5)} start={detail.startMs ?? null} /></div>
+            <div class="console-related"><h5>Console errors in this transaction <button class="ghost link" onclick={() => selectTab("console")}>Show the console</button></h5><ConsoleList onRequestMenu={onAllowBrowserError ? openMenu : undefined} entries={txConsole.filter((e) => e.level === "error").slice(0, 5)} start={detail.startMs ?? null} /></div>
           {/if}
           {#if detail.kind === 'request' && detail.rec && api && plan}
             <div class="recorded-actions">
@@ -547,7 +565,7 @@
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
               {#if tab === 'console'}
-                <ConsoleList entries={txConsole} start={detail.startMs ?? null} />
+                <ConsoleList onRequestMenu={onAllowBrowserError ? openMenu : undefined} entries={txConsole} start={detail.startMs ?? null} />
                 <p class="timing-note dim">What the transaction's pages logged, their uncaught errors and what the browser said about them (a CORS refusal is explained only here), as it came; at most 200 lines per transaction.</p>
               {:else if tab === 'messages' && trail}
                 <StreamMessages {trail} start={detail.startMs ?? null} />
@@ -686,7 +704,20 @@
 {#if compareSide && detail?.rec && api && plan}<CompareView {api} {plan} sample={detail} side={compareSide} onClose={() => (compareSide = null)} />{/if}
 {#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
+{#if menu && menu.run === run}
+  <button class="allow-backdrop" aria-label="Close request menu" onclick={() => menu = null} oncontextmenu={(e) => { e.preventDefault(); menu = null; }}></button>
+  <div class="allow-menu" role="group" aria-label="Browser request actions" style:left={menu.x + "px"} style:top={menu.y + "px"}>
+    {#if menu.row.type === "sample" && menu.row.status >= 400 && menu.row.status <= 599}
+      <button onclick={() => allow("status")}>Allow HTTP {menu.row.status} for this URL</button>
+    {/if}
+    <button onclick={() => allow("url")}>Allow all errors for this URL</button>
+  </div>
+{/if}
+
 <style>
+  .allow-backdrop { position: fixed; inset: 0; z-index: 20; background: transparent; border: 0; }
+  .allow-menu { position: fixed; z-index: 21; background: var(--panel); border: 1px solid var(--line); padding: 4px; border-radius: 6px; box-shadow: 0 4px 16px #0004; }
+  .allow-menu button { display: block; width: 100%; text-align: left; }
   td.child-row { padding-left: 30px; }
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
   .recorded-actions button { font-size:12px; }

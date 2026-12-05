@@ -101,6 +101,8 @@ export type Sample = {
   /** Validation runs, a browser request: Chromium's resource type (`document`, `script`,
    * `stylesheet`, `image`, `font`, `xhr`, `fetch`, …). */
   resourceType?: string | null;
+  /** Enclosing transaction in the validation source. */
+  ruleSource?: string[];
   /** Validation runs, a browser request the page cancelled after its response arrived
    * (aborted, or left behind by a navigation): not a failure, but its body may be incomplete. */
   aborted?: boolean;

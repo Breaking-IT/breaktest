@@ -53,7 +53,7 @@
   import ExtractorReview from "./lib/ExtractorReview.svelte";
   import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
@@ -462,6 +462,11 @@
         }).catch(() => {});
         break;
       }
+      case "allowBrowserError":
+        void queued(() => addValidationAllowance(command)).catch(error => {
+          dispatch({ type: "patch", fields: { notice: String(error) } });
+        });
+        break;
       case "navigate": {
         const item = validation.samples[command.index];
         if (!item || "flow" in item || !item.sourcePath) break;
@@ -2412,6 +2417,48 @@
     if (view === "code" && reveal !== "none") revealNode(node, reveal === "focus");
   }
 
+  let allowanceSteps = $state.raw<Command[] | null>(null);
+  async function addValidationAllowance(command: Extract<ValidationCommand, { type: "allowBrowserError" }>) {
+    const row = command.list === "samples" ? validation.samples[command.index] : validation.console?.[command.index];
+    if (command.run !== validation.run || !row || "flow" in row) return;
+    if (row.type === "sample" ? !row.resourceType || row.kind !== "request" : row.source !== "network") return;
+    if (!row.url || !/^https?:\/\//i.test(row.url)) throw new Error("This request has no HTTP URL to allow.");
+    const url = row.url, status = command.match === "status" && row.type === "sample" ? row.status : undefined;
+    if (status !== undefined && (status < 400 || status > 599)) return;
+    const flow = validationFlows.find(f => f.detail === row.flowId);
+    const origin = row.type === "sample" ? row.ruleSource : validation.samples.find((s): s is Sample =>
+      !("flow" in s) && !!s.ruleSource && !!row.transactionId && s.transactionId === row.transactionId && s.flowId === row.flowId && s.url === url)?.ruleSource;
+    const file = origin?.[1] === nameOf(plan ?? "") ? "" : origin?.[1] ?? flow?.file;
+    if (file === undefined || (file && !projectFileList.includes(file))) throw new Error("The request's flow file is unavailable.");
+    const project = plan;
+    if (file !== activeFile) await switchFile(file);
+    if (project !== plan || file !== activeFile || command.run !== validation.run) throw new Error(PLAN_CHANGED);
+    const expected = text;
+    const apply = async (target: OutlineNode) => {
+      if (project !== plan || file !== activeFile || expected !== text) throw new Error(PLAN_CHANGED);
+      const next = insertBrowserAllowance(text, target, url, status);
+      const notice = next === text ? "This rule already appears before the step." : `Added browser error allowance before ${target.label}.`;
+      if (next !== text) await showEdit(next, null);
+      dispatch({ type: "patch", fields: { notice } });
+      message = notice;
+    };
+    const exact = origin && await locateTypeScriptCall(expected, origin);
+    if (exact && (exact.kind === "transaction" || exact.kind === "code")) { await apply(exact); return; }
+    const outline = typescriptOutline(expected, file).outline;
+    const localFlow = outline.find(n => n.kind === "flow" && n.detail === row.flowId?.split("#").at(-1));
+    const steps = flatten(localFlow ? localFlow.children : outline.flatMap(n => n.children))
+      .filter(({node}) => !node.disabled && node.kind !== "group");
+    const owners = steps.filter(({node}) => node.kind === "transaction" && (node as TypeScriptNode).sampleName === row.transaction);
+    if (localFlow && !validation.stale && owners.length === 1) { await apply(owners[0].node); return; }
+    if (!steps.length) throw new Error("No editable steps in the request's flow.");
+    // Unowned browser requests can come from timers or page code between steps.
+    allowanceSteps = steps.map(({node, trail}) => ({
+      id: node.path.join("/"), title: node.label, hint: `${trail} · line ${node.line}`,
+      run: () => { void apply(node).catch(error => { message = String(error); }); },
+    }));
+    if (validationDetached) await focusMainWindow(); else closeValidation();
+  }
+
   async function navigateSample(sample: Sample) {
     if (sample.sourcePath?.[0] !== "@ts") return;
     try {
@@ -3210,6 +3257,7 @@
   </ValidationPanel>
 {/if}
 
+{#if allowanceSteps}<Palette commands={allowanceSteps} placeholder="Insert the browser error rule before which step?" onClose={() => allowanceSteps = null} />{/if}
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
 {#if importing && ready && api}

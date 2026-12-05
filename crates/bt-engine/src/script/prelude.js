@@ -580,13 +580,13 @@ const FlowVu = freeze({
             undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
-    async transaction(name, body, options = {}) {
+    async transaction(name, body, options = {}, source) {
         const timing = options.timing ?? "elapsed";
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         // In a run with a browser flow: the transaction the browser's requests belong to.
-        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name)) : undefined;
+        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name), source) : undefined;
         if (frame) nested.frame = frame;
         let pending, value, error, failed=false;
         flowContextSet(nested);

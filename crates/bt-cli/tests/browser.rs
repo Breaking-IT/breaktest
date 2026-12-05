@@ -2243,6 +2243,21 @@ fn browser_error_rules_can_be_registered_and_removed_individually() {
         })
         .collect();
     assert_eq!(samples.len(), 10, "{}", describe(&output));
+    for sample in &samples {
+        let source = &sample["ruleSource"];
+        assert_eq!(source[0], "@ts", "{sample}");
+        assert_eq!(source[1], "flows/main.ts");
+        let text = std::fs::read_to_string(dir.join("flows/main.ts")).unwrap();
+        let byte = |i: usize| source[i].as_str().unwrap().parse::<usize>().unwrap();
+        let call = &text[byte(2)..byte(3)];
+        assert!(
+            call.starts_with(&format!(
+                "vu.transaction('{}'",
+                sample["transaction"].as_str().unwrap()
+            )),
+            "{call}"
+        );
+    }
     let successes: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
     assert_eq!(successes.len(), 5, "{samples:#?}");
     for (transaction, status, method) in [
