@@ -100,7 +100,12 @@ impl Response {
         for (name, value) in &self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
-        head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        if !self.headers.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                || name.eq_ignore_ascii_case("content-length")
+        }) {
+            head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        }
         if self.close {
             head.push_str("Connection: close\r\n");
         }

@@ -129,12 +129,10 @@ fn fixture_of(
                                 let wait = r.uri().path() == "/wait";
                                 let waiting = waiting_log.clone();
                                 let response = respond(r.uri().path());
-                                let echo = if r.uri().path() == "/echo" {
-                                    Some(r.into_body())
-                                } else {
-                                    None
-                                };
+                                let echo = r.uri().path() == "/echo";
                                 async move {
+                                    // Consume the full upload before replying on this persistent connection.
+                                    let body = r.into_body().collect().await?.to_bytes();
                                     if slow {
                                         tokio::time::sleep(std::time::Duration::from_secs(10))
                                             .await;
@@ -146,17 +144,15 @@ fn fixture_of(
                                             .await;
                                         waiting[0].fetch_sub(1, Ordering::SeqCst);
                                     }
-                                    let response = if let Some(body) = echo {
+                                    let response = if echo {
                                         Response::builder()
                                             .header("content-type", "application/json")
-                                            .body(Full::new(
-                                                body.collect().await.unwrap().to_bytes(),
-                                            ))
+                                            .body(Full::new(body))
                                             .unwrap()
                                     } else {
                                         response
                                     };
-                                    Ok::<_, std::convert::Infallible>(response)
+                                    Ok::<_, hyper::Error>(response)
                                 }
                             }),
                         )

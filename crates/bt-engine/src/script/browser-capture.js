@@ -316,8 +316,14 @@ globalThis.__btCapture = (() => {
         const headers = wire && wire.headers || resp && resp.headers;
         // A 304 has no body on the wire: what Chromium reads into the page is the cached copy.
         const notModified = status === 304;
-        const bytes = received > 0 ? received : 0;
         const compression = headers && !notModified ? encoding(headers) : undefined;
+        let bytes = received > 0 ? received : 0;
+        // An aborted HTTP/1 response may deliver decoded data before Chromium flushes its
+        // encoded counter. Identity-encoded network bytes already delivered are a lower bound.
+        if ((r.aborted || error) && !r.cache && !notModified && !compression && headers
+            && resp && /^http\/1/i.test(resp.protocol) && r.method !== "HEAD" && r.decoded > r.wire) {
+            bytes = Math.max(bytes, Math.max(0, resp.encodedDataLength || 0) + r.decoded);
+        }
         const networkFailure = error && !allowsError(r, r.networkError) ? error : undefined;
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
