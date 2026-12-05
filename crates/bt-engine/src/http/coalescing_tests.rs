@@ -587,6 +587,31 @@ fn h2_write_buffer_grows_across_continuation_frames() {
 }
 
 #[test]
+fn idle_h2_client_preserves_a_fragmented_ping() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    run(async {
+        let (client_io, mut peer) = tokio::io::duplex(8192);
+        let (_sender, mut connection) = h2::client::handshake(client_io).await.unwrap();
+        // Empty server SETTINGS, then one PING split inside its header and payload.
+        peer.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
+        let mut ping = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        for piece in [&ping[..2], &ping[2..11], &ping[11..]] {
+            peer.write_all(piece).await.unwrap();
+            assert!(futures_util::poll!(&mut connection).is_pending());
+        }
+        drop(connection);
+        let mut reply = Vec::new();
+        peer.read_to_end(&mut reply).await.unwrap();
+        ping[4] = 1; // ACK
+        assert!(
+            reply.ends_with(&ping),
+            "expected an ACK echoing the complete PING"
+        );
+    });
+}
+
+#[test]
 fn h2_receive_queue_preserves_headers_push_data_and_trailers() {
     run(async {
         tokio::time::timeout(Duration::from_secs(5), async {

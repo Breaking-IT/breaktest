@@ -332,6 +332,12 @@ where
                                 continue;
                             }
 
+                            // A parked client with no streams need not retain the last
+                            // burst's frame buffer. Preserve an incomplete control frame.
+                            if !P::r#dyn().is_server() && !self.inner.streams.has_streams() {
+                                self.codec.release_idle_read_buffer();
+                            }
+
                             return Poll::Pending;
                         }
                     };
