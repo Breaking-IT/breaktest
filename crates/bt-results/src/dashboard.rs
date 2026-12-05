@@ -161,7 +161,7 @@ pub(super) fn scatter(
             && (code == Some("CUSTOM")) == custom
     };
     series_points(start, end, native::SCATTER_LIMIT, |left, right, visit| {
-        db.visit_series_timings(id, left, right, &wanted, visit)
+        db.visit_series_timings(id, left, right, wanted, visit)
     })
 }
 

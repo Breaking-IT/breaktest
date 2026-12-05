@@ -53,13 +53,3 @@ pub(super) fn forget(root: &Path) {
         .unwrap_or_else(|e| e.into_inner())
         .retain(|((dir, _), _)| dir != root);
 }
-
-#[cfg(test)]
-pub(super) fn kept(root: &Path) -> Vec<String> {
-    OPEN.lock()
-        .unwrap()
-        .iter()
-        .filter(|((dir, _), _)| dir == root)
-        .map(|((_, id), _)| id.clone())
-        .collect()
-}
