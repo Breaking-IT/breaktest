@@ -1070,8 +1070,8 @@ const REQUESTS: &str = r#"
     const timing = {requestTime: 10, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1,
         connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, sendStart: 0.1, sendEnd: 0.2,
         receiveHeadersStart: 1, receiveHeadersEnd: 1.1};
-    const begin = (id, path, {type = "Image"} = {}) => [["Network.requestWillBeSent", {requestId: id,
-        frameId: "MAIN", type, timestamp: 10, wallTime: wall,
+    const begin = (id, path, {type = "Image", wallTime = wall} = {}) => [["Network.requestWillBeSent", {requestId: id,
+        frameId: "MAIN", type, timestamp: 10, wallTime,
         request: {url: "http://127.0.0.1:9" + path, method: "GET", headers: {}}}]];
     const end = (id, {status = 200, type = "Image"} = {}) => [
         ["Network.responseReceived", {requestId: id, type, timestamp: 10.001, response: {status,
@@ -1320,6 +1320,16 @@ fn a_browser_request_belongs_to_the_transaction_open_when_it_started() {
         // Started in a transaction, finished after it: still that transaction's.
         await vu.transaction("late", () => emit(begin("7", "/late")));
         await emit(end("7"));
+        // Started in a transaction, its start read only after it ended: by its start time,
+        // still that transaction's, whether another one is open by then or none is.
+        let started;
+        await vu.transaction("early", async () => {{ started = begin("8", "/early", {{wallTime: Date.now() / 1000}}); await vu.sleep("20ms"); }});
+        await vu.transaction("next", () => emit(started, end("8")));
+        await vu.transaction("last", async () => {{ started = begin("9", "/last", {{wallTime: Date.now() / 1000}}); await vu.sleep("20ms"); }});
+        await emit(started, end("9"));
+        // One that started after its transaction ended is not its.
+        await vu.transaction("before", () => vu.sleep("20ms"));
+        await emit(request("10", "/after", {{wallTime: Date.now() / 1000}}));
         "#
     );
     let loaded = plan(
@@ -1340,6 +1350,9 @@ fn a_browser_request_belongs_to_the_transaction_open_when_it_started() {
         ("GET /leaf", "only"),
         ("GET /outside", ""),
         ("GET /late", "late"),
+        ("GET /early", "early"),
+        ("GET /last", "last"),
+        ("GET /after", ""),
     ]
     .iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))
