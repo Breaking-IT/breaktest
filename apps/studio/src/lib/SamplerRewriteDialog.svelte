@@ -1,20 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { suggestSamplerRewrite } from "./sampler-rewrite";
   let { name, onAdd, onClose }: {
     name: string;
     onAdd: (pattern: string, replacement: string) => void;
     onClose: () => void;
   } = $props();
-  // Start with the selected name. Numeric path segments or filenames are a common grouping.
-  function suggest(value: string) {
-    const escape = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const parts = value.split(/(?<=\/)(\d+)(?=[/.]|$)/);
-    return {
-      pattern: "^" + parts.map((p, i) => i % 2 ? "[0-9]+" : escape(p)).join("") + "$",
-      replacement: parts.map((p, i) => i % 2 ? "{id}" : p).join(""),
-    };
-  }
-  let rule = $state(untrack(() => suggest(name)));
+  let rule = $state(untrack(() => suggestSamplerRewrite(name)));
   function open(dialog: HTMLDialogElement) { dialog.showModal(); }
 </script>
 
