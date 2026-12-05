@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { suggestSamplerRewrite } from "../src/lib/sampler-rewrite.ts";
+import { browserRewriteSuggestions, suggestSamplerRewrite } from "../src/lib/sampler-rewrite.ts";
 
 test("groups release hashes and keeps the asset identity", () => {
   const { pattern, replacement } = suggestSamplerRewrite("GET /polyfills-7HTTMQ6T.js");
@@ -31,4 +31,16 @@ test("groups WebTV channel IDs and embedded UUIDs in the same rule", () => {
   assert.equal(suggestSamplerRewrite("GET /" + uuid + "/" + uuid + ".js").replacement, "GET /{uuid}/{uuid}.js");
   const longer = "GET /" + uuid + "z";
   assert.equal(suggestSamplerRewrite(longer).replacement, longer);
+});
+
+test("ranks distinct browser names and suggests a release hash from a single observation", () => {
+  const request = (name: string) => ({ kind: "request", resourceType: "image", name });
+  const rows = [
+    { flow: "webtv" }, request("GET /main-7HTTMQ6T.js"), request("GET /logos/1.svg"),
+    request("GET /logos/1.svg"), request("GET /logos/2.svg"), request("GET /v/1"),
+    { kind: "request", name: "GET /v/2" }, request("GET /favicon.ico"),
+  ];
+  assert.deepEqual(browserRewriteSuggestions(rows).map(s => [s.index, s.replacement, s.distinct]), [
+    [2, "GET /logos/{id}.svg", 2], [1, "GET /main-{hash}.js", 1],
+  ]);
 });

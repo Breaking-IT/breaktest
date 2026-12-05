@@ -488,6 +488,10 @@
   }
   import SamplerRewriteDialog from "./SamplerRewriteDialog.svelte";
   let rewrite = $state.raw<{ row: Sample; run: number } | null>(null);
+  export function reviewSamplerRewrite(index: number) {
+    const row = samples[index];
+    if (row && !("flow" in row) && row.kind === "request") rewrite = { row, run };
+  }
   let menu = $state.raw<{ row: Sample | BrowserConsoleEvent; x: number; y: number; run: number } | null>(null);
   function openMenu(event: MouseEvent, row: Sample | BrowserConsoleEvent) {
     if (!onAllowBrowserError || (row.type === "browserConsole" && (row.source !== "network" || !row.url))) return;

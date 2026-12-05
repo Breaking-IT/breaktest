@@ -5,6 +5,7 @@
   // through `send`, so the same view works on the main window's state and on a copy of it.
   import { tick, type Snippet } from "svelte";
   import Dropdown from "./Dropdown.svelte";
+  import { browserRewriteSuggestions } from "./sampler-rewrite";
   import Results from "./Results.svelte";
   import ValidationSearch from "./ValidationSearch.svelte";
   import type { SearchProgress, SearchQuery } from "./validation-search";
@@ -43,6 +44,7 @@
   let prefs = $state(readView(localStorage));
   $effect(() => storeView(localStorage, $state.snapshot(prefs)));
 
+  const suggestions = $derived(run.running ? [] : browserRewriteSuggestions(run.samples));
   let results = $state<Results>();
   /** The place in the results of the selected request, or -1. */
   export function pickedIndex(): number {
@@ -143,6 +145,11 @@
     {#if ranAt && run.run > 0 && browserOptions}<span class="viewport" role="note" title="This validation ran its browser flows at this page size instead of their settings (bt validate --viewport).">Page size {viewportText(ranAt)}, not as configured</span>{/if}
     {#if ranWith && run.run > 0 && browserOptions}<span class="viewport" role="note" title={`This validation ran its browser flows with this network instead of their settings (bt validate --network)${networkTitle(run.network ?? "")}.`}>Network {ranWith}, not as configured</span>{/if}
     {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
+    {#if suggestions.length}
+      <Dropdown aria-label="Suggested sampler rewrites" value="" placeholder={`Suggested sampler rewrites (${suggestions.length})`}
+        onchange={value => results?.reviewSamplerRewrite(Number(value))}
+        options={suggestions.map(s => ({ value: String(s.index), label: `${s.replacement} · ${s.distinct} distinct ${s.distinct === 1 ? "name" : "names"}` }))} />
+    {/if}
     {#if saveable.length}
       {#if saveable.length > 1}
         <Dropdown aria-label="Save as HTTP flow" title={saveTitle} value="" placeholder="Save as HTTP flow…" disabled={run.running || !!saveBlocked} onchange={(flow) => send({ type: "saveHttp", flow })}

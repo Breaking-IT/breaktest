@@ -33,3 +33,24 @@ export function suggestSamplerRewrite(name: string) {
   const tail = name.slice(end);
   return { pattern: pattern + escapeRegex(tail) + "$", replacement: replacement + tail };
 }
+
+/** Rank browser requests by the number of distinct sampler names a rule could group.
+ * A versioned asset or UUID can change between runs even if it appeared only once. */
+export function browserRewriteSuggestions(samples: readonly ({ kind: string; name: string; resourceType?: string | null } | { flow: string })[]) {
+  const names = new Map<string, number>();
+  samples.forEach((row, index) => {
+    if (!("flow" in row) && row.kind === "request" && row.resourceType && !names.has(row.name)) {
+      names.set(row.name, index);
+    }
+  });
+  const groups = new Map<string, { index: number; replacement: string; distinct: number; strong: boolean }>();
+  for (const [name, index] of names) {
+    const { pattern, replacement } = suggestSamplerRewrite(name);
+    if (replacement === name) continue;
+    const group = groups.get(pattern);
+    if (group) group.distinct++;
+    else groups.set(pattern, { index, replacement, distinct: 1, strong: /\{(?:uuid|hash)\}/.test(replacement) });
+  }
+  return [...groups.values()].filter(g => g.distinct > 1 || g.strong)
+    .sort((a, b) => b.distinct - a.distinct || a.replacement.localeCompare(b.replacement));
+}
