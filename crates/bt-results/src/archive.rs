@@ -224,7 +224,7 @@ fn metadata(zip: &mut ZipArchive<File>, name: &str) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(err)
 }
 
-pub(super) fn import(root: &Path, file: File) -> Result<Value> {
+pub(super) fn import(root: &Path, file: File, expected_id: Option<&str>) -> Result<Value> {
     let mut zip = ZipArchive::new(file).map_err(|e| format!("Invalid result archive: {e}"))?;
     let envelope = metadata(&mut zip, "result.json")?;
     if envelope["format"] != VERSION {
@@ -235,6 +235,9 @@ pub(super) fn import(root: &Path, file: File) -> Result<Value> {
         .as_str()
         .filter(|id| valid_id(id) && portable_name(id))
         .ok_or("Invalid run ID")?;
+    if expected_id.is_some_and(|expected| expected != id) {
+        return Err("The run archive holds a different run".into());
+    }
     if !record["name"].is_string()
         || !matches!(
             record["status"].as_str(),
@@ -344,7 +347,7 @@ pub(super) fn import_all(root: &Path, file: &Path) -> Result<Vec<Value>> {
     let open = || File::open(file).map_err(|e| format!("{}: {e}", file.display()));
     let mut zip = ZipArchive::new(open()?).map_err(|e| format!("Invalid result archive: {e}"))?;
     if zip.by_name(MULTI_INDEX).is_err() {
-        return Ok(vec![import(root, open()?)?]);
+        return Ok(vec![import(root, open()?, None)?]);
     }
     let index = metadata(&mut zip, MULTI_INDEX)?;
     if index["format"] != MULTI_VERSION {
@@ -380,6 +383,9 @@ pub(super) fn import_all(root: &Path, file: &Path) -> Result<Vec<Value>> {
         let mut one = || -> Result<Value> {
             let mut input = zip.by_name(&format!("{id}.btresult")).map_err(err)?;
             let size = input.size();
+            if size >= bt_local_db::Embedded::available_bytes(root)? {
+                return Err("Insufficient disk space for the run archive".into());
+            }
             let mut copy = tempfile::tempfile_in(root).map_err(err)?;
             if io::copy(&mut (&mut input).take(size.saturating_add(1)), &mut copy).map_err(err)?
                 != size
@@ -387,11 +393,7 @@ pub(super) fn import_all(root: &Path, file: &Path) -> Result<Vec<Value>> {
                 return Err("Incomplete run archive".into());
             }
             copy.rewind().map_err(err)?;
-            let record = import(root, copy)?;
-            if record["id"] != id {
-                return Err("The run archive holds a different run".into());
-            }
-            Ok(record)
+            import(root, copy, Some(id))
         };
         records.push(one().map_err(|e| format!("{id}: {e}"))?);
     }
