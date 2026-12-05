@@ -108,6 +108,9 @@ const BROWSER_GLUE: &str = include_str!("script/browser.js");
 pub(crate) const BROWSER_CAPTURE: &str = include_str!("script/browser-capture.js");
 /// How a page's DevTools events become page metrics (FCP, LCP, CLS, …); loaded before the glue.
 pub(crate) const BROWSER_METRICS: &str = include_str!("script/browser-metrics.js");
+/// How a page's DevTools readings become a validation's page stats and long animation frames;
+/// loaded before the glue.
+pub(crate) const BROWSER_STATS: &str = include_str!("script/browser-stats.js");
 
 /// One worker thread's JavaScript engine.
 pub struct Engine {
@@ -291,6 +294,8 @@ impl Engine {
                 native!("__browserConsole", flow::browser_console_callback);
                 native!("__browserSocket", flow::browser_socket_callback);
                 native!("__browserFrame", flow::browser_frame_callback);
+                native!("__browserStats", flow::browser_stats_callback);
+                native!("__browserLongFrame", flow::browser_long_frame_callback);
             }
             let context = v8::Context::new(
                 scope,
@@ -344,6 +349,10 @@ impl Engine {
                 builtins.push(Source {
                     name: "page metrics".into(),
                     code: BROWSER_METRICS.into(),
+                });
+                builtins.push(Source {
+                    name: "page stats".into(),
+                    code: BROWSER_STATS.into(),
                 });
                 builtins.push(Source {
                     name: "browser flows".into(),

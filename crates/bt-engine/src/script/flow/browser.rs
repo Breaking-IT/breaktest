@@ -338,6 +338,38 @@ pub(in crate::script) fn browser_frame_callback(
     }
 }
 
+/// `__browserStats(index, json)`: a validation's page stats of transaction `index` as it ended,
+/// `{ cpu: { taskMs, scriptMs, layoutMs, styleMs }, layouts, styleRecalcs, pages }`.
+pub(in crate::script) fn browser_stats_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    page_event(scope, &args, "browserStats");
+}
+
+/// `__browserLongFrame(index, json)`: a validation's long animation frame of a page, `{ page,
+/// epochMs, durationMs, blockingMs, scripts? }`, of transaction `index` (-1 for none).
+pub(in crate::script) fn browser_long_frame_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    page_event(scope, &args, "browserLongFrame");
+}
+
+fn page_event(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, kind: &'static str) {
+    if let Some(ops) = ops(scope) {
+        let index = args.get(0).int32_value(scope).unwrap_or(-1);
+        let record = host::arg(scope, args, 1);
+        ops.ops.borrow_mut().push(Op::BrowserPageEvent {
+            index,
+            kind,
+            record,
+        });
+    }
+}
+
 /// `__browserConsole(index, json)`: a validation's console entry of the page, `{ level,
 /// source, text, url?, line?, epochMs }`, of transaction `index` (-1 for none).
 pub(in crate::script) fn browser_console_callback(

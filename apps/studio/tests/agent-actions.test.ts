@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { appliedCounts, browserMissing, chatLoadRun, chatRun, chatStop, correlationFor, harDefaults, harOptions, opensRuns, openTarget, saveHttp, type SaveDeps } from '../src/lib/agent-actions.ts';
 import { exportEvents } from '../src/lib/validation-export.ts';
-import { applyAction, bridgeIndices, bridgeSamples, emptyValidation, type ValidationItem, type ValidationOptions } from '../src/lib/validation-state.ts';
-import type { CorrelationProposal, EngineEvent, HarAnalysis, HarOptions, OutlineNode, RunRecord, Sample } from '../src/lib/backend.ts';
+import { applyAction, BRIDGE_LONG_FRAMES, bridgeIndices, bridgePageStats, bridgeSamples, emptyValidation, type ValidationItem, type ValidationOptions } from '../src/lib/validation-state.ts';
+import type { BrowserLongFrameEvent, BrowserStatsEvent, CorrelationProposal, EngineEvent, HarAnalysis, HarOptions, OutlineNode, RunRecord, Sample } from '../src/lib/backend.ts';
 import type { BrowserStatus } from '../src/lib/browser-support.ts';
 
 const SECRET = 'hunter2-real-secret';
@@ -269,4 +269,26 @@ test('stop presses Studio\'s Stop: once to drain a load test, again to force it'
   const validation = chatStop({ force: true }, { ...idle, running: true, mode: 'validate' });
   assert.deepEqual([validation.presses, validation.reply.kind, validation.reply.force], [1, 'validate', false]);
   assert.throws(() => chatStop({ force: 'yes' }, load), /`force` must be a boolean/);
+});
+
+test('the bridge gets the 200 long frames with the most blocking time, each with its longest script', () => {
+  const frames: BrowserLongFrameEvent[] = Array.from({ length: 300 }, (_, i) => ({
+    type: 'browserLongFrame', transactionId: 't', page: '/', startMs: i, durationMs: 100 + i, blockingMs: (i * 7) % 300,
+    scripts: [{ function: `f${i}`, durationMs: 90 }, { function: 'other', durationMs: 5 }],
+  }));
+  const stats: Record<string, BrowserStatsEvent> = {
+    t: { type: 'browserStats', transactionId: 't', cpu: { taskMs: 1, scriptMs: 1, layoutMs: 0, styleMs: 0 }, layouts: 0, styleRecalcs: 0, pages: [
+      { page: '/', nodes: 1, listeners: 1, documents: 1, frames: 1, heapUsed: 1, heapTotal: 2 }, { page: '/b', nodes: 1, listeners: 1, documents: 1, frames: 1, heapUsed: 1, heapTotal: 2 },
+    ] },
+  };
+  const sent = bridgePageStats(stats, frames);
+  assert.equal(sent.longFrames.length, BRIDGE_LONG_FRAMES);
+  // The 100 least blocking frames are gone (blocking is (i * 7) % 300, a permutation of 0..299).
+  assert.ok(sent.longFrames.every((f) => f.blockingMs >= 100));
+  assert.deepEqual(sent.longFrames.map((f) => f.startMs), [...sent.longFrames.map((f) => f.startMs)].sort((a, b) => a - b));
+  assert.ok(sent.longFrames.every((f) => f.scripts?.length === 1 && f.scripts[0].function === `f${f.startMs}`));
+  assert.equal(frames[0].scripts?.length, 2, 'the validation itself is not changed');
+  assert.equal(sent.stats.length, 1);
+  assert.equal(sent.stats[0].pages.length, 1);
+  assert.deepEqual(bridgePageStats({}, []), { stats: [], longFrames: [] });
 });

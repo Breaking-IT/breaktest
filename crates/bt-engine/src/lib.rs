@@ -52,4 +52,6 @@ pub mod testing {
     pub const BROWSER_CAPTURE: &str = crate::script::BROWSER_CAPTURE;
     /// The translation of a page's DevTools events into page metrics.
     pub const BROWSER_METRICS: &str = crate::script::BROWSER_METRICS;
+    /// The translation of a page's DevTools readings into page stats and long frames.
+    pub const BROWSER_STATS: &str = crate::script::BROWSER_STATS;
 }

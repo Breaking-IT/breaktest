@@ -73,7 +73,9 @@ why). Undo is unavailable while any chat of the project is working.
   and visible text and a screenshot written to `.bt/validation/<index>.jpg` (emptied when the next
   validation starts; never image bytes in the answer); a failed request with method, URL, status,
   error and time, and for the first three their headers and a body excerpt; each transaction
-  with its request count and duration; the engine log, its error lines always kept. It then
+  with its request count and duration, and for a browser transaction its `page` (main-thread
+  time split into script, layout and style, the blocking time and count of its long frames with
+  the worst one's cause, and the first page's elements, nodes, listeners and heap in MB); the engine log, its error lines always kept. It then
   drills down with `run_event` (one request or transaction in full: headers, bodies in windows,
   the user's variables), `run_events {transaction}` (that transaction's requests as a text
   waterfall), `run_log {level}` (the whole log, paged), `response_search` (where a value first
@@ -85,7 +87,9 @@ why). Undo is unavailable while any chat of the project is working.
   `run_status` reads that run over the bridge (when the agent has not run one in this turn;
   `source: "studio"` asks for it explicitly; `run_events`, `run_event`, `run_log` and
   `response_search` take the same `source`). Studio's snapshot holds its last 100 results and
-  every failure before them (up to 100), its last 100 log lines and the error lines before them,
+  every failure before them (up to 100), the page stats of its last 300 browser transactions
+  (first page only) and its 200 long frames with the most blocking time (longest script only),
+  its last 100 log lines and the error lines before them,
   the summary and the exit code, without image bytes: a screenshot stays in Studio's window. Agents
   without the MCP server (OpenCode, Cursor, Antigravity, Pi) see only the summary in the turn's
   context file.
