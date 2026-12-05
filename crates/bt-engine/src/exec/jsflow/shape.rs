@@ -679,6 +679,20 @@ mod tests {
     }
 
     #[test]
+    fn rebinding_keeps_the_resolved_path_and_query_for_the_send() {
+        let program = program_with_base("https://example.test");
+        let flow = &program.flows["main"].steps;
+        let mut request = flow.template.clone();
+        for (path, value) in [("/a", "1"), ("/b", "1"), ("/b", "two words"), ("/a", "1")] {
+            let query = json!({"q": value});
+            let url = flow_url(flow, path, query.as_object()).unwrap();
+            request.set_resolved_url(url.clone());
+            assert_eq!(request.parsed_url.kept_text(), Some(url.as_str()));
+            assert_eq!(request.literal_url().unwrap().unwrap(), url);
+        }
+    }
+
+    #[test]
     fn an_address_that_is_not_a_url_is_reported_on_every_use() {
         let program = program_with_base("http://example.test");
         let mut request = program.flows["main"].steps.template.clone();
