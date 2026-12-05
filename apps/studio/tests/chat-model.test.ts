@@ -20,6 +20,19 @@ test('the choice is kept per agent and Default is no entry', () => {
   assert.deepEqual(choiceArguments({}), {model: null, effort: null});
 });
 
+test('OpenCode max steps persists across turns and clearing it restores the profile default', () => {
+  const s = storage();
+  storeChoice(s, 'opencode', {model: 'local/qwen', maxSteps: 500});
+  assert.deepEqual(readChoice(s, 'opencode'), {model: 'local/qwen', maxSteps: 500});
+  storeChoice(s, 'opencode', {model: 'local/qwen'});
+  assert.deepEqual(readChoice(s, 'opencode'), {model: 'local/qwen'});
+  for (const maxSteps of [0, -2, 1.5, 4294967296, '50']) {
+    assert.deepEqual(readChoice(storage({'bt-chat-models': JSON.stringify({opencode: {maxSteps}})}), 'opencode'), {});
+  }
+  storeChoice(s, 'codex', {maxSteps: 500});
+  assert.deepEqual(readChoice(s, 'codex'), {});
+});
+
 test('a stored choice of the wrong shape counts as Default', () => {
   for (const saved of ['not json', '[]', JSON.stringify({claude: {model: '--yolo'}}), JSON.stringify({claude: {model: 'a"b', effort: 'high'}})]) {
     assert.deepEqual(readChoice(storage({'bt-chat-models': saved}), 'claude'), {}, saved);
