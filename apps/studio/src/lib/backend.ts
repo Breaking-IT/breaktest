@@ -10,7 +10,7 @@ import type { ModelCatalog } from "./chat-model.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { flowIdFor, projectFlowFile } from "./app-menu.ts";
-import { importedProject, newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
+import { importedProject, newSingleFileProject, newTypeScriptProject, starterAgents, starterFlow } from "./new-project.ts";
 import type { BrowserStatus, BrowserUse } from "./browser-support.ts";
 import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock-browser-support.ts";
 import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
@@ -830,6 +830,7 @@ function previewBackend(): Transport {
       const manifest = `${folder}/breaktest.config.ts`;
       if ([...files.keys()].some(path => path === folder || path.startsWith(folder + "/"))) throw new Error(`${folder} already exists. Choose a different name or location.`);
       files.set(manifest, newTypeScriptProject(name));
+      files.set(`${folder}/AGENTS.md`, starterAgents);
       files.set(`${folder}/flows/main.ts`, starterFlow);
       return manifest;
     },

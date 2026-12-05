@@ -1395,14 +1395,20 @@ pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
         "{}\nThe `guide` tool of the breaktest MCP server (or `bt guide`) has the full reference: the API how-to, the repair recipe and the `breaktest` declarations.\n",
         typescript::guide(exe, bt_plan::typescript::MANIFEST)
     );
-    let files = [
-        ("AGENTS.md", guide.clone()),
-        ("CLAUDE.md", guide),
-        (
-            ".mcp.json",
-            serde_json::to_string_pretty(&configuration).map_err(err)?,
-        ),
-    ];
+    let mut files = Vec::new();
+    if root.join("AGENTS.md").is_file() {
+        files.push((
+            "CLAUDE.md",
+            format!("Follow the project conventions in AGENTS.md.\n\n{guide}"),
+        ));
+    } else {
+        files.push(("AGENTS.md", guide.clone()));
+        files.push(("CLAUDE.md", guide));
+    }
+    files.push((
+        ".mcp.json",
+        serde_json::to_string_pretty(&configuration).map_err(err)?,
+    ));
     for (name, _) in &files {
         if root.join(name).exists() {
             return Err(format!(
@@ -1411,6 +1417,7 @@ pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
             ));
         }
     }
+    let created: Vec<_> = files.iter().map(|(name, _)| *name).collect();
     for (name, text) in files {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1418,7 +1425,7 @@ pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
         f.write_all(text.as_bytes()).map_err(err)?;
     }
     Ok(
-        json!({"created":["AGENTS.md","CLAUDE.md",".mcp.json"],"mcp":configuration,"note":".mcp.json is Claude-compatible; use the displayed command and args in other clients' MCP settings."}),
+        json!({"created":created,"mcp":configuration,"note":".mcp.json is Claude-compatible; use the displayed command and args in other clients' MCP settings."}),
     )
 }
 

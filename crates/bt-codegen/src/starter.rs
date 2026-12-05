@@ -28,6 +28,7 @@ const NAME: &str = "__NAME__";
 struct Template {
     config: String,
     flow: String,
+    agents: String,
 }
 
 fn template() -> Result<&'static Template, String> {
@@ -51,6 +52,7 @@ fn template() -> Result<&'static Template, String> {
             Ok(Template {
                 config,
                 flow: text("flow")?,
+                agents: text("agents")?,
             })
         })
         .as_ref()
@@ -132,6 +134,7 @@ pub fn init(folder: &Path, name: &str) -> Result<PathBuf, Error> {
 fn write_into(folder: &Path, name: &str) -> Result<PathBuf, Error> {
     let config = config(name)?;
     let flow = flow()?;
+    let agents = &template()?.agents;
     let manifest = folder.join(bt_plan::typescript::MANIFEST);
     let flows = folder.join("flows");
     let main = folder.join(FLOW_FILE);
@@ -158,15 +161,24 @@ fn write_into(folder: &Path, name: &str) -> Result<PathBuf, Error> {
         }
         Err(source) => return Err(failed(&flows, source)),
     };
-    let result = write_new(&main, flow)
-        .map_err(|source| failed(&main, source))
-        .and_then(|()| {
-            write_new(&manifest, &config)
-                .map_err(|source| failed(&manifest, source))
-                .inspect_err(|_| {
-                    let _ = fs::remove_file(&main);
-                })
-        });
+    let result = (|| {
+        write_new(&main, flow).map_err(|source| failed(&main, source))?;
+        write_new(&manifest, &config)
+            .map_err(|source| failed(&manifest, source))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&main);
+            })?;
+        let notes = folder.join("AGENTS.md");
+        match write_new(&notes, agents) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && notes.is_file() => Ok(()),
+            Err(source) => {
+                let _ = fs::remove_file(&manifest);
+                let _ = fs::remove_file(&main);
+                Err(failed(&notes, source))
+            }
+        }
+    })();
     if result.is_err() && made_flows {
         let _ = fs::remove_dir(&flows);
     }
@@ -259,11 +271,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("repo");
         fs::create_dir_all(folder.join("flows")).unwrap();
+        fs::write(folder.join("AGENTS.md"), "team conventions").unwrap();
         fs::write(folder.join("README.md"), "mine").unwrap();
         fs::write(folder.join("flows/other.ts"), "mine").unwrap();
 
         let path = init(&folder, "Shop").unwrap();
         assert_eq!(path, folder.join("breaktest.config.ts"));
+        assert_eq!(
+            fs::read_to_string(folder.join("AGENTS.md")).unwrap(),
+            "team conventions"
+        );
         assert!(untouched(&folder, &fs::read_to_string(&path).unwrap()));
         assert_eq!(
             fs::read_to_string(folder.join("README.md")).unwrap(),
@@ -295,6 +312,10 @@ mod tests {
         let fresh = dir.path().join("a/b");
         init(&fresh, "Fresh").unwrap();
         assert!(fresh.join(FLOW_FILE).is_file());
+        assert_eq!(
+            fs::read_to_string(fresh.join("AGENTS.md")).unwrap(),
+            template().unwrap().agents
+        );
     }
 
     #[test]

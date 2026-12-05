@@ -3,7 +3,7 @@
 // none (Default) passes no flag and the CLI decides. chat_models.rs lists what each CLI offers.
 import type { DropdownOption } from "./dropdown";
 
-export type ModelChoice = { model?: string; effort?: string };
+export type ModelChoice = { model?: string; effort?: string; maxSteps?: number };
 export type ModelStatus = "loaded" | "cache" | "configured" | "failed" | "none";
 export type ModelCatalog = { models: { id: string; label?: string }[]; default?: string; status: ModelStatus; efforts?: string[] };
 
@@ -22,6 +22,10 @@ export function validEffort(effort: string): boolean {
   return /^[a-z]{1,16}$/.test(effort);
 }
 
+export function validMaxSteps(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+}
+
 function readAll(storage: Pick<Storage, "getItem">): Record<string, ModelChoice> {
   try {
     const saved: unknown = JSON.parse(storage.getItem(KEY) ?? "{}");
@@ -35,6 +39,7 @@ export function readChoice(storage: Pick<Storage, "getItem">, agent: string): Mo
   const choice: ModelChoice = {};
   if (typeof saved?.model === "string" && validModel(saved.model) && agent !== "antigravity") choice.model = saved.model;
   if (typeof saved?.effort === "string" && validEffort(saved.effort) && agent === "codex") choice.effort = saved.effort;
+  if (agent === "opencode" && validMaxSteps(saved?.maxSteps)) choice.maxSteps = saved.maxSteps;
   return choice;
 }
 
@@ -44,7 +49,8 @@ export function storeChoice(storage: Pick<Storage, "getItem" | "setItem">, agent
   const kept: ModelChoice = {};
   if (choice.model) kept.model = choice.model;
   if (choice.effort) kept.effort = choice.effort;
-  if (kept.model || kept.effort) all[agent] = kept; else delete all[agent];
+  if (agent === "opencode" && validMaxSteps(choice.maxSteps)) kept.maxSteps = choice.maxSteps;
+  if (kept.model || kept.effort || kept.maxSteps) all[agent] = kept; else delete all[agent];
   try { storage.setItem(KEY, JSON.stringify(all)); } catch { /* Kept for this session only. */ }
 }
 

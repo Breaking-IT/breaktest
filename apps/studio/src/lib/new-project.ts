@@ -1,5 +1,6 @@
 import starter from "../../../../packages/breaktest/templates/starter.json" with { type: "json" };
 
+export const starterAgents = starter.agents;
 export const starterFlow = starter.flow;
 export function newTypeScriptProject(name: string): string {
   return starter.config.replace("__NAME__", () =>
