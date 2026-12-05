@@ -219,7 +219,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
             &super::archive::bundle_dir(root, id),
         );
     }
-    let (_, detail) = native::statistics(&db, id)?;
+    let detail = native::statistics(&db, id)?;
     let requests = detail["requests"].as_array().ok_or("missing requests")?;
     let transactions = detail["transactions"]
         .as_array()
@@ -563,7 +563,7 @@ fn window_stats(
         let quantile = |pct: f64| {
             let position = n.checked_sub(1)? as f64 * pct;
             let (low, high) = (at(position.floor() as u64)?, at(position.ceil() as u64)?);
-            Some(low + (high - low) * position.fract())
+            Some((high - low).mul_add(position.fract(), low))
         };
         let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
         result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],

@@ -86,8 +86,8 @@
       return requests?.count ? requests.errors / requests.count : null;
     }},
     {label:"Average response time (ms)", timing:true, read:run => run.totals?.requests.avg},
-    {label:"P95 response time (ms)", timing:true, read:run => run.totals?.requests.p95},
-    {label:"P99 response time (ms)", timing:true, read:run => run.totals?.requests.p99},
+    {label:"P95 response time (ms)", display:n => formatChartMetric(n,"ms",2), read:run => run.totals?.requests.p95},
+    {label:"P99 response time (ms)", display:n => formatChartMetric(n,"ms",2), read:run => run.totals?.requests.p99},
   ];
   const deltaFormat = new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2,signDisplay:"exceptZero"});
   function difference(a:number|null|undefined,b:number|null|undefined) {
@@ -137,7 +137,7 @@
   }
   function cell(n:number|null|undefined,measure:Measure,digits:number) {
     if (n == null || !Number.isFinite(n)) return "—";
-    return measure.endsWith("Ms") ? formatChartMetric(n,"ms",digits) : value(n);
+    return measure.endsWith("Ms") ? formatChartMetric(n,"ms",measure.startsWith("p") ? 2 : digits) : value(n);
   }
   let expanded = $state<string[]>([]);
   function pairedRows(details:RunDetail[]) {

@@ -204,7 +204,7 @@ impl Run {
             let hardware = hardware(&self.location);
             let payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err(), "generator_hardware":hardware});
             let coverage = finalize(&self.db.store, &id, &payload)?;
-            let (totals, _) = statistics(&self.db.store, &id)?;
+            let totals = totals(&self.db.store, &id)?;
             self.entry["totals"] = totals;
             self.entry["coverage"] = coverage.clone();
             let bounds = self.db.store.admin(
@@ -347,20 +347,19 @@ fn hardware(location: &str) -> Value {
     json!({"totals":node,"by_location":{(location):node},"has_location_data":true})
 }
 
-// Overall fields match Enterprise lifecycle_finalize/overall.sql, including
-// its count-weighted per-series percentiles and successful latency samples.
-fn aggregate(rows: &[Value], peak: &Value, sampler: bool) -> Value {
+fn aggregate(rows: &[Value], peak: &Value, percentiles: &Value, sampler: bool) -> Value {
     let count: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap_or(0)).sum();
     let errors: u64 = rows.iter().map(|r| r["errors"].as_u64().unwrap_or(0)).sum();
     let mut out = json!({"count":count,"errors":errors,"maxRpm":peak});
-    for field in ["avg", "p50", "p75", "p90", "p95", "p99"] {
-        let mut weighted = None;
-        for row in rows {
-            if let Some(value) = row[field].as_f64() {
-                *weighted.get_or_insert(0.0) += value * row["count"].as_u64().unwrap_or(0) as f64;
-            }
+    let mut weighted = None;
+    for row in rows {
+        if let Some(value) = row["avg"].as_f64() {
+            *weighted.get_or_insert(0.0) += value * row["count"].as_u64().unwrap_or(0) as f64;
         }
-        out[field] = json!(weighted.filter(|_| count > 0).map(|sum| sum / count as f64));
+    }
+    out["avg"] = json!(weighted.filter(|_| count > 0).map(|sum| sum / count as f64));
+    for (i, field) in ["p50", "p75", "p90", "p95", "p99"].into_iter().enumerate() {
+        out[field] = percentiles[i].clone();
     }
     out["min"] = json!(
         rows.iter()
@@ -373,7 +372,7 @@ fn aggregate(rows: &[Value], peak: &Value, sampler: bool) -> Value {
             .reduce(f64::max)
     );
     if sampler {
-        for field in ["min", "max", "avg", "p50", "p75", "p90", "p95", "p99"] {
+        for field in ["min", "max", "avg"] {
             if out[field].is_null() {
                 out[field] = json!(0);
             }
@@ -381,7 +380,20 @@ fn aggregate(rows: &[Value], peak: &Value, sampler: bool) -> Value {
     }
     out
 }
-pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Value, Value)> {
+fn totals(db: &bt_local_db::Embedded, id: &str) -> Result<Value> {
+    let (requests, transactions) = series_statistics(db, id)?;
+    let peaks = db.admin(
+        &format!("/runs/{id}/query"),
+        &json!({"table":"run_peaks","start_us":0,"end_us":i64::MAX/2}),
+    )?;
+    let (request_percentiles, transaction_percentiles) = db.pooled_percentiles(id)?;
+    Ok(json!({
+        "requests": aggregate(&requests, &peaks["requests_max_rpm"], &request_percentiles, true),
+        "transactions": aggregate(&transactions, &peaks["transactions_max_rpm"], &transaction_percentiles, false),
+    }))
+}
+
+fn series_statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Vec<Value>, Vec<Value>)> {
     let query = |table: &str, mut params: Value| {
         params["table"] = json!(table);
         params["start_us"] = json!(0);
@@ -393,7 +405,6 @@ pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Value,
         json!({"collapse_time":true,"histograms":true,"final_statistics":true}),
     )?;
     let transactions = query("transactions_run_aggregated", json!({}))?;
-    let peaks = query("run_peaks", json!({}))?;
     let requests: Vec<_> = requests["rows"].as_array().ok_or("missing final request statistics")?.iter().map(|r| {
         let p = &r[7];
         let time = |i:usize| if p.is_array() {r[i].clone()} else {Value::Null};
@@ -402,20 +413,22 @@ pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Value,
     let transactions: Vec<_> = transactions["rows"].as_array().ok_or("missing final transaction statistics")?.iter().map(|r|
         json!({"name":r[1],"min":r[2],"avg":r[3],"p50":r[4],"p75":r[5],"p90":r[6],"p95":r[7],"p99":r[8],"max":r[9],"maxRpm":r[10],"count":r[11],"errors":r[12]})
     ).collect();
-    Ok((
-        json!({"requests":aggregate(&requests,&peaks["requests_max_rpm"],true),"transactions":aggregate(&transactions,&peaks["transactions_max_rpm"],false)}),
-        json!({"requests":requests,"transactions":transactions}),
-    ))
+    Ok((requests, transactions))
+}
+
+pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<Value> {
+    let (requests, transactions) = series_statistics(db, id)?;
+    Ok(json!({"requests":requests,"transactions":transactions}))
 }
 
 pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
     let db = super::stores::sealed(root, id)?;
-    statistics(&db, id).map(|(_, rows)| rows)
+    statistics(&db, id)
 }
-pub(super) fn inspect(root: &Path, id: &str) -> Result<(Value, Value)> {
+pub(super) fn inspect(root: &Path, id: &str) -> Result<Value> {
     let db = bt_local_db::Embedded::open(root, key()?, true)?;
     let bundle = db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
-    let (totals, details) = statistics(&db, id)?;
+    let totals = totals(&db, id)?;
     let vus = db.admin(&format!("/runs/{id}/query"), &json!({"table":"virtual_users_totals","bucket_us":1000000,"start_us":0,"end_us":i64::MAX/2}))?;
     let max_vus = vus["rows"]
         .as_array()
@@ -424,9 +437,8 @@ pub(super) fn inspect(root: &Path, id: &str) -> Result<(Value, Value)> {
         .filter_map(|r| r[1].as_i64())
         .max();
     let start = bundle["origin_us"].as_i64().ok_or("missing bundle start")?;
-    Ok((
+    Ok(
         json!({"id":id,"name":id,"description":"","test":"","rawCleared":totals["requests"]["count"].as_u64().unwrap_or(0)>0 && !bt_local_db::Embedded::has_request_blocks(&super::archive::bundle_dir(root,id))?,"seconds":bundle["frontier_us"].as_i64().map(|end|(end-start).max(0) as f64/1e6),"startedMs":start/1000+946684800000i64,"maxVus":max_vus,"totals":totals,
         "status":if bundle["unknown"]==true || bundle["gaps"].as_array().is_some_and(|v| !v.is_empty()) {"incomplete"}else{"finished"}}),
-        details,
-    ))
+    )
 }

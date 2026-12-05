@@ -135,7 +135,11 @@ test("zoom uses overlapping reporting intervals and recalculates weighted chart 
 
 test("zoom percentiles use the combined bucket counts and reject incomplete histograms", () => {
   const bins = new Map([[99, 1], [5, 10], [50, 9]]);
-  assert.deepEqual(rangePercentiles(bins, 20), { p50Ms: 5, p95Ms: 50, p99Ms: 99 });
+  const values = rangePercentiles(bins, 20);
+  assert.equal(values.p50Ms, 27.5);
+  assert.ok(Math.abs(values.p95Ms - 52.45) < 1e-10);
+  assert.ok(Math.abs(values.p99Ms - 89.69) < 1e-10);
+  assert.ok(Number.isNaN(rangePercentiles(new Map(), 0).p95Ms));
   assert.ok(Number.isNaN(rangePercentiles(bins, 21).p50Ms));
 });
 

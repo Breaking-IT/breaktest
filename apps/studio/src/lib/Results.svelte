@@ -186,9 +186,9 @@
 
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
-  const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
+  const metricValue = (value:number|null, digits = timingDecimals) => Number.isFinite(value) ? formatChartMetric(value, "ms", digits) : "—";
   // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
-  const rowValue = (row:{kind:string;name:string}, value:number) => isScore(row.kind, row.name) ? scoreText(value) : metricValue(value);
+  const rowValue = (row:{kind:string;name:string}, value:number|null, digits = timingDecimals) => isScore(row.kind, row.name) ? scoreText(value ?? NaN) : metricValue(value, digits);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
   const timestamp = new Intl.DateTimeFormat(undefined, {
     year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
@@ -248,7 +248,7 @@
     }
     const live = [...totals].map(([key, t]) => ({
       ...t, avgMs: t.count ? t.time / t.count : 0,
-      ...(sharedZoom ? rangePercentiles(histogram.get(key) ?? new Map(), t.count) : {}),
+      ...(sharedZoom ? rangePercentiles(histogram.get(key) ?? new Map(), t.count - t.errors) : {}),
     }));
     if (sharedZoom || !summary?.rows.length) return live;
     return summary.rows.flatMap<MetricRow>(row => {
@@ -686,8 +686,8 @@
               <td class="failure-percent" class:bad={row.errors > 0}>({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
               <td class="num">{rowValue(row, row.avgMs)}</td>
               <td class="num">{rowValue(row, row.minMs ?? NaN)}</td>
-              <td class="num">{rowValue(row, row.p50Ms)}</td>
-              <td class="num">{rowValue(row, row.p95Ms)}</td>
+              <td class="num">{rowValue(row, row.p50Ms, 2)}</td>
+              <td class="num">{rowValue(row, row.p95Ms, 2)}</td>
               <td class="num">{rowValue(row, row.maxMs)}</td>
             </tr>
           {/each}
