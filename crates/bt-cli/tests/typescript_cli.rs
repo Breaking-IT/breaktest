@@ -1050,9 +1050,20 @@ fn examples_and_guide_projects_pass_check() {
     }
     let guide = include_str!("../../../docs/TYPESCRIPT.md");
     let mut configs = vec![];
-    for block in guide.split("```ts\n").skip(1) {
-        let code = block.split_once("\n```").unwrap().0;
-        let file = code.lines().next().unwrap().trim_start_matches("// ");
+    // Only complete example files have a filename comment on their first line.
+    for block in guide.split("\n```ts\n").skip(1) {
+        let code = block
+            .split_once("\n```")
+            .expect("unclosed TypeScript fence")
+            .0;
+        let Some(file) = code
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("// "))
+            .filter(|file| file.ends_with(".ts"))
+        else {
+            continue;
+        };
         if file == "breaktest.config.ts" {
             configs.push(code);
         } else {
