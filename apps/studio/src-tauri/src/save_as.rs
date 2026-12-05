@@ -200,7 +200,7 @@ impl Walk<'_> {
             {
                 continue;
             }
-            let below = relative.join(&name);
+            let below = relative.join(entry.file_name());
             if meta.is_symlink() {
                 self.listed.entries.push((below, Kind::Link));
                 continue;
@@ -298,89 +298,86 @@ fn save(
     walk.folder(Path::new(""))?;
     let listed = walk.listed;
 
-    let name = folder
-        .file_name()
-        .ok_or("choose a folder with a name")?
-        .to_string_lossy();
     let parent = folder.parent().ok_or("choose a folder with a name")?;
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let staging = parent.join(format!(".{name}.saving-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
+    let temp = tempfile::Builder::new()
+        .prefix(".bt-saving-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
+    let staging = temp.path();
     let mut notes = Vec::new();
-    let written = (|| {
-        std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-        let mut copied = 0;
-        let mut files = 0;
-        progress(0, listed.bytes);
-        for (relative, kind) in &listed.entries {
-            let from = source.join(relative);
-            let to = staging.join(relative);
-            let fail = |e: std::io::Error| format!("cannot copy {}: {e}", relative.display());
-            match kind {
-                Kind::Folder => std::fs::create_dir(&to).map_err(fail)?,
-                Kind::File(size) => {
-                    match std::fs::copy(&from, &to) {
-                        Ok(_) => files += 1,
-                        // Gone since it was listed: a temporary file.
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !from.exists() => {}
-                        Err(e) => return Err(fail(e)),
-                    }
-                    copied += size;
-                    progress(copied, listed.bytes);
+    let mut copied = 0;
+    let mut files = 0;
+    progress(0, listed.bytes);
+    for (relative, kind) in &listed.entries {
+        let from = source.join(relative);
+        let to = staging.join(relative);
+        let fail = |e: std::io::Error| format!("cannot copy {}: {e}", relative.display());
+        match kind {
+            Kind::Folder => std::fs::create_dir(&to).map_err(fail)?,
+            Kind::File(size) => {
+                match std::fs::copy(&from, &to) {
+                    Ok(_) => files += 1,
+                    // Gone since it was listed: a temporary file.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !from.exists() => {}
+                    Err(e) => return Err(fail(e)),
                 }
-                Kind::Link => {
-                    let aim = std::fs::read_link(&from).map_err(fail)?;
-                    if let Err(error) = link(&aim, &to, &from) {
-                        notes.push(format!(
-                            "The link {} was not copied: {error}",
-                            relative.display()
-                        ));
-                    }
+                copied += size;
+                progress(copied, listed.bytes);
+            }
+            Kind::Link => {
+                let aim = std::fs::read_link(&from).map_err(fail)?;
+                if let Err(error) = link(&aim, &to, &from) {
+                    notes.push(format!(
+                        "The link {} was not copied: {error}",
+                        relative.display()
+                    ));
                 }
             }
         }
-        for (relative, text) in &places {
-            let to = staging.join(relative);
-            let fail = |e: std::io::Error| format!("cannot write {}: {e}", relative.display());
-            if let Some(dir) = to.parent() {
-                std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    for (relative, text) in &places {
+        let to = staging.join(relative);
+        let fail = |e: std::io::Error| format!("cannot write {}: {e}", relative.display());
+        // Create missing parents one at a time, accepting only actual folders in the copy.
+        let mut dir = staging.to_path_buf();
+        for part in relative.parent().into_iter().flat_map(Path::components) {
+            dir.push(part);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => {}
+                Err(e) => return Err(fail(e)),
             }
-            // The text replaces what is at the file's place: never written through a link,
-            // nor refused by a copied file that cannot be written.
-            match std::fs::symlink_metadata(&to) {
-                Ok(meta) if !meta.is_dir() => std::fs::remove_file(&to).map_err(fail)?,
-                Ok(_) => {}
-                Err(_) => files += 1,
+        }
+        // The text replaces what is at the file's place: never written through a link,
+        // nor refused by a copied file that cannot be written.
+        match std::fs::symlink_metadata(&to) {
+            Ok(meta) if !meta.is_dir() => std::fs::remove_file(&to).map_err(fail)?,
+            Ok(_) => {}
+            Err(_) => files += 1,
+        }
+        std::fs::write(&to, text).map_err(fail)?;
+    }
+    // `node_modules` holds only what the editor support wrote there; it is made again.
+    if source.join("node_modules/breaktest/index.d.ts").is_file()
+        && let Err(error) = bt_plan::editor_support::enable(staging)
+    {
+        notes.push(format!(
+            "Editor support was not set up in the new folder ({error}); Tools › Enable editor support does it."
+        ));
+    }
+    // An empty folder at the place makes way; one that got files meanwhile stays.
+    if std::fs::symlink_metadata(folder).is_ok() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if desktop_file(&entry.file_name().to_string_lossy()) {
+                let _ = std::fs::remove_file(entry.path());
             }
-            std::fs::write(&to, text).map_err(fail)?;
         }
-        // `node_modules` holds only what the editor support wrote there; it is made again.
-        if source.join("node_modules/breaktest/index.d.ts").is_file()
-            && let Err(error) = bt_plan::editor_support::enable(&staging)
-        {
-            notes.push(format!(
-                "Editor support was not set up in the new folder ({error}); Tools › Enable editor support does it."
-            ));
-        }
-        // An empty folder at the place makes way; one that got files meanwhile stays.
-        if std::fs::symlink_metadata(folder).is_ok() {
-            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                if desktop_file(&entry.file_name().to_string_lossy()) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-            std::fs::remove_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        }
-        std::fs::rename(&staging, folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        Ok::<_, String>(files)
-    })();
-    let files = match written {
-        Ok(files) => files,
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
+        std::fs::remove_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    std::fs::rename(staging, folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     Ok(Saved {
         config: folder
             .join(plan.file_name().unwrap_or_default())
