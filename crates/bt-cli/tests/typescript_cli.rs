@@ -36,6 +36,15 @@ impl Fixture {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     }
+    // Use the real compiler installed by Studio without requiring permission to create
+    // directory symlinks on Windows.
+    fn local_tsc(&self, project: &str, package: &std::path::Path) {
+        let entry = package.join("bin/tsc");
+        self.write(
+            &format!("{project}/node_modules/typescript/bin/tsc"),
+            &format!("require({});", serde_json::to_string(&entry).unwrap()),
+        );
+    }
     fn bt(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_bt"))
             .args(args)
@@ -543,8 +552,7 @@ export default flow({{ name: "f" }}, async (vu) => {{
     let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/studio/node_modules/typescript");
     if tsc.is_dir() {
-        std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
-        std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+        f.local_tsc(".", &tsc);
     }
     let output = f.bt(&["check", "--typecheck", "flow.ts"]);
     let vars = std::fs::read_to_string(f.dir.join("vars.d.ts")).unwrap();
@@ -617,8 +625,7 @@ export default flow({{ name: "f" }}, async (vu) => {{
         eprintln!("apps/studio/node_modules/typescript is missing: the compiler check is skipped");
         return;
     }
-    std::fs::create_dir_all(f.dir.join("node_modules")).unwrap();
-    std::os::unix::fs::symlink(&tsc, f.dir.join("node_modules/typescript")).unwrap();
+    f.local_tsc(".", &tsc);
     let output = f.bt(&["check", "--typecheck", "flow.ts"]);
     assert!(
         output.status.success(),
@@ -922,10 +929,7 @@ fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
         .collect();
     assert_eq!(orphans.len(), 1, "{report}");
     assert!(
-        orphans[0]["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("recorded/gone.json")
+        std::path::Path::new(orphans[0]["file"].as_str().unwrap()).ends_with("recorded/gone.json")
             && orphans[0]["severity"] == "warning",
         "{report}"
     );
@@ -933,7 +937,13 @@ fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
     // Text output names the file too.
     let text = f.bt(&["check", "."]);
     assert!(
-        String::from_utf8_lossy(&text.stderr).contains("recorded/gone.json"),
+        String::from_utf8_lossy(&text.stderr).contains(
+            f.dir
+                .join("recorded")
+                .join("gone.json")
+                .to_string_lossy()
+                .as_ref()
+        ),
         "{}",
         String::from_utf8_lossy(&text.stderr)
     );
@@ -1014,7 +1024,7 @@ fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
                 .unwrap()
                 .iter()
                 .any(|d| d["code"] == code
-                    && d["file"].as_str().unwrap().ends_with(file)
+                    && std::path::Path::new(d["file"].as_str().unwrap()).ends_with(file)
                     && d["line"] == line
                     && d["column"].as_u64().unwrap() > 0),
             "{good}"
@@ -1108,7 +1118,7 @@ fn check_finds_csv_and_pause_errors_in_their_sources() {
                 .any(|d| d["code"] == code
                     && d["line"] == line
                     && d["column"].as_u64().unwrap() > 1
-                    && d["file"].as_str().unwrap().ends_with(file)),
+                    && std::path::Path::new(d["file"].as_str().unwrap()).ends_with(file)),
             "{r}"
         );
     }
@@ -1478,8 +1488,7 @@ fn converted_k6_browser_scripts_check_and_type_check() {
         }
         let types = f.bt(&["init-types", name]);
         assert!(types.status.success());
-        std::fs::create_dir_all(f.dir.join(name).join("node_modules")).unwrap();
-        std::os::unix::fs::symlink(&tsc, f.dir.join(name).join("node_modules/typescript")).unwrap();
+        f.local_tsc(name, &tsc);
         let typed = f.bt(&[
             "check",
             "--typecheck",

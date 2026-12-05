@@ -168,9 +168,9 @@ impl Authority {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let private = dir.join(".breaktest-private");
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = &mut std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
         match builder.create(&private) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
             _ => {}

@@ -161,7 +161,7 @@ fn failures_are_counted_with_their_reason() {
             await attempt(() => vu.get('/api/home', {name: 'No match', extract: {x: {regex: 'zzz(.)', required: true}}}));
             await attempt(() => vu.get('/slow', {name: 'Too slow'}));
         });
-        await attempt(() => vu.get('http://127.0.0.1:1/', {name: 'Refused'}));
+        await attempt(() => vu.get('http://127.0.0.1:0/', {name: 'Refused'}));
         "#,
     );
     let mut plan = single(&server(), main, once(1));

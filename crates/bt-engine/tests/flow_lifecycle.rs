@@ -369,7 +369,9 @@ fn a_slot_keeps_its_number_and_counts_its_iterations_across_new_users() {
             assert_eq!(s.test_started, test_started, "{context}");
             assert!(s.test_started <= s.user_started, "{s:?}");
             assert!(s.user_started <= s.iteration_started, "{s:?}");
-            assert!(s.iteration_started <= s.now, "{s:?}");
+            // Windows V8 wall time can lag the native user-creation clock by a timer tick.
+            let resolution_ms = if cfg!(windows) { 16.0 } else { 0.0 };
+            assert!(s.iteration_started <= s.now + resolution_ms, "{s:?}");
         }
         for s in &load {
             assert_eq!((s.flow.as_str(), s.workload.as_str()), ("main", "Shoppers"));

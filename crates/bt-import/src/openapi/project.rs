@@ -171,9 +171,9 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let staging = parent.join(format!(".bt-import-{}-{stamp}", std::process::id()));
-    let mut private = fs::DirBuilder::new();
+    let private = &mut fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    std::os::unix::fs::DirBuilderExt::mode(private, 0o700);
     private.create(&staging).map_err(io)?;
     // The project itself has the access any new folder gets: it is what stays.
     let building = staging.join("project");

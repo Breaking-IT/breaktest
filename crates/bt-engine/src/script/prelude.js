@@ -762,7 +762,9 @@ globalThis.__flowStart = (vu, main, iteration, phase, slotIteration) => {
     vu.iteration = iteration;
     vu.slotIteration = slotIteration;
     // The setup and each iteration start one; teardown and background branches keep theirs.
-    if (phase === "setup" || phase === "iteration") vu.iterationStartedAt = Date.now();
+    // A wall-clock correction, or V8 reading a coarser clock than the host on Windows,
+    // must not place this iteration before the user or a previous iteration.
+    if (phase === "setup" || phase === "iteration") vu.iterationStartedAt = Math.max(vu.iterationStartedAt, Date.now());
     vu.__scope = root;
     try {
         if (vu.__initializationFailed) {if(phase==="teardown")return Promise.resolve();throw new Error("StateInitializationError: state factory previously failed");}

@@ -1159,6 +1159,18 @@ fn a_request_aborted_after_its_response_is_marked_and_counts_its_body() {
         {"method": "Network.dataReceived", "params": {"requestId": "c", "dataLength": 1000, "encodedDataLength": 1009}},
         {"method": "Network.loadingFinished", "params": {"requestId": "c", "timestamp": 1.1, "encodedDataLength": 1033}}
     ]"#;
+    // Windows Chromium delivered the identity body before it reported its wire size.
+    let unflushed = events
+        .replace(r#""protocol": "h2""#, r#""protocol": "http/1.1""#)
+        .replace(r#""encodedDataLength": 3009"#, r#""encodedDataLength": 0"#);
+    let partial = filtered("", Some(&unflushed), &[], &[]);
+    assert_eq!(partial["records"][0]["received"], 3024);
+    let compressed = unflushed.replace(
+        r#""content-type": "application/json""#,
+        r#""content-encoding": "gzip""#,
+    );
+    let partial = filtered("", Some(&compressed), &[], &[]);
+    assert_eq!(partial["records"][0]["received"], 24);
     let out = filtered("", Some(events), &[], &[]);
     let records = out["records"].as_array().unwrap();
     let find = |name: &str| {
