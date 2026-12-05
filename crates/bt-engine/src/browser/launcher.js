@@ -55,13 +55,32 @@ setInterval(() => {
 
 (async () => {
   const { chromium } = require(config.package);
+  // Full Chrome can report domain reliability in the background. The headless shell
+  // has no such service and can play media through a synthetic audio output device.
+  const args = [config.headed ? '--disable-domain-reliability' : '--disable-audio-output', ...(config.args || [])];
+  if (config.headed) {
+    // launchServer has no Chromium preference option. Seed the temporary profile in
+    // pinned Playwright's preparation hook, before Chrome opens it. Playwright owns cleanup.
+    const path = require('node:path');
+    const fs = require('node:fs/promises');
+    const { server: core } = require(path.join(config.package, 'lib/coreBundle.js'));
+    const browserType = core.createPlaywright({ sdkLanguage: 'javascript', isServer: true }).chromium;
+    const prototype = Object.getPrototypeOf(browserType);
+    const prepare = prototype.prepareUserDataDir;
+    prototype.prepareUserDataDir = async function(options, userDataDir) {
+      await prepare.call(this, options, userDataDir);
+      const profile = path.join(userDataDir, 'Default');
+      await fs.mkdir(profile, { recursive: true });
+      await fs.writeFile(path.join(profile, 'Preferences'), JSON.stringify({ translate: { enabled: false } }));
+    };
+  }
   // Headless runs Playwright's default headless build, the headless shell; headed full Chromium.
   const launched = await chromium.launchServer({
     headless: !config.headed,
     executablePath: process.env.BT_CHROMIUM_EXECUTABLE || undefined,
     host: config.host,
     port: config.port,
-    args: config.args || [],
+    args,
     handleSIGINT: false,
     handleSIGTERM: false,
     handleSIGHUP: false,
