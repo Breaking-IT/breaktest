@@ -257,7 +257,7 @@
     // How long a response body may take to arrive; past it the sample goes without.
     const BODY_TIMEOUT = 2000;
 
-    const open = (c, tx, attempt, name) => {
+    const open = (c, tx, attempt, name, allowedBrowserErrors) => {
         if (!c || !c.vu || c.vu.__background) return undefined;
         const s = sessionOf(c.vu);
         const parent = c.frame && !c.frame.closed ? c.frame : undefined;
@@ -265,6 +265,7 @@
             parent, root: c.root, depth: parent ? parent.depth + 1 : 1, children: 0, closed: false,
             // A transaction's own frame (not a retry attempt's); whether a browser call was
             // made in it or in a frame inside; whether it reported.
+            allowedBrowserErrors: tx >= 0 ? allowedBrowserErrors : parent?.allowedBrowserErrors,
             own: tx >= 0, used: false, reported: false,
             tx: tx >= 0 ? tx : c.tx === undefined ? -1 : c.tx,
             name: name !== undefined ? name : parent ? parent.name : undefined,

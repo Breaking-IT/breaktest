@@ -550,10 +550,22 @@ const FlowVu = freeze({
     async transaction(name, body, options = {}) {
         const timing = options.timing ?? "elapsed";
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
+        let allowedBrowserErrors;
+        if (options.allowedBrowserErrors !== undefined) {
+            if (!Array.isArray(options.allowedBrowserErrors)) throw new TypeError("allowedBrowserErrors must be an array");
+            allowedBrowserErrors = options.allowedBrowserErrors.map(rule => {
+                const url = typeof rule?.url === "string" && URL.parse(rule.url);
+                if (!url || !["http:", "https:"].includes(url.protocol) || url.hash ||
+                    typeof rule.method !== "string" || !rule.method.trim() ||
+                    !Number.isInteger(rule.status) || rule.status < 400 || rule.status > 599)
+                    throw new TypeError("allowedBrowserErrors requires a method, absolute HTTP URL without a fragment and status from 400 to 599");
+                return {method: rule.method.trim().toUpperCase(), url: url.href, status: rule.status};
+            });
+        }
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         // In a run with a browser flow: the transaction the browser's requests belong to.
-        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name)) : undefined;
+        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name), allowedBrowserErrors) : undefined;
         if (frame) nested.frame = frame;
         let pending, value, error, failed=false;
         flowContextSet(nested);

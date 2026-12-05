@@ -2175,6 +2175,59 @@ fn a_browser_flow_fails_on_its_checks_not_on_failed_requests() {
 }
 
 #[test]
+fn allowed_browser_errors_match_only_the_owning_transaction_method_url_and_status() {
+    if !browser_installed("allowed_browser_errors") {
+        return;
+    }
+    let site = HttpServer::start(|request| {
+        if request.target == "/" {
+            html("<h1>Home</h1>")
+        } else {
+            Response::ok("refresh").status(if request.header("x-fail").is_some() {
+                500
+            } else {
+                401
+            })
+        }
+    });
+    let dir = TestDir::new("browser-allowed-errors");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const url = page.url() + 'auth/refresh?v=4.7';
+  const refresh = (url, method, headers = {}) => page.evaluate(async opts => {
+    await (await fetch(opts.url, {method: opts.method, headers: opts.headers})).text();
+  }, {url, method, headers});
+  await vu.transaction('Homepage', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'GET');
+    await refresh(url + '0', 'POST');
+    await refresh(url, 'POST', {'x-fail': 'yes'});
+  }, {allowedBrowserErrors: [{method: 'POST', url, status: 401}]});
+  await vu.transaction('Login', () => refresh(url, 'POST'));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let samples: Vec<_> = lines(&output)
+        .into_iter()
+        .filter(|e| {
+            e["type"] == "sample"
+                && e["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/auth/refresh"))
+        })
+        .collect();
+    assert_eq!(samples.len(), 5, "{}", describe(&output));
+    let successful: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
+    assert_eq!(successful.len(), 1, "{samples:#?}");
+    let expected = successful[0];
+    assert_eq!(expected["transaction"], "Homepage");
+    assert_eq!(expected["status"], 401);
+    assert_eq!(expected["method"], "POST");
+    assert!(expected["url"].as_str().unwrap().ends_with("?v=4.7"));
+    assert!(expected["error"].is_null());
+}
+
+#[test]
 fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
     if !browser_installed("a_validation_with_a_viewport_sizes_the_page_and_its_screenshots") {
         return;

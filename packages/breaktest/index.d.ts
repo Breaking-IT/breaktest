@@ -485,6 +485,8 @@ declare module "breaktest" {
         failOnTimeout?: boolean;
     }
     export interface TransactionOptions {
+        /** Expected browser HTTP errors for requests started in this transaction. Matches the exact absolute URL (including query), method and status. Matching requests keep their status and timings and count as successful samples. */
+        allowedBrowserErrors?: readonly { method: string; url: string; status: number }[];
         /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
         timing?: "elapsed" | "sumSamples" | "excludeTimers";
     }
