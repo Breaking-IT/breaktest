@@ -347,19 +347,31 @@ fn hardware(location: &str) -> Value {
     json!({"totals":node,"by_location":{(location):node},"has_location_data":true})
 }
 
-fn aggregate(rows: &[Value], peak: &Value, percentiles: &Value, sampler: bool) -> Value {
+fn aggregate(rows: &[Value], peak: &Value, timings: &Value, sampler: bool) -> Value {
     let count: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap_or(0)).sum();
     let errors: u64 = rows.iter().map(|r| r["errors"].as_u64().unwrap_or(0)).sum();
     let mut out = json!({"count":count,"errors":errors,"maxRpm":peak});
-    let mut weighted = None;
-    for row in rows {
-        if let Some(value) = row["avg"].as_f64() {
-            *weighted.get_or_insert(0.0) += value * row["count"].as_u64().unwrap_or(0) as f64;
+    out["avg"] = if timings.is_null() {
+        // Retained aggregate-only runs have no histogram. Their series means
+        // describe successful samples, so failed requests carry no weight.
+        let mut weighted = 0.0;
+        let mut n = 0;
+        for row in rows {
+            if let Some(avg) = row["avg"].as_f64() {
+                let success = row["count"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .saturating_sub(row["errors"].as_u64().unwrap_or(0));
+                weighted += avg * success as f64;
+                n += success;
+            }
         }
-    }
-    out["avg"] = json!(weighted.filter(|_| count > 0).map(|sum| sum / count as f64));
+        json!((n > 0).then(|| weighted / n as f64))
+    } else {
+        timings["avg"].clone()
+    };
     for (i, field) in ["p50", "p75", "p90", "p95", "p99"].into_iter().enumerate() {
-        out[field] = percentiles[i].clone();
+        out[field] = timings["percentiles"][i].clone();
     }
     out["min"] = json!(
         rows.iter()
@@ -386,10 +398,10 @@ fn totals(db: &bt_local_db::Embedded, id: &str) -> Result<Value> {
         &format!("/runs/{id}/query"),
         &json!({"table":"run_peaks","start_us":0,"end_us":i64::MAX/2}),
     )?;
-    let (request_percentiles, transaction_percentiles) = db.pooled_percentiles(id)?;
+    let (request_timings, transaction_timings) = db.pooled_timings(id)?;
     Ok(json!({
-        "requests": aggregate(&requests, &peaks["requests_max_rpm"], &request_percentiles, true),
-        "transactions": aggregate(&transactions, &peaks["transactions_max_rpm"], &transaction_percentiles, false),
+        "requests": aggregate(&requests, &peaks["requests_max_rpm"], &request_timings, true),
+        "transactions": aggregate(&transactions, &peaks["transactions_max_rpm"], &transaction_timings, false),
     }))
 }
 

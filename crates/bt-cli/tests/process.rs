@@ -2351,6 +2351,7 @@ fn saved_overall_p95_pools_fast_and_slow_samples() {
         r#"
         for (let i = 0; i < 80; i++) vu.sample("Fast", 5);
         for (let i = 0; i < 20; i++) vu.sample("Slow", 105);
+        for (let i = 0; i < 40; i++) vu.sample("Slow", 999, false);
         "#,
         "{ flow: main, loops: 1 }",
     );
@@ -2378,10 +2379,11 @@ fn saved_overall_p95_pools_fast_and_slow_samples() {
         .collect();
     assert_eq!(
         samplers,
-        [("Fast", 80, Some(5.0)), ("Slow", 20, Some(105.0))]
+        [("Fast", 80, Some(5.0)), ("Slow", 60, Some(105.0))]
     );
     let overall = run.totals().unwrap().requests;
-    assert_eq!(overall.count, 100);
+    assert_eq!(overall.count, 140);
+    assert_eq!(overall.avg, Some(25.0));
     assert_eq!(overall.p95, Some(105.0));
     assert_eq!(
         bt_results::record(&root, run.id())

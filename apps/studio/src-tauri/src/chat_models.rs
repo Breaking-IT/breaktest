@@ -97,7 +97,7 @@ impl Dirs {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let home = var("HOME")?;
+        let home = std::env::home_dir()?;
         Some(Self {
             codex: var("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             claude: var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),

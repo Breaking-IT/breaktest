@@ -1477,7 +1477,7 @@ pub fn agent_send(
         instruction.push_str(&guard.instructions());
     }
     if matches!(agent.as_str(), "claude" | "codex") {
-        fs::create_dir_all(root.join(permissions::SCRATCH)).map_err(|e| e.to_string())?;
+        permissions::scratch(root, true).map_err(|e| e.to_string())?;
     }
     let (mut command, first_message) = turn_command(
         &executable,
@@ -1647,8 +1647,9 @@ pub fn agent_send(
             .chats
             .values()
             .any(|c| c.active() && Path::new(&c.path).parent() == Some(project.as_path()))
+            && let Ok(scratch) = permissions::scratch(&project, false)
         {
-            let _ = fs::remove_dir_all(project.join(permissions::SCRATCH));
+            let _ = fs::remove_dir_all(scratch);
         }
         if let Some(chat) = inner.chats.get_mut(&id) {
             if let Some(info) = &reported {

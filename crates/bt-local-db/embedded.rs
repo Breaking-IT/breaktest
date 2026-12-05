@@ -443,9 +443,9 @@ impl Embedded {
         .unwrap_or_else(|_| Err("500 storage engine panicked".into()))
     }
 
-    /// Run-wide percentiles of successful timings, for samplers and transactions respectively.
+    /// Run-wide means and percentiles of successful timings, for samplers and transactions respectively.
     /// Retained SQL snapshots contain final aggregates but no latency distributions.
-    pub fn pooled_percentiles(&self, id: &str) -> Result<(Value, Value)> {
+    pub fn pooled_timings(&self, id: &str) -> Result<(Value, Value)> {
         crate::engine::memory::admit("/query")?;
         let run = self.0.load(id)?;
         let state = run.state.read().map_err(|_| "503 run lock poisoned")?;
@@ -481,7 +481,14 @@ impl Embedded {
                     transactions.add(i32v(ms), 1);
                 }
             });
-            (stats::percentiles(&requests), stats::percentiles(&transactions))
+            let summary = |hist: &Hist| {
+                let (sum, count) = hist.iter().fold((0i128, 0u64), |(sum, count), (ms, n)| {
+                    (sum + i128::from(ms) * i128::from(n), count + n)
+                });
+                json!({"avg": (count > 0).then(|| sum as f64 / count as f64),
+                       "percentiles": stats::percentiles(hist)})
+            };
+            (summary(&requests), summary(&transactions))
         }))
         .map_err(|_| "503 invalid latency distribution".into())
     }
