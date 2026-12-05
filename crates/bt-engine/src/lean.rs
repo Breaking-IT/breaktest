@@ -48,11 +48,21 @@ pub enum Failure {
     /// A kept-alive connection turned out to be closed before any reply; safe to retry on a
     /// new connection.
     Stale,
-    /// A kept-alive connection failed while the request body was being written. The server
-    /// may have acted on the part it received, so only a request that is safe to repeat is
-    /// sent again.
+    /// The reused connection failed during or after an upload, before a response arrived.
+    /// The server may have acted on the request. Only an idempotent method can be retried.
     Upload(String),
     Error(String),
+}
+
+impl Failure {
+    /// A successful socket write only means the kernel accepted the body.
+    fn before_reply(body: &[u8], message: impl Into<String>) -> Self {
+        if body.is_empty() {
+            Self::Stale
+        } else {
+            Self::Upload(message.into())
+        }
+    }
 }
 
 impl From<String> for Failure {
@@ -352,7 +362,7 @@ impl LeanConn {
                 Ok(read) => read,
                 Err(Received::Io(e)) => {
                     return Err(if reused && received == 0 {
-                        Failure::Stale
+                        Failure::before_reply(body, e)
                     } else {
                         Failure::Error(e)
                     });
@@ -363,7 +373,10 @@ impl LeanConn {
             sent += read.sent;
             if read.eof && !parser.done() {
                 if reused && parser.first_byte.is_none() {
-                    return Err(Failure::Stale);
+                    return Err(Failure::before_reply(
+                        body,
+                        "the server closed the connection before replying to the request",
+                    ));
                 }
                 parser.end_of_stream()?;
             }
@@ -946,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_leaves_no_readiness_behind_so_the_next_check_reads_nothing() {
+    fn an_idle_connection_is_reusable_after_a_short_read() {
         let addr = plain_server(|mut socket| {
             read_head(&mut socket);
             socket.write_all(REPLY).unwrap();
@@ -957,7 +970,8 @@ mod tests {
             let mut conn = plain_conn(addr, &buffers).await;
             let reply = request(&mut conn, &buffers).await;
             assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
-            // A short read cleared readiness: `is_alive` answers without a `recv`.
+            // These selectors clear readiness on a short read, avoiding the idle probe.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             assert!(!reported_readable(&mut conn));
             assert!(conn.is_alive(false));
             assert!(!reported_readable(&mut conn));
@@ -984,7 +998,7 @@ mod tests {
                 let reply = request(&mut conn, &buffers).await;
                 assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
                 assert_eq!(reply.received, REPLY.len() as u64);
-                assert!(!reported_readable(&mut conn));
+                assert!(conn.is_alive(false));
             }
             assert!(buffers.free.borrow().len() <= 8);
         });
@@ -1026,7 +1040,7 @@ mod tests {
 
     #[test]
     fn a_probe_finds_a_hang_up_the_reactor_has_not_seen_yet() {
-        let (closed, hang_up) = std::sync::mpsc::channel::<()>();
+        let (close, hang_up) = std::sync::mpsc::channel::<()>();
         let addr = plain_server(move |mut socket| {
             read_head(&mut socket);
             socket.write_all(REPLY).unwrap();
@@ -1036,11 +1050,19 @@ mod tests {
             let buffers = Buffers::default();
             let mut conn = plain_conn(addr, &buffers).await;
             request(&mut conn, &buffers).await;
-            closed.send(()).unwrap();
-            // Blocks the only thread, so the reactor cannot process the FIN meanwhile.
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            // Level-triggered selectors can retain readiness after a short read.
+            // Drain that flag while the peer is known to be open.
+            assert!(conn.is_alive(false));
+            assert!(!reported_readable(&mut conn));
+            close.send(()).unwrap();
+            // The kernel may deliver the loopback FIN after the peer's close returns.
+            // Keep the reactor stopped while polling for it through the real socket.
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while conn.is_alive(true) {
+                assert!(Instant::now() < deadline, "a real read should see the FIN");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             assert!(conn.is_alive(false), "the reactor has reported nothing yet");
-            assert!(!conn.is_alive(true), "a real read sees the FIN");
         });
     }
 
