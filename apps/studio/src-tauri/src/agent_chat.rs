@@ -1371,19 +1371,21 @@ pub fn agent_send(
         .and_then(|a| a.executable())
         .ok_or("The selected CLI was not found on PATH")?;
     let legacy_opencode = agent == "opencode" && opencode_legacy(&executable);
-    let step_overrides =
-        match max_steps {
-            Some(steps) if agent == "opencode" => Some(
-                crate::chat_models::opencode_step_overrides(&executable, legacy_opencode, steps)?,
-            ),
-            Some(_) => return Err("Max steps applies to OpenCode".into()),
-            None => None,
-        };
     let root = Path::new(&path).parent().ok_or("Plan folder unavailable")?;
     let folder = root.join(".bt");
     if state.0.lock().unwrap().snapshot["path"] != path {
         return Err("The open plan changed; send again from its chat".into());
     }
+    let step_overrides = match max_steps {
+        Some(steps) if agent == "opencode" => Some(crate::chat_models::opencode_step_overrides(
+            &executable,
+            root,
+            legacy_opencode,
+            steps,
+        )?),
+        Some(_) => return Err("Max steps applies to OpenCode".into()),
+        None => None,
+    };
     private_dir(&folder)?;
     let screenshot = image
         .as_deref()

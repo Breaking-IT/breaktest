@@ -1417,12 +1417,23 @@ pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
             ));
         }
     }
-    let created: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+    let mut created = Vec::new();
     for (name, text) in files {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut f = options.open(root.join(name)).map_err(err)?;
-        f.write_all(text.as_bytes()).map_err(err)?;
+        let path = root.join(name);
+        let result = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut file| {
+                created.push(name);
+                file.write_all(text.as_bytes())
+            });
+        if let Err(error) = result {
+            for name in created.iter().rev() {
+                let _ = fs::remove_file(root.join(name));
+            }
+            return Err(err(error));
+        }
     }
     Ok(
         json!({"created":created,"mcp":configuration,"note":".mcp.json is Claude-compatible; use the displayed command and args in other clients' MCP settings."}),
