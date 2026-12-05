@@ -63,7 +63,7 @@
   import ValidationView from "./lib/ValidationView.svelte";
   import { eventLogLines, logLevel, timestampLog } from "./lib/run-log";
   import { exportBlocked, exportEvents } from "./lib/validation-export";
-  import { browserMissing, chatLoadRun, chatRun, chatStop, opensRuns, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
+  import { chatScreenshot, browserMissing, chatLoadRun, chatRun, chatStop, opensRuns, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
   import { dashboardDigest, liveRows, until, viewHint, type ChatView, type DashboardShown, type ResultsBrief, type TimeRange } from "./lib/chat-view";
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
@@ -688,7 +688,7 @@
     // The editor bridge needs response text and image metadata, not the image bytes: neither
     // a response's image nor a browser transaction's screenshot.
     // The inputs a validation kept (with real secrets) are not part of what the bridge gets.
-    const samples = bridgeSamples(validation.samples);
+    const samples = bridgeSamples(validation.samples, validation.run);
     const pageStats = runMode === "validate" ? bridgePageStats(validation.stats, validation.longFrames) : { stats: [], longFrames: [] };
     return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, view: chatViewNow(), validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
@@ -1064,6 +1064,7 @@
   function doAgentAction({ kind, params }: AgentAction): Promise<unknown> {
     switch (kind) {
       case "open": return openForChat(params);
+      case "screenshot": return Promise.resolve(chatScreenshot(validation, params));
       case "view": return viewForChat();
       case "run": return runForChat(params);
       case "stop": return stopForChat(params);

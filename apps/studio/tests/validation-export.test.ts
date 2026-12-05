@@ -140,7 +140,7 @@ test('a secret never leaves the window of the run: not in the light state, the a
   assert.ok(!JSON.stringify(replica.state).includes(SECRET));
   assert.deepEqual(replica.state!.inputs, []);
   // The chat bridge gets results only.
-  assert.ok(!JSON.stringify(bridgeSamples(state.samples)).includes(SECRET));
+  assert.ok(!JSON.stringify(bridgeSamples(state.samples, state.run)).includes(SECRET));
   // And App.svelte hands the state's inputs to nothing but the command that writes the HAR.
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const uses = app.split('\n').filter((line) => /\.inputs\b/.test(line));

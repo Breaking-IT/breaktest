@@ -90,8 +90,10 @@ why). Undo is unavailable while any chat of the project is working.
   every failure before them (up to 100), the page stats of its last 300 browser transactions
   (first page only) and its 200 long frames with the most blocking time (longest script only),
   its last 100 log lines and the error lines before them,
-  the summary and the exit code, without image bytes: a screenshot stays in Studio's window. Agents
-  without the MCP server (OpenCode, Cursor, Antigravity, Pi) see only the summary in the turn's
+  the summary and the exit code. Transactions with a retained image include arguments for
+  `run_screenshot` in both `run_status` and `run_events`. Calling it returns that image as MCP
+  image content for visual inspection, including for a passed transaction. Agents
+  without the MCP server (Cursor, Antigravity, Pi) see only the summary in the turn's
   context file.
 - **Asking Studio to act.** Five MCP tools (with `studio_view`, which only reads, see below) ask Studio itself, over the bridge (method `action`;
   Studio's main window does it and answers, one request at a time):
@@ -146,7 +148,7 @@ why). Undo is unavailable while any chat of the project is working.
     series?}` (at most about 60 intervals: users, requests/s, errors/s, average and maximum
     times, error types, and one series' numbers, to find a spike or error burst and then zoom);
     `result_errors {id, from?, to?, types?, limit?}` (counts by error type and the latest error
-    details, grouped; no screenshot bytes); `result_log {id, level?, from?, limit?}` (the run's
+    details, grouped, with arguments for `result_screenshot` to inspect a retained image); `result_log {id, level?, from?, limit?}` (the run's
     log, paged); `result_notes {id}` (the notes pinned to the run's graphs). An unknown id is
     answered with the latest ids; a run still going is referred to `studio_view`.
   - `studio_open {run}` opens a saved run on the Results tab, `studio_open {compare: [a, b]}`

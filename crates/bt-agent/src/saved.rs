@@ -29,6 +29,17 @@ pub fn call(name: &str, root: &Path, args: &Value) -> Result<Value> {
         "result_chart" => chart(root, args),
         "result_errors" => errors(root, args),
         "result_log" => log(root, args),
+        "result_screenshot" => {
+            let at = args["atUs"]
+                .as_i64()
+                .filter(|at| *at < i64::MAX)
+                .ok_or("Invalid screenshot time")?;
+            let hash = args["hash"].as_str().ok_or("Missing screenshot hash")?;
+            let shot = bt_results::screenshot(root, id(args)?, hash, at)
+                .map_err(err)?
+                .ok_or("This saved screenshot is no longer available")?;
+            crate::screenshot_image(shot)
+        }
         "result_notes" => notes(root, args),
         _ => Err(format!("Unknown tool: {name}")),
     }
@@ -147,6 +158,24 @@ fn origin_ms(run: &RunRecord) -> Option<i64> {
 fn length(run: &RunRecord) -> Option<f64> {
     run.seconds()
         .or_else(|| Some((run.ended_ms()? - run.started_ms()?) as f64 / 1000.).filter(|s| *s > 0.))
+}
+
+/// The saved timeline includes browser startup before the measured workload. The
+/// catalog's wall-clock timestamps are in milliseconds, while error rows carry microseconds.
+fn timeline_seconds(run: &RunRecord) -> Option<f64> {
+    let measured = length(run);
+    if run.get("trimOriginUs").is_some_and(Value::is_number) {
+        return measured;
+    }
+    let last = run.get("lastSampleMs").and_then(Value::as_i64);
+    let elapsed = run
+        .ended_ms()
+        .max(last)
+        .zip(run.started_ms())
+        .and_then(|(end, start)| end.checked_sub(start))
+        .filter(|ms| *ms >= 0)
+        .map(|ms| (ms as f64 + 1.) / 1000.);
+    measured.into_iter().chain(elapsed).reduce(f64::max)
 }
 
 fn aggregate(a: &bt_results::Aggregate) -> Value {
@@ -269,7 +298,7 @@ fn id(args: &Value) -> Result<&str> {
 fn range(args: &Value, run: &RunRecord) -> Result<([f64; 2], bool)> {
     let from = args["from"].as_f64();
     let to = args["to"].as_f64();
-    let end = length(run).unwrap_or(f64::MAX / 4.);
+    let end = timeline_seconds(run).unwrap_or(f64::MAX / 4.);
     let range = [from.unwrap_or(0.).max(0.), to.unwrap_or(end)];
     if !range[1].is_finite() || range[1] <= range[0] {
         return Err(format!(
@@ -422,7 +451,7 @@ fn show(root: &Path, args: &Value) -> Result<Value> {
         "requests": requests.iter().map(row).collect::<Vec<_>>(),
     });
     if zoomed {
-        let to = length(&run).map_or(window[1], |end| window[1].min(end));
+        let to = timeline_seconds(&run).map_or(window[1], |end| window[1].min(end));
         out["window"] = json!({"from":round(window[0]),"to":round(to)});
     }
     if tx_omitted > 0 {
@@ -494,7 +523,7 @@ fn chart(root: &Path, args: &Value) -> Result<Value> {
     let id = id(args)?;
     let run = find(root, id, true)?;
     let (window, _) = range(args, &run)?;
-    let span = window[1].min(length(&run).unwrap_or(window[1])) - window[0];
+    let span = window[1].min(timeline_seconds(&run).unwrap_or(window[1])) - window[0];
     let width = nice((span.max(1.) / INTERVALS).ceil());
     let (start, width, ticks) = ticks(root, id, window, width)?;
     let series = args["series"].as_str();
@@ -616,7 +645,7 @@ fn errors(root: &Path, args: &Value) -> Result<Value> {
     };
     // Counts by type over the range, from the chart's own grouping, in fine intervals so the
     // range's edges count little outside it.
-    let span = window[1].min(length(&run).unwrap_or(window[1])) - window[0];
+    let span = window[1].min(timeline_seconds(&run).unwrap_or(window[1])) - window[0];
     let (_, width, chart) = ticks(root, id, window, nice((span.max(1.) / 1000.).ceil()))?;
     let mut by_type = std::collections::BTreeMap::<String, i64>::new();
     for tick in &chart {
@@ -658,8 +687,8 @@ fn errors(root: &Path, args: &Value) -> Result<Value> {
                 "url": cut(e["url"].as_str().unwrap_or(""), 300), "ms": e["ms"],
             });
             if e["screenshotHash"].is_string() {
-                one["screenshot"] =
-                    json!("saved with the run (Studio shows it; not readable here)");
+                one["result_screenshot"] =
+                    json!({"id":id,"hash":e["screenshotHash"],"atUs":e["atUs"]});
             }
             // The first few failed responses with an excerpt of their body.
             if i < 3
@@ -840,6 +869,18 @@ mod tests {
         assert_eq!(round(1234.567), json!(1235.0));
         assert_eq!(round(12.345), json!(12.3));
         assert_eq!(round(1.2345), json!(1.23));
+    }
+
+    #[test]
+    fn default_window_includes_failures_after_browser_startup() {
+        let run =
+            serde_json::from_value(json!({"startedMs":1000,"endedMs":2900,"seconds":1.1})).unwrap();
+        assert_eq!(range(&json!({}), &run).unwrap(), ([0., 1.901], false));
+        assert_eq!(
+            range(&json!({"from":1.5}), &run).unwrap(),
+            ([1.5, 1.901], true)
+        );
+        assert_eq!(range(&json!({"to":1.}), &run).unwrap(), ([0., 1.], true));
     }
 
     #[test]
