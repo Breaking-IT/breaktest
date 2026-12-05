@@ -45,6 +45,9 @@ pub struct Plan {
     /// Optional reproducible per-user seed for native flow choices and random functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Ordered substitutions in request sample names during load runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sampler_name_rewrites: Vec<SamplerNameRewrite>,
     /// Tests: how many users run which flows, and how. `bt run --test` picks one.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub tests: Map<LoadTest>,
@@ -58,6 +61,24 @@ pub struct Plan {
     /// Compiled virtual-user flows, keyed by id.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub flows: Map<Flow>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SamplerNameRewrite {
+    /// Regular expression matching part of the recorded name.
+    pub pattern: String,
+    /// Literal text to substitute for every match.
+    pub replacement: String,
+}
+
+impl SamplerNameRewrite {
+    pub fn compile(&self) -> Result<regex::Regex, String> {
+        if self.pattern.is_empty() || self.replacement.trim().is_empty() {
+            return Err("supply a pattern and a nonblank replacement".into());
+        }
+        regex::Regex::new(&self.pattern).map_err(|e| e.to_string())
+    }
 }
 
 /// Header sets shared by compiled flows.

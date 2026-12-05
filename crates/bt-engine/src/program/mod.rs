@@ -29,6 +29,7 @@ pub use workload::*;
 
 pub struct Program {
     pub name: String,
+    pub(crate) sampler_name_rewrites: Arc<[(regex::Regex, String)]>,
     pub params: std::collections::HashMap<String, String>,
     /// Validation runs skip think time, delays and pacing unless this is set.
     pub think_time: bool,
@@ -391,7 +392,19 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
+    let sampler_name_rewrites = plan
+        .sampler_name_rewrites
+        .iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            rule.compile()
+                .map(|pattern| (pattern, rule.replacement.clone()))
+                .map_err(|e| vec![format!("samplerNameRewrites[{i}]: {e}")])
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into();
     Ok(Program {
+        sampler_name_rewrites,
         name: plan.name.clone(),
         http: settings,
         auth,

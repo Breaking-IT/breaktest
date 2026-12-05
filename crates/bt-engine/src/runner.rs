@@ -791,6 +791,7 @@ pub fn run_controlled(
             .set_sinks(worker_sinks(plans.len()), wants);
         if !options.validate {
             let mut recorder = recorder.borrow_mut();
+            recorder.sampler_name_rewrites = program.sampler_name_rewrites.clone();
             recorder.studio_details = range_details;
             recorder.all_scatter = scatter.is_none();
             recorder.window = options.events.then(Default::default);
@@ -878,6 +879,10 @@ pub fn run_controlled(
                     precision,
                 )));
                 recorder.borrow_mut().retain_summary = retain_summary;
+                if !validate {
+                    recorder.borrow_mut().sampler_name_rewrites =
+                        program.sampler_name_rewrites.clone();
+                }
                 recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().set_sinks(sinks, wants);
                 recorder.borrow_mut().retry = program.has_flows();

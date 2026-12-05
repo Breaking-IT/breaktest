@@ -797,6 +797,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
   });"#,
         "{ flow: main, stages: [{ users: 2 }], loops: 1 }",
     );
+    let config = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, config.replace("profiles:", "samplerNameRewrites: [{ pattern: '^GET /$', replacement: 'Home document' }], profiles:")).unwrap();
     let output = validate(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     let events = lines(&output);
@@ -813,6 +815,7 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
         "{}",
         describe(&output)
     );
+    assert_eq!(row(&summary(&output), "GET /"), (1, 0));
     let output = run(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     assert_eq!(
@@ -821,6 +824,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
         "{}",
         describe(&output)
     );
+    assert_eq!(row(&summary(&output), "Home document"), (2, 0));
+    assert_eq!(row(&summary(&output), "GET /"), (0, 0));
     // Two users per browser: two browsers for two users at one.
     let output = run(&plan, &["--users-per-browser", "1"]);
     assert!(output.status.success(), "{}", describe(&output));
@@ -2177,6 +2182,172 @@ fn a_browser_flow_fails_on_its_checks_not_on_failed_requests() {
         "{event:#}"
     );
     assert_eq!(event["screenshot"]["mimeType"], "image/jpeg", "{event:#}");
+}
+
+#[test]
+fn browser_error_rules_can_be_registered_and_removed_individually() {
+    if !browser_installed("allowed_browser_errors") {
+        return;
+    }
+    let site = HttpServer::start(|request| {
+        if request.target == "/" {
+            html("<h1>Home</h1>")
+        } else {
+            if request.header("x-slow").is_some() {
+                std::thread::sleep(Duration::from_millis(800));
+            }
+            Response::ok("refresh").status(if request.header("x-fail").is_some() {
+                500
+            } else {
+                401
+            })
+        }
+    });
+    let dir = TestDir::new("browser-allowed-errors");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const url = page.url() + 'auth/refresh?v=4.7';
+  const refresh = (url, method, headers = {}) => page.evaluate(async opts => {
+    await (await fetch(opts.url, {method: opts.method, headers: opts.headers})).text();
+  }, {url, method, headers});
+  const rule = {method: 'POST', url, status: 401};
+  const other = {method: 'POST', url, status: 500};
+  if (!vu.allowedBrowserErrors.add(rule) || vu.allowedBrowserErrors.add({...rule})) throw Error('duplicate');
+  await vu.transaction('Homepage', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'GET');
+    await refresh(url + '0', 'POST');
+    await refresh(url, 'POST', {'x-fail': 'yes'});
+  });
+  const any401 = {url, status: 401};
+  vu.allowedBrowserErrors.add(any401);
+  await vu.transaction('Any method', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'GET');
+    await refresh(url, 'GET', {'x-fail': 'yes'});
+  });
+  vu.allowedBrowserErrors.remove(any401);
+  vu.allowedBrowserErrors.add(other);
+  await vu.transaction('Pending', async () => {
+    const started = page.waitForRequest(url);
+    const pending = refresh(url, 'POST', {'x-slow': 'yes'});
+    await started;
+    await page.waitForTimeout(100);
+    if (!vu.allowedBrowserErrors.remove({...rule}) || vu.allowedBrowserErrors.remove(rule)) throw Error('remove');
+    await pending;
+  });
+  await vu.transaction('Login', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'POST', {'x-fail': 'yes'});
+  });"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let samples: Vec<_> = lines(&output)
+        .into_iter()
+        .filter(|e| {
+            e["type"] == "sample"
+                && e["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/auth/refresh"))
+        })
+        .collect();
+    assert_eq!(samples.len(), 10, "{}", describe(&output));
+    for sample in &samples {
+        let source = &sample["ruleSource"];
+        assert_eq!(source[0], "@ts", "{sample}");
+        assert_eq!(source[1], "flows/main.ts");
+        let text = std::fs::read_to_string(dir.join("flows/main.ts")).unwrap();
+        let byte = |i: usize| source[i].as_str().unwrap().parse::<usize>().unwrap();
+        let call = &text[byte(2)..byte(3)];
+        assert!(
+            call.starts_with(&format!(
+                "vu.transaction('{}'",
+                sample["transaction"].as_str().unwrap()
+            )),
+            "{call}"
+        );
+    }
+    let successes: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
+    assert_eq!(successes.len(), 5, "{samples:#?}");
+    for (transaction, status, method) in [
+        ("Homepage", 401, "POST"),
+        ("Any method", 401, "GET"),
+        ("Any method", 401, "POST"),
+        ("Pending", 401, "POST"),
+        ("Login", 500, "POST"),
+    ] {
+        assert!(
+            successes.iter().any(|e| e["transaction"] == transaction
+                && e["status"] == status
+                && e["method"] == method
+                && e["url"].as_str().unwrap().ends_with("?v=4.7")
+                && e["error"].is_null()),
+            "{samples:#?}"
+        );
+    }
+}
+
+#[test]
+fn allowed_browser_network_errors_match_the_url_and_chromium_code() {
+    if !browser_installed("allowed_browser_network_errors") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-allowed-network-errors");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const url = page.url() + 'licensing';
+  const rule = {url, networkError: 'net::ERR_CONNECTION_RESET'};
+  await page.route('**/licensing*', route => route.abort(
+    route.request().method() === 'GET' ? 'connectionrefused' : 'connectionreset'));
+  const fetchFailed = (target, method) => page.evaluate(async opts => {
+    try { await fetch(opts.target, {method: opts.method}); } catch { return; }
+    throw Error('expected a rejected fetch');
+  }, {target, method});
+  vu.allowedBrowserErrors.add(rule);
+  await vu.transaction('Allowed', () => fetchFailed(url, 'POST'));
+  await vu.transaction('Wrong code', () => fetchFailed(url, 'GET'));
+  await vu.transaction('Wrong URL', () => fetchFailed(url + '?other', 'POST'));
+  vu.allowedBrowserErrors.add({url});
+  await vu.transaction('Any network error', () => fetchFailed(url, 'GET'));
+  await vu.transaction('Other URL', () => fetchFailed(url + '?other', 'GET'));
+  vu.allowedBrowserErrors.remove({url});
+  await vu.transaction('Specific rule survives', () => fetchFailed(url, 'POST'));
+  vu.allowedBrowserErrors.remove(rule);
+  await vu.transaction('Removed', () => fetchFailed(url, 'POST'));
+  await page.unroute('**/licensing*');
+  await page.route('**/licensing', route => route.fulfill({status: 503, body: 'unavailable'}));
+  vu.allowedBrowserErrors.add({url});
+  await vu.transaction('Any HTTP error', () => page.goto(url));
+  vu.allowedBrowserErrors.remove({url});
+  await vu.transaction('HTTP error again', () => page.goto(url));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    for (name, ok) in [
+        ("Allowed", true),
+        ("Wrong code", false),
+        ("Wrong URL", false),
+        ("Any network error", true),
+        ("Other URL", false),
+        ("Specific rule survives", true),
+        ("Any HTTP error", true),
+        ("HTTP error again", false),
+        ("Removed", false),
+    ] {
+        let sample = events
+            .iter()
+            .find(|e| {
+                e["transaction"] == name
+                    && e["name"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("/licensing"))
+            })
+            .unwrap_or_else(|| panic!("{}", describe(&output)));
+        assert_eq!(sample["ok"], ok, "{sample}");
+    }
 }
 
 #[test]
