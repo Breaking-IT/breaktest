@@ -1960,7 +1960,8 @@ fn a_failed_step_stores_its_error_and_a_screenshot_of_the_page() {
         (shown["mimeType"].as_str(), shown["base64"].as_str()),
         (Some("image/webp"), Some(data))
     );
-    let mut agent = bt_agent::Server::new(&dir, PathBuf::from(env!("CARGO_BIN_EXE_bt")), false).unwrap();
+    let mut agent =
+        bt_agent::Server::new(&dir, PathBuf::from(env!("CARGO_BIN_EXE_bt")), false).unwrap();
     agent
         .call("plan_open", &serde_json::json!({"path":"."}))
         .unwrap();
