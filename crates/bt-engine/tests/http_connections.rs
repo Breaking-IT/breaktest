@@ -262,20 +262,28 @@ fn an_upload_fully_read_before_the_server_closes_is_only_replayed_if_idempotent(
     check_upload_replay(SecondReply::CloseAfterBody, "'accepted upload'");
 }
 
+#[test]
+fn a_request_without_a_body_is_only_replayed_if_idempotent() {
+    check_upload_replay(SecondReply::CloseAfterHead, "''");
+}
+
 fn check_upload_replay(second: SecondReply, payload: &str) {
     for (method, errors, times) in [("put", 0, 2), ("post", 1, 1)] {
         let (url, connections, taken) = server_that_tires_after_one_reply(second);
         let body = format!("await vu.get('/one');\nawait vu.{method}('/two',{{body:{payload}}});");
         let result = run(&plan(&url, json!({}), &body));
         assert_eq!(result.requests(), 2);
-        assert_eq!(result.errors(), errors, "{method}: {result}");
         let seen = taken
             .lock()
             .unwrap()
             .iter()
             .filter(|line| line.contains(" /two "))
             .count();
-        assert_eq!(seen, times, "{method}: times the server took the upload in");
+        assert_eq!(
+            seen, times,
+            "{method}: times the server received the request"
+        );
+        assert_eq!(result.errors(), errors, "{method}: {result}");
         assert_eq!(connections.load(Ordering::Relaxed), times, "{method}");
     }
 }

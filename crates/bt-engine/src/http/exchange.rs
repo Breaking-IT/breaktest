@@ -204,9 +204,8 @@ impl Client {
                         force_dedicated = false;
                         None
                     } else {
-                        // A request that cannot be sent again must not meet a socket the
-                        // server closed a moment ago: its upload would fail as an error.
-                        let probe = !request.method.is_idempotent() && !request.body.is_empty();
+                        // Probe before sending a request that cannot safely be repeated.
+                        let probe = !request.method.is_idempotent();
                         match self.checkout(&origin, probe) {
                             Some(conn) => Some(conn),
                             // Boxed: it runs only before a new connection.
@@ -443,19 +442,12 @@ impl Client {
                                 wire,
                             });
                         }
-                        // Only a reused socket is ever stale, and each try takes one out of
-                        // the pool. After a long pause every idle socket can be dead, so keep
-                        // going until one is alive or a new connection is opened.
-                        Err(Failure::Stale) => {
+                        // The server may already have processed the request, even with no body.
+                        Err(Failure::ReusedConnection(_)) if request.method.is_idempotent() => {
                             prior += begin.elapsed();
                             continue;
                         }
-                        // The server may have acted on the part of the body it received.
-                        Err(Failure::Upload(_)) if request.method.is_idempotent() => {
-                            prior += begin.elapsed();
-                            continue;
-                        }
-                        Err(Failure::Upload(message) | Failure::Error(message)) => {
+                        Err(Failure::ReusedConnection(message) | Failure::Error(message)) => {
                             return Err(message);
                         }
                     }
