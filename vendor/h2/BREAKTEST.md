@@ -6,4 +6,6 @@ BreakTest adds `client::Builder::initial_write_buffer_size` in `src/client.rs` a
 
 The receive queue stores request headers, response headers, and trailers in boxes in `src/proto/peer.rs` and `src/proto/streams/recv.rs`. DATA events stay inline. This keeps the large HTTP message types out of each connection’s reusable queue slots.
 
-When updating h2, compare these five files against the new upstream version. Run the engine’s HTTP/2 coalescing, large-transfer, continuation-frame, and receive-queue tests. Check whether upstream handles both buffer optimizations before removing the workspace patch.
+When a client parks with no active streams, it drops an empty frame-reader buffer. Buffered partial frames and the decoder's continuation state survive until more input arrives. This avoids holding burst-sized allocations across idle periods.
+
+When updating h2, compare the patched files against the new upstream version. Run the engine’s HTTP/2 coalescing, large-transfer, continuation-frame, and receive-queue tests. Check whether upstream handles both buffer optimizations before removing the workspace patch.

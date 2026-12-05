@@ -12,6 +12,15 @@ use shape::Shape;
 pub(crate) use site::site_known;
 
 type Waiting<'a> = Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
+// Construct the operation in its own frame. Rare, large operation futures otherwise
+// increase the stack probed on every poll of the main JavaScript dispatcher.
+#[inline(never)]
+fn pending_operation<'a, F>(make: impl FnOnce() -> F) -> Waiting<'a>
+where
+    F: Future<Output = (Resolver, Settle, Option<Abort>)> + 'a,
+{
+    Box::pin(make())
+}
 fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
     if flow.phase == Phase::Setup {
         return Some(Abort::StopUser);
@@ -303,7 +312,7 @@ impl<'p> User<'p> {
                             continue;
                         }
                         let session = self.browser.as_deref().unwrap();
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let value = match session.connect(self.id).await {
                                 Ok(()) => Settle::Undefined,
                                 Err(error) => Settle::Reject(error),
@@ -400,6 +409,22 @@ impl<'p> User<'p> {
                             })
                             .flatten();
                         self.show_browser_console(&record, tx.as_deref());
+                    }
+                    Op::BrowserPageEvent {
+                        index,
+                        kind,
+                        record,
+                    } => {
+                        // A long frame comes after the frame was presented: its transaction
+                        // may have ended meanwhile.
+                        let tx = (index >= 0)
+                            .then(|| {
+                                txs.get(index as usize)
+                                    .and_then(Clone::clone)
+                                    .or_else(|| ended_txs.get(&index).cloned())
+                            })
+                            .flatten();
+                        self.show_browser_page_event(kind, &record, tx.as_deref());
                     }
                     Op::BrowserSocket { index, record } => {
                         let tx = (index >= 0)
@@ -527,7 +552,7 @@ impl<'p> User<'p> {
                             engine
                                 .borrow_mut()
                                 .flow_child(&parent, &self.script_call(), &ops);
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let child = match child {
                                 Ok(v) => v,
                                 Err(e) => return (resolver, Settle::Reject(e), None),
@@ -550,7 +575,7 @@ impl<'p> User<'p> {
                         key,
                         action,
                     } => {
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let result = self.control_js_background(&key, &action).await;
                             (
                                 resolver,
@@ -691,7 +716,7 @@ impl<'p> User<'p> {
                                 transaction.as_deref().or(outer),
                             );
                         }
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             if !skipped {
                                 let started = Instant::now();
                                 self.pause(duration).await;
@@ -711,7 +736,7 @@ impl<'p> User<'p> {
                     } => {
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let value = match self
                                 .next_socket_match(&socket_id, generation, handler, protocol)
                                 .await
@@ -752,7 +777,7 @@ impl<'p> User<'p> {
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move {
+                        waiting.push(pending_operation(move || async move {
                             let sample = self.socket_sample(&operation, tx.as_deref().or(outer));
                             let result = match &attempt {
                                 Some(attempt) => attempt.clone().scope(sample).await,
@@ -832,7 +857,7 @@ impl<'p> User<'p> {
                             .flatten();
                         let engine = engine.clone();
                         let ops = &ops;
-                        waiting.push(Box::pin(async move{
+                        waiting.push(pending_operation(move || async move{
                             let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
                             if self.run_stopped() { return (resolver,Settle::Undefined,None); }
                             let mut handle=None;
@@ -1159,6 +1184,32 @@ impl<'p> User<'p> {
         let recorder = self.recorder.borrow();
         event.insert("type".into(), "browserConsole".into());
         event.insert("startMs".into(), recorder.origin_ms(at).into());
+        if let Some(tx) = tx {
+            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transaction".into(), tx.name.as_str().into());
+        }
+        if let Some((id, flow)) = self.validation_flow {
+            event.insert("flowId".into(), id.into());
+            event.insert("flowName".into(), flow.into());
+        }
+        recorder.show_event(serde_json::Value::Object(event));
+    }
+
+    /// Shows a validation's page stats (`browserStats`: `{ cpu, layouts, styleRecalcs, pages }`,
+    /// of the transaction that ended) or long animation frame (`browserLongFrame`: `{ page,
+    /// durationMs, blockingMs, scripts?, startMs }`, `startMs` the frame's start on the clock
+    /// of the samples'), as `script/browser.js` records them, with the transaction and flow as
+    /// a `browserConsole` event carries them: `transactionId?, transaction?, flowId?, flowName?`.
+    fn show_browser_page_event(&self, kind: &str, record: &str, tx: Option<&Tx>) {
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_str(record) else {
+            return;
+        };
+        let recorder = self.recorder.borrow();
+        event.insert("type".into(), kind.into());
+        if let Some(epoch_ms) = event.remove("epochMs") {
+            let at = browser_instant(epoch_ms.as_f64());
+            event.insert("startMs".into(), recorder.origin_ms(at).into());
+        }
         if let Some(tx) = tx {
             event.insert("transactionId".into(), tx.id.as_str().into());
             event.insert("transaction".into(), tx.name.as_str().into());
