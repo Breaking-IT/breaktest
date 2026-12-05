@@ -1,7 +1,8 @@
 <script lang="ts">
   // The chat panel: a strip of tabs, each a conversation of its own (ChatTab.svelte) with its own
   // agent process. Every open tab stays mounted, so tabs work at the same time; the strip shows
-  // which one works, waits for a permission answer or finished while it was not shown.
+  // which one works, waits for a permission answer or finished while it was not shown. The panel
+  // is the same beside Design, Run and Results (ChatDock.svelte): the conversations go along.
   import catalog from "./agents.json";
   import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -12,7 +13,8 @@
   import type {ModelChoice} from './chat-model';
   import {becomesUnread, closedChats, closeQuestion, emptyIndex, neighbour, previewIndex, tabShortcut, tabStatus, tabTitle, type ChatEntry, type ChatIndex, type TabAction, type TabReport} from './chat-tabs';
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
-  let {path, defaultAgent, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
+  // `section`: the tab of Studio the panel is beside (Design, Run or Results).
+  let {path, defaultAgent, section='design', preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let index=$state<ChatIndex>(emptyIndex());
   let tabs=$state<Record<string, ReturnType<typeof ChatTab>>>({});
   let reports=$state<Record<string, TabReport>>({}), unread=$state<Record<string, boolean>>({});
@@ -160,7 +162,7 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
     <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} initialChoice={seeds[id]?.choice}
-      {agents} {discovering} {defaultAgent} visible={id===active} {preview} {sync} {undoTurn}
+      {agents} {discovering} {defaultAgent} visible={id===active} {section} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}
 </section>

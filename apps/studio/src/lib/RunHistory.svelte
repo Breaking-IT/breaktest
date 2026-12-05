@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { formatDuration } from "./load-model";
   import EditRun from "./EditRun.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -9,7 +9,10 @@
   import {formatChartMetric,timingDigits} from "./live-chart";
   import RunComparison from "./RunComparison.svelte";
   import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
-  let {api, plan, tests, revision}: {api:Backend; plan:string; tests:string[]; revision:number} = $props();
+  import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
+  // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
+  // to, a comparison), for the chat.
+  let {api, plan, tests, revision, onView}: {api:Backend; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -43,8 +46,6 @@
   let notice = $state("");
   function edit(runs: RunRecord[], remove = false) { editing = runs; deleting = remove; notice = ""; }
   function saved(message: string) { editing = []; checked = []; notice = message; refresh++; }
-  function editable(run: RunRecord) { return run.status !== "unfinalized" && run.status !== "unreadable"; }
-  function comparable(run: RunRecord) { return editable(run) && run.status !== "interrupted" && !!run.totals; }
   function chooseForComparison(run: RunRecord) {
     if (!comparable(run) || run.id === testA?.id) return;
     if (!testA) { testA = run; return; }
@@ -112,6 +113,32 @@
     }).catch(() => {}); // The list view displays history lookup errors.
   }
   onMount(restoreSelection);
+  /** Shows what the history entry names now (a run, a comparison), after the chat changed it. */
+  export function restore() { refresh++; restoreSelection(); }
+
+  // The dashboard of the run shown, and the range its charts are zoomed to.
+  let dashboard = $state<ReturnType<typeof Results>>();
+  let zoom = $state.raw<TimeRange|null>(null);
+  $effect(() => {
+    const shown: ResultsBrief = comparison ? {shown:"comparison", compare:[briefOf(comparison[0]), briefOf(comparison[1])]}
+      : selected ? {shown:"run", run:briefOf(selected), ...(zoom ? {range:zoom} : {})}
+      : {shown: comparing ? "choosing" : "list"};
+    untrack(() => onView?.(shown));
+  });
+  /** What the tab shows, in full, for the chat's `view`: the runs as listed, the dashboard of
+   * the run shown, or the two runs compared. */
+  export async function shown(): Promise<Record<string, unknown>> {
+    if (comparison) return {shown:"comparison", compare:comparison.map(runLine)};
+    if (selected) {
+      // A run just opened is still being read: its numbers are there in a moment.
+      const run = selected;
+      await until(() => selected !== run || !!data || !!loadError || !run.totals);
+      if (selected) return {shown:"run", run:runLine(selected), ...(dashboard && data ? dashboardDigest(dashboard.shown()) : {loading:!loadError, ...(loadError ? {error:loadError} : {})})};
+    }
+    const runs = await list.catch(() => [] as RunRecord[]);
+    return {shown: comparing ? "choosing" : "list", ...(testFilter ? {test:testFilter} : {}), ...(testA ? {testA:runLine(testA)} : {}),
+      ...runLines(sortedRuns(testFilter ? runs.filter(run => run.test === testFilter) : runs))};
+  }
 
   export function showAllRuns() {
     if (currentEntry()) window.history.pushState({...window.history.state, studioResult:null}, "");
@@ -127,7 +154,8 @@
 
   function handleBackKey(event: KeyboardEvent) {
     if ((!selected && !comparison) || event.defaultPrevented || event.shiftKey || event.ctrlKey) return;
-    if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+    // Keys pressed in the chat panel beside the results are the chat's.
+    if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true], .agent-chat")) return;
     const back = event.altKey ? event.key === "ArrowLeft"
       : event.metaKey ? event.key === "[" || event.code === "BracketLeft" || event.key === "ArrowLeft"
       : event.key === "Backspace" || event.key === "BrowserBack";
@@ -152,7 +180,7 @@
   $effect(() => {
     void retry;
     const record = selected;
-    data = null;
+    data = null; zoom = null;
     loadError = "";
     if (!record || record.status === "unfinalized") return;
     let current = true;
@@ -262,7 +290,7 @@
     {#if data || (selected.totals && !loadError)}
       {#key selected.id}
         <div class="dashboard" aria-busy={!data}>
-          <Results {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
+          <Results bind:this={dashboard} onZoom={range=>zoom=range} {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
             history={{id:selected.id,scriptErrors:selected.scriptErrors,error:selected.error,thresholds:selected.thresholds,rawCleared:selected.rawCleared,peakVus:selected.maxVus,status:selected.status,intervalSeconds:data?.intervalSeconds ?? 1,seconds:selected.seconds,loading:!data}}
             {rawPoints} {scatterMessage} runStartMs={data?.startMs ?? selected.startedMs} ticks={data?.ticks ?? []} summary={data?.summary ?? null}
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>

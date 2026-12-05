@@ -675,6 +675,15 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "studio_open",
         "studio_validate",
         "studio_save_http",
+        "studio_view",
+        "studio_run",
+        "studio_stop",
+        "results_list",
+        "result_show",
+        "result_chart",
+        "result_errors",
+        "result_log",
+        "result_notes",
     ] {
         assert!(
             names.contains(&name.to_owned()),
@@ -723,7 +732,8 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
     // Without a topic: the short guide and its sections, small enough for a small context.
     assert!(guide.len() < 8 * 1024, "{} bytes", guide.len());
     for part in [
-        "Never start load tests",
+        "Start a load test",
+        "studio_run {test}",
         "run_status",
         "`browser`: Browser flows",
         "`repair`: Repair recipe",
@@ -1174,6 +1184,15 @@ fn the_studio_tools_ask_studio_over_its_bridge_for_this_project() {
     assert_eq!(last["method"], "action");
     assert_eq!(last["token"], "test");
     assert_eq!(last["params"]["kind"], "save_http");
+    // What Studio shows is an action without parameters, its answer passed on as it is.
+    let viewed = server.call("studio_view", &json!({})).unwrap();
+    assert_eq!(viewed["kind"], "view", "{viewed}");
+    assert_eq!(viewed["params"], json!({"path":config,"kind":"view"}));
+    // Saved runs are opened by id, two side by side by their ids.
+    let opened = server
+        .call("studio_open", &json!({"compare":["bt-a","bt-b"]}))
+        .unwrap();
+    assert_eq!(opened["params"]["compare"], json!(["bt-a", "bt-b"]));
     // A Studio that does not answer in time is said to.
     snapshot.lock().unwrap()["actions"]["open"] = json!({"sleepMs":600,"result":{}});
     server.studio_timeout = Some(Duration::from_millis(100));
@@ -1234,4 +1253,338 @@ fn studio_validate_waits_for_its_run_and_the_reading_tools_read_it() {
     );
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
+}
+
+#[test]
+fn studio_run_stop_and_view_wait_have_their_schemas() {
+    let tools = tools_list(false);
+    let schema =
+        |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"].clone();
+    let run = schema("studio_run");
+    assert!(
+        validate_arguments(&run, &json!({"test":"smoke","name":"n","description":"d"})).is_ok()
+    );
+    assert_eq!(
+        validate_arguments(&run, &json!({"name":"n"})),
+        Err("Missing argument: test".into())
+    );
+    assert!(validate_arguments(&run, &json!({"test":1})).is_err());
+    assert!(validate_arguments(&schema("studio_stop"), &json!({"force":true})).is_ok());
+    assert!(validate_arguments(&schema("studio_stop"), &json!({"force":"yes"})).is_err());
+    let view = schema("studio_view");
+    assert!(validate_arguments(&view, &json!({"wait":1})).is_ok());
+    assert!(validate_arguments(&view, &json!({"wait":50})).is_ok());
+    assert!(validate_arguments(&view, &json!({"wait":0})).is_err());
+    assert!(validate_arguments(&view, &json!({"wait":51})).is_err());
+}
+#[cfg(unix)]
+#[test]
+fn studio_run_and_stop_pass_their_arguments_and_view_waits_for_a_load_run() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    let config = f.path.canonicalize().unwrap().join("breaktest.config.ts");
+    let snapshot = Arc::new(Mutex::new(
+        json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "validation":{"running":false,"samples":[],"logs":[]},
+        "view":{"tab":"design"},"actions":{}}),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    let started = server
+        .call(
+            "studio_run",
+            &json!({"test":"smoke","name":"Baseline","description":"before the fix"}),
+        )
+        .unwrap();
+    assert_eq!(started["kind"], "run", "{started}");
+    assert_eq!(
+        started["params"],
+        json!({"path":config,"kind":"run","test":"smoke","name":"Baseline","description":"before the fix"})
+    );
+    let stopped = server.call("studio_stop", &json!({"force":true})).unwrap();
+    assert_eq!(stopped["kind"], "stop");
+    assert_eq!(stopped["params"]["force"], true);
+    let stopped = server.call("studio_stop", &json!({})).unwrap();
+    assert!(stopped["params"].get("force").is_none(), "{stopped}");
+    // No load run: view answers at once and does not forward `wait`.
+    let before = Instant::now();
+    let viewed = server.call("studio_view", &json!({"wait":30})).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(2));
+    assert_eq!(viewed["params"], json!({"path":config,"kind":"view"}));
+    snapshot.lock().unwrap()["view"] = json!({"tab":"run","run":{"state":"setup"}});
+    let before = Instant::now();
+    server.call("studio_view", &json!({"wait":30})).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(2));
+    // A run that is going is waited for until it has ended.
+    snapshot.lock().unwrap()["view"] = json!({"tab":"run","run":{"state":"running"}});
+    let finishing = snapshot.clone();
+    let finisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1300));
+        finishing.lock().unwrap()["view"]["run"]["state"] = json!("finished");
+    });
+    let before = Instant::now();
+    let viewed = server.call("studio_view", &json!({"wait":30})).unwrap();
+    finisher.join().unwrap();
+    assert!(before.elapsed() >= Duration::from_secs(1), "did not wait");
+    assert!(before.elapsed() < Duration::from_secs(10));
+    assert!(viewed["params"].get("wait").is_none(), "{viewed}");
+    // And for at most `wait` seconds when it does not end.
+    snapshot.lock().unwrap()["view"]["run"]["state"] = json!("stopping");
+    let before = Instant::now();
+    server.call("studio_view", &json!({"wait":1})).unwrap();
+    assert!(before.elapsed() >= Duration::from_millis(900));
+    assert!(before.elapsed() < Duration::from_secs(4));
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+
+#[test]
+fn studio_open_takes_a_saved_run_two_to_compare_or_a_tab() {
+    let tools = tools_list(false);
+    let schema = &tools.iter().find(|t| t["name"] == "studio_open").unwrap()["inputSchema"];
+    assert!(validate_arguments(schema, &json!({"run":"bt-1"})).is_ok());
+    assert!(validate_arguments(schema, &json!({"compare":["bt-1","bt-2"]})).is_ok());
+    assert!(validate_arguments(schema, &json!({"section":"results"})).is_ok());
+    assert_eq!(
+        validate_arguments(schema, &json!({"compare":["bt-1"]})),
+        Err("compare: Expected exactly 2 items".into())
+    );
+    assert_eq!(
+        validate_arguments(schema, &json!({"compare":["bt-1","bt-2","bt-3"]})),
+        Err("compare: Expected exactly 2 items".into())
+    );
+    assert!(validate_arguments(schema, &json!({"compare":["bt-1",2]})).is_err());
+    assert!(validate_arguments(schema, &json!({"run":7})).is_err());
+    // Seconds may be fractional; a negative one is refused.
+    let show = &tools.iter().find(|t| t["name"] == "result_show").unwrap()["inputSchema"];
+    assert!(validate_arguments(show, &json!({"id":"bt-1","from":12.5,"to":30})).is_ok());
+    assert!(validate_arguments(show, &json!({"id":"bt-1","from":-1})).is_err());
+    assert_eq!(
+        validate_arguments(show, &json!({})),
+        Err("Missing argument: id".into())
+    );
+    // The saved-run tools say they read saved load runs, not validations.
+    for name in [
+        "results_list",
+        "result_show",
+        "result_chart",
+        "result_errors",
+        "result_log",
+        "result_notes",
+    ] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("saved load run"),
+            "{name}"
+        );
+    }
+}
+
+/// A sealed saved run in `results/` of the fixture's project: one transaction with two requests
+/// over two seconds, one of them failing, and a log; its id.
+fn saved_run(f: &Fixture) -> String {
+    use std::time::{Duration, SystemTime};
+    let root = bt_results::directory(&f.path.join("breaktest.config.ts"));
+    let mut config = bt_writer_db::Config {
+        url: String::new(),
+        local: None,
+        run_id: String::new(),
+        token: String::new(),
+        location: "test".into(),
+        node_name: "test".into(),
+        error_details: true,
+        response_bodies: false,
+        queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+    };
+    let run =
+        bt_results::Run::start(root.clone(), "load", "Baseline", "First try", &mut config).unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = bt_writer_db::Writer::start(config.clone(), 1, stop).unwrap();
+    let mut rows = bt_writer_db::Rows::new(&config);
+    let now = SystemTime::now();
+    for (i, (name, ok, code)) in [
+        ("Home", true, "200"),
+        ("Cart", false, "500"),
+        ("Home", true, "200"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rows.request(
+            &bt_writer_db::RequestRow {
+                end: now + Duration::from_millis(400 * i as u64),
+                transaction: Some("Shop"),
+                name,
+                ok,
+                sent: 10,
+                received: 20,
+                code,
+                connect: None,
+                latency: Duration::from_millis(5),
+                elapsed: Duration::from_millis(12 + 10 * i as u64),
+            },
+            (!ok).then_some(&bt_writer_db::ErrorDetail {
+                url: "http://shop.test/cart",
+                assertions: "",
+                message: "Internal Server Error",
+                request_headers: "GET /cart HTTP/1.1",
+                response_headers: "HTTP/1.1 500",
+                response_body: Some("upstream down"),
+                request_body: None,
+                protocol: "http/1.1",
+                screenshot: None,
+            }),
+        );
+    }
+    writer
+        .sender()
+        .send(bt_writer_db::Message::Rows {
+            worker: 0,
+            chunk: rows.take(),
+            last: true,
+        })
+        .unwrap();
+    writer.finish().unwrap();
+    let id = run.id().to_owned();
+    // The run's log, as the engine writes it: compressed lines of `time message`.
+    let log = fs::File::create(run.directory().join("run-log.zst")).unwrap();
+    let mut log = bt_results_log(log);
+    log.write_all(b"10:00:00.000 started 1 user\n10:00:01.000 error: Cart failed\n")
+        .unwrap();
+    drop(log);
+    let outcome = bt_results::Outcome {
+        fields: vec![
+            ("seconds", json!(2.0)),
+            ("maxVus", json!(1)),
+            (
+                "thresholds",
+                json!([{"scope":"request","metric":"errorRate","condition":"lessThan","limit":0.01,"observed":0.3333,"passed":false}]),
+            ),
+        ],
+        delivered: Ok(()),
+        failed: false,
+        thresholds_failed: true,
+    };
+    run.finish(&Ok(outcome), false).unwrap();
+    id
+}
+/// A zstd stream, as the run log is written (bt-results reads it back).
+fn bt_results_log(file: fs::File) -> impl Write {
+    zstd::Encoder::new(file, 1).unwrap().auto_finish()
+}
+#[test]
+fn saved_load_runs_are_read_from_the_projects_results() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    // Without a project there is no results folder to read.
+    assert_eq!(
+        server.call("results_list", &json!({})),
+        Err("Call plan_open first".into())
+    );
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    let empty = server.call("results_list", &json!({})).unwrap();
+    assert_eq!(empty["total"], 0, "{empty}");
+    let id = saved_run(&f);
+    let list = server.call("results_list", &json!({})).unwrap();
+    let run = &list["runs"][0];
+    assert_eq!(run["id"], id.as_str(), "{list}");
+    assert_eq!(run["name"], "Baseline");
+    assert_eq!(run["test"], "load");
+    assert_eq!(run["requests"]["count"], 3, "{list}");
+    assert_eq!(run["requests"]["errors"], 1);
+    assert_eq!(run["failedThresholds"][0]["observed"], 0.33);
+    assert!(run["started"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        server
+            .call("results_list", &json!({"test":"other"}))
+            .unwrap()["total"],
+        0
+    );
+    // An unknown id names the runs there are.
+    let unknown = server
+        .call("result_show", &json!({"id":"bt-nope"}))
+        .unwrap_err();
+    assert!(
+        unknown.contains(&id) && unknown.contains("results_list"),
+        "{unknown}"
+    );
+    let show = server.call("result_show", &json!({"id":id})).unwrap();
+    assert_eq!(show["columns"][0], "name", "{show}");
+    let requests = show["requests"].as_array().unwrap();
+    let cart = requests.iter().find(|r| r[0] == "Cart").unwrap();
+    assert_eq!(
+        (cart[1].clone(), cart[2].clone(), cart[3].clone()),
+        (json!("Shop"), json!(1), json!(1)),
+        "{show}"
+    );
+    assert_eq!(show["run"]["thresholds"][0]["passed"], false);
+    let window = server
+        .call("result_show", &json!({"id":id,"from":0,"to":60}))
+        .unwrap();
+    assert_eq!(window["window"]["from"], 0.0, "{window}");
+    assert!(
+        !window["requests"].as_array().unwrap().is_empty(),
+        "{window}"
+    );
+    let chart = server.call("result_chart", &json!({"id":id})).unwrap();
+    assert_eq!(chart["intervalSeconds"], 1.0, "{chart}");
+    let intervals = chart["intervals"].as_array().unwrap();
+    assert!(!intervals.is_empty() && intervals.len() <= 61, "{chart}");
+    let total: f64 = intervals.iter().map(|r| r[2].as_f64().unwrap()).sum();
+    assert!(total > 0., "{chart}");
+    let cart = server
+        .call("result_chart", &json!({"id":id,"series":"Shop / Cart"}))
+        .unwrap();
+    let errors: f64 = cart["intervals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[9].as_f64().unwrap())
+        .sum();
+    assert_eq!(errors, 1.0, "{cart}");
+    let missing = server
+        .call("result_chart", &json!({"id":id,"series":"Checkout"}))
+        .unwrap_err();
+    assert!(missing.contains("Shop / Cart"), "{missing}");
+    let failures = server.call("result_errors", &json!({"id":id})).unwrap();
+    assert_eq!(failures["byType"][0]["count"], 1, "{failures}");
+    assert_eq!(failures["byType"][0]["type"], "HTTP 500", "{failures}");
+    assert_eq!(failures["latest"][0]["name"], "Cart", "{failures}");
+    assert_eq!(failures["latest"][0]["url"], "http://shop.test/cart");
+    assert_eq!(failures["latest"][0]["status"], 500);
+    assert_eq!(failures["latestGrouped"][0]["count"], 1);
+    let log = server
+        .call("result_log", &json!({"id":id,"level":"error"}))
+        .unwrap();
+    assert_eq!(
+        log["lines"],
+        json!(["10:00:01.000 error: Cart failed"]),
+        "{log}"
+    );
+    assert_eq!(log["next"], Value::Null);
+    let notes = server.call("result_notes", &json!({"id":id})).unwrap();
+    assert_eq!(notes["count"], 0, "{notes}");
+    // A note pinned to a graph, as Studio stores it.
+    let started = bt_results::record(&f.path.join("results"), &id)
+        .unwrap()
+        .started_ms()
+        .unwrap();
+    let pin: bt_results::Edit = serde_json::from_value(json!({"action":"addAnnotation","id":id,"graph":"responseTimes",
+        "annotation":{"id":"n1","text":"Cart starts failing","timestamp":saved::iso(started + 1000).replace('Z', ".500Z"),"value":42.0,"yAxisIndex":0}}))
+    .unwrap();
+    bt_results::edit(&f.path.join("results"), pin).unwrap();
+    let notes = server.call("result_notes", &json!({"id":id})).unwrap();
+    let note = &notes["graphs"][0];
+    assert_eq!(note["graph"], "responseTimes", "{notes}");
+    assert_eq!(note["notes"][0]["text"], "Cart starts failing");
+    assert_eq!(note["notes"][0]["value"], 42.0);
+    let at = note["notes"][0]["seconds"].as_f64().unwrap();
+    assert!((0.4..1.6).contains(&at), "{notes}");
 }

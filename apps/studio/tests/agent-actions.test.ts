@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { appliedCounts, browserMissing, chatRun, correlationFor, harDefaults, harOptions, openTarget, saveHttp, type SaveDeps } from '../src/lib/agent-actions.ts';
+import { appliedCounts, browserMissing, chatLoadRun, chatRun, chatStop, correlationFor, harDefaults, harOptions, opensRuns, openTarget, saveHttp, type SaveDeps } from '../src/lib/agent-actions.ts';
 import { exportEvents } from '../src/lib/validation-export.ts';
 import { applyAction, bridgeIndices, bridgeSamples, emptyValidation, type ValidationItem, type ValidationOptions } from '../src/lib/validation-state.ts';
-import type { CorrelationProposal, EngineEvent, HarAnalysis, HarOptions, OutlineNode, Sample } from '../src/lib/backend.ts';
+import type { CorrelationProposal, EngineEvent, HarAnalysis, HarOptions, OutlineNode, RunRecord, Sample } from '../src/lib/backend.ts';
 import type { BrowserStatus } from '../src/lib/browser-support.ts';
 
 const SECRET = 'hunter2-real-secret';
@@ -211,4 +211,62 @@ test('what cannot be saved says why, and a validation the chat ran points to stu
   busy.deps.busy = 'The import wizard is open in Studio';
   await assert.rejects(saveHttp({}, busy.deps), /import wizard is open/);
   await assert.rejects(saveHttp({ options: { recordIds: false } }, studio().deps), /Unknown parameter `recordIds`/);
+});
+
+test('open shows a saved run, a comparison or a tab, and lists the runs when an id is unknown', () => {
+  const place = { outline, files: [] as string[], samples: [] as ValidationItem[] };
+  const saved = (id: string, fields: Partial<RunRecord> = {}): RunRecord => ({ id, name: `Run ${id}`, description: '', test: 'smoke', status: 'completed', startedMs: Number(id.slice(1)), totals: { requests: { count: 1, errors: 0, min: 1, avg: 1, p50: 1, p75: 1, p90: 1, p95: 1, p99: 1, max: 1 }, transactions: { count: 1, errors: 0, min: 1, avg: 1, p50: 1, p75: 1, p90: 1, p95: 1, p99: 1, max: 1 } }, ...fields });
+  const runs = [saved('r1'), saved('r2'), saved('r3', { status: 'interrupted', totals: undefined })];
+  assert.equal(opensRuns({ run: 'r1' }), true);
+  assert.equal(opensRuns({ compare: [] }), true);
+  assert.equal(opensRuns({ flow: 'shop' }), false);
+  assert.deepEqual(openTarget({ run: 'r2' }, { ...place, runs }), { kind: 'run', id: 'r2', opened: { run: 'r2', name: 'Run r2', test: 'smoke', status: 'completed' } });
+  // An interrupted run opens (its log shows), but is no side of a comparison.
+  assert.equal(openTarget({ run: 'r3' }, { ...place, runs }).kind, 'run');
+  assert.throws(() => openTarget({ run: 'r9' }, { ...place, runs }), /No saved run `r9`: the latest are `r3` \(Run r3\), `r2` \(Run r2\), `r1` \(Run r1\)/);
+  assert.throws(() => openTarget({ run: 'r1' }, place), /The project has no saved runs/);
+  const compared = openTarget({ compare: ['r1', 'r2'] }, { ...place, runs });
+  assert.deepEqual(compared.kind === 'compare' && compared.ids, ['r1', 'r2']);
+  assert.throws(() => openTarget({ compare: ['r1'] }, { ...place, runs }), /two saved runs' ids/);
+  assert.throws(() => openTarget({ compare: ['r1', 'r1'] }, { ...place, runs }), /two different runs/);
+  assert.throws(() => openTarget({ compare: ['r1', 'r3'] }, { ...place, runs }), /`r3` \(Run r3\) cannot be compared: it is interrupted and has no totals/);
+  assert.throws(() => openTarget({ compare: 'r1' }, { ...place, runs }), /`compare` must be an array/);
+  assert.deepEqual(openTarget({ section: 'results' }, place), { kind: 'section', section: 'results', opened: { section: 'results' } });
+  assert.throws(() => openTarget({ section: 'settings' }, place), /`section` is design, run, results/);
+  assert.throws(() => openTarget({ run: 'r1', section: 'results' }, { ...place, runs }), /Name one thing to open/);
+});
+
+test('run names a test of the project, with the saved run\'s name and description', () => {
+  const tests = ['smoke', 'load'];
+  assert.deepEqual(chatLoadRun({ test: 'load' }, tests), { test: 'load' });
+  assert.deepEqual(chatLoadRun({ test: 'load', name: ' 200 users ', description: 'UDP burst' }, tests), { test: 'load', name: '200 users', description: 'UDP burst' });
+  // An empty name leaves the form's; an empty description clears it.
+  assert.deepEqual(chatLoadRun({ test: 'load', name: ' ', description: '' }, tests), { test: 'load', description: '' });
+  assert.throws(() => chatLoadRun({ test: 'peak' }, tests), /No test `peak`: the tests are `smoke`, `load`/);
+  assert.throws(() => chatLoadRun({}, tests), /Name the test to run with `test`: the tests are `smoke`, `load`/);
+  assert.throws(() => chatLoadRun({ test: 'load' }, []), /The project has no tests/);
+  assert.throws(() => chatLoadRun({ test: 'load', users: 200 }, tests), /Unknown parameter `users`/);
+});
+
+test('stop presses Studio\'s Stop: once to drain a load test, again to force it', () => {
+  const idle = { running: false, mode: null, agent: false, stopping: false, forceStopping: false } as const;
+  const load = { ...idle, running: true, mode: 'run' } as const;
+  assert.throws(() => chatStop({}, idle), /Nothing is running in Studio/);
+  // The chat's own validation is its own process: Studio's Stop would end the chat's turn.
+  assert.throws(() => chatStop({}, { ...idle, running: true, mode: 'validate', agent: true }), /run_stop cancels it/);
+  const drain = chatStop({}, load);
+  assert.equal(drain.presses, 1);
+  assert.deepEqual([drain.reply.kind, drain.reply.force], ['run', false]);
+  assert.match(String(drain.reply.note), /finish their iteration, then its results are saved; force: true/);
+  const forced = chatStop({ force: true }, load);
+  assert.equal(forced.presses, 2);
+  assert.match(String(forced.reply.note), /may be incomplete/);
+  assert.equal(chatStop({ force: true }, { ...load, stopping: true }).presses, 1);
+  assert.equal(chatStop({ force: true }, { ...load, stopping: true, forceStopping: true }).presses, 0);
+  const again = chatStop({}, { ...load, stopping: true });
+  assert.equal(again.presses, 0);
+  assert.match(String(again.reply.note), /already stopping/);
+  const validation = chatStop({ force: true }, { ...idle, running: true, mode: 'validate' });
+  assert.deepEqual([validation.presses, validation.reply.kind, validation.reply.force], [1, 'validate', false]);
+  assert.throws(() => chatStop({ force: 'yes' }, load), /`force` must be a boolean/);
 });
