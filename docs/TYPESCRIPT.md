@@ -1314,8 +1314,8 @@ Only such requests are samples, in a run and in a validation alike:
   answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
   only when the navigation fails on the network. Error-rate thresholds count the failed
   requests as for any request.
-- **Expected HTTP errors.** Register a method, absolute URL (including its query), and status
-  on the virtual user. The rule applies across its browser pages, transactions and iterations
+- **Expected HTTP errors.** Register an absolute URL (including its query) and a status on the virtual user.
+  Omit the method to match any HTTP method, or supply one to narrow the rule. The rule applies across its browser pages, transactions and iterations
   until removed or the user ends.
 
   ```ts

@@ -486,7 +486,7 @@ declare module "breaktest" {
     }
     /** Match the exact absolute URL (including its query). A URL alone allows every request error at that URL. */
     export type BrowserErrorRule =
-        | { url: string; method: string; status: number; networkError?: never }
+        | { url: string; method?: string; status: number; networkError?: never }
         | { url: string; method?: string; networkError?: string; status?: never };
     export interface TransactionOptions {
         /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */

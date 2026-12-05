@@ -2209,6 +2209,14 @@ fn browser_error_rules_can_be_registered_and_removed_individually() {
     await refresh(url + '0', 'POST');
     await refresh(url, 'POST', {'x-fail': 'yes'});
   });
+  const any401 = {url, status: 401};
+  vu.allowedBrowserErrors.add(any401);
+  await vu.transaction('Any method', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'GET');
+    await refresh(url, 'GET', {'x-fail': 'yes'});
+  });
+  vu.allowedBrowserErrors.remove(any401);
   vu.allowedBrowserErrors.add(other);
   await vu.transaction('Pending', async () => {
     const started = page.waitForRequest(url);
@@ -2234,14 +2242,20 @@ fn browser_error_rules_can_be_registered_and_removed_individually() {
                     .is_some_and(|n| n.ends_with("/auth/refresh"))
         })
         .collect();
-    assert_eq!(samples.len(), 7, "{}", describe(&output));
+    assert_eq!(samples.len(), 10, "{}", describe(&output));
     let successes: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
-    assert_eq!(successes.len(), 3, "{samples:#?}");
-    for (transaction, status) in [("Homepage", 401), ("Pending", 401), ("Login", 500)] {
+    assert_eq!(successes.len(), 5, "{samples:#?}");
+    for (transaction, status, method) in [
+        ("Homepage", 401, "POST"),
+        ("Any method", 401, "GET"),
+        ("Any method", 401, "POST"),
+        ("Pending", 401, "POST"),
+        ("Login", 500, "POST"),
+    ] {
         assert!(
             successes.iter().any(|e| e["transaction"] == transaction
                 && e["status"] == status
-                && e["method"] == "POST"
+                && e["method"] == method
                 && e["url"].as_str().unwrap().ends_with("?v=4.7")
                 && e["error"].is_null()),
             "{samples:#?}"

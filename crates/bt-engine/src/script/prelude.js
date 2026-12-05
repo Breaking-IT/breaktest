@@ -466,8 +466,8 @@ function updateBrowserErrorRule(vu, rule, add) {
     if (!url || !["http:", "https:"].includes(url.protocol) || url.hash)
         throw new TypeError("allowedBrowserErrors requires an absolute HTTP URL without a fragment");
     const method = typeof rule.method === "string" ? rule.method.trim().toUpperCase() : undefined;
-    if ((rule.method !== undefined || rule.status !== undefined) && !method)
-        throw new TypeError("allowedBrowserErrors requires a nonempty method for HTTP status rules");
+    if (rule.method !== undefined && !method)
+        throw new TypeError("allowedBrowserErrors method must be a nonempty string when supplied");
     const value = rule.networkError ?? rule.status;
     if (rule.networkError !== undefined
         ? (rule.status !== undefined || typeof value !== "string" || !/^net::ERR_[A-Z0-9_]+$/.test(value))
