@@ -137,3 +137,15 @@ test("adds project sampler rewrites in order and preserves an existing rule", ()
   assert.equal(typescriptOutline(next).diagnostics.length, 0);
   assert.throws(() => insertSamplerRewrite("export default defineProject({ samplerNameRewrites: rules });", "a", "b"), /code editor/);
 });
+
+test("writes one sampler rewrite per line for new and existing inline arrays", () => {
+  const fields = '{ pattern: "a", replacement: "A" }, { pattern: "b", replacement: "B" }';
+  for (const original of ["", "    samplerNameRewrites: [" + fields + "],\r\n"]) {
+    const source = "export default defineProject({\r\n    tests: {},\r\n" + original + "});";
+    const next = insertSamplerRewrite(source, "c", "C");
+    const rows = next.split("\r\n").filter(line => line.includes("pattern:"));
+    assert.equal(rows.length, original ? 3 : 1);
+    assert.ok(rows.every(line => /^ {8}\{ pattern: .*\}, *$/.test(line)), next);
+    assert.ok(next.includes("\r\n    ],"));
+  }
+});

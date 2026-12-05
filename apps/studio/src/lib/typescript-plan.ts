@@ -1261,15 +1261,29 @@ export function insertSamplerRewrite(text: string, pattern: string, replacement:
   const items = hasArray ? array.elements : project.properties;
   const last = items.at(-1);
   const close = container.end - 1;
-  const entry = hasArray ? rule : `${key}: [${rule}]`;
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
   const lineStart = text.lastIndexOf("\n", close - 1) + 1;
   const multiline = /^[ \t]*$/.test(text.slice(lineStart, close));
   const insertAt = multiline ? lineStart : close;
   const indent = last ? lineIndent(text, last.getStart(root)) : lineIndent(text, close) + "  ";
-  const insertion = multiline ? indent + entry + "," + newline : " " + entry + (items.hasTrailingComma ? "," : "") + " ";
+  const propertyIndent = prop ? lineIndent(text, prop.getStart(root)) : indent;
+  const unit = propertyIndent.includes("\t") ? "\t" : " ".repeat(indentWidth(text));
+  const ruleIndent = propertyIndent + unit;
+  const entry = hasArray ? rule : `${key}: [${newline}${ruleIndent}${rule},${newline}${propertyIndent}]`;
+  const insertion = hasArray
+    ? (multiline ? "" : newline) + ruleIndent + entry + "," + newline + (multiline ? "" : propertyIndent)
+    : multiline ? indent + entry + "," + newline : " " + entry + (items.hasTrailingComma ? "," : "") + " ";
   let before = text.slice(0, insertAt);
   if (last && !items.hasTrailingComma) before = text.slice(0, last.end) + "," + text.slice(last.end, insertAt);
+  // Split existing inline entries, working backwards so the source offsets stay valid.
+  if (hasArray) {
+    for (const element of [...array.elements].reverse()) {
+      const start = element.getStart(root);
+      const line = text.lastIndexOf("\n", start - 1) + 1;
+      if (!text.slice(line, start).trim()) continue;
+      before = before.slice(0, start).replace(/[ \t]+$/, "") + newline + ruleIndent + before.slice(start);
+    }
+  }
   const next = before + insertion + text.slice(insertAt);
   if (invalid(next)) throw new Error("The project configuration could not be edited.");
   return next;
