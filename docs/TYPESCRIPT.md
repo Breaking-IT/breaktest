@@ -1338,6 +1338,8 @@ Only such requests are samples, in a run and in a validation alike:
   `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
   removing an absent rule returns `false`.
 
+  In **Design → UI**, right-click a flow or step and open **Browser errors**. Choose **Allow browser errors** to register a rule or **Remove browser allowance** to stop applying it at that point. Set the request URL and, optionally, the method and either an HTTP status or a Chromium network error.
+
   In Studio validation, right-click a browser request or a network entry in the browser console
   to add a rule to the flow. Choose the HTTP status on a request to allow only that status, or
   allow all errors for the exact URL. Studio inserts the registration before the owning
@@ -1957,6 +1959,8 @@ export default defineProject({
 ```
 
 Each pattern is a Rust regular expression on the **recorded request name**, including any method or host in that name. Every match is replaced with literal text. Rules run in list order, so multiple rules can simplify one name. Use the resulting name in request thresholds. The original URL is still used for traffic and error details.
+
+In **Design → UI**, open **Sampler name rewrites** to add, edit or remove a project rule. Rules appear in execution order.
 
 After browser validation, **Suggested sampler rewrites** lists candidate rules ordered by the number of distinct names observed. Numeric IDs need two distinct names to suggest a group. UUIDs and asset hashes can be suggested from one observation. Select a suggestion to review and edit it before adding it.
 

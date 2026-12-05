@@ -3,13 +3,14 @@
   import { suggestSamplerRewrite } from "./sampler-rewrite";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import type { Sample } from "./backend";
-  let { name, samples, onAdd, onClose }: {
-    name: string;
+  let { name = "", initial, samples, onAdd, onClose }: {
+    name?: string;
+    initial?: { index: number; pattern: string; replacement: string };
     samples: (Sample | { flow: string })[];
     onAdd: (pattern: string, replacement: string) => void;
     onClose: () => void;
   } = $props();
-  let rule = $state(untrack(() => suggestSamplerRewrite(name)));
+  let rule = $state(untrack(() => initial ? { pattern: initial.pattern, replacement: initial.replacement } : suggestSamplerRewrite(name)));
   const names = $derived(samples.flatMap(row => !("flow" in row) && row.kind === "request" ? [row.name] : []));
   let count = $state<number | null>(null);
   let error = $state("");
@@ -40,15 +41,15 @@
 
 <dialog use:open aria-labelledby="rewrite-title" oncancel={onClose}>
   <form onsubmit={(e) => { e.preventDefault(); onAdd(rule.pattern, rule.replacement); }}>
-    <h3 id="rewrite-title">Add sampler name rewrite</h3>
-    <p>Request sample</p><code>{name}</code>
+    <h3 id="rewrite-title">{initial && initial.index >= 0 ? "Edit" : "Add"} sampler name rewrite</h3>
+    {#if name}<p>Request sample</p><code>{name}</code>{/if}
     <label>Match (regular expression)<input required bind:value={rule.pattern} spellcheck="false" /></label>
     <div class="matches" class:invalid={!!error} aria-live="polite">
       {#if error}{error}{:else if !rule.pattern}Enter a pattern to count matches.{:else if count === null}Counting matches…{:else}<strong>{count} of {names.length}</strong> requests match in this validation run.{/if}
     </div>
     <label>Replace matches with<input required bind:value={rule.replacement} spellcheck="false" /></label>
     <p>This project rule applies to request names in load runs.</p>
-    <footer><button type="button" onclick={onClose}>Cancel</button><button class="primary" disabled={count === null || !rule.replacement.trim()}>Add rule</button></footer>
+    <footer><button type="button" onclick={onClose}>Cancel</button><button class="primary" disabled={count === null || !rule.replacement.trim()}>{initial && initial.index >= 0 ? "Save rule" : "Add rule"}</button></footer>
   </form>
 </dialog>
 

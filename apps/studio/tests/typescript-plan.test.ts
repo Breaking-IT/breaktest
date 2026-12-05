@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSource, insertSamplerRewrite, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { addTypeScriptStep, editControlField, controlFields, changeSamplerRewrite, samplerRewriteRows, parseSource, insertSamplerRewrite, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
 import { formModel } from "../src/lib/typescript-forms.ts";
 import { requestIds } from "../src/lib/request-ids.ts";
 import { scanVars } from "../src/lib/list-vars.ts";
@@ -148,4 +148,38 @@ test("writes one sampler rewrite per line for new and existing inline arrays", (
     assert.ok(rows.every(line => /^ {8}\{ pattern: .*\}, *$/.test(line)), next);
     assert.ok(next.includes("\r\n    ],"));
   }
+});
+
+test("allow and remove browser errors are editable steps on the scoped user", () => {
+  let text = "export default flow({}, async user => {});";
+  const flow = () => typescriptOutline(text).outline[0];
+  const step = () => flow().children[0];
+  const edit = (name: string, value: string) => { text = editControlField(text, step(), name, value); };
+  text = addTypeScriptStep(text, text, flow(), "allowBrowserError", "inside").text;
+  assert.match(text, /user\.allowedBrowserErrors\.add/);
+  assert.equal(step().kind, "allowBrowserError");
+  edit("url", "https://example.test/refresh");
+  edit("status", "401");
+  assert.ok(!controlFields(text, step()).some(f => f.name === "networkError"));
+  edit("method", "POST");
+  edit("status", "");
+  edit("networkError", "net::ERR_CONNECTION_RESET");
+  edit("method", "");
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.match(text, /url: "https:\/\/example.test\/refresh", networkError: "net::ERR_CONNECTION_RESET"/);
+  text = addTypeScriptStep(text, text, step(), "removeBrowserAllowance", "after").text;
+  assert.equal(flow().children[1].kind, "removeBrowserAllowance");
+  text = 'export default flow({}, async user => { await user.background({key:"poll"}, async child => {}); });';
+  const nested = addTypeScriptStep(text, text, step(), "allowBrowserError", "inside").text;
+  assert.match(nested, /child\.allowedBrowserErrors\.add/);
+});
+
+test("project UI edits literal rewrite fields in place and preserves computed rows", () => {
+  let text = 'export default defineProject({ samplerNameRewrites: [external, { replacement: "logo", /* matcher */ pattern: "png" }, { pattern: "js", replacement: "app" }] });';
+  assert.equal(samplerRewriteRows(text)[0], null);
+  text = changeSamplerRewrite(text, 1, {pattern:"[0-9]+", replacement:"{id}"});
+  assert.ok(text.includes('replacement: "{id}", /* matcher */ pattern: "[0-9]+"'));
+  text = changeSamplerRewrite(text, 1, null);
+  assert.deepEqual(samplerRewriteRows(text).map(row => row?.pattern), [undefined, "js"]);
+  assert.throws(() => changeSamplerRewrite(text, 0, null));
 });
