@@ -52,7 +52,8 @@ export function dragTime(svg:SVGSVGElement, options:{left:number;right:number;to
   const position=(e:PointerEvent)=>new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM()!.inverse());
   let releaseSelection:(()=>void)|undefined;
   function down(e:PointerEvent){
-    if(start!==null || e.button!==0) return;
+    // Cmd/Ctrl-click and a press on a control drawn in the chart (a note pin) are not drags.
+    if(start!==null || e.button!==0 || e.metaKey || e.ctrlKey || (e.target as Element).closest?.("[role=button]")) return;
     const p=position(e);if(p.x<options.left || p.x>options.right || p.y<options.top || p.y>options.bottom)return;
     e.preventDefault();
     const preventSelection=(event:Event)=>event.preventDefault();

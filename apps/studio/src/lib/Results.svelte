@@ -35,6 +35,8 @@
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
+  import { runNotes } from "./run-notes.svelte";
+  import type { DashboardShown } from "./chat-view";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
   import StreamMessages from "./StreamMessages.svelte";
   import { trailKey, type Trail } from "./stream-trail";
@@ -42,7 +44,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
+    onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -72,7 +74,9 @@
     trails = {},
     paused = false,
     held = "",
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; /** The raw scatter's samples for its period are still being read. */ scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
+    /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
+    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -211,6 +215,11 @@
   // The live clock starts at the first metric. DB windows use bundle origin.
   const resultOffset=$derived(!history && savedRun ? (runStartMs-savedRun.startMs)/1000 : 0);
   const storedRange=(range:TimeRange):TimeRange=>[range[0]+resultOffset,range[1]+resultOffset];
+  // Notes pinned to graphs, kept with the run in the project. A live run takes them from the
+  // moment the engine has created its stored run.
+  const notesRunId=$derived(resultId ?? liveRunId ?? undefined);
+  let noteError = $state("");
+  const notes=runNotes(()=>api && plan && notesRunId ? {api,plan,id:notesRunId} : null, error=>noteError=error);
   let windowRows = $state.raw<MetricRow[]|null>(null);
   let windowError = $state("");
   $effect(()=>{
@@ -289,6 +298,7 @@
   let sharedZoom=$state<TimeRange|null>(null);
   const anyZoom=$derived(sharedZoom!==null || Object.keys(zooms).length>0);
   function zoomAll(range:TimeRange|null){zooms={};sharedZoom=range;}
+  $effect(()=>{const range=sharedZoom && storedRange(sharedZoom);untrack(()=>onZoom?.(range));});
   const errorRange = $derived<[number,number]|null>(sharedZoom && [
     Math.ceil(runStartMs + sharedZoom[0]*1000), Math.ceil(runStartMs + sharedZoom[1]*1000)
   ]);
@@ -380,6 +390,16 @@
   const liveSeconds = $derived(clockStart === undefined ? undefined : elapsed);
   const displayedSeconds = $derived(liveSeconds !== undefined ? Math.floor(liveSeconds) :
     (liveClockStart !== undefined ? last?.seconds : summary?.seconds) ?? last?.seconds ?? history?.seconds ?? 0);
+  /** What the dashboard of a load run shows now, for the chat (chat-view.ts): the tiles, the
+   * table and the errors as listed, of the zoomed range when there is one. */
+  export function shown(): DashboardShown {
+    return {
+      range: sharedZoom, offset: resultOffset, seconds: displayedSeconds,
+      users: history ? null : last?.users ?? 0, peakUsers: history?.peakVus ?? null,
+      requests: summary?.requests ?? last?.requests ?? 0, errors: summary?.errors ?? last?.errors ?? 0,
+      rows: table, ticks, errorList: visibleErrors, errorTypes, summary,
+    };
+  }
   let workloadElapsed = $state(0);
   const liveWorkload = $derived(running && !summary && !last?.finished ? workload : undefined);
   $effect(() => {
@@ -635,13 +655,14 @@
       </div>
 
       <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
+        {#if noteError}<p class="bad">{noteError}</p>{/if}
         {#if chartError}<p class="bad">{chartError}</p>{/if}
         {#each graphs.charts as chart (chart.title)}
           {@const localZoom = zooms[chart.title]}
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} pending={windowLoading(localZoom ?? sharedZoom ?? overviewRange)} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
+          <LiveChart annotations={notes.for(chart.key)} onAnnotate={notes.enabled ? n=>notes.add(chart.key,runStartMs,n) : undefined} onEditAnnotation={notes.enabled ? (id,text)=>notes.update(chart.key,id,text) : undefined} onDeleteAnnotation={notes.enabled ? id=>notes.remove(chart.key,id) : undefined} cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} pending={windowLoading(localZoom ?? sharedZoom ?? overviewRange)} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
             picked={chart.key==="error-types" ? errorTypes : undefined} onPick={chart.key==="error-types" ? names=>errorTypes=names : undefined} />
         {/each}
       </div>

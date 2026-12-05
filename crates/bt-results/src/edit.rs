@@ -25,6 +25,187 @@ pub enum Edit {
     Clear { id: String, raw: bool, errors: bool },
     /// Deletes runs.
     Delete { ids: Vec<String> },
+    /// Pins a note to a point of a graph. Works while the run is still live.
+    #[serde(rename_all = "camelCase")]
+    AddAnnotation {
+        id: String,
+        graph: String,
+        annotation: NewAnnotation,
+    },
+    /// Changes the text of a note.
+    #[serde(rename_all = "camelCase")]
+    UpdateAnnotation {
+        id: String,
+        graph: String,
+        annotation_id: String,
+        text: String,
+    },
+    /// Removes a note.
+    #[serde(rename_all = "camelCase")]
+    DeleteAnnotation {
+        id: String,
+        graph: String,
+        annotation_id: String,
+    },
+}
+
+/// A note as Studio sends it: the frontend's ID and the point it is pinned to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewAnnotation {
+    pub id: String,
+    pub text: String,
+    pub timestamp: String,
+    pub value: f64,
+    pub y_axis_index: u8,
+    /// Seconds on a graph whose time axis is elapsed time (a comparison), as enterprise stores
+    /// a note on a value x-axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_value: Option<f64>,
+}
+
+/// UTC ISO 8601 with milliseconds, like `2026-12-04T10:11:12.345Z`.
+fn iso_utc(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let rest = ms % 86_400_000;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3_600_000,
+        rest / 60_000 % 60,
+        rest / 1000 % 60,
+        rest % 1000
+    )
+}
+
+fn user() -> String {
+    ["USER", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_default()
+}
+
+fn note_text(text: &str) -> Result<&str> {
+    let text = text.trim();
+    match text.chars().count() {
+        0 => Err("Enter a note".into()),
+        1..=5000 => Ok(text),
+        _ => Err("A note can have at most 5000 characters".into()),
+    }
+}
+
+/// Changes `graphAnnotations` in the run's run.json. Unlike `record`, this accepts a live run:
+/// the engine's writer lock is not needed, only the catalog lock that `Run::finish` also takes.
+fn annotate(
+    root: &Path,
+    id: &str,
+    graph: &str,
+    create: bool,
+    change: impl FnOnce(&mut Vec<Value>) -> Result<()>,
+) -> Result<()> {
+    if graph.is_empty() || graph.chars().count() > 128 {
+        return Err("Invalid graph".into());
+    }
+    let _catalog = lock_catalog(root)?;
+    let mut row = stored_record(root, id)?;
+    if !row["graphAnnotations"].is_object() {
+        row["graphAnnotations"] = json!({});
+    }
+    let entry = &mut row["graphAnnotations"][graph];
+    if !entry.is_object() {
+        if !create {
+            return Err("Annotation not found".into());
+        }
+        *entry = json!({"comment":"","authors":[],"annotations":[]});
+    }
+    if !entry["annotations"].is_array() {
+        entry["annotations"] = json!([]);
+    }
+    let Some(list) = entry["annotations"].as_array_mut() else {
+        return Err("Invalid annotations".into());
+    };
+    change(list)?;
+    atomic_json(&root.join(id).join("run.json"), &row)
+}
+
+fn find<'a>(list: &'a mut [Value], id: &str) -> Result<&'a mut Value> {
+    list.iter_mut()
+        .find(|note| note["id"] == id)
+        .ok_or_else(|| "Annotation not found".into())
+}
+
+fn annotation_edit(root: &Path, edit: Edit) -> Result<()> {
+    match edit {
+        Edit::AddAnnotation {
+            id,
+            graph,
+            annotation: note,
+        } => {
+            let text = note_text(&note.text)?.to_owned();
+            if note.id.is_empty() || note.id.chars().count() > 64 {
+                return Err("Invalid annotation ID".into());
+            }
+            if !note.value.is_finite() {
+                return Err("Invalid annotation value".into());
+            }
+            if note.y_axis_index > 1 {
+                return Err("Invalid annotation axis".into());
+            }
+            if note.timestamp.is_empty() || note.x_value.is_some_and(|x| !x.is_finite()) {
+                return Err("Invalid annotation time".into());
+            }
+            annotate(root, &id, &graph, true, |list| {
+                if list.iter().any(|existing| existing["id"] == note.id) {
+                    return Err("Annotation already exists".into());
+                }
+                let (by, at) = (user(), iso_utc(millis()));
+                let mut stored = json!({
+                    "id":note.id,"text":text,"timestamp":note.timestamp,"value":note.value,
+                    "yAxisIndex":note.y_axis_index,
+                    "createdBy":by,"createdAt":at
+                });
+                if let Some(x) = note.x_value {
+                    stored["xValue"] = json!(x);
+                }
+                list.push(stored);
+                Ok(())
+            })
+        }
+        Edit::UpdateAnnotation {
+            id,
+            graph,
+            annotation_id,
+            text,
+        } => {
+            let text = note_text(&text)?.to_owned();
+            annotate(root, &id, &graph, false, |list| {
+                let note = find(list, &annotation_id)?;
+                note["text"] = json!(text);
+                note["updatedBy"] = json!(user());
+                note["updatedAt"] = json!(iso_utc(millis()));
+                Ok(())
+            })
+        }
+        Edit::DeleteAnnotation {
+            id,
+            graph,
+            annotation_id,
+        } => annotate(root, &id, &graph, false, |list| {
+            find(list, &annotation_id)?;
+            list.retain(|note| note["id"] != annotation_id);
+            Ok(())
+        }),
+        _ => unreachable!(),
+    }
 }
 
 // Caller owns .edit.lock, including while importing, so all marked older
@@ -152,6 +333,12 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
     if root.join(REPLACING).exists() {
         drop(lock_catalog(root)?);
     }
+    if let Edit::AddAnnotation { .. }
+    | Edit::UpdateAnnotation { .. }
+    | Edit::DeleteAnnotation { .. } = edit
+    {
+        return annotation_edit(root, edit);
+    }
     match edit {
         Edit::Rename {
             id,
@@ -214,6 +401,9 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             }
             rewrite(root, &id, None, &streams)?;
         }
+        Edit::AddAnnotation { .. }
+        | Edit::UpdateAnnotation { .. }
+        | Edit::DeleteAnnotation { .. } => unreachable!(),
         Edit::Trim {
             id,
             start,
@@ -475,5 +665,329 @@ mod tests {
         assert_eq!(fs::read(dest.join("version")).unwrap(), b"new");
         assert!(portable_replace(root, id, &staged).is_err());
         assert_eq!(fs::read(dest.join("version")).unwrap(), b"new");
+    }
+
+    fn plain_run(root: &Path, id: &str) {
+        fs::create_dir(root.join(id)).unwrap();
+        atomic_json(
+            &root.join(id).join("run.json"),
+            &json!({"id":id,"status":"finished"}),
+        )
+        .unwrap();
+    }
+
+    fn act(root: &Path, edit: Value) -> Result<()> {
+        edit_history(
+            root,
+            serde_json::from_value(edit).map_err(|e| e.to_string())?,
+        )
+    }
+
+    fn add(id: &str, note: &str, text: &str) -> Value {
+        json!({"action":"addAnnotation","id":id,"graph":"virtualUsers","annotation":
+            {"id":note,"text":text,"timestamp":"2026-12-04T10:11:12.345Z","value":412.5,"yAxisIndex":0}})
+    }
+
+    fn notes(root: &Path, id: &str) -> Value {
+        super::super::annotations(root, id).unwrap()["virtualUsers"]["annotations"].clone()
+    }
+
+    #[test]
+    fn iso_time_has_milliseconds_and_utc() {
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc(1_780_568_472_345), "2026-06-04T10:21:12.345Z");
+        assert_eq!(iso_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn annotations_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        plain_run(root, "r1");
+        assert_eq!(super::super::annotations(root, "r1").unwrap(), json!({}));
+        act(root, add("r1", "n1", "  first  ")).unwrap();
+        let list = notes(root, "r1");
+        assert_eq!(list[0]["text"], "first");
+        assert_eq!(list[0]["yAxisIndex"], 0);
+        assert!(list[0]["createdAt"].as_str().unwrap().ends_with('Z'));
+        assert!(list[0]["updatedAt"].is_null());
+        let graph = &super::super::annotations(root, "r1").unwrap()["virtualUsers"];
+        assert_eq!(graph["comment"], "");
+        assert_eq!(graph["authors"], json!([]));
+        act(root, add("r1", "n2", "second")).unwrap();
+        act(root, json!({"action":"updateAnnotation","id":"r1","graph":"virtualUsers","annotationId":"n1","text":"changed"})).unwrap();
+        let list = notes(root, "r1");
+        assert_eq!(list[0]["text"], "changed");
+        assert!(list[0]["updatedAt"].is_string());
+        assert!(list[1]["updatedAt"].is_null());
+        for note in ["n1", "n2"] {
+            act(root, json!({"action":"deleteAnnotation","id":"r1","graph":"virtualUsers","annotationId":note})).unwrap();
+        }
+        assert_eq!(notes(root, "r1"), json!([]));
+        assert!(!root.join("index.json").exists());
+        // A comparison's note: kept on test A under enterprise's "comparison:<B>:<graph>",
+        // with the elapsed second it was made at.
+        let mut compared = add("r1", "n3", "compared");
+        compared["graph"] = json!("comparison:r2:virtualUsers");
+        compared["annotation"]["xValue"] = json!(12.5);
+        act(root, compared).unwrap();
+        let stored = &super::super::annotations(root, "r1").unwrap()["comparison:r2:virtualUsers"];
+        assert_eq!(stored["annotations"][0]["xValue"], 12.5);
+        assert_eq!(notes(root, "r1"), json!([]));
+    }
+
+    #[test]
+    fn annotation_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        plain_run(root, "r1");
+        act(root, add("r1", "n1", "ok")).unwrap();
+        let error = |edit: Value| act(root, edit).unwrap_err();
+        assert_eq!(error(add("r1", "n2", "   ")), "Enter a note");
+        assert!(error(add("r1", "n2", &"x".repeat(5001))).contains("5000"));
+        assert_eq!(error(add("r1", "n1", "dup")), "Annotation already exists");
+        assert!(error(add("r1", "", "x")).contains("ID"));
+        assert!(error(add("r1", &"i".repeat(65), "x")).contains("ID"));
+        let mut bad = add("r1", "n2", "x");
+        bad["annotation"]["yAxisIndex"] = json!(2);
+        assert!(error(bad).contains("axis"));
+        let mut bad = add("r1", "n2", "x");
+        bad["annotation"]["timestamp"] = json!("");
+        assert!(error(bad).contains("time"));
+        let mut bad = add("r1", "n2", "x");
+        bad["graph"] = json!("");
+        assert!(error(bad).contains("graph"));
+        let mut bad = add("r1", "n2", "x");
+        bad["annotation"]["value"] = json!(f64::NAN);
+        assert!(act(root, bad).is_err());
+        for edit in [
+            json!({"action":"updateAnnotation","id":"r1","graph":"virtualUsers","annotationId":"nope","text":"x"}),
+            json!({"action":"updateAnnotation","id":"r1","graph":"other","annotationId":"n1","text":"x"}),
+            json!({"action":"deleteAnnotation","id":"r1","graph":"virtualUsers","annotationId":"nope"}),
+            json!({"action":"deleteAnnotation","id":"r1","graph":"other","annotationId":"n1"}),
+        ] {
+            assert_eq!(error(edit), "Annotation not found");
+        }
+        assert!(super::super::annotations(root, "r1").unwrap()["other"].is_null());
+        assert!(
+            serde_json::from_value::<Edit>(json!({"action":"deleteAnnotation","id":"r1","graph":"g","annotationId":"a","extra":1}))
+                .is_err()
+        );
+        assert_eq!(notes(root, "r1").as_array().unwrap().len(), 1);
+    }
+
+    /// A live run whose writer has sent nothing yet; `finish` hands over one sample.
+    fn start(root: &Path) -> (Run, bt_writer_db::Writer, bt_writer_db::Config) {
+        let mut config = bt_writer_db::Config {
+            url: String::new(),
+            local: None,
+            run_id: String::new(),
+            token: String::new(),
+            location: "test".into(),
+            node_name: "test".into(),
+            error_details: false,
+            response_bodies: false,
+            queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+        };
+        let run = Run::start(root.to_owned(), "load", "Run", "", &mut config).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = bt_writer_db::Writer::start(config.clone(), 1, stop).unwrap();
+        (run, writer, config)
+    }
+
+    fn finish((run, writer, config): (Run, bt_writer_db::Writer, bt_writer_db::Config)) {
+        let mut rows = bt_writer_db::Rows::new(&config);
+        rows.request(
+            &bt_writer_db::RequestRow {
+                end: SystemTime::now(),
+                transaction: None,
+                name: "Sample",
+                ok: true,
+                sent: 1,
+                received: 2,
+                code: "200",
+                connect: None,
+                latency: std::time::Duration::from_millis(1),
+                elapsed: std::time::Duration::from_millis(2),
+            },
+            None,
+        );
+        let chunk = rows.take();
+        let message = bt_writer_db::Message::Rows {
+            worker: 0,
+            chunk,
+            last: true,
+        };
+        writer.sender().send(message).unwrap();
+        writer.finish().unwrap();
+        let outcome = Outcome {
+            fields: vec![("seconds", json!(1.0))],
+            delivered: Ok(()),
+            failed: false,
+            thresholds_failed: false,
+        };
+        run.finish(&Ok(outcome), false).unwrap();
+    }
+
+    #[test]
+    fn annotations_survive_the_live_run_and_its_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = start(root);
+        let id = live.0.id().to_owned();
+        act(root, add(&id, "n1", "during the run")).unwrap();
+        assert_eq!(notes(root, &id)[0]["text"], "during the run");
+        finish(live);
+        assert_eq!(notes(root, &id)[0]["text"], "during the run");
+        let index = fs::read_to_string(root.join("index.json")).unwrap();
+        assert!(index.contains(&id) && !index.contains("graphAnnotations"));
+        assert!(super::super::list(root).unwrap().len() == 1);
+        act(
+            root,
+            json!({"action":"rename","id":id,"name":"Named","description":""}),
+        )
+        .unwrap();
+        assert_eq!(notes(root, &id)[0]["text"], "during the run");
+        let index = fs::read_to_string(root.join("index.json")).unwrap();
+        assert!(!index.contains("graphAnnotations"));
+        // Trimmed copy and in-place trim keep them.
+        for copy in [true, false] {
+            act(
+                root,
+                json!({"action":"trim","id":id,"start":0,"end":0.5,"copy":copy}),
+            )
+            .unwrap();
+        }
+        assert_eq!(notes(root, &id)[0]["text"], "during the run");
+        let copy = super::super::list(root)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id().to_owned())
+            .find(|other| *other != id)
+            .unwrap();
+        assert_eq!(notes(root, &copy)[0]["text"], "during the run");
+        // Export and import.
+        let file = root.join("run.btresult");
+        super::super::export(root, &id, &file).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        super::super::import(fresh.path(), &file).unwrap();
+        assert_eq!(notes(fresh.path(), &id)[0]["text"], "during the run");
+        let index = fs::read_to_string(fresh.path().join("index.json")).unwrap();
+        assert!(!index.contains("graphAnnotations"));
+    }
+
+    fn two_runs(root: &Path) -> Vec<String> {
+        let ids: Vec<String> = (0..2)
+            .map(|n| {
+                let live = start(root);
+                let id = live.0.id().to_owned();
+                act(root, add(&id, "n1", &format!("note {n}"))).unwrap();
+                finish(live);
+                id
+            })
+            .collect();
+        assert_ne!(ids[0], ids[1]);
+        ids
+    }
+
+    fn zip_of(file: &Path, entries: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
+        for (name, body) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn several_runs_round_trip_through_one_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("both.btresult");
+        super::super::export_many(root, &ids, &file).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap();
+        assert_eq!(zip.len(), 3);
+        assert_eq!(zip.by_index(0).unwrap().name(), "results.json");
+        drop(zip);
+        let fresh = tempfile::tempdir().unwrap();
+        let records = super::super::import_all(fresh.path(), &file).unwrap();
+        let got: Vec<&str> = records.iter().map(|r| r.id()).collect();
+        assert_eq!(got, ids);
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(notes(fresh.path(), id)[0]["text"], format!("note {n}"));
+        }
+        let again = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(super::super::list(fresh.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn import_all_reads_a_single_run_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("one.btresult");
+        super::super::export(root, &ids[0], &file).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        let records = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id(), ids[0]);
+    }
+
+    #[test]
+    fn export_many_rejects_bad_requests_and_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ids = two_runs(root);
+        let file = root.join("bad.btresult");
+        let twice = vec![ids[0].clone(), ids[0].clone()];
+        assert!(super::super::export_many(root, &twice, &file).is_err());
+        assert!(super::super::export_many(root, &[], &file).is_err());
+        let wrong = root.join("bad.zip");
+        assert!(super::super::export_many(root, &ids, &wrong).is_err());
+        let missing = vec![ids[0].clone(), "nope".to_owned()];
+        let error = super::super::export_many(root, &missing, &file).unwrap_err();
+        assert!(error.message().starts_with("nope: "));
+        assert!(!file.exists() && !wrong.exists());
+    }
+
+    #[test]
+    fn import_all_rejects_malformed_multi_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("results");
+        let file = tmp.path().join("bad.btresult");
+        let list = |ids: &[&str]| {
+            let runs: Vec<Value> = ids.iter().map(|id| json!({"id":id,"name":"x"})).collect();
+            json!({"format":"breaktest-results-v1","runs":runs}).to_string()
+        };
+        let cases: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (list(&["a"]), vec![("a.btresult", "x"), ("extra.txt", "x")]),
+            (list(&["a"]), vec![("b.btresult", "x")]),
+            (
+                list(&["a", "A"]),
+                vec![("a.btresult", "x"), ("A.btresult", "x")],
+            ),
+            (list(&["../a"]), vec![("../a.btresult", "x")]),
+            (list(&[]), vec![]),
+            (
+                json!({"format":"other","runs":[{"id":"a"}]}).to_string(),
+                vec![("a.btresult", "x")],
+            ),
+        ];
+        for (index, entries) in cases {
+            let mut all = vec![("results.json", index.as_str())];
+            all.extend(entries);
+            zip_of(&file, &all);
+            assert!(super::super::import_all(&root, &file).is_err(), "{all:?}");
+        }
+        // A listed run that is not a run archive names itself in the error.
+        zip_of(
+            &file,
+            &[("results.json", &list(&["a"])), ("a.btresult", "x")],
+        );
+        let error = super::super::import_all(&root, &file).unwrap_err();
+        assert!(error.message().starts_with("a: "), "{error}");
     }
 }

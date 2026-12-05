@@ -367,8 +367,11 @@ dependencies = [
  "bt-check",
  "bt-import",
  "bt-plan",
+ "bt-results",
  "bt-test-support",
+ "bt-writer-db",
  "serde_json",
+ "zstd",
 ]
 
 [[package]]

@@ -27,7 +27,7 @@ const INTERPRETERS: [&str; 3] = ["node", "python3", "python"];
 /// The tools Studio gives a Claude Code chat, which a rule may name.
 const TOOLS: [&str; 6] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep"];
 const MAX_RULES: usize = 200;
-const LOAD_TESTS: &str = "load tests start from Studio, never from the chat";
+const LOAD_TESTS: &str = "load tests are started with the studio_run tool and run in Studio, never with `bt run` in a shell";
 const SETTINGS: &str =
     "Claude Code settings in the project would change what the agent may do on the next turn";
 
@@ -406,7 +406,7 @@ impl Guard {
             }
         };
         format!(
-            "Permissions in this chat: you may read and search any file, edit and create files inside the project, and run file commands (mkdir, rm, cp, mv, touch) on paths inside it. For mechanical changes to many lines or files, use a helper script: create it with your Write tool in {SCRATCH}/ (the folder exists; never write a script with a shell heredoc, echo or cat), then run it as its own plain command from the project folder, `node {SCRATCH}/<name>.js [args]` or `python3 {SCRATCH}/<name>.py [args]` (no `cd`, `&&`, `;`, pipes, redirects or `$`): that runs without asking, as does any script in the project run that way. Delete your scripts with `rm` when you are done; Studio also empties {SCRATCH}/ when your reply ends, so keep nothing there you need later. `sed -i '' -e 's/…/…/g' <project files>` with only s substitutions also runs without asking. The user's rules for this project (they can change them under Permissions in the chat header): allowed without asking: {allow}; refused: {deny}. Studio always refuses, whatever the user's rules: {fixed}, any change outside the project folder, and background commands (run_in_background). Any other command makes Studio ask the user in the chat, so run it once as a single plain command. If a command is refused, the result says which rule refused it: do not retry it or work around it (no other tool, script or path for the same effect); tell the user what you need, and for a project rule, that they can change it under Permissions.",
+            "Permissions in this chat: you may read and search any file, edit and create files inside the project, and run file commands (mkdir, rm, cp, mv, touch) on paths inside it. For mechanical changes to many lines or files, use a helper script: create it with your Write tool in {SCRATCH}/ (the folder exists; never write a script with a shell heredoc, echo or cat), then run it as its own plain command from the project folder, `node {SCRATCH}/<name>.js [args]` or `python3 {SCRATCH}/<name>.py [args]` (no `cd`, `&&`, `;`, pipes, redirects or `$`): that runs without asking, as does any script in the project run that way. Delete your scripts with `rm` when you are done; Studio also empties {SCRATCH}/ when your reply ends, so keep nothing there you need later. `sed -i '' -e 's/…/…/g' <project files>` with only s substitutions also runs without asking. The user's rules for this project (they can change them under Permissions in the chat header): allowed without asking: {allow}; refused: {deny}. Studio always refuses, whatever the user's rules: {fixed}, any change outside the project folder, and background commands (run_in_background). A load test is not a shell command: start it with the studio_run tool (it runs in Studio), never `bt run`. Any other command makes Studio ask the user in the chat, so run it once as a single plain command. If a command is refused, the result says which rule refused it: do not retry it or work around it (no other tool, script or path for the same effect); tell the user what you need, and for a project rule, that they can change it under Permissions.",
             allow = list(&self.rules.allow),
             deny = list(&self.rules.deny),
             fixed = self
@@ -426,7 +426,7 @@ pub(crate) fn built_in(engine: &Path) -> Value {
         {"rule": "Read, Glob, Grep", "effect": "allow", "note": "Read and search files"},
         {"rule": "Edit(./**), Write(./**)", "effect": "allow", "note": "Edit and create files inside the project"},
         {"rule": "mkdir, rm, cp, mv, touch inside the project", "effect": "allow", "note": "Claude Code's accept-edits mode; paths outside the project are refused"},
-        {"rule": "mcp__breaktest__*", "effect": "allow", "note": "BreakTest tools: guide, check, validate, results, Studio actions (load runs are disabled)"},
+        {"rule": "mcp__breaktest__*", "effect": "allow", "note": "BreakTest tools: guide, check, validate, results, Studio actions (studio_run starts a load test in Studio, studio_stop stops it; the server's own run_start is disabled)"},
         {"rule": format!("Bash({bt} check|validate|import-k6|import-playwright *)"), "effect": "allow", "note": "The engine's checks, validations and importers"},
         {"rule": "node / python3 <script in the project> [args]", "effect": "allow", "note": format!("One simple command run from the project folder; helper scripts go in {SCRATCH}/, which Studio empties after each reply")},
         {"rule": "sed -i 's/…/…/g' <project files>", "effect": "allow", "note": "Only s substitutions, only on files inside the project"},
@@ -643,8 +643,11 @@ mod tests {
     fn refusals_name_the_rule() {
         let (_dir, guard) = project();
         let refusal = |command: &str| guard.refusal("Bash", &json!({"command": command}));
+        let run = refusal("/opt/bt run breaktest.config.ts");
+        assert!(run.contains("fixed rule Bash(/opt/bt run *)"), "{run}");
         assert!(
-            refusal("/opt/bt run breaktest.config.ts").contains("fixed rule Bash(/opt/bt run *)")
+            run.contains("started with the studio_run tool and run in Studio"),
+            "{run}"
         );
         assert!(
             refusal("echo hi && curl -s https://example.com")
@@ -707,6 +710,9 @@ mod tests {
             text.contains(".bt/scratch/")
                 && text.contains("Bash(curl *)")
                 && text.contains("Bash(/opt/bt run *)")
+                && text.contains(
+                    "start it with the studio_run tool (it runs in Studio), never `bt run`"
+                )
         );
     }
 }

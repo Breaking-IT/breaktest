@@ -34,9 +34,10 @@
   import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
+  import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
-  let assistantOpen = $state(true);
   let assistant = $state<Assistant>();
+  let chatDock = $state<ReturnType<typeof ChatDock>>();
   let revision = $state(0);
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
@@ -61,7 +62,8 @@
   import ValidationView from "./lib/ValidationView.svelte";
   import { eventLogLines, logLevel, timestampLog } from "./lib/run-log";
   import { exportBlocked, exportEvents } from "./lib/validation-export";
-  import { browserMissing, chatRun, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
+  import { browserMissing, chatLoadRun, chatRun, chatStop, opensRuns, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
+  import { dashboardDigest, liveRows, until, viewHint, type ChatView, type DashboardShown, type ResultsBrief, type TimeRange } from "./lib/chat-view";
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
@@ -189,6 +191,8 @@
   let historyScatter: RawPoint[] = [], liveScatter: RawPoint[] = [];
   let scatterCommands = Promise.resolve();
   let savedRun=$state<{id:string;startMs:number}|null>(null);
+  // The stored run the engine is writing, from the moment it is created: notes can be pinned during the run.
+  let liveRunId=$state<string|null>(null);
   // A saved run's samples, read for the period the scatter shows.
   let savedScatterState=$state.raw<ScatterState>({points:new Map(),loading:false,message:""});
   const savedScatter=new ScatterLoader(state=>{savedScatterState=state; rawPoints=state.points;});
@@ -643,9 +647,20 @@
   /** This page load, for the bridge: a reload counts `revision` from 0 again. */
   const bridgeSession = crypto.randomUUID();
   /** The log for the bridge: its last 100 lines, and the error lines before them (up to 100). */
-  function recentLogs(lines: string[]) {
-    const from = Math.max(0, lines.length - 100);
-    return [...lines.slice(0, from).filter(line => logLevel(line) === "Error").slice(-100), ...lines.slice(from)];
+  function recentLogs(lines: string[], tail = 100) {
+    const from = Math.max(0, lines.length - tail);
+    return [...lines.slice(0, from).filter(line => logLevel(line) === "Error").slice(-tail), ...lines.slice(from)];
+  }
+  /** What Studio shows, in short, for the bridge (chat-view.ts): the tab, and on Run and
+   * Results what is on it. A load run under way, or the last one once it has ended, is named
+   * under every tab. */
+  function chatViewNow(): ChatView {
+    const dashboard = activeRun || reviewLast;
+    const id = savedRun?.id ?? liveRunId ?? undefined;
+    const run: ChatView["run"] = dashboard
+      ? { state: activeRun ? (stopping ? "stopping" : "running") : "finished", name: lastRun || undefined, test: selectedRunTest || undefined, ...(id ? { id } : {}), ...(section === "run" && runRange ? { range: runRange } : {}) }
+      : { state: "setup", test: selectedRunTest || undefined };
+    return { section, ...(section === "run" || dashboard ? { run } : {}), ...(section === "results" ? { results: resultsBrief } : {}) };
   }
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
@@ -654,7 +669,7 @@
     // The inputs a validation kept (with real secrets) are not part of what the bridge gets.
     const samples = bridgeSamples(validation.samples);
     const pageStats = runMode === "validate" ? bridgePageStats(validation.stats, validation.longFrames) : { stats: [], longFrames: [] };
-    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
+    return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, view: chatViewNow(), validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -888,6 +903,11 @@
     theme = appearance; settingsOpen = false;
   }
   let runHistory = $state<ReturnType<typeof RunHistory>>();
+  // For the chat: what the Results tab shows, the dashboard of the Run tab and the range its
+  // charts are zoomed to.
+  let resultsBrief = $state.raw<ResultsBrief>({shown:"list"});
+  let runDashboard = $state<ReturnType<typeof Results>>();
+  let runRange = $state.raw<TimeRange|null>(null);
   function openResultsList() {
     if (section === "results" && runHistory) {
       runHistory.showAllRuns();
@@ -897,6 +917,12 @@
     section = "results";
   }
   let section = $state<"design"|"run"|"results">("design");
+  // The chat panel is the same under every tab; whether it shows is kept per tab: beside the
+  // editor from the start, beside a run or the results once it is opened there.
+  let chatOpen = $state({design:true, run:false, results:false});
+  const assistantOpen = $derived(chatOpen[section]);
+  // The explorer on the right puts the chat on the left, under every tab.
+  let outlineRight = $state(false);
   let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
@@ -1017,6 +1043,9 @@
   function doAgentAction({ kind, params }: AgentAction): Promise<unknown> {
     switch (kind) {
       case "open": return openForChat(params);
+      case "view": return viewForChat();
+      case "run": return runForChat(params);
+      case "stop": return stopForChat(params);
       case "validate": return validateForChat(params);
       case "save_http": return saveHttpForChat(params);
       default: return Promise.reject(new Error(unknownKind(kind)));
@@ -1028,7 +1057,25 @@
     if (!plan) throw new Error("No project is open in Studio");
     await refreshFiles();
     const listedFiles = (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files);
-    const target = openTarget(params, { outline: checked.outline, files: listedFiles, samples: validation.samples });
+    const runs = opensRuns(params) && api ? await api.history(plan) : [];
+    const target = openTarget(params, { outline: checked.outline, files: listedFiles, samples: validation.samples, runs });
+    if (target.kind === "run" || target.kind === "compare" || target.kind === "section") {
+      if (validationOpen && !validationDetached) closeValidation();
+      if (target.kind !== "section") {
+        // The Results tab shows what the history entry names, as a click in its list leaves it.
+        window.history.pushState({ ...window.history.state, studioResult: target.kind === "run" ? { plan, id: target.id } : { plan, compare: target.ids } }, "");
+        if (section === "results") runHistory?.restore();
+        section = "results";
+        // Answered once the tab shows it, so what the chat reads next (view) is that.
+        const ids = target.kind === "run" ? [target.id] : target.ids;
+        const shown = await until(() => {
+          const brief = resultsBrief;
+          return section === "results" && (brief.run ? [brief.run.id] : brief.compare?.map((run) => run.id) ?? []).join("\n") === ids.join("\n");
+        });
+        if (!shown) throw new Error("Studio did not show it on the Results tab; look with studio_view");
+      } else section = target.section;
+      return { opened: target.opened };
+    }
     if (target.kind === "result") {
       validationPick = { run: validation.run, index: target.index };
       if (!validationDetached) { validationOpen = true; await tick(); validationView?.pick(target.index); }
@@ -1044,6 +1091,48 @@
       if (target.line !== null) { await tick(); codeEditor?.goToLine(target.line, false); }
     }
     return { opened: target.opened };
+  }
+  /** What Studio shows, for the chat (chat-view.ts): the tab, and on Run and Results the
+   * numbers on it as the user sees them. */
+  async function viewForChat() {
+    const view = chatViewNow();
+    const hint = viewHint(view);
+    // A load run under way is told with its numbers under every tab; one that ended, on Run.
+    const log = () => recentLogs(logs, 30).map((line) => (line.length > 400 ? `${line.slice(0, 400)}…` : line));
+    if (activeRun && section !== "run") {
+      const last = ticks.at(-1);
+      const going: DashboardShown = { range: null, offset: 0, seconds: last?.seconds ?? 0, users: last?.users ?? 0, peakUsers: null, requests: last?.requests ?? 0, errors: last?.errors ?? 0, rows: liveRows(ticks), ticks, errorList: runErrors, errorTypes: null, summary };
+      view.run = { ...view.run!, ...dashboardDigest(going), log: log() } as ChatView["run"];
+    }
+    if (section === "design") return { ...view, design: { file: activeFile || (plan ? nameOf(plan) : null), selected: selected ? { kind: selected.kind, name: selected.label } : null, validation: validation.samples.length ? (running && runMode === "validate" ? "running" : "shown") : "none" }, hint };
+    if (section === "results") return { ...view, results: { ...view.results, ...(await runHistory?.shown()) }, hint };
+    if (runDashboard && (activeRun || reviewLast)) return { ...view, run: { ...view.run, ...dashboardDigest(runDashboard.shown()), log: log() }, hint };
+    return { ...view, run: { ...view.run, tests: checked.tests.map(([id]) => id).slice(0, 50), ...(plannedLoad ? { plannedLoad } : {}), ...(lastRun ? { lastRun } : {}) }, hint };
+  }
+  /** Starts a load test as Start test does, on the Run tab, with the name and description the
+   * chat gives its saved run; answers once the engine has started. */
+  async function runForChat(params: Record<string, unknown>) {
+    const run = chatLoadRun(params, checked.tests.map(([id]) => id));
+    if (running || starting) throw new Error(running && runMode === "run" ? "A load test is already running in Studio: studio_view shows it, studio_stop stops it" : "A validation is running in Studio: wait for it, or stop it with studio_stop");
+    // The Run tab's form shows what runs, and keeps it for the next run of this test.
+    changeTest(run.test);
+    if (run.name !== undefined) runTitle = run.name;
+    if (run.description !== undefined) description = run.description;
+    const why = await start(false, run.test, false, { target: validationTarget, options: { ...validation.options, headed: false } });
+    if (why) throw new Error(why);
+    // The chat follows the run in the snapshot (studio_view's wait): it says so at once.
+    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    return { started: true, test: run.test, name: lastRun, state: "running", note: "The load test runs on Studio's Run tab. studio_view {wait} follows it (its numbers now, or once it has ended); studio_stop stops it." };
+  }
+  /** Stops what runs in Studio as the Stop button does: a load test (the second press forces
+   * it) or Studio's own validation. */
+  async function stopForChat(params: Record<string, unknown>) {
+    const { presses, reply } = chatStop(params, { running, mode: runMode, agent: agentRun, stopping, forceStopping });
+    for (let press = 0; press < presses; press++) await stop();
+    // A stop the engine did not take leaves the run going, with why in its log.
+    if (presses && running && !stopping) throw new Error(`Studio could not stop it: ${logs.at(-1) ?? "the engine did not answer"}`);
+    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    return reply;
   }
   /** Starts a validation as the Validate button does, with the chat's target and options for
    * this run; answers once it has started, with the run's number in the snapshot. */
@@ -1746,7 +1835,7 @@
     const prompt = `Translate all remaining JMeter script TODO(bt import) markers in ${marked.length > 1 ? `these files: ${file}` : JSON.stringify(file)} into working BreakTest TypeScript. Read each original script referenced by a marker and apply its behavior at every marked call site, including repeated uses of the same script. Keep the original script files. Leave any marker you cannot translate accurately and explain what it needs. Check the edited project offline and summarize the changes and remaining markers.`;
     jmxOpen = false;
     section = "design";
-    assistantOpen = true;
+    chatOpen.design = true;
     await tick();
     if (plan === project && assistant) await assistant.translateImport(project, agent, prompt);
   }
@@ -1889,7 +1978,7 @@
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
     "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
-    "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
+    "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (chatOpen[section] = !chatOpen[section]), "next-problem": nextProblem,
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
@@ -1950,7 +2039,7 @@
     }
     starting = true;
     try {
-      if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the validation did not start`; } // the engine reads the file
+      if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the ${validate ? "validation" : "load test"} did not start`; } // the engine reads the file
       if (validate && plan && !chat) {
         validationChoice = target;
         localStorage.setItem("bt-validation-target:" + plan, target);
@@ -1969,7 +2058,7 @@
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
@@ -2776,7 +2865,7 @@
   }
 
   const commands = $derived<Command[]>([
-    { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
+    { id: "ask-ai", title: "Open agent chat", run: () => (chatOpen[section] = true) },
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
     ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
@@ -2867,6 +2956,7 @@
       else if (runMode === "validate") queueValidation(event);
       else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
       else if(event.type==="savedRun") savedRun=event;
+      else if(event.type==="runCreated") liveRunId=event.id;
       else if(event.type==="runClock") { runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
       else if(event.type==="errorHistory") errorHistory=event;
       else if(event.type==="scatterHistory") {
@@ -2948,7 +3038,9 @@
     <div class="bar-actions">
     {#if path && section==="design"}
       <button onclick={() => runMenu("import-har")} title={`Import (${mod}I)`}>Import</button>
-      <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
+    {/if}
+    {#if path}<button class:on={assistantOpen} aria-pressed={assistantOpen} onclick={() => chatOpen[section] = !chatOpen[section]} title={section === "design" ? "Chat with an agent about the project" : section === "run" ? "Chat with an agent about this run" : "Chat with an agent about these results"}>Chat</button>{/if}
+    {#if path && section==="design"}
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "code"} onclick={() => (view = "code")} role="tab" aria-selected={view === "code"}>Code</button>
@@ -2999,7 +3091,8 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
+    <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
         {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
@@ -3010,7 +3103,6 @@
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
     </Workspace></div>
     {#if section==="run"}
       <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
@@ -3018,7 +3110,7 @@
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
-          } : undefined} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
+          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
@@ -3039,8 +3131,10 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision}/>{/key}
+      {#key plan}<RunHistory bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
+    {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} {section} preview={!isDesktop} sync={syncAgent} onClose={()=>chatOpen[section]=false} undoTurn={undoChatTurn} />{/snippet}
+    </ChatDock>
     <footer class="status">
       <button class="ghost" onclick={() => problemsOpen = true} aria-label="Show problems" aria-haspopup="dialog">
         {#if visibleErrors}<span class="bad">✕ {visibleErrors}</span>{/if}
