@@ -617,6 +617,7 @@ fn installing_for_all_users_without_the_rights_says_what_to_do() {
 }
 
 /// Copies the folder `from` to `to`, files and folders, keeping execute bits.
+#[cfg(unix)]
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

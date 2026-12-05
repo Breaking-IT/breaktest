@@ -196,7 +196,7 @@ impl Checker {
 
     /// Every diagnostic of the project at `plan` with the unsaved `buffers`, static and of
     /// its evaluated configuration: the JSON of `bt_check::diagnostics`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn diagnostics(
         &self,
         engine: &Path,
