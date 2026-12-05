@@ -107,10 +107,11 @@ impl Run {
         let origin = (self.started_ms() - PG_EPOCH_MS) * 1000;
         self.history_selection(
             |_| bt_writer_db::pg_micros(SystemTime::now()) + 250_000,
-            move |db, path, series, until| {
+            move |db, id, series, until| {
                 points(
                     series,
-                    scatter_points(db, path, series, origin, until).map_err(Error::from),
+                    scatter_points(db, &format!("/runs/{id}/query"), series, origin, until)
+                        .map_err(Error::from),
                 );
             },
         )
@@ -126,11 +127,11 @@ impl Run {
         let pg_time = |ms: i64| ms.saturating_sub(PG_EPOCH_MS).saturating_mul(1000);
         self.history_selection(
             move |(range, _): &([i64; 2], Vec<String>)| pg_time(range[1]),
-            move |db, path, selection, until| {
+            move |db, id, selection, until| {
                 let (range, types) = selection;
                 publish(
                     selection,
-                    super::dashboard::latest_errors(db, path, pg_time(range[0]), until, types)
+                    super::dashboard::latest_errors(db, id, pg_time(range[0]), until, types)
                         .map_err(Error::from),
                 );
             },
@@ -145,7 +146,7 @@ impl Run {
         use std::sync::mpsc::{RecvTimeoutError, channel};
         let (send, receive) = channel::<Option<T>>();
         let db = self.db.clone();
-        let path = format!("/runs/{}/query", self.id());
+        let id = self.id().to_owned();
         std::thread::spawn(move || {
             let mut next = receive.recv();
             while let Ok(selection) = next {
@@ -154,7 +155,7 @@ impl Run {
                     continue;
                 };
                 let until = through(&series);
-                let read = || query(&db.store, &path, &series, until);
+                let read = || query(&db.store, &id, &series, until);
                 read();
                 let mut provisional = true;
                 next = loop {
@@ -259,7 +260,7 @@ pub(super) fn finalize(db: &bt_local_db::Embedded, id: &str, payload: &Value) ->
 }
 
 const PG_EPOCH_MS: i64 = 946_684_800_000;
-const SCATTER_LIMIT: usize = 100_000;
+pub(super) const SCATTER_LIMIT: usize = 100_000;
 
 pub(super) fn scatter_points(
     db: &bt_local_db::Embedded,
@@ -421,7 +422,7 @@ pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<Value> 
 }
 
 pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
-    let db = bt_local_db::Embedded::open(root, key()?, true)?;
+    let db = super::stores::sealed(root, id)?;
     statistics(&db, id)
 }
 pub(super) fn inspect(root: &Path, id: &str) -> Result<Value> {

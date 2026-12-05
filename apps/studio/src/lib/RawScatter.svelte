@@ -5,9 +5,11 @@
   import {formatChartMetric, niceStep} from "./live-chart";
   import type {RawPoint} from "./backend";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {running,emptyMessage,endSeconds,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset,score=false}:{
+  let {running,emptyMessage,endSeconds,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset,score=false,loading=false}:{
     /** The points hold a score times 1000 (CLS): shown as the score. */
     score?:boolean;
+    /** The samples of the period shown are still being read: those shown are of the one before. */
+    loading?:boolean;
     emptyMessage?:string;endSeconds?:number;running:boolean;name:string;points:RawPoint[];total:number;onClose:()=>void;startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
     zoom:TimeRange|null;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
@@ -76,7 +78,7 @@
 </script>
 <dialog aria-label={"Raw response times for "+name} use:modal oncancel={onClose}>
   <header><h2>{name}</h2><ChartClock {absolute} onChange={onTimeChange}/>{#if zoom || yZoom}<button onclick={reset}>Reset zoom</button>{/if}{#if zoom}<button onclick={()=>onZoomAll(zoom!)}>Zoom All</button>{/if}<button onclick={onClose}>Close</button></header>
-  <p>Raw response times · {points.length.toLocaleString()} of {Math.max(points.length,total).toLocaleString()} samples · <span class="ok">Success</span> / <span class="bad">Error</span></p>
+  <p>Raw response times · {#if loading}<span class="loading" role="status"><i aria-hidden="true"></i>Loading {total ? total.toLocaleString()+" " : ""}samples…</span>{:else}{points.length.toLocaleString()} of {Math.max(points.length,total).toLocaleString()} samples{/if} · <span class="ok">Success</span> / <span class="bad">Error</span></p>
     <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom,vertical:{range:yRange,select:r=>{if(r[1]-r[0]>=1)yZoom=r;}}}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} ondblclick={reset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
       <text x="65" y="19">{score ? "Score" : "Response time (ms)"}</text>
       <defs>
@@ -90,7 +92,7 @@
         <text x="59" y={pos+4} text-anchor="end" {opacity}>{score ? (value/1000).toFixed(3) : yZoom ? Number(value.toFixed(3)) : formatChartMetric(value,"ms",timingDecimals)}</text>
       {/each}
       </g>
-      <g clip-path={"url(#"+clip+")"}>
+      <g clip-path={"url(#"+clip+")"} opacity={loading ? 0.4 : 1}>
         <g transform={`translate(65,252) scale(${dotSpan/(range[1]-range[0])},${-pixelsPerUs})`}>
           <path d={dots.ok} stroke="#41ae86" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
           <path d={dots.error} stroke="#e35f61" vector-effect="non-scaling-stroke" stroke-width="3" stroke-linecap="round" fill="none"/>
@@ -118,6 +120,7 @@
 </script>
 <style>
   .sample-tip rect{fill:var(--panel);stroke:var(--line)} .sample-tip text{fill:var(--text)}
+  .loading i{display:inline-block;width:8px;height:8px;margin-right:5px;border:1.5px solid var(--line);border-top-color:var(--accent);border-radius:50%;vertical-align:-1px;animation:scatter-spin .8s linear infinite}@keyframes scatter-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.loading i{animation:none;border-color:var(--accent)}}
   .ok{color:#41ae86}.bad{color:#e35f61}svg{touch-action:none;user-select:none}h2{margin-right:auto!important}header{gap:6px}
   dialog{width:min(900px,90vw);background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:16px}dialog::backdrop{background:#0008}header{display:flex;justify-content:space-between;align-items:center}h2{font-size:17px;margin:0}p{font-size:12px;color:var(--dim)}svg{display:block;width:100%}svg text{fill:var(--dim);font:12px var(--mono)}line{stroke:var(--line)}
 </style>

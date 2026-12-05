@@ -7,9 +7,11 @@
   import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, inThroughputUnit, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
+  let {chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,pending,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
     cpuCounts?: (number|null|undefined)[]; chartCursor: ReturnType<typeof createChartCursor>; title:string; note?:string; legendLabel:string; stacked?:boolean; bucketEnd?:number; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;comparisonDigits?:number[];absolute:boolean;onTimeChange?:(v:boolean)=>void;
     running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
+    /** What the chart is waiting for while it shows what it had (the samples of a zoom). */
+    pending?: string;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
     /** The series picked in the legend, when the page keeps them (null: all), and its
      * handler of what the user picks. */
@@ -312,7 +314,7 @@
 {/snippet}
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
-  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>
+  <figcaption><span>{title}{resolution ? " · "+resolution : ""}{#if pending}<small class="pending" role="status"><i aria-hidden="true"></i>{pending}</small>{/if}</span>
     {#if isThroughput}
       <Dropdown aria-label="Network throughput unit" value={bitsPerSecond ? "bits" : "bytes"}
         onchange={value => bitsPerSecond = value === "bits"}
@@ -474,6 +476,7 @@
   tbody tr{cursor:pointer;user-select:none}
 
   figure{margin:0;min-width:0;border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--bg)}
+  .pending{margin-left:8px;font-weight:normal;color:var(--dim);white-space:nowrap}.pending i{display:inline-block;width:8px;height:8px;margin-right:5px;border:1.5px solid var(--line);border-top-color:var(--accent);border-radius:50%;vertical-align:-1px;animation:pending-spin .8s linear infinite}@keyframes pending-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.pending i{animation:none;border-color:var(--accent)}}
   figcaption{font-weight:600;font-size:12px}svg{touch-action:none;user-select:none;width:100%;height:100%;display:block}svg text{fill:var(--dim);font:11px var(--mono)}line{stroke:var(--line);vector-effect:non-scaling-stroke}
   .legend{max-height:150px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim);position:sticky;top:0;z-index:1;background:var(--raised)}td:not(:first-child){font-family:var(--mono)}td:not(:first-child),th:not(:first-child){width:1%;min-width:5ch;white-space:nowrap}td:first-child,th:first-child{text-align:left;width:100%;max-width:0;min-width:6ch}td:first-child{overflow:hidden}th:first-child .sort-header{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .metric-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.series small{flex:0 100 auto;min-width:0;overflow:hidden;white-space:nowrap}

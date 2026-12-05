@@ -17,6 +17,7 @@
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
+  import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, nothingPicked } from "./run-errors";
   import { browserNote,formatChartMetric,runSeries,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
@@ -41,7 +42,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage,
+    onNavigate, onScatter, savedRun=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -71,7 +72,7 @@
     trails = {},
     paused = false,
     held = "",
-  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { savedRun?:{id:string;startMs:number}|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; /** The raw scatter's samples for its period are still being read. */ scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -392,9 +393,10 @@
   const graphs = $derived(runSeries(ticks,Math.max(overviewWidth,historyInterval),precision,0,historyInterval,
     {alreadyBucketed:!!history && overviewWidth <= historyInterval, measuredIntervals:!!history}));
   type WindowChart = Awaited<ReturnType<Backend["historicalChart"]>>;
-  let chartWindows = $state.raw<Record<string,WindowChart>>({});
-  let chartError = $state("");
-  const requests = new Map<string,Promise<WindowChart>>();
+  let chartState = $state.raw<WindowsState<WindowChart>>({windows:{},pending:new Set(),error:""});
+  const chartRequests = new ChartWindows<WindowChart>(state => chartState = state);
+  const chartWindows = $derived(chartState.windows);
+  const chartError = $derived(chartState.error);
   const windowWidth = (range:TimeRange) => range === overviewRange ? overviewWidth : granularity || zoomWidth(range,!history?.rawCleared);
   const rangeKey = (range:TimeRange,width:number) => JSON.stringify([plan,resultId,resultOffset,range,width]);
   $effect(()=>{
@@ -402,30 +404,25 @@
     const ranges=Object.entries(zooms).filter(([key])=>!key.startsWith("[")).map(([,range])=>range);
     if(sharedZoom) ranges.push(sharedZoom);
     if(overviewRange && !sharedZoom) ranges.push(overviewRange);
-    const active=new Set<string>();
-    chartError="";
+    const wanted=new Map<string,()=>Promise<WindowChart>>();
     for(const range of ranges) {
       const width=windowWidth(range);
       if(!backend || !path || !id || width>=historyInterval) continue;
-      const key=rangeKey(range,width);
-      active.add(key);
-      if(requests.has(key)) continue;
-      const pending=backend.historicalChart(path,id,storedRange(range),width).then(data=>{
+      wanted.set(rangeKey(range,width),()=>backend.historicalChart(path,id,storedRange(range),width).then(data=>{
         if(!offset) return data;
         return {...data,start:data.start-offset,ticks:data.ticks.map(t=>({...t,seconds:t.seconds-offset})),
           observed:data.observed?.map(([kind,name,points])=>[kind,name,points.map(([at,ms])=>[at-offset,ms])] as [string,string,[number,number][]])};
-      });
-      requests.set(key,pending);
-      pending.then(data=>{
-        if(requests.get(key)===pending) chartWindows={...chartWindows,[key]:data};
-      }).catch(error=>{if(requests.get(key)===pending) chartError=String(error);});
+      }));
     }
-    for(const key of requests.keys()) if(!active.has(key)) requests.delete(key);
-    untrack(()=>{
-      if(Object.keys(chartWindows).some(key=>!active.has(key)))
-        chartWindows=Object.fromEntries(Object.entries(chartWindows).filter(([key])=>active.has(key)));
-    });
+    untrack(()=>chartRequests.show(wanted));
   });
+  /** What a chart of `range` says while its window is still being read from the store. */
+  function windowLoading(range: TimeRange | null) {
+    if (!range) return undefined;
+    const width = windowWidth(range);
+    if (!chartState.pending.has(rangeKey(range, width))) return undefined;
+    return width < 1 ? "Loading raw samples…" : `Loading ${intervalLabel(width)} intervals…`;
+  }
   function graphsInRange(range: TimeRange, width = windowWidth(range)) {
     const data=chartWindows[rangeKey(range,width)];
     if(data) {
@@ -644,7 +641,7 @@
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
 
-          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
+          <LiveChart cpuCounts={chart.key === "cpu" ? [summary?.logicalCpus ?? last?.logicalCpus] : undefined} note={chart.key === "cpu" || chart.key === "memory" ? browserNote(ticks, summary) : undefined} {chartCursor} legendLabel={chart.legendLabel} stacked={chart.key==="error-types"} bucketEnd={view.end} resolution={localZoom ? visible?.series.some(s=>s.times) ? "Raw" : intervalLabel(view.width) : undefined} {liveSeconds} starts={view.starts} reportedEnd={graphs.end} running={liveSeconds !== undefined} loading={history?.loading} pending={windowLoading(localZoom ?? sharedZoom ?? overviewRange)} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={visible?.times ?? view.times} series={visible?.series ?? []}
             picked={chart.key==="error-types" ? errorTypes : undefined} onPick={chart.key==="error-types" ? names=>errorTypes=names : undefined} />
         {/each}
       </div>
@@ -675,7 +672,7 @@
         </tbody>
       </table>
       <div bind:this={errorSection} tabindex="-1"><RunErrors runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
-      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
+      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}

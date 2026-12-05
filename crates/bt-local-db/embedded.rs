@@ -336,6 +336,99 @@ impl Embedded {
         .map_err(|_| "503 invalid raw timing data".into())
     }
 
+    /// Visit the completion time, outcome and response time (milliseconds) of each raw sample
+    /// from `start` to `end` of the series `wanted` accepts by sampler name, transaction name
+    /// and response code. Series are chosen once from the run's dictionary, so the scan reads
+    /// three numeric columns and builds nothing per sample it skips.
+    pub fn visit_series_timings(
+        &self,
+        id: &str,
+        start: i64,
+        end: i64,
+        wanted: impl Fn(&str, Option<&str>, Option<&str>) -> bool,
+        mut visit: impl FnMut(i64, bool, Option<i64>),
+    ) -> Result<()> {
+        crate::engine::memory::admit("/query")?;
+        let run = self.0.load(id)?;
+        let state = run.state.read().map_err(|_| "503 run lock poisoned")?;
+        if state.halted {
+            return Err("503 run halted".into());
+        }
+        let engine = state.engine.as_ref().ok_or("409 shared engine required")?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Some(ok) for a series of the samples asked for; None for any other.
+            let picked: Vec<Option<bool>> = engine
+                .series
+                .rows
+                .iter()
+                .map(|row| {
+                    let sampler = text(&row[0]).unwrap_or_default();
+                    let transaction = text(&row[1]);
+                    let code = text(&row[3]);
+                    wanted(&sampler, transaction.as_deref(), code.as_deref())
+                        .then(|| row[2].as_deref() != Some(&[0]))
+                })
+                .collect();
+            if picked.iter().all(Option::is_none) {
+                return;
+            }
+            engine.scan_numeric("requests_raw", start, end, &[0, 1, 6], |r| {
+                if let Some(Some(ok)) = picked.get(r[1].unwrap() as usize) {
+                    visit(r[0].unwrap(), *ok, r[2]);
+                }
+            });
+        }))
+        .map_err(|_| "503 invalid raw timing data".into())
+    }
+
+    /// The distinct (response code, response message) pairs of the errors from `start` to
+    /// `end`: what the error chart's types are made of. A run that wrote per-second error
+    /// counts beside its errors is read from those for the whole seconds of the range; only
+    /// the partial seconds at its edges, or an older run's whole range, read the error rows.
+    /// None for a run that is not sealed yet.
+    pub fn error_pairs(
+        &self,
+        id: &str,
+        start: i64,
+        end: i64,
+    ) -> Result<Option<std::collections::BTreeSet<(Option<String>, Option<String>)>>> {
+        crate::engine::memory::admit("/query")?;
+        let run = self.0.load(id)?;
+        let state = run.state.read().map_err(|_| "503 run lock poisoned")?;
+        if state.halted {
+            return Err("503 run halted".into());
+        }
+        // A run still being written: its `error_groups` query scans outside the run lock,
+        // which ingestion needs, so it is asked instead.
+        if !state.sealed {
+            return Ok(None);
+        }
+        let engine = state.engine.as_ref().ok_or("409 shared engine required")?;
+        let mut pairs = std::collections::BTreeSet::new();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut raw = |from: i64, to: i64| {
+                if from < to {
+                    engine.scan_projected("requests_error", from, to, &[0, 6, 11], |r| {
+                        pairs.insert((text(&r[6]), text(&r[11])));
+                    });
+                }
+            };
+            let left = (start + 999_999).div_euclid(1_000_000) * 1_000_000;
+            let right = end.div_euclid(1_000_000) * 1_000_000;
+            if state.config[error_groups::FLAG] != true || left >= right {
+                raw(start, end);
+                return;
+            }
+            raw(start, left);
+            raw(right, end);
+            engine.scan_projected(error_groups::STREAM, left, right, &[0, 3, 4], |r| {
+                pairs.insert((text(&r[3]), text(&r[4])));
+            });
+        }))
+        .map_err(|_| "503 invalid error data")?;
+        Ok(Some(pairs))
+    }
+
     pub fn dispatch(
         &self,
         path: &str,
@@ -538,6 +631,66 @@ mod compatibility {
         );
         drop(db);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // Studio keeps a sealed run open between reads (bt-results' `stores`). A run directory
+    // replaced meanwhile, as a trim or a re-import does, is read anew, not from the old index.
+    #[test]
+    fn a_kept_open_store_reads_a_replaced_run_directory_anew() {
+        let base = std::env::temp_dir().join(format!("bt-kept-open-{}", now_inc()));
+        let token = "admin".repeat(8);
+        let seal = |root: &Path, errors: i64| {
+            let db = Embedded::open(root, token.clone(), false).unwrap();
+            db.admin(
+                "/runs/create",
+                &json!({"run_id":"kept","source_tokens":["token".repeat(8)],"origin_us":0}),
+            )
+            .unwrap();
+            let run = db.0.load("kept").unwrap();
+            {
+                let mut state = run.state.write().unwrap();
+                let files = state.engine.as_mut().unwrap();
+                files
+                    .labels
+                    .insert(7, vec![Some(b"GET".to_vec()), Some(b"Browse".to_vec())]);
+                let stats = Stats {
+                    count: 3,
+                    errors,
+                    ..Default::default()
+                };
+                files.auxiliary(
+                    "aggregate_state",
+                    vec![stats.row(0, 7, false)],
+                    stats::columns(false),
+                );
+            }
+            db.admin(
+                "/runs/kept/finalize",
+                &json!({"allow_incomplete":true,"coverage_only":true}),
+            )
+            .unwrap();
+        };
+        let (shown, replacement) = (base.join("shown"), base.join("replacement"));
+        seal(&shown, 1);
+        seal(&replacement, 2);
+        let kept = Embedded::open(&shown, token.clone(), true).unwrap();
+        let errors = |db: &Embedded| {
+            let mut errors = 0;
+            db.visit_request_seconds("kept", 0, 1_000_000, |_, _, _, s| errors += s.errors)
+                .unwrap();
+            errors
+        };
+        assert_eq!(errors(&kept), 1);
+        fs::rename(shown.join("kept"), base.join("old")).unwrap();
+        fs::rename(replacement.join("kept"), shown.join("kept")).unwrap();
+        assert_eq!(errors(&kept), 2);
+        fs::remove_dir_all(shown.join("kept")).unwrap();
+        assert!(
+            kept.visit_request_seconds("kept", 0, 1, |_, _, _, _| {})
+                .is_err()
+        );
+        drop(kept);
+        fs::remove_dir_all(base).unwrap();
     }
 
     // Enterprise uses serde_json's default sorted keys. Studio uses preserve_order.
