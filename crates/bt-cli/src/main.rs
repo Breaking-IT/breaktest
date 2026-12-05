@@ -4,7 +4,7 @@ mod parameters;
 mod project;
 
 use clap::{Parser, Subcommand};
-use commands::{Format, agent, browser, check, execute, import, pack, record, results};
+use commands::{Format, agent, browser, check, execute, import, pack, record, results, starter};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -23,6 +23,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create a project in a folder (the current one by default), as Studio's New Project does.
+    ///
+    /// Writes breaktest.config.ts, the example flow flows/main.ts and the editor declarations
+    /// (as `bt init-types`). A folder that is not there is made; one that already holds files
+    /// is used only after you confirm (or with `--yes`); one that holds a project is left alone.
+    /// The project is named after the folder unless `--name` says otherwise.
+    Init(starter::Init),
     /// Check a project without running it: syntax, imports, references, files, values.
     Check(check::Check),
     /// Answer Studio's project checks over standard input and output.
@@ -89,6 +96,7 @@ fn main() -> ExitCode {
     bt_engine::startup::launched();
     let Cli { format, command } = Cli::parse();
     match command {
+        Command::Init(command) => command.run(format),
         Command::Check(command) => command.run(format),
         Command::CheckServer(command) => command.run(),
         Command::Validate(command) => command.run(format),
