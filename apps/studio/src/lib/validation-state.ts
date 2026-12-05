@@ -411,7 +411,7 @@ export function lightSample(sample: Sample): LightSample {
 /** The results the chat bridge gets: the last 100 and every failure before them (up to 100), in
  * run order, so that its run_status can say why a validation failed. Image bytes (a response's
  * image, a transaction's screenshot) are left out. Only results go, never `inputs`. */
-export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
+export function bridgeSamples(all: ValidationItem[], run: number): ValidationItem[] {
   return bridgeIndices(all).map((index) => {
     const sample = all[index];
     if ("flow" in sample) return sample;
@@ -419,7 +419,7 @@ export function bridgeSamples(all: ValidationItem[]): ValidationItem[] {
     const light = bridgeSample(sample);
     if (!light.screenshot?.base64) return light;
     const { base64: _, ...shot } = light.screenshot;
-    return { ...light, screenshot: shot };
+    return { ...light, screenshot: { ...shot, run, sampleIndex: index } };
   });
 }
 /** Where in `all` each result the chat bridge gets is (see `bridgeSamples`): the chat names a

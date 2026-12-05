@@ -39,6 +39,10 @@ export default defineProject({{
 
 /// Answers every request with the shop's home page and counts the requests.
 fn serve() -> (u16, Arc<AtomicUsize>) {
+    serve_pages(|_| BODY)
+}
+
+fn serve_pages(body_for: fn(&[u8]) -> &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let served = Arc::new(AtomicUsize::new(0));
@@ -55,11 +59,12 @@ fn serve() -> (u16, Arc<AtomicUsize>) {
                         Ok(n) => request.extend_from_slice(&buffer[..n]),
                     }
                 }
+                let body = body_for(&request);
                 count.fetch_add(1, Ordering::Relaxed);
                 let _ = write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BODY}",
-                    BODY.len()
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 );
             });
         }
@@ -274,6 +279,97 @@ fn real_agents_edit_validate_and_resume() {
             "{agent} lost the conversation: {second}"
         );
     }
+}
+
+/// The visual codes exist only in the HTTP fixture. The saved error metadata and the
+/// project files can identify each failure, but cannot supply the text in the images.
+#[test]
+#[ignore = "runs Chromium and a signed-in vision-capable Codex CLI"]
+fn real_agent_reads_the_matching_saved_browser_screenshots() {
+    let (port, _) = serve_pages(|request| {
+        if request.starts_with(b"GET /payment ") {
+            "<body style='background:#f02020'><h1>ORCHID 472</h1></body>"
+        } else {
+            "<body style='background:#2040f0'><h1>COMET 831</h1></body>"
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("flows")).unwrap();
+    let config = root.join("breaktest.config.ts");
+    fs::write(&config, self::config(port)).unwrap();
+    fs::write(root.join("flows/home.ts"), r#"import { flow } from "breaktest";
+export default flow({ name: "Checkout", onError: "continue" }, async (vu) => {
+    const page = await vu.page();
+    for (const [name, path] of [["Payment declined", "/payment"], ["Address missing", "/address"]]) {
+        try {
+            await vu.transaction(name, async () => {
+                await page.goto(path);
+                await page.click('#missing', { timeout: 300 });
+            });
+        } catch { /* Continue to the second deliberately failed transaction. */ }
+    }
+});"#).unwrap();
+    let output = Command::new(engine())
+        .args(["run"])
+        .arg(&config)
+        .args(["--test", "smoke", "--format", "json"])
+        .output()
+        .unwrap();
+    // Intentional failures can give a nonzero exit. Check the transaction results and
+    // leave the saved image lookup to the chat itself.
+    let summary = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|e| e["type"] == "summary")
+        .unwrap_or_else(|| {
+            panic!(
+                "no run summary: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+    for name in ["Payment declined", "Address missing"] {
+        assert!(
+            summary["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "transaction" && r["name"] == name && r["errors"] == 1),
+            "missing failed transaction {name}: {summary}"
+        );
+    }
+    let mut chat = Chat {
+        path: config.to_string_lossy().into_owned(),
+        id: history::new_id(),
+        agent: "codex".into(),
+        ..Default::default()
+    };
+    turn(
+        "codex",
+        &config,
+        &mut chat,
+        "Inspect the screenshots for both failures in the latest saved load run. Use the BreakTest results tools. For each screenshot read the heading on the page. Return exactly two lines in this order: the heading for Payment declined, then the heading for Address missing. Do not rerun or edit the test.",
+    );
+    let last = chat.turns.last().unwrap();
+    let reads = last["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| {
+            a["label"]
+                .as_str()
+                .is_some_and(|s| s.contains("result_screenshot"))
+                && a["status"] == "completed"
+        })
+        .count();
+    let reply = last["text"].as_str().unwrap();
+    eprintln!("saved screenshot reads: {reads}, reply: {reply}");
+    assert!(reads >= 2, "{}", last["activity"]);
+    let payment = reply
+        .find("ORCHID 472")
+        .expect("payment screenshot heading");
+    let address = reply.find("COMET 831").expect("address screenshot heading");
+    assert!(payment < address, "{reply}");
 }
 
 /// OpenCode reaches the BreakTest server's tools, while the shell beyond a single engine

@@ -273,6 +273,32 @@ fn finished(server: &mut Server) -> Value {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+#[cfg(unix)]
+#[test]
+fn an_agent_screenshot_reference_expires_on_the_next_validation() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let sample = json!({"type":"sample","kind":"transaction","name":"Checkout","ok":true,"screenshot":{"mimeType":"image/jpeg","base64":"/9j/"}});
+    let exe = fake_engine(&f, &format!("echo '{sample}'"));
+    let mut server = Server::new(&f.path, exe, false).unwrap();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    server.call("validate", &json!({})).unwrap();
+    let reference = finished(&mut server)["transactions"][0]["run_screenshot"].clone();
+    assert_eq!(
+        server.call("run_screenshot", &reference).unwrap()["data"],
+        "/9j/"
+    );
+    server.call("validate", &json!({})).unwrap();
+    let next = finished(&mut server)["transactions"][0]["run_screenshot"].clone();
+    assert_eq!(next["index"], reference["index"]);
+    assert_ne!(next["run"], reference["run"]);
+    assert!(
+        server
+            .call("run_screenshot", &reference)
+            .unwrap_err()
+            .contains("changed")
+    );
+}
 /// A long run with large bodies: the failure and summary at the end still reach the agent, in a
 /// short answer, and the failing response can be read in windows.
 #[cfg(unix)]
@@ -1062,7 +1088,7 @@ fn studio_receives_validation_output_also_through_response_search() {
     worker.join().unwrap();
 }
 /// A validation the user ran in Studio: the chat reads it with run_status and the drill-down
-/// tools, without running anything, and never gets the screenshot's bytes.
+/// tools, fetching screenshot bytes only when it asks for the image.
 #[cfg(unix)]
 #[test]
 fn the_validation_studio_shows_is_read_through_its_bridge() {
@@ -1072,11 +1098,12 @@ fn the_validation_studio_shows_is_read_through_its_bridge() {
     let config = root.join("breaktest.config.ts");
     let snapshot = Arc::new(Mutex::new(
         json!({"path":config,"file":config,"text":TS_CONFIG,"dirtyFiles":{},
+        "actions":{"screenshot":{"result":{"mimeType":"image/jpeg","base64":"/9j/"}}},
         "validation":{"running":false,"exitCode":1,"samples":[
             {"flow":"Shop"},
             {"type":"sample","kind":"request","name":"/api/products","ok":false,"status":500,"error":"status 500","url":"http://127.0.0.1:9/api/products","transaction":"Browse","transactionId":"t1","requestHeaders":"GET /api/products HTTP/1.1\nhost: x\n","responseHeaders":"HTTP/1.1 500\n","responseBody":"upstream timeout","flowName":"Shop"},
             {"type":"sample","kind":"transaction","name":"Browse","ok":false,"error":"Timeout 1000ms exceeded.","url":"http://127.0.0.1:9/","protocol":"browser","transactionId":"t1","flowName":"Shop",
-             "page":{"title":"Sign in","text":"Sign in\nUser"},"screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":9}}
+             "page":{"title":"Sign in","text":"Sign in\nUser"},"screenshot":{"mimeType":"image/jpeg","width":1280,"height":720,"size":3,"sampleIndex":108,"run":3}}
         ],"diagnostics":[{"type":"diagnostic","severity":"error","name":"TypeScript flow","message":"TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4","flowName":"Shop","transactionId":"t1","transaction":"Browse"}],
         "logs":["10:00:00.000 [info] Starting the browser…","10:00:01.000 [error] TypeScript flow: TimeoutError: Timeout 1000ms exceeded.\n    at flows/shop.ts:4"]}}),
     ));
@@ -1093,6 +1120,7 @@ fn the_validation_studio_shows_is_read_through_its_bridge() {
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_log","arguments":{"level":"error","source":"studio"}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_events","arguments":{"transaction":"Browse"}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"run_event","arguments":{"index":1,"parts":["response"]}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_screenshot","arguments":{"source":"studio","run":3,"index":108}}}),
         ],
     );
     let result = |id: u64| -> Value {
@@ -1114,11 +1142,15 @@ fn the_validation_studio_shows_is_read_through_its_bridge() {
         errors[1]["location"]["code"],
         "await vu.get(\"/api/products\", { id: \"products\", check: { status: 200 } });"
     );
-    assert!(
-        errors[1]["screenshot"]["note"]
-            .as_str()
-            .unwrap()
-            .contains("Studio shows")
+    assert_eq!(
+        errors[1]["run_screenshot"],
+        json!({"source":"studio","run":3,"index":108})
+    );
+    assert!(!report.to_string().contains("/9j/"));
+    let image = &responses.iter().find(|r| r["id"] == 7).unwrap()["result"];
+    assert_eq!(
+        image,
+        &json!({"isError":false,"content":[{"type":"image","mimeType":"image/jpeg","data":"/9j/"}]})
     );
     let log = result(4);
     assert_eq!(log["lines"].as_array().unwrap().len(), 1, "{log}");

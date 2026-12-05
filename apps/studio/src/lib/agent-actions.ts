@@ -20,7 +20,7 @@ import { bridgeIndices, type ValidationItem, type ValidationOptions } from "./va
 
 /** An action as Studio's bridge hands it to the main window (`bt-agent-action`). */
 export type AgentAction = { id: number; kind: string; params: Record<string, unknown> };
-export const ACTION_KINDS = ["open", "view", "validate", "run", "stop", "save_http"];
+export const ACTION_KINDS = ["open", "view", "validate", "run", "stop", "save_http", "screenshot"];
 export const unknownKind = (kind: string) => `Unknown action "${kind}": Studio does ${ACTION_KINDS.join(", ")}`;
 
 type Kind = "string" | "boolean" | "number" | "object" | "array";
@@ -34,6 +34,17 @@ export function checkParams(params: unknown, shape: Record<string, Kind>): Recor
     if (actual !== kind) throw new Error(`\`${key}\` must be ${kind === "object" || kind === "array" ? "an" : "a"} ${kind}`);
   }
   return params as Record<string, unknown>;
+}
+
+/** Resolve the original sample, even after the snapshot's last-100 window moves. */
+export function chatScreenshot(state: { run: number; samples: ValidationItem[] }, params: Record<string, unknown>) {
+  if (params.run !== state.run) throw new Error("The validation has changed. Read run_status again.");
+  const index = params.index;
+  if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) throw new Error("Invalid screenshot index");
+  const sample = state.samples[index];
+  if (!sample || "flow" in sample || sample.kind !== "transaction" || !sample.screenshot?.base64) throw new Error("No screenshot retained for this transaction");
+  const { mimeType, base64 } = sample.screenshot;
+  return { mimeType, base64 };
 }
 
 /** A list as a reply says it: at most `max` names, then how many more. */
