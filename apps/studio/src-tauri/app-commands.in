@@ -5,7 +5,7 @@
     "bridge_publish", "bridge_action_done",
     "agent_list", "agent_send", "agent_follow_up", "agent_chat_state", "agent_chats", "agent_chat_new", "agent_chat_close", "agent_chat_reopen", "agent_chat_activate", "agent_chat_rename", "agent_chat_agent", "agent_stop", "agent_undo", "agent_permission", "agent_permissions_load", "agent_permissions_save", "chat_models",
     "configuration_check", "browser_pattern_check", "sampler_match_count", "browser_status", "browser_install", "browser_install_cancel", "update_check", "update_install", "update_install_cancel", "update_open_page", "update_reported", "read_file", "create_project", "list_files", "enable_editor_support", "add_project_entry", "delete_file", "create_project_file", "rename_project_entry", "save_plan", "initial_path", "pick_project", "initial_editor",
-    "start", "stop", "validation_pause", "validation_har", "validation_har_discard","result_history", "result_library", "transfer_result", "edit_result", "scatter", "error_range", "open_recorder_store", "note",
+    "start", "stop", "validation_pause", "validation_har", "validation_har_discard","result_history", "result_library", "transfer_result", "edit_result", "result_annotations", "scatter", "error_range", "open_recorder_store", "note",
     "har_analyze", "har_import", "curl_import", "curl_requests", "har_correlations",
     "recorder_settings_load", "recorder_settings_save", "record_prepare_certificate", "record_start", "record_open_certificate", "record_mark", "record_status", "record_stop", "record_cancel",
     "jmx_import", "openapi_import", "k6_import", "playwright_import", "export_pack", "pack_unpack_target", "pack_unpack", "pack_import", "translate_script", "har_import_project",

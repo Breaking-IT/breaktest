@@ -3,6 +3,9 @@
 Studio's **Chat** panel replaces the Ask AI popup. Choose an installed coding agent,
 send a message and continue the conversation beside the editor. The installed CLI
 handles authentication and model access.
+Chat is available on the Design, Run and Results tabs. It is one panel: the same chat tabs and
+conversations on each Studio tab. Whether it is open is remembered per Studio tab: open on
+Design, closed on Run and Results until you open it there.
 Replies and tool activity appear as the CLI produces them. Replies render Markdown,
 including headings, emphasis, lists, links, tables and fenced code blocks. Raw HTML
 is displayed as text and remote images are not loaded. **Stop** terminates the
@@ -31,7 +34,8 @@ time; a tab that is not shown keeps working, queueing and asking.
 - At most 20 tabs are open at once.
 
 Studio's own state is shared by the tabs: each turn's context (the open file, the selection,
-the last validation) is what Studio shows when that turn starts, and the agents of every tab
+the last validation, the Studio tab you look at and the run shown there) is what Studio shows
+when that turn starts, and the agents of every tab
 can read Studio's validation and ask Studio to act. Studio does one action for the chat at a
 time; an action from another tab waits up to 4 s for the one under way.
 
@@ -89,7 +93,7 @@ why). Undo is unavailable while any chat of the project is working.
   the summary and the exit code, without image bytes: a screenshot stays in Studio's window. Agents
   without the MCP server (OpenCode, Cursor, Antigravity, Pi) see only the summary in the turn's
   context file.
-- **Asking Studio to act.** Three MCP tools ask Studio itself, over the bridge (method `action`;
+- **Asking Studio to act.** Five MCP tools (with `studio_view`, which only reads, see below) ask Studio itself, over the bridge (method `action`;
   Studio's main window does it and answers, one request at a time):
   - `studio_open {flow | test | profile | file (line) | result}` selects it as a click would: the
     explorer node, the file in the editor at the line, or a result of the validation shown (its
@@ -109,16 +113,61 @@ why). Undo is unavailable while any chat of the project is working.
     changes nothing and answers with the flows that can be saved, the HAR's hosts and inputs,
     the options and the correlation proposals. A validation the chat ran with `validate` cannot be
     saved (it has no input data): `studio_validate` it.
+  - `studio_run {test, name?, description?}` starts the load test `test` as the Start test button
+    does (unsaved text is saved first), on the Run tab, saved in `results/`; `name` and
+    `description` label the saved run. An unknown test is answered with the list of tests; the
+    project's errors, a run or validation already under way and missing browser support are the
+    reply's error. It answers once the run has started (`{started, test, name, state}`).
+  - `studio_stop {force?}` stops what runs in Studio: a load run (whoever started it) or a
+    validation Studio started. Without `force` a load run drains its iterations and saves its
+    results; `force: true` ends it at once, as Force stop does, and its saved run may be
+    incomplete. It is an error when nothing runs in Studio.
   Nothing the chat gets holds a secret: the inputs a validation keeps go only into the HAR,
   where the converter replaces each secret by a token, and a secret's proposal comes without its
-  value. Studio has 5 s to answer `open`, 15 s to start a validation and 120 s for a save.
-- **Context.** Each turn tells the agent that the project, its targets and credentials are your
+  value. Studio has 5 s to answer `open` and `view`, 15 s to start a validation or a load run,
+  10 s to stop one and 120 s for a save.
+- **Runs and results.** On the Run and Results tabs the chat works with what the user sees there.
+  The turn's context file has `view`: the Studio tab (`design`, `run` or `results`), the load run
+  on Run (state, name, test, id), and on Results what is open (the list, a saved run, a
+  comparison of two, with the time range zoomed to). The MCP agents also get:
+  - `studio_view` (bridge action `view`, read-only): what Studio shows right now. On Run, the
+    live run's state, users, totals, statistics per transaction and request, a short timeline,
+    the latest errors, thresholds and the log tail; on Results, the saved runs as listed, or the
+    saved run or comparison open and the range zoomed to. A live run is read this way, through
+    Studio: its data is not sealed on disk until it ends. `wait` (seconds, 1 to 50) is the
+    tool's own and is not sent to Studio: while a load run is going (`view.run.state` is
+    `running` or `stopping`) the answer comes when it ends or after that long, so the agent can
+    follow a run without polling in a tight loop; with no run going it answers at once.
+  - Saved runs are read from the project's `results/` on disk (the store `bt results` reads),
+    within about 24 KB per answer, times in seconds from the run start:
+    `results_list {test?, limit?}` (latest first: status, start, duration, users, request totals,
+    failed thresholds); `result_show {id, from?, to?}` (the record, thresholds and the final
+    statistics per transaction and request, or those of a window); `result_chart {id, from?, to?,
+    series?}` (at most about 60 intervals: users, requests/s, errors/s, average and maximum
+    times, error types, and one series' numbers, to find a spike or error burst and then zoom);
+    `result_errors {id, from?, to?, types?, limit?}` (counts by error type and the latest error
+    details, grouped; no screenshot bytes); `result_log {id, level?, from?, limit?}` (the run's
+    log, paged); `result_notes {id}` (the notes pinned to the run's graphs). An unknown id is
+    answered with the latest ids; a run still going is referred to `studio_view`.
+  - `studio_open {run}` opens a saved run on the Results tab, `studio_open {compare: [a, b]}`
+    the comparison of two (the first is Test A), `studio_open {section}` switches the tab.
+  Cursor and Antigravity read saved runs with `bt results --format json` and
+  `bt results show <id> [--from s --to s] --format json`. The MCP agents can start a load test
+  in Studio with `studio_run`, follow it with `studio_view {wait}`, and stop it with
+  `studio_stop`, also a run the user started. No confirmation is asked: the run shows on the Run
+  tab with its Stop button. They are told to start one only when the request calls for a load
+  test (`validate` checks a change); the others are told the user starts load tests on the Run
+  tab. `bt run` in a shell stays refused.
+- **Context.** Each turn tells the agent which Studio tab the user looks at and what it shows
+  (the context file's `view`), that the project, its targets and credentials are your
   own test setup, supplied for testing, and that running its validations against the configured
   targets is the purpose of the tool; and that a converted script keeps the literal values it
   had (credentials included) unless you ask for profile variables, which then get the script's
   values.
-- The agent is told not to start load tests (`bt run`); load runs are disabled in the chat's
-  MCP configuration. MCP `run_status` shares captured output with Studio's Results panel.
+- Load tests go through Studio: the MCP agents are told to start one with `studio_run` only when
+  the user's request calls for it and never to run `bt run` in a shell; the other agents are
+  told not to start load tests. The MCP server's own `run_start` stays disabled in the chat's
+  configuration. MCP `run_status` shares captured output with Studio's Results panel.
 - Conversations are scoped by project and tab and resume the exact CLI session.
   Closing the panel keeps the conversations (and their agents keep working); switching
   projects stops active work. Under `.bt/chats/<project file>/`, `index.json` lists the
@@ -262,7 +311,7 @@ project's own allow and deny rules, which you can edit (Claude Code's syntax: `T
 `~/.bt/agent-permissions.json` (outside every project, so the agent cannot grant itself more) and
 reach every new turn as `--allowedTools` and `--disallowedTools`; the agent's instructions list
 them too, so it does not try what will be refused. Fixed, whatever the project's rules:
-`bt run` (load tests start from Studio) and Edit or Write in the project's `.claude/` (Claude
+`bt run` (a load test is started with the `studio_run` tool and runs in Studio) and Edit or Write in the project's `.claude/` (Claude
 Code settings there would change the agent's permissions on the next turn).
 
 A refused call shows, under its line in the tool calls, which rule refused it: Studio's fixed
@@ -294,6 +343,24 @@ unread; a Claude Code permission request appeared only in its own tab, with **!*
 and the denial reached that agent; after a restart both tabs came back in order, with the
 renamed tab shown, and a closed tab was reopened from **Closed**. The list's logic (titles,
 shortcuts, unread, closing) and the saved list (migration, repair, limits) have unit tests.
+
+Chat on Run and Results was checked on 2026-12-04 in a development build with the real MCP
+server (`bt mcp`) driven by hand, on a project with two saved 20 s runs: `results_list`,
+`result_show`, `result_chart`, `result_errors` (a window), `result_log` and `result_notes` read
+the runs; `studio_open {run}` and `{compare}` switched Studio to the Results tab, and the
+`studio_view` asked right after each answered with that run's dashboard (statistics, timeline,
+grouped errors) and with the two runs compared; `{section: "run"}` showed the Run tab's form and
+`studio_view` named its tests. An unknown run id was answered with the ids there are. The
+digest of a dashboard has unit tests (`tests/chat-view.test.ts`).
+
+Starting and stopping load tests from the chat was checked the same way on 2026-12-04, against
+a local stub server: `studio_run` started the test on the Run tab under the name given (an
+unknown test was answered with the tests there are, a second start with "already running");
+`studio_view {wait}` answered with the live numbers, on the Run tab and with Design shown;
+`studio_stop` drained the run, which was saved as stopped with its results, and
+`studio_view {wait}` returned when it had ended; `studio_stop {force: true}` ended a second run
+at once, which was saved incomplete. Not checked: a whole chat turn in which an agent CLI
+decides to start and stop a run.
 
 Automated coverage exercises streamed text without duplication, exact session resume, MCP
 configuration, the exact command line of each agent's new and resumed turns (no blanket approval

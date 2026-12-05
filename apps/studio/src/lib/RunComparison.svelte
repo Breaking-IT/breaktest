@@ -9,6 +9,8 @@
   import { comparisonBrowserNote, comparisonGraphs, comparisonSides, refineComparisonRun } from "./run-comparison";
   import type { Backend, RunDetail, RunRecord, SummaryRow } from "./backend";
   import type { TimeRange } from "./chart-time";
+  import { runNotes } from "./run-notes.svelte";
+  import { graphIdFor } from "./annotation-graphs";
 
   const chartCursor = createChartCursor();
   let {api, plan, runs, onSwap, onBack}: {
@@ -16,6 +18,13 @@
   } = $props();
 
   let showResources = $state(false);
+  // The comparison's own notes, as enterprise keeps them: on test A, under "comparison:<B>:<graph>".
+  // After a swap the notes made the other way round are on the new test B, so both are read.
+  let notesError = $state("");
+  const notes = [0,1].map(side => runNotes(() => ({api, plan, id:runs[side].id}), error => notesError = error,
+    key => `comparison:${runs[1-side].id}:${graphIdFor(key)}`));
+  const chartNotes = (key:string) => [...notes[0].for(key), ...notes[1].for(key)];
+  const notesOf = (key:string, id:string) => notes[1].has(key, id) ? notes[1] : notes[0];
   let retry = $state(0);
   const cache = new Map<string, Promise<RunDetail>>();
   function detail(id: string) {
@@ -215,11 +224,14 @@
       {#each charts as {key, title, legendLabel, series} (title)}
         <LiveChart cpuCounts={key === "cpu" ? details.map(run => run.summary.logicalCpus) : undefined} note={key === "cpu" || key === "memory" ? comparisonBrowserNote(details) : undefined} {chartCursor} {title} {legendLabel} times={graphs.times} {series} starts={[]} reportedEnd={graphs.end} running={false}
           startMs={0} absolute={false} {timingDecimals} comparisonDigits={sidesDigits} {anyZoom} zoom={zooms[title] ?? sharedZoom}
-          onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} />
+          onZoom={range=>zooms[title]=range} onZoomAll={zoomAll} onReset={()=>zoomAll(null)}
+          annotations={chartNotes(key)} onAnnotate={n=>notes[0].add(key,details[0].startMs,n,true)}
+          onEditAnnotation={(id,text)=>notesOf(key,id).update(key,id,text)} onDeleteAnnotation={id=>notesOf(key,id).remove(key,id)} />
       {/each}
     </div>
   {/snippet}
   {@render summary(sidesDigits)}
+  {#if notesError}<p class="bad" role="alert">Notes: {notesError}</p>{/if}
   {#if graphs.charts.length}
     <div class="chart-controls">
       <h2>Charts <span class="dim">· Elapsed time</span></h2>
@@ -301,6 +313,7 @@
 </dialog>
 
 <style>
+  .bad {color:var(--bad)}
   .resource-comparison {margin-top:18px;border-top:1px solid var(--line)}
   .resource-comparison summary {padding:12px 0;cursor:pointer;font-weight:600}
   header,.chart-controls {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
