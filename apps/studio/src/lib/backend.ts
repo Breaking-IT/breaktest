@@ -16,6 +16,7 @@ import { BROWSER_SUPPORT, PREVIEW_BROWSER_USE, mockBrowserSupport } from "./mock
 import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
 import { UPDATE, mockUpdate } from "./mock-update.ts";
 import { createIn, renameIn, renamedPath } from "./file-actions.ts";
+import type { ProjectSavedAs } from "./save-as.ts";
 import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json" with { type: "json" };
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
@@ -234,7 +235,9 @@ export type JmxImported = { path: string; module?: string; summary: string; repo
 
 /** A project packed into a `.btz` archive (`bt pack`): `files` are its paths in the project
  *  folder, `external` the data files left out, which a run reads from beside the archive. */
-export type PackExported = { output: string; files: string[]; total_size: number; archive_size: number; sha256: string; warnings: string[]; external?: string[] };
+/** `results`: with the saved runs packed too, how many, and the runs left out because the engine
+ *  was still writing them. */
+export type PackExported = { output: string; files: string[]; total_size: number; archive_size: number; sha256: string; warnings: string[]; external?: string[]; results?: { runs: number; leftOut: string[] } };
 /** A packed project unpacked into a project folder (`bt unpack`): `config` is the project's
  *  breaktest.config.ts, `copied` the left-out data files found beside the archive and copied in,
  *  `missing` the left-out data files to copy into the project by hand. */
@@ -307,8 +310,18 @@ export interface Backend {
   /** Where to write a packed project (`.btz`). */
   pickSavePack(suggested: string): Promise<string | null>;
   /** Packs the project of `plan` into `out` (`bt pack`); without `includeData` the CSV data
-   *  files are left out of the archive and read from beside it when it runs. */
-  exportPack(plan: string, out: string, includeData: boolean): Promise<PackExported>;
+   *  files are left out of the archive and read from beside it when it runs. With
+   *  `includeResults` the saved runs are packed too, so unpacking gives them back. */
+  exportPack(plan: string, out: string, includeData: boolean, includeResults?: boolean): Promise<PackExported>;
+  /** Where Save As writes the project of `plan`: the folder `name` in the folder `location`.
+   *  Refused, with why: a name that is not one folder name, a folder that holds files, and the
+   *  project's own folder or one inside it. */
+  saveAsTarget(plan: string, location: string, name: string): Promise<string>;
+  /** Writes the project of `plan` into `folder` (from `saveAsTarget`): its files, `buffers`
+   *  (unsaved text by file path) in place of the files they belong to, and with
+   *  `includeResults` its saved runs. The folder the project is in is only read. `onProgress`
+   *  hears the bytes copied and their total. */
+  saveAs(plan: string, folder: string, buffers: Record<string, string>, includeResults: boolean, onProgress?: (copied: number, total: number) => void): Promise<ProjectSavedAs>;
   /** A packed project (`.btz`) to open or import. */
   pickPack(): Promise<string | null>;
   /** Where the archive `path` would be unpacked (by default a new folder named after it, next
@@ -511,7 +524,13 @@ async function tauriBackend(): Promise<Transport> {
     chatModels: (agent, refresh) => invoke("chat_models", { agent, refresh }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     pickSavePack: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Packed projects", extensions: ["btz"] }] }),
-    exportPack: (plan, out, includeData) => invoke("export_pack", { plan, out, includeData }),
+    exportPack: (plan, out, includeData, includeResults = false) => invoke("export_pack", { plan, out, includeData, includeResults }),
+    saveAsTarget: (plan, location, name) => invoke("save_as_target", { plan, location, name }),
+    saveAs: async (plan, folder, buffers, includeResults, onProgress) => {
+      const stop = onProgress ? await listen<{ copied: number; total: number }>("save-as-progress", (event) => onProgress(event.payload.copied, event.payload.total)) : undefined;
+      try { return await invoke<ProjectSavedAs>("save_as", { plan, folder, buffers, includeResults }); }
+      finally { stop?.(); }
+    },
     pickPack: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Packed projects", extensions: ["btz"] }] });
       return typeof picked === "string" ? picked : null;
@@ -852,7 +871,30 @@ function previewBackend(): Transport {
       : { models: [{ id: "provider/preview-model" }], status: "loaded" },
     pickSavePlan: async (suggested) => suggested,
     pickSavePack: async (suggested) => suggested,
-    exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),
+    exportPack: async (_plan, out, includeData, includeResults) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }), ...(includeResults ? { results: { runs: 0, leftOut: [] } } : {}) }),
+    // The stand-in keeps its files in memory: the copy is the project's files under the new
+    // folder, with the unsaved text in place.
+    saveAsTarget: async (plan, location, name) => {
+      const from = plan.replace(/\/[^/]*$/, ""), typed = name.trim();
+      if (!typed) throw new Error("Enter a name for the project's folder");
+      if (typed === "." || typed === ".." || /[\\/:]/.test(typed)) throw new Error(`\`${typed}\` is not a folder name: use a name without \`/\`, \`\\\`, \`:\` or \`..\``);
+      const folder = location ? `${location}/${typed}` : typed;
+      if (folder === from) throw new Error(`${folder} is the folder the project is in; choose another name or location`);
+      if (folder.startsWith(from + "/")) throw new Error(`${folder} is inside the project's own folder; choose a location outside it`);
+      if ([...files.keys()].some((path) => path.startsWith(folder + "/"))) throw new Error(`${folder} already exists and is not empty; choose another name or location`);
+      return folder;
+    },
+    saveAs: async (plan, folder, buffers, _includeResults, onProgress) => {
+      const from = plan.replace(/\/[^/]*$/, "");
+      if ([...files.keys()].some((path) => path.startsWith(folder + "/"))) throw new Error(`${folder} already exists and is not empty; choose another name or location`);
+      const copied = [...files].filter(([path]) => path.startsWith(from + "/")).map(([path, text]): [string, string] => [folder + path.slice(from.length), buffers[path] ?? text]);
+      for (const [path, text] of Object.entries(buffers)) if (path.startsWith(from + "/") && !files.has(path)) copied.push([folder + path.slice(from.length), text]);
+      const bytes = copied.reduce((sum, [, text]) => sum + text.length, 0);
+      onProgress?.(0, bytes);
+      for (const [path, text] of copied) files.set(path, text);
+      onProgress?.(bytes, bytes);
+      return { config: folder + plan.slice(from.length), files: copied.length, bytes, runs: 0, runsLeftOut: [], notes: [] };
+    },
     pickPack: async () => { throw new Error("Open Studio on your desktop to open a packed project."); },
     packUnpackTarget: async (path) => ({ folder: path.replace(/\.btz$/i, ""), inUse: false }),
     packUnpack: async () => { throw new Error("Unpacking a packed project requires desktop Studio."); },

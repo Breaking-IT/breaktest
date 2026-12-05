@@ -27,6 +27,48 @@ pub enum Versions {
     Http3,
 }
 
+// BoringSSL prefers hardware AES-GCM when both AES and GHASH are accelerated.
+fn has_aes_gcm_hardware() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::is_x86_feature_detected!("aes")
+            && std::is_x86_feature_detected!("pclmulqdq")
+            && std::is_x86_feature_detected!("ssse3")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+fn client_provider(accelerated: bool) -> rustls::crypto::CryptoProvider {
+    use rustls::CipherSuite::*;
+
+    let mut provider = rustls::crypto::ring::default_provider();
+    let (aes128, aes256, chacha) = if accelerated { (0, 1, 2) } else { (1, 2, 0) };
+    // Chrome offers TLS 1.3 first, then TLS 1.2 with ECDSA before RSA for each cipher.
+    provider
+        .cipher_suites
+        .sort_by_key(|suite| match suite.suite() {
+            TLS13_AES_128_GCM_SHA256 => (0, aes128, 0),
+            TLS13_AES_256_GCM_SHA384 => (0, aes256, 0),
+            TLS13_CHACHA20_POLY1305_SHA256 => (0, chacha, 0),
+            TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 => (1, aes128, 0),
+            TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => (1, aes128, 1),
+            TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 => (1, aes256, 0),
+            TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 => (1, aes256, 1),
+            TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 => (1, chacha, 0),
+            TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => (1, chacha, 1),
+            _ => (2, 0, 0),
+        });
+    provider
+}
+
 impl Tls {
     /// `client` is the certificate chain and key this client presents when a server asks.
     pub fn new(
@@ -37,7 +79,7 @@ impl Tls {
             rustls::pki_types::PrivateKeyDer<'static>,
         )>,
     ) -> Result<Tls, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(client_provider(has_aes_gcm_hardware()));
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .expect("tls versions");
@@ -176,5 +218,52 @@ impl H2Authority {
                 .verifier
                 .verify_server_cert(leaf, chain, &name, &[], UnixTime::now())
                 .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod cipher_order_tests {
+    use super::*;
+
+    #[test]
+    fn client_hello_follows_chrome_order_with_and_without_accelerated_aes() {
+        for (accelerated, expected) in [
+            (
+                true,
+                [
+                    0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8,
+                ],
+            ),
+            (
+                false,
+                [
+                    0x1303, 0x1301, 0x1302, 0xcca9, 0xcca8, 0xc02b, 0xc02f, 0xc02c, 0xc030,
+                ],
+            ),
+        ] {
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(client_provider(accelerated)))
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth();
+            let mut client =
+                rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap())
+                    .unwrap();
+            let mut hello = Vec::new();
+            client.write_tls(&mut hello).unwrap();
+            let mut server = rustls::server::Acceptor::default();
+            server.read_tls(&mut hello.as_slice()).unwrap();
+            let accepted = server.accept().unwrap().unwrap();
+            let offered: Vec<_> = accepted
+                .client_hello()
+                .cipher_suites()
+                .iter()
+                .copied()
+                .map(u16::from)
+                .filter(|id| *id != 0x00ff)
+                .collect(); // renegotiation SCSV
+            assert_eq!(offered, expected);
+        }
     }
 }

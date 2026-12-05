@@ -453,6 +453,111 @@ pub fn import(root: &Path, file: &Path) -> Result<RunRecord, Error> {
     Ok(RunRecord::from_value(archive::import(root, archive, None)?))
 }
 
+/// A results directory held still while its files are read as they are, to copy or pack them:
+/// while this lives no edit, import or recovery changes it, and what an interrupted edit left
+/// is settled first, as [`list`] does. The engine can still start or end a run; [`Hold::runs`]
+/// leaves out the runs it is writing.
+pub struct Hold {
+    root: PathBuf,
+    _edit: Option<File>,
+    _view: Option<File>,
+}
+
+/// Holds the results directory `root` still; `None` when there is no such directory. A
+/// directory that cannot be written (a read-only disk) is read without the lock: nothing can
+/// edit it either.
+pub fn hold(root: &Path) -> Result<Option<Hold>, Error> {
+    if root.is_symlink() || !root.is_dir() {
+        return Ok(None);
+    }
+    let edit = match File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".edit.lock"))
+    {
+        Ok(lock) => {
+            lock.lock().map_err(|e| e.to_string())?;
+            Some(lock)
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            None
+        }
+        Err(e) => return Err(Error(format!("{}: {e}", root.display()))),
+    };
+    let view = edit::read_publication(root)?;
+    if edit.is_some() && root.join(edit::PENDING).exists() {
+        drop(lock_catalog(root)?);
+    }
+    Ok(Some(Hold {
+        root: root.to_owned(),
+        _edit: edit,
+        _view: view,
+    }))
+}
+
+impl Hold {
+    /// The ids of the saved runs whose folders can be copied as they are, and of the runs the
+    /// engine is still writing (`writing`), which cannot.
+    pub fn runs(&self) -> Result<HeldRuns, Error> {
+        let mut runs = HeldRuns::default();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if !valid_id(&id)
+                || !entry.file_type().map_err(|e| e.to_string())?.is_dir()
+                || !(path.join("run.json").is_file()
+                    || path.join("bundle.json").is_file()
+                    || path.join("data/bundle.json").is_file())
+            {
+                continue;
+            }
+            // The database holds this lock throughout a live run.
+            let live = File::options()
+                .write(true)
+                .open(path.join("data/writer.lock"))
+                .is_ok_and(|lock| matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            if live {
+                runs.writing.push(id);
+            } else {
+                runs.saved.push(id);
+            }
+        }
+        runs.saved.sort();
+        runs.writing.sort();
+        Ok(runs)
+    }
+}
+
+/// The runs of a held results directory, by id.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HeldRuns {
+    pub saved: Vec<String>,
+    pub writing: Vec<String>,
+}
+
+/// Whether `name`, directly inside a results directory, is the store's own working file: a
+/// lock (the catalog's, the editor's, the database's per run), a journal, a staged or replaced
+/// run, a temporary file. A copy leaves these out.
+pub fn working_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".index.lock"
+            | ".edit.lock"
+            | ".bt-publication.lock"
+            | ".index-edits.json"
+            | ".bt-replacement.json"
+    ) || [".bt-result-stage-", ".bt-previous-", ".publish-", ".tmp"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 /// The saved runs, the latest first. Listing also reconciles what an interrupted run or edit
 /// left: an ended run that never finalized is listed as `interrupted` (or by its sealed data),
 /// and a run that cannot be read as `unreadable`.
