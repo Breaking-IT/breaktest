@@ -53,7 +53,7 @@
   import ExtractorReview from "./lib/ExtractorReview.svelte";
   import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import SamplerRewriteSettings from "./lib/SamplerRewriteSettings.svelte";
+  import { rewriteSettingsKey, type ProjectRewriteSettings } from "./lib/sampler-rewrite";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
@@ -1248,8 +1248,11 @@
   function changed(next: string) {
     // The editor hands back the text it was given: nothing changed, nothing to check.
     if (next === text) return;
-    flags = []; revision++; planEdits++;
     text = next;
+    projectTextChanged();
+  }
+  function projectTextChanged() {
+    flags = []; revision++; planEdits++;
     checkRound++;
     clearTimeout(checkTimer);
     checkTimer = setTimeout(recheck, 120);
@@ -1341,14 +1344,21 @@
     await tick();
     measure("render-text", start);
   }
-  let rewriteSettingsProject = $state<string | null>(null);
-  async function openRewriteSettings() {
-    const project = plan;
-    try {
-      if (activeFile) await switchFile("");
-      if (plan === project && !activeFile) rewriteSettingsProject = project;
-    } catch (e) { message = String(e); }
-  }
+  setContext<ProjectRewriteSettings>(rewriteSettingsKey, {
+    get text() { return configText; },
+    get samples() { return validation.samples; },
+    edit(next) {
+      const before = configText;
+      if (!plan || before === undefined || before === next) return;
+      if (!activeFile) { editInspectorSource(next); return; }
+      // A flow's browser panel edits the project buffer while the flow stays selected.
+      others[plan] = { text: next, saved: others[plan]?.saved ?? before };
+      explorerEdits.push({ file: activeFile, key: selected ? nodeKey(selected) : "", after: "", beforeText: "", afterText: "",
+        patches: [{ file: "", before, after: next }] });
+      explorerRedos.length = 0;
+      projectTextChanged();
+    },
+  });
   function editInspectorSource(next: string) {
     // Blurring a field and clicking Add can produce two edits before the debounced check.
     const outline = plan && path ? api?.preview?.(plan, path, next) : null;
@@ -3017,7 +3027,6 @@
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "code"} onclick={() => (view = "code")} role="tab" aria-selected={view === "code"}>Code</button>
       </div>
-      {#if view === "ui"}<button onclick={openRewriteSettings}>Sampler name rewrites</button>{/if}
       <div class="validation-actions">
         <button onclick={() => openValidation()} title="Open the validation window">Validate</button>
       </div>
@@ -3064,9 +3073,6 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    {#if rewriteSettingsProject && rewriteSettingsProject === plan && !activeFile}
-      <SamplerRewriteSettings {text} samples={validation.samples} onEdit={next => { if (next !== text) void showEdit(next, null); }} onClose={() => rewriteSettingsProject = null} />
-    {/if}
     <div class="workspace-shell" hidden={section!=="design"}><Workspace showChat={assistantOpen} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
         {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}

@@ -4,6 +4,9 @@
   // inspector writes into the source as typed (typescript-forms.ts); a control left alone
   // writes nothing, and clearing one takes the key out and the objects it leaves empty.
   // What each value is, where it comes from and how it is checked: browser-settings.ts.
+  import { getContext } from "svelte";
+  import { rewriteSettingsKey, type ProjectRewriteSettings } from "./sampler-rewrite";
+  import SamplerRewriteSettings from "./SamplerRewriteSettings.svelte";
   import Dropdown from "./Dropdown.svelte";
   import HeaderTable from "./HeaderTable.svelte";
   import BrowserRow from "./BrowserRow.svelte";
@@ -34,6 +37,7 @@
     computed?: string;
   } = $props();
 
+  const rewrites = getContext<ProjectRewriteSettings | undefined>(rewriteSettingsKey);
   const own: any = $derived(getIn(data, base));
   const whole = $derived(computed ?? (isCode(own) ? codeSource(own) : undefined));
   const profile = $derived(mode === "flow" ? inherited : undefined);
@@ -326,6 +330,9 @@
           {#if mode === "flow" && Array.isArray(mine([key])) && !list(key).length}<p class="hint">Empty: this flow {key === "block" ? "blocks" : "ignores"} nothing.</p>{/if}
         </BrowserRow>
       {/each}
+      {#if rewrites && rewrites.text !== undefined}
+        <SamplerRewriteSettings text={rewrites.text} samples={rewrites.samples} onEdit={rewrites.edit} />
+      {/if}
     </details>
 
     <details open={opened(SECURITY)}>

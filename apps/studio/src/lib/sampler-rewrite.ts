@@ -1,3 +1,12 @@
+import type { Sample } from "./backend";
+
+export const rewriteSettingsKey = Symbol("project sampler name rewrites");
+export type ProjectRewriteSettings = {
+  readonly text: string | undefined;
+  readonly samples: (Sample | { flow: string })[];
+  edit: (next: string) => void;
+};
+
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const uuid = /[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/;

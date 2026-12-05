@@ -3,8 +3,8 @@
   import SamplerRewriteDialog from "./SamplerRewriteDialog.svelte";
   import type { Sample } from "./backend";
 
-  let { text, samples, onEdit, onClose }: {
-    text: string; samples: (Sample | { flow: string })[]; onEdit: (next: string) => void; onClose: () => void;
+  let { text, samples, onEdit }: {
+    text: string; samples: (Sample | { flow: string })[]; onEdit: (next: string) => void;
   } = $props();
   const config = $derived.by(() => {
     try { return { rows: samplerRewriteRows(text), error: "" }; }
@@ -23,11 +23,11 @@
     } catch (e) { error = String(e); }
     editing = null;
   }
-  function open(dialog: HTMLDialogElement) { dialog.showModal(); }
 </script>
 
-<dialog use:open aria-labelledby="rewrite-settings-title" oncancel={onClose}>
-  <h3 id="rewrite-settings-title">Sampler name rewrites</h3>
+<section aria-label="Sampler name rewrites" class="rewrites">
+  <span class="label">Sampler name rewrites</span>
+  <div class="controls">
   {#each config.rows as rule, index}
     <div class="rule">
       {#if rule}
@@ -36,21 +36,22 @@
         <button onclick={() => onEdit(changeSamplerRewrite(text, index, null))}>Remove</button>
       {:else}<span>Computed rule · edit in Code</span>{/if}
     </div>
-  {:else}{#if !config.error}<p>No sampler name rewrites in this project.</p>{/if}{/each}
+  {/each}
   {#if config.error || error}<p role="alert">{config.error || error}</p>{/if}
-  <footer>
+
     <button disabled={!!config.error} onclick={() => editing = { index: -1, source: text, pattern: "", replacement: "" }}>Add rewrite…</button>
-    <button onclick={onClose}>Done</button>
-  </footer>
-</dialog>
+    <p class="hint">Groups request names in load results across the project.</p>
+  </div>
+</section>
 {#if editing}
   <SamplerRewriteDialog {samples} initial={editing} onClose={() => editing = null} onAdd={save} />
 {/if}
 <style>
-  dialog { width: min(700px, 90vw); max-height: 80vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
-  dialog::backdrop { background: #0006; }
+  .rewrites { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr); gap: 4px 12px; align-items: start; margin: 7px 0; font-size: 12px; }
+  .label { padding-top: 6px; color: var(--dim); }
+  .controls { min-width: 0; }
+  .hint { margin: 4px 0; color: var(--dim); }
   .rule { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
   .rule div { flex: 1; overflow-wrap: anywhere; min-width: 0; }
   .rule span { color: var(--dim); }
-  footer { display: flex; justify-content: space-between; margin-top: 16px; }
 </style>
