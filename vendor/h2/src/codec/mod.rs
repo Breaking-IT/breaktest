@@ -67,6 +67,13 @@ where
 }
 
 impl<T, B> Codec<T, B> {
+    pub(crate) fn release_idle_read_buffer(&mut self) {
+        let buffer = self.inner.read_buffer_mut();
+        if buffer.is_empty() {
+            *buffer = bytes::BytesMut::new();
+        }
+    }
+
     /// Updates the max received frame size.
     ///
     /// The change takes effect the next time a frame is decoded. In other

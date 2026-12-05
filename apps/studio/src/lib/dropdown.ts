@@ -3,6 +3,13 @@
 
 export type DropdownOption = { value: string; label: string; hint?: string; disabled?: boolean };
 
+export function filterOptions(options: DropdownOption[], query: string): DropdownOption[] {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return options;
+  return options.filter(option => option.label.toLocaleLowerCase().includes(needle)
+    || (option.value && option.hint?.toLocaleLowerCase().includes(needle)));
+}
+
 const enabled = (options: DropdownOption[], i: number) => i >= 0 && i < options.length && !options[i].disabled;
 
 /** The option a navigation key moves to from `from`, skipping disabled options; `from` when
