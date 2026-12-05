@@ -124,21 +124,30 @@ fn idle_closing_server(delay: Duration, idle: Duration) -> (String, Arc<AtomicUs
                     };
                     count.fetch_add(1, Ordering::Relaxed);
                     tokio::spawn(async move {
+                        let mut reused = false;
                         loop {
                             let mut head = Vec::new();
                             let mut byte = [0];
-                            while !head.ends_with(b"\r\n\r\n") {
+                            // Only a connection that has served a response can time out idle.
+                            if reused {
                                 match tokio::time::timeout(idle, socket.read_exact(&mut byte)).await
                                 {
                                     Ok(Ok(_)) => head.push(byte[0]),
                                     _ => return,
                                 }
                             }
+                            while !head.ends_with(b"\r\n\r\n") {
+                                if socket.read_exact(&mut byte).await.is_err() {
+                                    return;
+                                }
+                                head.push(byte[0]);
+                            }
                             tokio::time::sleep(delay).await;
                             let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
                             if socket.write_all(reply).await.is_err() {
                                 return;
                             }
+                            reused = true;
                         }
                     });
                 }
@@ -158,10 +167,17 @@ fn every_idle_socket_the_server_closed_is_replaced_after_a_long_pause() {
     assert_eq!(result.errors(), 0, "{result}");
     assert_eq!(connections.load(Ordering::Relaxed), 4);
 }
+#[derive(Clone, Copy)]
+enum SecondReply {
+    Respond(&'static str),
+    CloseAfterHead,
+    CloseAfterBody,
+}
+
 /// A server whose every connection serves one request, then meets the next one the way a
 /// timed-out keep-alive does: `second` is what it does with that request.
 fn server_that_tires_after_one_reply(
-    second: &'static str,
+    second: SecondReply,
 ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
     let connections = Arc::new(AtomicUsize::new(0));
     // The request lines taken in: what the server may have acted on.
@@ -184,7 +200,9 @@ fn server_that_tires_after_one_reply(
                     count.fetch_add(1, Ordering::Relaxed);
                     let lines = lines.clone();
                     tokio::spawn(async move {
-                        for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", second] {
+                        let ok =
+                            SecondReply::Respond("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        for reply in [ok, second] {
                             let mut head = Vec::new();
                             let mut byte = [0];
                             while !head.ends_with(b"\r\n\r\n") {
@@ -194,11 +212,18 @@ fn server_that_tires_after_one_reply(
                                 head.push(byte[0]);
                             }
                             let line = String::from_utf8_lossy(&head);
+                            if matches!(reply, SecondReply::CloseAfterBody) {
+                                let mut body = [0; b"accepted upload".len()];
+                                socket.read_exact(&mut body).await.unwrap();
+                                assert_eq!(&body, b"accepted upload");
+                            }
                             lines
                                 .lock()
                                 .unwrap()
-                                .push(line.lines().next().unwrap_or("").to_owned());
-                            // An empty reply reads the head only and hangs up on the upload.
+                                .push(line.lines().next().unwrap().to_owned());
+                            let SecondReply::Respond(reply) = reply else {
+                                return;
+                            };
                             if socket.write_all(reply.as_bytes()).await.is_err() {
                                 return;
                             }
@@ -212,9 +237,9 @@ fn server_that_tires_after_one_reply(
 #[test]
 fn an_idle_timeout_408_that_crosses_a_request_is_reported_as_its_response() {
     // Resending would hide a 408 the server meant, so the user sees what came back.
-    let (url, connections, _) = server_that_tires_after_one_reply(
+    let (url, connections, _) = server_that_tires_after_one_reply(SecondReply::Respond(
         "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-    );
+    ));
     let result = run(&plan(
         &url,
         json!({}),
@@ -229,11 +254,18 @@ fn an_upload_the_server_hung_up_on_is_sent_again_only_when_it_is_safe_to_repeat(
     // The second request's body is larger than the socket buffers, so writing it fails once
     // the server has gone. By then the server has the request line and may have acted on it:
     // a PUT can be repeated, a POST cannot.
+    check_upload_replay(SecondReply::CloseAfterHead, "'x'.repeat(4000000)");
+}
+
+#[test]
+fn an_upload_fully_read_before_the_server_closes_is_only_replayed_if_idempotent() {
+    check_upload_replay(SecondReply::CloseAfterBody, "'accepted upload'");
+}
+
+fn check_upload_replay(second: SecondReply, payload: &str) {
     for (method, errors, times) in [("put", 0, 2), ("post", 1, 1)] {
-        let (url, connections, taken) = server_that_tires_after_one_reply("");
-        let body = format!(
-            "await vu.get('/one');\nawait vu.{method}('/two',{{body:'x'.repeat(4000000)}});"
-        );
+        let (url, connections, taken) = server_that_tires_after_one_reply(second);
+        let body = format!("await vu.get('/one');\nawait vu.{method}('/two',{{body:{payload}}});");
         let result = run(&plan(&url, json!({}), &body));
         assert_eq!(result.requests(), 2);
         assert_eq!(result.errors(), errors, "{method}: {result}");
@@ -524,7 +556,7 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
                 }
             })
     });
-    let url = format!("https://localhost:{}", rx.recv().unwrap());
+    let url = format!("https://127.0.0.1:{}", rx.recv().unwrap());
     let body = "const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
     for (http, warm_up) in [
         (json!({}), true),

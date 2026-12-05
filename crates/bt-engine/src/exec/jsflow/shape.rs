@@ -129,6 +129,7 @@ impl<'p> User<'p> {
             // Assertions/extractors are shared immutable slices when the template is cloned.
             shape.request.body = Body::None;
             shape.request.url = Tpl::literal("");
+            shape.request.parsed_url = Default::default();
             shape.request.name = Tpl::literal("");
             shape.request.source_path.clear();
             shape.request.id = None;
@@ -153,6 +154,7 @@ impl<'p> User<'p> {
         };
         // Dynamic values never participate in cache identity and cannot grow it with URL IDs.
         shape.request.url = flow_target(flow, path, o.get("query").and_then(Value::as_object))?;
+        shape.request.parsed_url = Default::default();
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
         shape.request.id = request_id(o);
@@ -323,6 +325,7 @@ impl<'p> User<'p> {
             name: Tpl::literal(name),
             method,
             url,
+            parsed_url: Default::default(),
             query: Vec::new(),
             headers,
             body,
@@ -553,4 +556,203 @@ fn flow_asset(path: &std::path::Path) -> Result<bytes::Bytes, String> {
 pub(super) fn reset() {
     FLOW_ASSETS.with(|c| c.borrow_mut().clear());
     FLOW_SHAPES.with(|c| c.borrow_mut().clear());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The flow of a plan whose profile has `base` as its base URL.
+    fn program_with_base(base: &str) -> crate::Program {
+        let dir = bt_test_support::TestDir::new("url-parse");
+        let flow =
+            bt_plan::json::script_flow(&bt_plan::json::flow_script("await vu.sleep('1ms');"));
+        let plan = json!({
+            "version": 3,
+            "name": "urls",
+            "profiles": {"p": {"default": true, "http": {"baseUrl": base}}},
+            "flows": {"main": flow},
+            "tests": {"t": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
+        });
+        let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+        crate::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}: {:?}", loaded.diagnostics))
+    }
+
+    #[test]
+    fn a_kept_address_is_what_a_full_parse_of_the_request_target_gives() {
+        let bases = [
+            "http://example.test",
+            "https://example.test:8443/api/",
+            "https://example.test:443",
+            "http://example.test:80/base",
+            "https://münchen.example/ü",
+            "https://xn--mnchen-3ya.example",
+            "http://[::1]:8080",
+            "https://[2001:db8::1]/v1",
+            "http://user:p%40ss@host.test:81/x",
+            "https://EXAMPLE.Test/A/../b/./c",
+            "http://127.0.0.1:18080",
+            "http://0x7f.1",
+            "http://example.test/a%2Fb?x=1#frag",
+            "http://exa mple.test",
+            "not a url",
+            "",
+        ];
+        let paths = [
+            "",
+            "/",
+            "/data",
+            "data",
+            "/request/42",
+            "/a/./b/../c",
+            "/%7Euser/a%20b",
+            "/ü/日本",
+            "/a b/c",
+            "?x=1",
+            "/p?q=1&r=%20#frag",
+            "/p#frag",
+            "/p?q=ü",
+            ":81/p",
+            "@other.test/p",
+            "/\\back",
+            "https://other.test/abs",
+            "http://münchen.example:8080/x?y=z",
+            "https://[::1]:9/abs",
+            "http://user:pw@other.test",
+            "https://",
+            "//proto-relative.test/p",
+            "/%zz",
+            "/\t\n",
+        ];
+        let mut compared = 0;
+        let mut rejected = 0;
+        for base in bases {
+            let program = program_with_base(base);
+            let flow = &program.flows["main"].steps;
+            for path in paths {
+                for query in [
+                    None,
+                    Some(
+                        json!({"a": "b c", "ü": 1, "k": null})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ),
+                ] {
+                    let target = flow_target(flow, path, query.as_ref());
+                    // What the old path sent: the address `flow_url` gives, parsed again.
+                    let old = flow_url(flow, path, query.as_ref())
+                        .map(|url| url::Url::parse(url.as_str()).unwrap());
+                    let Ok(tpl) = target else {
+                        assert!(old.is_err(), "{base:?} + {path:?}");
+                        rejected += 1;
+                        continue;
+                    };
+                    let old = old.unwrap();
+                    let mut request = flow.template.clone();
+                    request.url = tpl;
+                    request.parsed_url = Default::default();
+                    // First use parses and keeps nothing, the second keeps, the third reads it.
+                    for use_number in 1..=3 {
+                        let new = request.literal_url().expect("a literal address").unwrap();
+                        assert_eq!(
+                            new.as_str(),
+                            old.as_str(),
+                            "{base:?} + {path:?} #{use_number}"
+                        );
+                        assert_eq!(
+                            format!("{new:?}"),
+                            format!("{old:?}"),
+                            "{base:?} + {path:?}"
+                        );
+                    }
+                    // Copies of the request keep it, and the kept one does not leak into a
+                    // request given another address.
+                    let copy = request.clone();
+                    assert_eq!(copy.literal_url().unwrap().unwrap().as_str(), old.as_str());
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 100 && rejected > 10, "{compared} {rejected}");
+    }
+
+    #[test]
+    fn rebinding_keeps_the_resolved_path_and_query_for_the_send() {
+        let program = program_with_base("https://example.test");
+        let flow = &program.flows["main"].steps;
+        let mut request = flow.template.clone();
+        for (path, value) in [("/a", "1"), ("/b", "1"), ("/b", "two words"), ("/a", "1")] {
+            let query = json!({"q": value});
+            let url = flow_url(flow, path, query.as_object()).unwrap();
+            request.set_resolved_url(url.clone());
+            assert_eq!(request.parsed_url.kept_text(), Some(url.as_str()));
+            assert_eq!(request.literal_url().unwrap().unwrap(), url);
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_not_a_url_is_reported_on_every_use() {
+        let program = program_with_base("http://example.test");
+        let mut request = program.flows["main"].steps.template.clone();
+        request.url = Tpl::literal("http://exa mple.test/");
+        let expected = format!(
+            "`http://exa mple.test/` is not a valid URL: {}",
+            url::Url::parse("http://exa mple.test/").unwrap_err()
+        );
+        for _ in 0..4 {
+            assert_eq!(request.literal_url().unwrap().unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn a_kept_address_is_never_used_for_other_text() {
+        let program = program_with_base("http://example.test");
+        let mut request = program.flows["main"].steps.template.clone();
+        request.url = Tpl::literal("http://first.test/a");
+        for _ in 0..3 {
+            request.literal_url().unwrap().unwrap();
+        }
+        assert!(request.parsed_url.kept_text().is_some());
+        // Another address without a reset: every use gives the new one.
+        request.url = Tpl::literal("http://second.test/b?x=1");
+        for _ in 0..4 {
+            let url = request.literal_url().unwrap().unwrap();
+            assert_eq!(url.as_str(), "http://second.test/b?x=1");
+        }
+        // Not kept while the old one is in the way; after a reset it is.
+        assert_eq!(
+            request.parsed_url.kept_text().unwrap(),
+            "http://first.test/a"
+        );
+        request.parsed_url = Default::default();
+        for _ in 0..4 {
+            let url = request.literal_url().unwrap().unwrap();
+            assert_eq!(url.as_str(), "http://second.test/b?x=1");
+        }
+        assert_eq!(
+            request.parsed_url.kept_text().unwrap(),
+            "http://second.test/b?x=1"
+        );
+        // A copy keeps the text with the URL.
+        let mut copy = request.clone();
+        copy.url = Tpl::literal("http://third.test/");
+        assert_eq!(
+            copy.literal_url().unwrap().unwrap().as_str(),
+            "http://third.test/"
+        );
+    }
+
+    #[test]
+    fn an_address_with_variable_parts_is_not_kept() {
+        let program = program_with_base("https://${host}:8443");
+        let flow = &program.flows["main"].steps;
+        assert!(flow.base_tpl.is_some());
+        let mut request = flow.template.clone();
+        request.url = flow_target(flow, "/data", None).unwrap();
+        for _ in 0..3 {
+            assert!(request.literal_url().is_none());
+        }
+    }
 }
