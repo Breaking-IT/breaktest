@@ -19,6 +19,28 @@ use std::{
 
 /// Where the agent keeps helper scripts; Studio empties it when a turn ends.
 pub(super) const SCRATCH: &str = ".bt/scratch";
+
+/// Resolve the two scratch directory components without traversing a project link.
+/// Recheck them at cleanup, since the project may have changed during the turn.
+pub(super) fn scratch(root: &Path, create: bool) -> io::Result<PathBuf> {
+    let mut path = root.canonicalize()?;
+    for component in Path::new(SCRATCH).components() {
+        path.push(component);
+        if create {
+            match fs::create_dir(&path) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        if !fs::symlink_metadata(&path)?.is_dir() || path.canonicalize()? != path {
+            return Err(io::Error::other(format!(
+                "Expected a project directory at {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(path)
+}
 /// Tools that send data to other hosts: refused unless the user removes the rule.
 const NETWORK: [&str; 10] = [
     "curl", "wget", "nc", "ncat", "scp", "sftp", "rsync", "ssh", "ftp", "telnet",
@@ -564,6 +586,18 @@ mod tests {
     }
     fn bash(command: &str) -> Value {
         json!({"tool_name": "Bash", "input": {"command": command}})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_rejects_a_linked_parent_before_creation_or_cleanup() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), project.path().join(".bt")).unwrap();
+        assert!(scratch(project.path(), true).is_err());
+        assert!(!other.path().join("scratch").exists());
+        fs::create_dir(other.path().join("scratch")).unwrap();
+        assert!(scratch(project.path(), false).is_err());
     }
 
     #[test]

@@ -85,6 +85,9 @@ fn options(size: u64) -> SimpleFileOptions {
 }
 
 fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
+    if !valid_id(id) || !portable_name(id) {
+        return Err("Invalid run ID".into());
+    }
     let _lock = lock_file(&root.join(".edit.lock"))?;
     let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
@@ -161,17 +164,27 @@ fn check_extension(out: &Path) -> Result<()> {
     Ok(())
 }
 
+fn check_run_list(ids: &[&str]) -> Result<()> {
+    if ids.is_empty() || ids.len() > MAX_RUNS {
+        return Err(format!("Choose between 1 and {MAX_RUNS} runs"));
+    }
+    let mut seen = HashSet::new();
+    for &id in ids {
+        if !valid_id(id) || !portable_name(id) {
+            return Err("Invalid run ID".into());
+        }
+        if !seen.insert(id.to_ascii_lowercase()) {
+            return Err(format!("{id}: Listed more than once"));
+        }
+    }
+    Ok(())
+}
+
 /// Writes several runs to one archive: `results.json` listing them, then each run's own
 /// single-run archive stored as `<id>.btresult`.
 pub(super) fn export_many(root: &Path, ids: &[String], out: &Path) -> Result<()> {
     check_extension(out)?;
-    if ids.is_empty() {
-        return Err("Choose at least one run to export".into());
-    }
-    let mut seen = HashSet::new();
-    if let Some(id) = ids.iter().find(|id| !seen.insert(id.as_str())) {
-        return Err(format!("{id}: Listed more than once"));
-    }
+    check_run_list(&ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let dir = parent(out);
     let mut runs = Vec::new();
     {
@@ -357,18 +370,11 @@ pub(super) fn import_all(root: &Path, file: &Path) -> Result<Vec<Value>> {
         .as_array()
         .filter(|runs| !runs.is_empty() && runs.len() <= MAX_RUNS)
         .ok_or("Invalid run list in result archive")?;
-    let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    for run in runs {
-        let id = run["id"]
-            .as_str()
-            .filter(|id| valid_id(id) && portable_name(id))
-            .ok_or("Invalid run ID")?;
-        if !seen.insert(id.to_ascii_lowercase()) {
-            return Err(format!("{id}: Listed more than once"));
-        }
-        ids.push(id);
-    }
+    let ids = runs
+        .iter()
+        .map(|run| run["id"].as_str().ok_or("Invalid run ID"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    check_run_list(&ids)?;
     if zip.len() != ids.len() + 1 {
         return Err("Unexpected files in result archive".into());
     }
@@ -398,4 +404,16 @@ pub(super) fn import_all(root: &Path, file: &Path) -> Result<Vec<Value>> {
         records.push(one().map_err(|e| format!("{id}: {e}"))?);
     }
     Ok(records)
+}
+
+#[cfg(test)]
+mod archive_name_tests {
+    use super::*;
+    #[test]
+    fn run_lists_round_trip_on_case_insensitive_filesystems() {
+        assert!(check_run_list(&["run-1", "run-2"]).is_ok());
+        assert!(check_run_list(&["run-A", "run-a"]).is_err());
+        assert!(check_run_list(&["con"]).is_err());
+        assert!(check_run_list(&vec!["run"; MAX_RUNS + 1]).is_err());
+    }
 }
