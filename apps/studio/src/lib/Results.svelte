@@ -44,7 +44,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onAllowBrowserError, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
+    onSamplerRewrite, onAllowBrowserError, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -76,7 +76,7 @@
     held = "",
   }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
-    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -519,13 +519,19 @@
     event.preventDefault();
     split = clampSplit(split + step);
   }
+  import SamplerRewriteDialog from "./SamplerRewriteDialog.svelte";
+  let rewrite = $state.raw<{ row: Sample; run: number } | null>(null);
+  export function reviewSamplerRewrite(index: number) {
+    const row = samples[index];
+    if (row && !("flow" in row) && row.kind === "request") rewrite = { row, run };
+  }
   let menu = $state.raw<{ row: Sample | BrowserConsoleEvent; x: number; y: number; run: number } | null>(null);
   function openMenu(event: MouseEvent, row: Sample | BrowserConsoleEvent) {
     if (!onAllowBrowserError || (row.type === "browserConsole" && (row.source !== "network" || !row.url))) return;
     event.preventDefault();
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = { row, run, x: Math.max(0, Math.min(event.clientX || rect.left, window.innerWidth - 254)),
-      y: Math.max(0, Math.min(event.clientY || rect.bottom, window.innerHeight - 90)) };
+      y: Math.max(0, Math.min(event.clientY || rect.bottom, window.innerHeight - 125)) };
     void tick().then(() => document.querySelector<HTMLButtonElement>(".allow-menu button")?.focus());
   }
   function allow(match: "url" | "status") {
@@ -721,20 +727,32 @@
 {#if compareSide && detail?.rec && api && plan}<CompareView {api} {plan} sample={detail} side={compareSide} onClose={() => (compareSide = null)} />{/if}
 {#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
+{#if rewrite && rewrite.run === run}
+  <SamplerRewriteDialog {samples} name={rewrite.row.name} onClose={() => rewrite = null} onAdd={(pattern, replacement) => {
+    if (rewrite?.run === run) onSamplerRewrite?.(rewrite.row, pattern, replacement);
+    rewrite = null;
+  }} />
+{/if}
 {#if menu && menu.run === run}
   <button class="allow-backdrop" aria-label="Close request menu" onclick={() => menu = null} oncontextmenu={(e) => { e.preventDefault(); menu = null; }}></button>
   <div class="allow-menu" role="group" aria-label="Browser request actions" style:left={menu.x + "px"} style:top={menu.y + "px"}>
-    {#if menu.row.type === "sample" && menu.row.status >= 400 && menu.row.status <= 599}
+    {#if menu.row.type === "sample" && menu.row.resourceType && menu.row.status >= 400 && menu.row.status <= 599}
       <button onclick={() => allow("status")}>Allow HTTP {menu.row.status} for this URL</button>
     {/if}
-    <button onclick={() => allow("url")}>Allow all errors for this URL</button>
+    {#if menu.row.type !== "sample" || menu.row.resourceType}
+      <button onclick={() => allow("url")}>Allow all errors for this URL</button>
+    {/if}
+    {#if onSamplerRewrite && menu.row.type === "sample"}
+      <button onclick={() => { if (menu?.row.type === "sample") rewrite = { row: menu.row, run }; menu = null; }}>Add sampler name rewrite…</button>
+    {/if}
   </div>
 {/if}
 
 <style>
   .allow-backdrop { position: fixed; inset: 0; z-index: 20; background: transparent; border: 0; }
-  .allow-menu { position: fixed; z-index: 21; background: var(--panel); border: 1px solid var(--line); padding: 4px; border-radius: 6px; box-shadow: 0 4px 16px #0004; }
-  .allow-menu button { display: block; width: 100%; text-align: left; }
+  .allow-menu { position: fixed; z-index: 21; background: var(--raised); border: 1px solid color-mix(in srgb, var(--accent) 65%, var(--line)); padding: 5px; border-radius: 8px; box-shadow: 0 8px 26px #0008, 0 2px 6px #0006; }
+  .allow-menu button { display: block; width: 100%; text-align: left; background: transparent; border: 0; padding: 7px 10px; }
+  .allow-menu button:hover, .allow-menu button:focus-visible { background: var(--select); outline: 1px solid var(--accent); outline-offset: -1px; }
   td.child-row { padding-left: 30px; }
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
   .recorded-actions button { font-size:12px; }

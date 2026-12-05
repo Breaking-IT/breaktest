@@ -485,9 +485,22 @@ declare module "breaktest" {
         failOnTimeout?: boolean;
     }
     /** Match the exact absolute URL (including its query). A URL alone allows every request error at that URL. */
-    export type BrowserErrorRule =
-        | { url: string; method?: string; status: number; networkError?: never }
-        | { url: string; method?: string; networkError?: string; status?: never };
+    export type BrowserErrorRule = {
+        /** Absolute HTTP(S) URL, including its query. */
+        url: string;
+        /** Limit the rule to this HTTP method. Omit to match any method. */
+        method?: string;
+    } & ({
+        /** Expected HTTP error status, from 400 to 599. */
+        status: number;
+        /** HTTP status rules match responses. */
+        networkError?: never;
+    } | {
+        /** Network errors have no HTTP status. */
+        status?: never;
+        /** Exact Chromium network error. Omit to allow every request error for the URL. */
+        networkError?: string;
+    });
     export interface TransactionOptions {
         /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
         timing?: "elapsed" | "sumSamples" | "excludeTimers";
@@ -782,6 +795,8 @@ declare module "breaktest" {
         name?: string;
         /** Seed for reproducible native random choices. */
         seed?: number;
+        /** Ordered regex substitutions in request sample names during load runs. */
+        samplerNameRewrites?: readonly Native.SamplerNameRewrite[];
         /** Named environments supplying HTTP settings, headers, variables and data files. */
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */

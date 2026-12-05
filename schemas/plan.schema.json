@@ -30,6 +30,13 @@
       "format": "uint64",
       "minimum": 0
     },
+    "samplerNameRewrites": {
+      "description": "Ordered substitutions in request sample names during load runs.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SamplerNameRewrite"
+      }
+    },
     "tests": {
       "description": "Tests: how many users run which flows, and how. `bt run --test` picks one.",
       "type": "object",
@@ -62,6 +69,24 @@
     "name"
   ],
   "$defs": {
+    "SamplerNameRewrite": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "Regular expression matching part of the recorded name.",
+          "type": "string"
+        },
+        "replacement": {
+          "description": "Literal text to substitute for every match.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "replacement"
+      ]
+    },
     "LoadTest": {
       "description": "A load test: flows run by users for `duration`.",
       "type": "object",

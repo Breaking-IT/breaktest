@@ -304,6 +304,15 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
     }
     // `vu.auth.add({ url, … })`: credentials the user registers, shown by the URL they cover.
     const registered = callOf(node);
+    if (registered && ts.isPropertyAccessExpression(registered.expression)) {
+      const member = registered.expression, registry = member.expression;
+      if (ts.isPropertyAccessExpression(registry) && registry.name.text === "allowedBrowserErrors"
+          && ["add", "remove"].includes(member.name.text)) {
+        const rule = registered.arguments[0], add = member.name.text === "add";
+        return make(node, add ? "allowBrowserError" : "removeBrowserAllowance",
+          (add ? "Allow browser errors" : "Remove browser allowance") + " · " + (literal(value(rule, "url")) || literal(rule)));
+      }
+    }
     if (registered && registered.expression.getText(root) === "vu.auth.add") {
       const rule = registered.arguments[0];
       return make(node, "auth", `Credentials ${literal(value(rule, "url")) || "…"}`, [], literal(value(rule, "mechanism")) || "basic");
@@ -484,9 +493,10 @@ export function virtualUserAt(text: string, target: OutlineNode, placement: "bef
   const root = parse(text, "flow.ts");
   const slot = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
   for (let node: ts.Node | undefined = slot.parent; node; node = node.parent) {
-    const flowCallback = (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
-      && ts.isCallExpression(node.parent) && name(node.parent.expression) === "flow"
-      && node.parent.arguments[1] === node ? node : undefined;
+    const callback = ts.isArrowFunction(node) || ts.isFunctionExpression(node) ? node : undefined;
+    const call = callback && ts.isCallExpression(node.parent) && node.parent.arguments[1] === node ? node.parent : undefined;
+    const flowCallback = callback && call && (name(call.expression) === "flow" || (ts.isPropertyAccessExpression(call.expression)
+      && call.expression.name.text === "background" && callback.parameters.length)) ? callback : undefined;
     const owner = flowCallback ?? (ts.isFunctionDeclaration(node) && ts.isSourceFile(node.parent) ? node : undefined);
     if (owner) {
       const parameter = owner.parameters[0]?.name;
@@ -743,9 +753,11 @@ export function duplicateTypeScriptStep(current: string, expected: string, node:
   return { text, at: at + lead.length };
 }
 /** The steps that can be added, as they are written in a list of statements. */
-export const NEW_STEPS = ["request", "udpSend", "udpReceive", "sseConnect", "sseReceive", "sseClose", "wsConnect", "wsSend", "wsReceive", "wsClose", "custom", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "try", "chance", "stop", "log", "set", "code"] as const;
+export const NEW_STEPS = ["allowBrowserError", "removeBrowserAllowance", "request", "udpSend", "udpReceive", "sseConnect", "sseReceive", "sseClose", "wsConnect", "wsSend", "wsReceive", "wsClose", "custom", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "try", "chance", "stop", "log", "set", "code"] as const;
 export type NewStep = (typeof NEW_STEPS)[number];
 const NEW_STEP_CODE: Record<NewStep, string> = {
+  allowBrowserError: `vu.allowedBrowserErrors.add({ url: "https://example.com/" });`,
+  removeBrowserAllowance: `vu.allowedBrowserErrors.remove({ url: "https://example.com/" });`,
   request: `vu.get("/", { name: "New request" })`,
   sseConnect: `vu.sseConnect({ socketId: "feed", url: "http://localhost:9000/events" })`,
   sseReceive: `vu.sseReceive({ socketId: "feed" })`,
@@ -788,8 +800,10 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   try { to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target); }
   catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
-  const code = NEW_STEP_CODE[kind as NewStep];
-  const statement = ["custom", "repeat", "while", "forEach", "if", "try", "chance", "stop", "log", "set", "code"].includes(kind);
+  const allowance = kind === "allowBrowserError" || kind === "removeBrowserAllowance";
+  const templateCode = NEW_STEP_CODE[kind as NewStep];
+  const code = allowance ? virtualUserAt(current, target, placement) + templateCode.slice(2) : templateCode;
+  const statement = allowance || ["custom", "repeat", "while", "forEach", "if", "try", "chance", "stop", "log", "set", "code"].includes(kind);
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
@@ -1107,6 +1121,23 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
 
 type ControlField={name:string; value:string; from:number; to:number; type:"code"|"number"|"string"|"boolean"; choices?:string[]; add?:string; suffix?:string; optional?:boolean};
 export function controlFields(text:string,node:OutlineNode):ControlField[]{
+  if (!node.disabled && (node.kind === "allowBrowserError" || node.kind === "removeBrowserAllowance")) {
+    const {root, syntax} = selected(text, node);
+    const arg = callOf(syntax)?.arguments[0];
+    if (arg && ts.isIdentifier(arg)) return [{ name:"Rule reference", type:"code", value:arg.text, from:arg.getStart(root), to:arg.end }];
+    if (!arg || !ts.isObjectLiteralExpression(arg) || arg.properties.some(p => !ts.isPropertyAssignment(p)
+      || !["url","method","status","networkError"].includes(name(p.name))
+      || !(ts.isStringLiteralLike(p.initializer) || ts.isNumericLiteral(p.initializer)))) return [];
+    const fields: ControlField[] = [];
+    for (const key of ["url","method","status","networkError"]) {
+      if ((key === "status" && value(arg, "networkError")) || (key === "networkError" && value(arg, "status"))) continue;
+      const val = value(arg, key), last = arg.properties.at(-1), at = last?.end ?? arg.getStart(root) + 1;
+      fields.push({ name:key, type:key === "status" ? "number" : "string", optional:key !== "url",
+        value:val && (ts.isStringLiteralLike(val) || ts.isNumericLiteral(val)) ? val.text : "",
+        from:val?.getStart(root) ?? at, to:val?.end ?? at, add:val ? undefined : (last ? ", " : "") + key + ": " });
+    }
+    return fields;
+  }
   if(node.disabled || !["transaction","custom","retry","background","if","repeat"].includes(node.kind))return [];
   const {root,syntax}=selected(text,node);
   if (ts.isForStatement(syntax)) {
@@ -1199,6 +1230,22 @@ export function editControlField(text:string,node:OutlineNode,name:string,input:
     else replacement = String(Number(input));
     return text.slice(0,f.from) + replacement + text.slice(f.to);
   }
+  if (node.kind === "allowBrowserError" || node.kind === "removeBrowserAllowance") {
+    if (!input.trim() && f.optional) {
+      if (f.add !== undefined) return text;
+      const arg = callOf(selected(text,node).syntax)?.arguments[0];
+      if (!arg || !ts.isObjectLiteralExpression(arg)) throw new Error("Choose a literal rule.");
+      const index = arg.properties.indexOf(property(arg, name)!);
+      const range = propertyRange(text, arg, index);
+      return text.slice(0,range.start) + text.slice(range.end);
+    }
+    if (name === "url") {
+      const url = URL.canParse(input) && new URL(input);
+      if (!url || !["http:", "https:"].includes(url.protocol) || url.hash) throw new Error("Enter an absolute HTTP URL without a fragment.");
+    }
+    if (name === "status" && !/^[45][0-9]{2}$/.test(input)) throw new Error("Enter a status from 400 to 599.");
+    if (name === "networkError" && !/^net::ERR_[A-Z0-9_]+$/.test(input)) throw new Error("Enter a Chromium network error such as net::ERR_CONNECTION_RESET.");
+  }
   if (node.kind === "custom") {
     if (name === "Name" && !input.trim()) throw new Error("Enter a metric name.");
     if (f.optional && !input.trim()) return !f.value ? text : text.slice(0,f.from) + "undefined" + text.slice(f.to);
@@ -1235,5 +1282,89 @@ export function editControlField(text:string,node:OutlineNode,name:string,input:
     const row=find(updated);
     if(!row||!controlFields(next,row).some(field=>field.name===name && field.value===input))throw new Error("Enter only the condition or loop header.");
   }
+  return next;
+}
+
+function rewriteConfig(text: string) {
+  const root = parse(text, "breaktest.config.ts");
+  const expr = root.statements.find(ts.isExportAssignment)?.expression;
+  const project = expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject" && expr.arguments[0];
+  if (!project || !ts.isObjectLiteralExpression(project)) throw new Error("Add samplerNameRewrites to defineProject in the code editor.");
+  const key = "samplerNameRewrites";
+  const prop = property(project, key);
+  const array = value(project, key);
+  if (prop && (!array || !ts.isArrayLiteralExpression(array)) || project.properties.some(p => p.name && ts.isComputedPropertyName(p.name))) {
+    throw new Error("Edit the computed samplerNameRewrites configuration in the code editor.");
+  }
+  if (project.properties.some(ts.isSpreadAssignment)) throw new Error("Edit samplerNameRewrites in the code editor when the configuration uses spreads.");
+  return { root, project, key, prop, array };
+}
+
+/** Source ranges keep literal edits local, including comments and other rules. */
+export function samplerRewriteRows(text: string) {
+  const {root, array} = rewriteConfig(text);
+  if (!array || !ts.isArrayLiteralExpression(array)) return [];
+  return array.elements.map(element => {
+    const pattern = value(element, "pattern"), replacement = value(element, "replacement");
+    if (!ts.isObjectLiteralExpression(element) || element.properties.length !== 2 ||
+        !pattern || !replacement || !ts.isStringLiteralLike(pattern) || !ts.isStringLiteralLike(replacement)) return null;
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text, undefined, element.end);
+    const end = scanner.scan() === ts.SyntaxKind.CommaToken ? scanner.getTextPos() : element.end;
+    return { pattern: pattern.text, replacement: replacement.text, start: element.getStart(root), end,
+      fields: { pattern: [pattern.getStart(root), pattern.end], replacement: [replacement.getStart(root), replacement.end] } };
+  });
+}
+
+export function changeSamplerRewrite(text: string, index: number, rule: { pattern: string; replacement: string } | null) {
+  const row = samplerRewriteRows(text)[index];
+  if (!row) throw new Error("Edit this computed sampler rewrite in the code editor.");
+  if (!rule) return text.slice(0, row.start) + text.slice(row.end);
+  for (const key of (["pattern", "replacement"] as const).slice().sort((a,b) => row.fields[b][0] - row.fields[a][0])) {
+    if (row[key] === rule[key]) continue;
+    const [start, end] = row.fields[key];
+    text = text.slice(0,start) + JSON.stringify(rule[key]) + text.slice(end);
+  }
+  return text;
+}
+
+/** Append in declaration order. Leave computed configuration to the code editor. */
+export function insertSamplerRewrite(text: string, pattern: string, replacement: string): string {
+  const {root, project, key, prop, array} = rewriteConfig(text);
+  const rule = `{ pattern: ${JSON.stringify(pattern)}, replacement: ${JSON.stringify(replacement)} }`;
+  const hasArray = array && ts.isArrayLiteralExpression(array);
+  if (hasArray && array.elements.some(e => {
+    const match = value(e, "pattern"), sub = value(e, "replacement");
+    return match && ts.isStringLiteralLike(match) && match.text === pattern && sub && ts.isStringLiteralLike(sub) && sub.text === replacement;
+  })) return text;
+
+  const container = hasArray ? array : project;
+  const items = hasArray ? array.elements : project.properties;
+  const last = items.at(-1);
+  const close = container.end - 1;
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const lineStart = text.lastIndexOf("\n", close - 1) + 1;
+  const multiline = /^[ \t]*$/.test(text.slice(lineStart, close));
+  const insertAt = multiline ? lineStart : close;
+  const indent = last ? lineIndent(text, last.getStart(root)) : lineIndent(text, close) + "  ";
+  const propertyIndent = prop ? lineIndent(text, prop.getStart(root)) : indent;
+  const unit = propertyIndent.includes("\t") ? "\t" : " ".repeat(indentWidth(text));
+  const ruleIndent = propertyIndent + unit;
+  const entry = hasArray ? rule : `${key}: [${newline}${ruleIndent}${rule},${newline}${propertyIndent}]`;
+  const insertion = hasArray
+    ? (multiline ? "" : newline) + ruleIndent + entry + "," + newline + (multiline ? "" : propertyIndent)
+    : multiline ? indent + entry + "," + newline : " " + entry + (items.hasTrailingComma ? "," : "") + " ";
+  let before = text.slice(0, insertAt);
+  if (last && !items.hasTrailingComma) before = text.slice(0, last.end) + "," + text.slice(last.end, insertAt);
+  // Split existing inline entries, working backwards so the source offsets stay valid.
+  if (hasArray) {
+    for (const element of [...array.elements].reverse()) {
+      const start = element.getStart(root);
+      const line = text.lastIndexOf("\n", start - 1) + 1;
+      if (!text.slice(line, start).trim()) continue;
+      before = before.slice(0, start).replace(/[ \t]+$/, "") + newline + ruleIndent + before.slice(start);
+    }
+  }
+  const next = before + insertion + text.slice(insertAt);
+  if (invalid(next)) throw new Error("The project configuration could not be edited.");
   return next;
 }
