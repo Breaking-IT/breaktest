@@ -138,15 +138,19 @@ export function selectTicks(ticks: Tick[], [from, to]: TimeRange) {
 export function rangePercentiles(bins: Map<number, number>, count: number) {
   const ordered = [...bins].sort(([a], [b]) => a - b);
   if (!count || ordered.reduce((sum, [, n]) => sum + n, 0) !== count) return { p50Ms: NaN, p95Ms: NaN, p99Ms: NaN };
-  const ranks = [0.5, 0.95, 0.99].map(q => Math.ceil(q * count));
-  const values: number[] = [];
-  let seen = 0;
-  for (const [ms, n] of ordered) {
-    seen += n;
-    while (values.length < ranks.length && seen >= ranks[values.length]) values.push(ms);
-    if (values.length === ranks.length) break;
-  }
-  const [p50Ms, p95Ms, p99Ms] = values;
+  const at = (rank: number) => {
+    let seen = 0;
+    for (const [ms, n] of ordered) {
+      seen += n;
+      if (seen > rank) return ms;
+    }
+    return NaN;
+  };
+  const [p50Ms, p95Ms, p99Ms] = [0.5, 0.95, 0.99].map(q => {
+    const position = q * (count - 1);
+    const low = at(Math.floor(position));
+    return low + (at(Math.ceil(position)) - low) * (position % 1);
+  });
   return { p50Ms, p95Ms, p99Ms };
 }
 

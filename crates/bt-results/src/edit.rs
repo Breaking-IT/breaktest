@@ -100,7 +100,7 @@ pub(super) fn record(root: &Path, id: &str) -> Result<Value> {
         if row["status"] != "unfinalized" {
             return Ok(row);
         }
-        let sealed = inspect(root, id)?.0;
+        let sealed = inspect(root, id)?;
         for field in ["status", "totals", "maxVus"] {
             row[field] = sealed[field].clone();
         }
@@ -134,7 +134,7 @@ pub(super) fn stored_record(root: &Path, id: &str) -> Result<Value> {
         read(&dir.join("run.json"))?
     } else {
         check_bundle(root, id)?;
-        inspect(root, id)?.0
+        inspect(root, id)?
     };
     if row["id"] != id {
         return Err("Run identity mismatch".into());
@@ -279,7 +279,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
         let db = bt_local_db::Embedded::open(stage, run::key()?, true)?;
         let from = result["start_us"].as_i64().ok_or("Missing trimmed start")?;
         let to = result["end_us"].as_i64().ok_or("Missing trimmed end")?;
-        let (info, _) = inspect(stage, &target)?;
+        let info = inspect(stage, &target)?;
         let bounds = db.admin(
             &format!("/runs/{target}/query"),
             &json!({"table":"summary_bounds"}),
