@@ -116,7 +116,7 @@ export const MOCK_SCREENSHOT: Screenshot = { mimeType: "image/jpeg", width: 160,
  * transaction that did not use the browser, and "Checkout", whose document fails. */
 function browserEvents(options: StreamOptions): EngineEvent[] {
   const events: EngineEvent[] = [{ type: "phase", message: "Starting the browser…" }, { type: "flow", name: "Shop in a browser" }];
-  const epoch = Date.now(), flowId = "flows/shop.ts#default", flowName = "Shop in a browser";
+  const epoch = Date.now(), flowId = "flows/shop-browser.ts#shopBrowser", flowName = "Shop in a browser";
   let clock = 20, n = 0;
   const origin = "https://shop.example.com";
   const request = (tx: { id: string; name: string; start: number }, method: string, path: string, type: string, at: number, ms: number, extra: Partial<Sample> = {}): Sample => {

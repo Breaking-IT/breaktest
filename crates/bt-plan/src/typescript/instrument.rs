@@ -472,6 +472,17 @@ fn arrow_result<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression
 }
 
 impl Scan<'_> {
+    fn source_location(&self, span: oxc_span::Span) -> String {
+        serde_json::to_string(&[
+            "@ts",
+            self.module,
+            &span.start.to_string(),
+            &span.end.to_string(),
+            &self.source_hash,
+        ])
+        .unwrap()
+    }
+
     fn insert(&mut self, offset: usize, text: String) {
         self.edits.push((offset, text));
     }
@@ -709,6 +720,29 @@ impl<'a> Visit<'a> for Scan<'_> {
                             }
                         }
                     }
+                    // Browser requests have no script call of their own. Keep the enclosing
+                    // transaction's exact source location for validation edits.
+                    if method == "transaction"
+                        && self.receivers.is_vu(&member.object)
+                        && matches!(call.arguments.len(), 2 | 3)
+                        && call
+                            .arguments
+                            .iter()
+                            .all(|arg| arg.as_expression().is_some())
+                    {
+                        let table = site_table(&self.source_hash);
+                        let index = self.sites.len();
+                        self.sites.push(self.source_location(span));
+                        let prefix = if call.arguments.len() == 2 {
+                            "undefined, "
+                        } else {
+                            ""
+                        };
+                        self.insert(
+                            call.arguments.last().unwrap().span().end as usize,
+                            format!(", {prefix}{table}[{index}]"),
+                        );
+                    }
                     if matches!(method, "udpSend" | "udpReceive" | "wsSend" | "wsReceive")
                         && self.receivers.is_vu(&member.object)
                         && let [arg] = call.arguments.as_slice()
@@ -734,14 +768,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                     if self.receivers.is_vu(&member.object) && REQUEST_METHODS.contains(&method) {
                         let index = if method == "request" { 2 } else { 1 };
                         let discard = self.discarded_calls.contains(&(span.start, span.end));
-                        let origin = serde_json::to_string(&[
-                            "@ts".to_owned(),
-                            self.module.to_owned(),
-                            span.start.to_string(),
-                            span.end.to_string(),
-                            self.source_hash.clone(),
-                        ])
-                        .unwrap();
+                        let origin = self.source_location(span);
                         // The call gets its site: where it is in the source, and whether its
                         // options are the same on every call, so the engine prepares them once.
                         // mode 1: the options never change. mode 2: only the listed options do.

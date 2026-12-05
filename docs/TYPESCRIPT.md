@@ -1314,6 +1314,37 @@ Only such requests are samples, in a run and in a validation alike:
   answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
   only when the navigation fails on the network. Error-rate thresholds count the failed
   requests as for any request.
+- **Expected HTTP errors.** Register an absolute URL (including its query) and a status on the virtual user.
+  Omit the method to match any HTTP method, or supply one to narrow the rule. The rule applies across its browser pages, transactions and iterations
+  until removed or the user ends.
+
+  ```ts
+  const refresh401 = { method: "POST", url: "https://api.example.com/auth/refresh", status: 401 };
+  vu.allowedBrowserErrors.add(refresh401);
+  try {
+    await vu.transaction("Homepage", () => page.goto("/"));
+  } finally {
+    vu.allowedBrowserErrors.remove(refresh401);
+  }
+  ```
+
+  Each request uses the rules in effect when it starts. A matching response keeps its status,
+  timing and bytes and counts as successful. For transport failures, supply the exact Chromium
+  error code, for example `{ url, networkError: "net::ERR_CONNECTION_RESET" }`. An optional
+  `method` narrows a network rule. The browser still reports the failed fetch to the page
+  and console. To allow every request error at an exact URL, use
+  `vu.allowedBrowserErrors.add({ url })`. Studio also skips network error console entries
+  for that URL while the URL-only rule is active. Remove it with
+  `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
+  removing an absent rule returns `false`.
+
+  In **Design → UI**, right-click a flow or step and open **Browser errors**. Choose **Allow browser errors** to register a rule or **Remove browser allowance** to stop applying it at that point. Set the request URL and, optionally, the method and either an HTTP status or a Chromium network error.
+
+  In Studio validation, right-click a browser request or a network entry in the browser console
+  to add a rule to the flow. Choose the HTTP status on a request to allow only that status, or
+  allow all errors for the exact URL. Studio inserts the registration before the owning
+  transaction. If it cannot identify the transaction, choose the step to insert it before.
+  The editor supports Undo, and the next validation uses the edited flow.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):
@@ -1981,6 +2012,31 @@ to another host than the page's document.
   [`native.d.ts`](../packages/breaktest/native.d.ts): every option and its type.
 - [`examples/`](../examples): a purchase flow, a shop with CSV and shared transactions, multipart
   uploads, and the 97-request BenchMark Rust reference flow.
+
+## Group request samples in load results
+
+Set `samplerNameRewrites` once in `breaktest.config.ts` to group changing request names across flows, users and releases. For example, both `GET /guide/12/thumbnail/7.jpg` and `GET /guide/47/thumbnail/9.jpg` will appear as `GET /guide/{channel}/thumbnail/{channel}.jpg` with these rules:
+
+```ts
+export default defineProject({
+  samplerNameRewrites: [
+    { pattern: "/bpk-token/[^/]+/", replacement: "/bpk-token/{token}/" },
+    { pattern: "/[0-9]+\\.svg$", replacement: "/{channel}.svg" },
+    { pattern: "/guide/[0-9]+/", replacement: "/guide/{channel}/" },
+    { pattern: "/img/booxmedia/.*?\\.jpg", replacement: "/img/booxmedia/../.jpg" },
+    { pattern: "/thumbnail/[0-9]+\\.jpg$", replacement: "/thumbnail/{channel}.jpg" },
+  ],
+  // ... profiles and tests
+});
+```
+
+Each pattern is a Rust regular expression on the **recorded request name**, including any method or host in that name. Every match is replaced with literal text. Rules run in list order, so multiple rules can simplify one name. Use the resulting name in request thresholds. The original URL is still used for traffic and error details.
+
+In **Design → UI**, select a profile or flow and open **Browser → Requests**. Under **Ignore**, use **Sampler name rewrites** to add, edit or remove a project rule. Rules appear in execution order.
+
+After browser validation, **Suggested sampler rewrites** lists candidate rules ordered by the number of distinct names observed. Numeric IDs need two distinct names to suggest a group. UUIDs and asset hashes can be suggested from one observation. Select a suggestion to review and edit it before adding it.
+
+In Studio validation, right-click a request in the waterfall and choose **Add sampler name rewrite…**. The dialog counts requests in this validation run that match the expression as you edit it. Each request counts once, including repeat requests with the same name. Edit the expression and replacement, then save the project config. Validation continues to display the original names and URLs.
 
 ## End-of-run thresholds
 

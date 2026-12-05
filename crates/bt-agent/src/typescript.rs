@@ -538,7 +538,17 @@ pub fn script_api(args: &Value) -> Result<Value> {
     let all = declarations();
     let Some(names) = args["name"].as_str() else {
         return match module {
-            Some("breaktest") => Ok(json!(API)),
+            // Use tabs for leading indentation so the complete declarations fit the tool budget.
+            Some("breaktest") => {
+                let mut compact = String::new();
+                for line in API.lines() {
+                    let spaces = line.len() - line.trim_start_matches(' ').len();
+                    compact.extend(std::iter::repeat_n('\t', spaces / 4));
+                    compact.push_str(&line[spaces / 4 * 4..]);
+                    compact.push('\n');
+                }
+                Ok(json!(compact))
+            }
             Some("breaktest/native") => Ok(json!(NATIVE)),
             Some("breaktest/expect") => Ok(json!(EXPECT)),
             Some(other) => Err(format!(

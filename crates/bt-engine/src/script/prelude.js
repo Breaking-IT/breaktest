@@ -458,7 +458,40 @@ globalThis.__flowInstallBrowser = implementation => {
 const notBrowser = name => Promise.reject(new TypeError(`vu.${name}() needs a browser flow: no flow of this run drives a browser. Calls on the flow's vu are found by themselves; otherwise set browser: true in the flow's options`));
 // `vu.testStartedAt` is the same for every user of the run: kept once per engine, not per user.
 let testStartedAt;
+// Keyed by the variables object shared by one user's foreground and background scopes.
+const browserErrorRules = new WeakMap();
+function updateBrowserErrorRule(vu, rule, add) {
+    flowScope(vu);
+    const url = typeof rule?.url === "string" && URL.parse(rule.url);
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.hash)
+        throw new TypeError("allowedBrowserErrors requires an absolute HTTP URL without a fragment");
+    const method = typeof rule.method === "string" ? rule.method.trim().toUpperCase() : undefined;
+    if (rule.method !== undefined && !method)
+        throw new TypeError("allowedBrowserErrors method must be a nonempty string when supplied");
+    const value = rule.networkError ?? rule.status;
+    if (rule.networkError !== undefined
+        ? (rule.status !== undefined || typeof value !== "string" || !/^net::ERR_[A-Z0-9_]+$/.test(value))
+        : (value !== undefined && (!Number.isInteger(value) || value < 400 || value > 599)))
+        throw new TypeError("Specify either an HTTP status from 400 to 599 or an exact net::ERR_ networkError");
+    let rules = browserErrorRules.get(vu.vars);
+    const entries = rules?.get(url.href) || [];
+    const index = entries.findIndex(entry => entry.method === method && entry.value === value);
+    if ((index >= 0) === add) return false;
+    if (!rules) browserErrorRules.set(vu.vars, rules = new Map());
+    // Each in-flight request holds the list that applied when it started.
+    const next = add ? [...entries, {method, value}] : entries.filter((_, i) => i !== index);
+    if (next.length) rules.set(url.href, next);
+    else rules.delete(url.href);
+    if (!rules.size) browserErrorRules.delete(vu.vars);
+    return true;
+}
 const FlowVu = freeze({
+    get allowedBrowserErrors() {
+        return {
+            add: rule => updateBrowserErrorRule(this, rule, true),
+            remove: rule => updateBrowserErrorRule(this, rule, false),
+        };
+    },
     get testStartedAt() { return testStartedAt ??= __vu(4); },
     // `site` is added by the compiler: the call's place in the source and which of its
     // options can differ between calls. The options go to the engine as they are; it reads
@@ -547,13 +580,13 @@ const FlowVu = freeze({
             undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
-    async transaction(name, body, options = {}) {
+    async transaction(name, body, options = {}, source) {
         const timing = options.timing ?? "elapsed";
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         // In a run with a browser flow: the transaction the browser's requests belong to.
-        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name)) : undefined;
+        const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name), source) : undefined;
         if (frame) nested.frame = frame;
         let pending, value, error, failed=false;
         flowContextSet(nested);

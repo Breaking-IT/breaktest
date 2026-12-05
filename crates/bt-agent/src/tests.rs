@@ -814,7 +814,7 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "{found:?}"
     );
     // A whole file comes as plain text, not JSON-escaped.
-    assert_eq!(text(7), typescript::API);
+    assert_eq!(text(7).replace('\t', "    "), typescript::API);
 }
 #[test]
 fn the_guide_and_declarations_come_in_parts() {

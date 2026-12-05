@@ -12,6 +12,7 @@ use std::time::Duration;
 pub use bt_sink::Kind;
 use bt_sink::{Batch, ErrorDetail, Handover, Wants, WorkerSink};
 
+#[derive(Clone, Copy)]
 pub struct Sample<'a> {
     pub recording_id: Option<&'a str>,
     pub flow: Option<(&'a str, &'a str)>,
@@ -399,6 +400,7 @@ pub struct Recorder {
     pub progress: std::sync::Arc<Progress>,
     /// Print every request as it finishes (validation runs).
     pub trace: bool,
+    pub(crate) sampler_name_rewrites: std::sync::Arc<[(regex::Regex, String)]>,
     /// What this worker recorded for its result sinks since the last hand-over; `None`
     /// without sinks.
     pub(crate) batch: Option<Batch>,
@@ -497,6 +499,7 @@ impl Recorder {
             totals
         });
         Recorder {
+            sampler_name_rewrites: Default::default(),
             text_totals,
             origin: std::time::Instant::now(),
             wall_origin: std::time::SystemTime::now(),
@@ -674,6 +677,23 @@ impl Recorder {
     }
 
     pub(crate) fn record_at(&mut self, sample: &Sample, end: std::time::SystemTime) {
+        let mut name = std::borrow::Cow::Borrowed(sample.name);
+        if sample.kind == Kind::Request {
+            for (pattern, replacement) in self.sampler_name_rewrites.iter() {
+                if let std::borrow::Cow::Owned(next) =
+                    pattern.replace_all(&name, regex::NoExpand(replacement))
+                {
+                    name = std::borrow::Cow::Owned(next);
+                }
+            }
+        }
+        let renamed;
+        let sample = if let std::borrow::Cow::Owned(ref name) = name {
+            renamed = Sample { name, ..*sample };
+            &renamed
+        } else {
+            sample
+        };
         let mut attempt = None;
         // Only plans with a `retry` look for the attempt a result belongs to.
         if self.retry

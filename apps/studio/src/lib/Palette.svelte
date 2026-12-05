@@ -2,7 +2,7 @@
   // Command palette: every action and every step of the plan, reachable by typing.
   export type Command = { id: string; title: string; hint?: string; keys?: string; run: () => void };
 
-  let { commands, onClose }: { commands: Command[]; onClose: () => void } = $props();
+  let { commands, onClose, placeholder = "Type a command or the name of a step…" }: { placeholder?: string; commands: Command[]; onClose: () => void } = $props();
 
   let query = $state("");
   let index = $state(0);
@@ -38,7 +38,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onClose}>
   <div class="palette" onclick={(e) => e.stopPropagation()}>
-    <input bind:this={input} bind:value={query} placeholder="Type a command or the name of a step…" onkeydown={key} />
+    <input bind:this={input} bind:value={query} {placeholder} onkeydown={key} />
     <ul>
       {#each matches as command, i (command.id)}
         <li>

@@ -134,8 +134,8 @@
   const controls=$derived(current && node ? controlFields(text,node):[]);
   /** The code a native call is written in (`const request = (await vu.udpReceive(…)).text();`): the forms leave it as it is. */
   const wrapped = $derived.by(() => { try { return node && current && !node.disabled ? wrapperCode(text, node) : null; } catch { return null; } });
-  const controllerTitles: Record<string,string> = {background:"Background task", retry:"Retry", repeat:"Loop", custom:"Custom sampler", if:"If condition", transaction:"Transaction"};
-  const labels: Record<string,string> = {key:"Task key", ifRunning:"When already running", onIterationEnd:"At iteration end", onTestEnd:"At test end", onError:"On failure", times:"Additional attempts", wait:"Delay between attempts", backoff:"Backoff multiplier", report:"Attempts to record"};
+  const controllerTitles: Record<string,string> = {allowBrowserError:"Allow browser errors", removeBrowserAllowance:"Remove browser allowance", background:"Background task", retry:"Retry", repeat:"Loop", custom:"Custom sampler", if:"If condition", transaction:"Transaction"};
+  const labels: Record<string,string> = {url:"Request URL", method:"HTTP method (optional)", status:"HTTP status (optional)", networkError:"Network error (optional)", key:"Task key", ifRunning:"When already running", onIterationEnd:"At iteration end", onTestEnd:"At test end", onError:"On failure", times:"Additional attempts", wait:"Delay between attempts", backoff:"Backoff multiplier", report:"Attempts to record"};
   const choiceLabels: Record<string,string> = {skip:"Skip", restart:"Restart", wait:"Wait", stop:"Stop", cancel:"Cancel", keep:"Keep running", continue:"Continue", endIteration:"End iteration", endIterationNow:"End iteration immediately", all:"All attempts", last:"Final attempt"};
   const defaults: Record<string,string> = {wait:"0 ms", backoff:"1", ifRunning:"skip", onIterationEnd:"stop", onTestEnd:"stop", onError:"continue", report:"all"};
   const sections = $derived.by(() => {

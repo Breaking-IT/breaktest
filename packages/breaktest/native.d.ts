@@ -9,6 +9,8 @@ declare module "breaktest/native" {
         "description"?: string | null;
         /** Optional reproducible per-user seed for native flow choices and random functions. */
         "seed"?: number | null;
+        /** Ordered substitutions in request sample names during load runs. */
+        "samplerNameRewrites"?: ReadonlyArray<SamplerNameRewrite>;
         /** Tests: how many users run which flows, and how. `bt run --test` picks one. */
         "tests"?: {
         [key: string]: LoadTest
@@ -23,6 +25,12 @@ declare module "breaktest/native" {
         "flows"?: {
         [key: string]: Flow
     }
+    };
+    export type SamplerNameRewrite = {
+        /** Regular expression matching part of the recorded name. */
+        "pattern": string;
+        /** Literal text to substitute for every match. */
+        "replacement": string
     };
     export type LoadTest = {
         /** End-of-run criteria for completed requests or transactions. */
