@@ -10,11 +10,12 @@ use tauri::menu::{
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 12] = [
+const NEED_PLAN: [&str; 13] = [
     "enable-editor-support",
     "close-project",
     "export-pack",
     "save",
+    "save-as",
     "save-all",
     "find-replace",
     "toggle-mode",
@@ -56,6 +57,7 @@ const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] =
 const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import…", Some("CmdOrCtrl+I"))];
 const SAVE: &[(&str, &str, Option<&str>)] = &[
     ("save", "Save", Some("CmdOrCtrl+S")),
+    ("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
     ("save-all", "Save All", Some("CmdOrCtrl+Alt+S")),
 ];
 const EXPORT: &[(&str, &str, Option<&str>)] = &[("export-pack", "Export Pack…", None)];
@@ -375,6 +377,7 @@ mod tests {
             "license",
             "close-project",
             "export-pack",
+            "save-as",
             "recent:0",
             "correlation-rules",
         ] {
@@ -391,6 +394,7 @@ mod tests {
             "open-plan",
             "import-har",
             "import-jmx",
+            "save-as",
             "find-replace",
             "palette",
             "toggle-mode",
